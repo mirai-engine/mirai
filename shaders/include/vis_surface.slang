@@ -14,6 +14,7 @@
 // Interpolate each corner once for the pixel and its two footprint axes.
 // All three positions use this triangle, including at seams and silhouettes.
 // plane: the unit normal of the triangle, of either side.
+// The stage widens its roughness (fragment_widen).
 Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input, out float3 plane) {
     uint e = visibility_entry(id);
     Visible_Cluster entry = visible[e];

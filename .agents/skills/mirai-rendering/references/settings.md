@@ -32,7 +32,7 @@
   `log2(render / resolved)`.
 - `Graphics_Settings.resolution` defaults to Auto (0) and is never modified by presets (presets are
   applied via `graphics_preset_apply`, never stored); chosen lines, Native included, win over the
-  preset's `render_scale` (Low 50, Medium 67, High 77, Ultra 100 %). Antialiasing techniques have
+  preset's `render_scale` (Low 50, Medium 67, High 83, Ultra 100 %). Antialiasing techniques have
   no independent scale.
 - **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
   coarse subsurface. Low is the cheapest image that keeps shadow maps: no indirect light, contact

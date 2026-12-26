@@ -4,15 +4,12 @@
 #define MATERIAL_RASTER
 #include "scene.slang"
 
-// Compute uses the triangle gradients. Fragment programs evaluate whole quads.
+// The variance of the normal over a pixel, from its steps to the next ones.
+float normal_variance(float3 dx, float3 dy) { return 0.25 * (dot(dx, dx) + dot(dy, dy)); }
+
+// Fragment programs evaluate whole quads.
 float specular_antialiasing(float3 n, float roughness) {
-#ifdef MIRAI_INDEPENDENT_PIXELS
-    float3 dx = material_normal_gradients[0], dy = material_normal_gradients[1];
-#else
-    float3 dx = ddx(n);
-    float3 dy = ddy(n);
-#endif
-    return roughness_widened(roughness, 0.25 * (dot(dx, dx) + dot(dy, dy)));
+    return roughness_widened(roughness, normal_variance(ddx(n), ddy(n)));
 }
 
 #endif

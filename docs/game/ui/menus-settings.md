@@ -80,7 +80,7 @@ Presets preserve `resolution`, `dynamic_resolution`, `frame_limit`, `vsync`, `an
 maps, indirect light at its fewest probes and one light sample; contact effects and subsurface off.
 
 `resolution` sets the line count, up to one pixel per point. Auto (0) draws the preset's
-`render_scale` of the display (High 77 %: 1080 draws 832), `render.RESOLUTION_NATIVE` all; TAA or
+`render_scale` of the display (High 83 %: 1080 draws 896), `render.RESOLUTION_NATIVE` all; TAA or
 FSR shows them full size. Lines chosen win over the preset's scale.
 `render.graphics_views(graphics^,app.renderer)` gives the `rendered`, `shown` and `scaler`.
 
