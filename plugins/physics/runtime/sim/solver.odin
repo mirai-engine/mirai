@@ -57,6 +57,7 @@ Step :: struct {
     dt,inv_dt,h,inv_h:f32,
     contact_softness,static_softness,joint_softness:Softness,
     use_bias:bool,
+    moved_bodies:bool, // since the last pass over the constraints: in the first of the step and after each integration
     avx2:bool, // what the processor has
     awake:[]i32,
     awake_count:int,
@@ -260,9 +261,11 @@ world_step :: proc(w:^World,dt:f32) {
     world_parallel(w,st.wide_start[GRAPH_COLORS],8,w,st.avx2?contacts_prepare_avx2_task:contacts_prepare_task)
     world_parallel(w,st.single_count,32,w,contacts_singles_prepare_task)
     profile_lap(&w.profile.prepare,&mark)
+    st.moved_bodies=true
     for _ in 0..<w.desc.substeps {
         world_parallel(w,st.awake_count,64,w,integrate_velocities_task)
         solve_stage(w,.Warm_Start)
+        st.moved_bodies=false
         tire_joints_warm_start(w)
         st.use_bias=true
         characters_solve(w)
@@ -270,8 +273,10 @@ world_step :: proc(w:^World,dt:f32) {
         tire_joints_solve(w,true)
         world_parallel(w,st.awake_count,64,w,integrate_positions_task)
         st.use_bias=false
+        st.moved_bodies=true
         characters_solve(w)
         solve_stage(w,.Solve)
+        st.moved_bodies=false
         tire_joints_solve(w,false)
     }
     if st.any_restitution!=0 {

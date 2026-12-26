@@ -14,19 +14,26 @@ import "core:simd"
     kernel:Joint_Kernel,
     flags:Joint_Flags,      // of all the lanes
     _:[2]u32,
+    // At the poses of the substep, which only the passes with Step.moved_bodies find changed: the anchors from the
+    // centers of mass, the way from one to the other, and the inverse of the mass that resists moving them apart.
+    anchor_a,anchor_b,apart:[3]#simd[N]f32,
+    point_mass:Sym3(N),
     ma,mb:#simd[N]f32,
     ia,ib:Sym3(N),
-    angular_mass:Sym3(N),   // inverse of ia+ib
+    linear:[3]#simd[N]f32,
     ra,rb:[3]#simd[N]f32,   // anchors from the centers of mass at the start of the step, world axes
-    qa,qb:[4]#simd[N]f32,   // world rotation of the frames at the start of the step: x, y, z, w
     dc:[3]#simd[N]f32,      // center of B less center of A at the start of the step
+    // A joint that only holds a point reads nothing from here on.
+    frame_a,frame_b:[4]#simd[N]f32, // at the poses of the substep
+    qa,qb:[4]#simd[N]f32,   // world rotation of the frames at the start of the step: x, y, z, w
+    angular:[3]#simd[N]f32,
+    angular_mass:Sym3(N),   // inverse of ia+ib
     lower,upper,cone,length:#simd[N]f32,
     target,drive_speed,max_drive_impulse:#simd[N]f32, // of the drive: position, velocity and force times the substep
     drive_bias,drive_mass,drive_decay:#simd[N]f32,    // softness of the drive: rigid without a position
     target_q:[4]#simd[N]f32,                          // target relative quaternion for 3D spherical drive: x, y, z, w
     drive_omega:[3]#simd[N]f32,                       // target angular velocity in frame A for 3D spherical drive
     limit,drive,coned,drive_pos:#simd[N]u32,          // lanes that have each option
-    linear,angular:[3]#simd[N]f32,
     lower_impulse,upper_impulse,drive_impulse,cone_impulse:#simd[N]f32,
 }
 
@@ -116,9 +123,6 @@ sym_inverse4 :: #force_inline proc "contextless" (k:Sym3($N)) -> Sym3(N) {
     s=simd.select(ok,s,zero)
     return {s*c_xx,s*c_yy,s*c_zz,s*c_xy,s*c_xz,s*c_yz}
 }
-// Solves k x = b for symmetric k; zero in the lanes where k is singular.
-@(private)
-sym_solve4 :: #force_inline proc "contextless" (k:Sym3($N),b:[3]#simd[N]f32) -> [3]#simd[N]f32 {return sym_mul4(sym_inverse4(k),b)}
 // (ma+mb) I - [ra]x Ia [ra]x - [rb]x Ib [rb]x: the mass that resists moving the anchors apart.
 @(private)
 point_mass4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),ra,rb:[3]#simd[N]f32) -> (k:Sym3(N)) {
@@ -210,7 +214,7 @@ joint_point4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),a,b:^Body_
     impulse:=jb.linear
     if !pass.warm {
         speed:=b.v+cross4(b.w,rb)-a.v-cross4(a.w,ra)
-        impulse=-pass.mass_scale*sym_solve4(point_mass4(jb,ra,rb),speed+pass.bias_rate*d)-pass.impulse_scale*jb.linear
+        impulse=-pass.mass_scale*sym_mul4(jb.point_mass,speed+pass.bias_rate*d)-pass.impulse_scale*jb.linear
         jb.linear+=impulse
     }
     a.v-=jb.ma*impulse
@@ -258,16 +262,28 @@ joint_pair4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),a,b:^Body_W
 @(private)
 joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block($N),warm:bool) #no_bounds_check {
     rest:=SOLVER_BODY_REST
-    a:=bodies_gather(st.bodies,jb.a,&rest,true)
-    b:=bodies_gather(st.bodies,jb.b,&rest,true)
+    a,b:Body_Wide(N)
+    if st.moved_bodies {
+        a=bodies_gather(st.bodies,jb.a,&rest,true)
+        b=bodies_gather(st.bodies,jb.b,&rest,true)
+        jb.anchor_a,jb.anchor_b=rotate4(a.dq,jb.ra),rotate4(b.dq,jb.rb)
+        jb.apart=b.dp-a.dp+jb.dc+jb.anchor_b-jb.anchor_a
+        if jb.kernel!=.Spherical || jb.flags!={} {jb.frame_a,jb.frame_b=quat_mul4(a.dq,jb.qa),quat_mul4(b.dq,jb.qb)}
+        if jb.kernel==.Fixed || jb.kernel==.Revolute || jb.kernel==.Spherical {jb.point_mass=sym_inverse4(point_mass4(jb,jb.anchor_a,jb.anchor_b))}
+    } else {
+        a=bodies_gather(st.bodies,jb.a,&rest,false)
+        b=bodies_gather(st.bodies,jb.b,&rest,false)
+    }
     use_bias:=st.use_bias && !warm
     soft:=use_bias?st.joint_softness:Softness{0,1,0}
     pass:=Joint_Pass(N){soft.bias_rate,soft.mass_scale,soft.impulse_scale,st.inv_h,0,1,warm,use_bias}
-    ra:=rotate4(a.dq,jb.ra)
-    rb:=rotate4(b.dq,jb.rb)
-    qa:=quat_mul4(a.dq,jb.qa)
-    qb:=quat_mul4(b.dq,jb.qb)
-    d:=b.dp-a.dp+jb.dc+rb-ra
+    ra,rb,d,qa,qb:=jb.anchor_a,jb.anchor_b,jb.apart,jb.frame_a,jb.frame_b
+    if jb.kernel==.Spherical && jb.flags=={} {
+        joint_point4(jb,&a,&b,&pass,ra,rb,d)
+        bodies_scatter(st.bodies,jb.a,&a)
+        bodies_scatter(st.bodies,jb.b,&b)
+        return
+    }
     ax:=quat_axis4(qa,0)
     switch jb.kernel {
     case .Fixed:
