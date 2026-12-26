@@ -54,7 +54,8 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
     assets:host.Assets
     if !host.assets_init(&assets,{root=path(o,"assets"),capacity=128}) {o.w.failed=true;return}
     defer host.assets_destroy(&assets)
-    app:=host.App{allocator=context.allocator,assets=&assets}
+    // The recording starts with the intact pieces, including those first requested at tick zero.
+    app:=host.App{allocator=context.allocator,assets=&assets,content_policy=.Sync_Simulation}
     if !jobs.system_init(&app.jobs,{threads=0}) {o.w.failed=true;return}
     defer jobs.system_destroy(&app.jobs)
     defer host.app_content_destroy(&app)
@@ -115,7 +116,6 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
                 if destruct.remove(&requests,&world.groups,e) {break}
             }
         }
-        host.app_content_adopt(&app)
         destruct.destruct_step(&physics,&geometry,&requests,&events,core.ref(&alone),&app,{playing=true,dt=1.0/30,tick=u64(frame)},core.commands(&world,&info),
             core.read(&world.configs),core.read(&world.meshes),core.read(&world.parents),&world.states,&world.groups,&world.elsewhere,&world.transforms,&world.ids,core.read(&world.colliders),core.read(&world.rigids),{},{},nil)
         physics_bake_settle(&world,nil,nil)
