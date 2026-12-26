@@ -164,7 +164,10 @@ class Bench:
     def mirai(self, checkout: Path, *arguments: str) -> str:
         done = subprocess.run([self.bash, str(checkout / "mirai"), *arguments], cwd=checkout,
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
-        return (done.stdout + done.stderr).strip()
+        output = (done.stdout + done.stderr).strip()
+        if done.returncode:
+            raise SystemExit(f"{checkout}: mirai {' '.join(arguments)} failed ({done.returncode})\n{output}")
+        return output
 
     def measure(self, step: str, side: str, run, *, prepare=None, after=None) -> dict:
         if prepare:
@@ -172,13 +175,16 @@ class Bench:
         load = Load()
         processor = self.processor.seconds()
         started = time.perf_counter()
-        output, phases = run()
-        wall = time.perf_counter() - started
-        cpu = self.processor.seconds() - processor
+        try:
+            output, phases = run()
+            wall = time.perf_counter() - started
+            cpu = self.processor.seconds() - processor
+        finally:
+            load_pct = round(load.stop())
+            if after:
+                after()
         record = {"step": step, "side": side, "wall_s": round(wall, 1), "cpu_s": round(cpu, 1),
-                  "load_pct": round(load.stop()), "output": output, "phases": phases}
-        if after:
-            after()
+                  "load_pct": load_pct, "output": output, "phases": phases}
         self.runs.append(record)
         self.save()
         shown = " ".join(f"{name} {seconds:.1f}" for name, seconds in phases.items())
@@ -191,6 +197,7 @@ class Bench:
         demo = checkout / "demo"
         tables = (checkout / "shaders/build", checkout / "render/shaders_gen.odin", checkout / "rhi/shaders_gen_test.odin")
         mirai = lambda *a: (lambda: (self.mirai(checkout, *a), {}))
+        mode = ("--release",) if step in ("engine_speed_force", "editor_speed") else ()
         match step:
             case "shaders_cold":
                 self.measure(step, side, mirai("shaders"),
@@ -202,20 +209,19 @@ class Bench:
                              prepare=lambda: (self.mirai(checkout, "shaders"),
                                               remove(*tables, checkout / ".mirai/shader-cache/generation.json")))
             case "engine_fast_force" | "engine_speed_force":
-                self.measure(step, side, mirai("build", "engine", "--" + step.split("_")[1], "--force"))
+                self.measure(step, side, mirai("build", "engine", *mode, "--force"))
             case "editor_fast" | "editor_speed":
-                mode = "--" + step.split("_")[1]
                 source = checkout / "editor/editor.odin"
                 text = source.read_bytes()
 
                 def touch():
-                    self.mirai(checkout, "build", "engine", mode)
+                    self.mirai(checkout, "build", "engine", *mode)
                     source.write_bytes(text + f"\n// bench_build {time.time_ns()}\n".encode())
 
                 def restore():
                     source.write_bytes(text)
-                    self.mirai(checkout, "build", "engine", mode)
-                self.measure(step, side, mirai("build", "engine", mode), prepare=touch, after=restore)
+                    self.mirai(checkout, "build", "engine", *mode)
+                self.measure(step, side, mirai("build", "engine", *mode), prepare=touch, after=restore)
             case "demo_shaders_cold":
                 self.measure(step, side, mirai("build", "editor", "demo", "--release"),
                              prepare=lambda: (self.mirai(checkout, "build", "engine", "--release"),
@@ -270,7 +276,7 @@ class Bench:
                         "-export-timings:json", f"-export-timings-file:{timings}"]
             done = subprocess.run(command, cwd=checkout, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if done.returncode != 0:
-                return (done.stdout + done.stderr).strip()[-2000:], {}
+                raise SystemExit(f"{checkout}: Odin failed ({done.returncode})\n{done.stdout}{done.stderr}")
             millis = {name: float(value) / 1000 for name, value in
                       re.findall(r'"name": "([^"]*)", "millis": ([0-9.]+)', timings.read_text(encoding="utf-8", errors="replace"))}
         objects = sum(seconds for name, seconds in millis.items() if name.startswith("LLVM Object Generation"))
@@ -306,9 +312,14 @@ def main() -> int:
     checkouts = bench.checkouts
     for side, checkout in checkouts.items():
         print(f"preparing {side}: {checkout}", flush=True)
-        for arguments in (("help",), ("deps",), ("build", "engine"), ("build", "engine", "--release"),
-                          ("build", "editor", "demo", "--release")):
-            bench.mirai(checkout, *arguments)
+        bench.mirai(checkout, "help")
+        bench.mirai(checkout, "deps")
+        if "engine_fast_force" in steps:
+            bench.mirai(checkout, "build", "engine")
+        if "engine_speed_force" in steps:
+            bench.mirai(checkout, "build", "engine", "--release")
+        if "demo_shaders_cold" in steps:
+            bench.mirai(checkout, "build", "editor", "demo", "--release")
     for step in steps:
         for round in range(args.rounds):
             order = ("before", "after") if round % 2 == 0 else ("after", "before")
