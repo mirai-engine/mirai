@@ -179,7 +179,10 @@ ui_feedback :: proc(r:^Renderer,vertices:[]Ui_Vertex,shapes:[]Ui_Shape) {
         if index<0 || index>=len(t.streams) {return}
         stream:=&t.streams[index]
         if stream.levels==0 || stream.ui_turn==t.turn {return}
-        if stream.ui_turn==0 || stream.ui_turn+1<t.turn {t.changed=max(t.changed,t.turn)}
+        if stream.ui_turn==0 || stream.ui_turn+1<t.turn {
+            t.changed=max(t.changed,t.turn)
+            if t.reduced>0 && stream.shown {t.retarget=true}
+        }
         stream.ui_turn=t.turn
     }
     for at:=0;at<len(vertices);at+=3 {

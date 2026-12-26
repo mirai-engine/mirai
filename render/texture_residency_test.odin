@@ -415,6 +415,42 @@ fixed_textures_can_use_streamed_mips_within_device_headroom :: proc(t: ^testing.
 }
 
 @(test)
+the_device_reserve_keeps_texture_tails_within_replacement_headroom :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.textures.bytes = 100 << 20
+	r.textures.residency.minimum = 36 << 20
+	for c in ([]struct {other, want: u64}{
+		{1792, 36}, // the soft pool is empty, but the tails still fit
+		{1900, 20}, // leave half the reserve untouched
+		{1920, 0},
+		{1880, 36}, // recovery does not wait for a 64 MiB increase
+	}) {
+		residency_budget(r, (c.other << 20) + r.textures.bytes, 2048 << 20)
+		room, _ := texture_pool_room(r)
+		testing.expect_value(t, room, c.want << 20)
+	}
+	r.settings.texture_pool_megabytes = 16
+	room, _ := texture_pool_room(r)
+	testing.expect_value(t, room, 16 << 20)
+}
+
+@(test)
+when_tails_overflow_the_current_ui_gives_up_its_tail_last :: proc(t: ^testing.T) {
+	streams := []Texture_Stream{
+		square_stream(1024, 0, -1), square_stream(128, 0, 0), square_stream(128, 0, 0),
+	}
+	streams[1].ui_turn, streams[2].ui_turn = 2, 1
+	room := streams[1].chain[0] + 2 * streams[0].chain[5]
+	reduced, pending := texture_targets(streams, 4096, room, 2)
+	testing.expect_value(t, streams[1].target, 0)
+	testing.expect(t, streams[0].target > 3 && streams[2].target > 0)
+	testing.expect(t, reduced == 2 && pending == 2)
+	texture_targets(streams, 4096, 12, 2)
+	for stream in streams {testing.expect_value(t, stream.target, stream.levels - 1)}
+}
+
+@(test)
 streams_can_shrink_past_the_tail_when_even_the_tails_do_not_fit :: proc(t: ^testing.T) {
 	for room in ([]u64{0, 8, 128, 8192, 65536, 100000}) {
 		streams := []Texture_Stream{square_stream(1024, 0, -1), square_stream(1024, 0, 0, false)}

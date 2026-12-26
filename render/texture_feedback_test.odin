@@ -406,7 +406,12 @@ ui_feedback_promotes_images_from_one_texel_on_every_surface :: proc(t: ^testing.
 		testing.expect(t, stream.shown && stream.ui_turn == r.textures.residency.turn)
 		testing.expect_value(t, stream.top, 0)
 	}
+	// Other allocations have consumed the entire soft pool. The replacement
+	// reserve still fits alongside all three tails.
+	residency_budget(r, (1792 << 20) + r.textures.bytes, 2048 << 20)
+	testing.expect_value(t, r.budget.textures, 0)
 	testing.expect_value(t, textures_update(r), 0)
+	for image in images {testing.expect_value(t, r.textures.residency.streams[image - 1].target, 0)}
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 

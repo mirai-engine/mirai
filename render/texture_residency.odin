@@ -76,6 +76,7 @@ Texture_Residency :: struct {
 	retarget:  bool, // what the textures should have is chosen again before the next requests
 	pending:   int,  // streamed textures whose levels are not their target
 	reduced:   int,  // shown streamed textures held coarser than the frames sample by the pool
+	minimum:   u64,  // fixed textures and normal streaming tails at the last retarget
 	frames:    int,  // feedback of frames that sampled the scene taken in the window under way
 	next:      int, // first upload to give rows in the next frame
 	uploads:   [TEXTURE_UPLOADS]Texture_Upload,
@@ -274,6 +275,8 @@ textures_feedback_read :: proc(r: ^Renderer, slot: int) {
 textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := false) {
 	for code, index in codes[:min(len(codes), len(t.streams))] {
 		stream := &t.streams[index]
+		// A UI image left the last draw, even if another pass still samples it.
+		if t.reduced > 0 && stream.ui_turn != 0 && stream.ui_turn + 1 == t.turn {t.retarget = true}
 		if stream.levels == 0 || code == TEXTURE_FEEDBACK_NONE {continue}
 		lod := f32(code) / TEXTURE_FEEDBACK_STEPS + TEXTURE_FEEDBACK_LOW + stream.width
 		stream.window = min(stream.window, lod)
@@ -306,14 +309,21 @@ textures_update :: proc(r: ^Renderer) -> int {
 	if t.retarget {
 		t.retarget = false
 		streams := t.streams[:r.textures.count]
-		streamed: u64
-		for &stream, index in streams {if stream.levels > 0 {streamed += r.textures.stored[index]}}
+		max_size := texture_limits(r).max_size
+		streamed, tails: u64
+		for &stream, index in streams {
+			if stream.levels == 0 {continue}
+			streamed += r.textures.stored[index]
+			_, tail := texture_level_range(&stream, max_size)
+			tails += stream.chain[tail]
+		}
+		fixed := r.textures.bytes - min(streamed, r.textures.bytes)
+		t.minimum = fixed + tails
 		room := max(u64)
 		if pool, limited := texture_pool_room(r); limited {
-			fixed := r.textures.bytes - min(streamed, r.textures.bytes)
 			room = pool - min(fixed, pool)
 		}
-		t.reduced, t.pending = texture_targets(streams, texture_limits(r).max_size, room)
+		t.reduced, t.pending = texture_targets(streams, max_size, room, t.turn)
 	}
 	if t.pending > 0 && r.device != nil {textures_shrink(r)}
 	return t.pending + int(textures_feedback_pending(r))
@@ -327,50 +337,55 @@ textures_feedback_pending :: proc "contextless" (r: ^Renderer) -> bool {
 	return t.read < t.changed || t.added
 }
 
-// The level of its source each streamed texture should start at:
-// - the one the frames sample, from the largest max_size allows down to the
-//   one of side TEXTURE_TAIL;
-// - with TEXTURE_KEEP_LEVELS of hysteresis: a texture that has more levels
-//   keeps them until it is sampled that much coarser;
-// - one no frame samples keeps the levels it has;
-// - and, while the levels of all of them take more than room bytes, those
-//   no frame samples the same share of a level coarser, the least that fits,
-//   and past their last level the others too.
-// reduced: those shown held coarser than the frames sample; pending: those
-// whose levels are not their target.
-texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64) -> (reduced, pending: int) {
-	total :: proc(streams: []Texture_Stream, max_size: int, shown, unseen: f32, emergency: bool) -> (bytes: u64) {
+// Apply the least common mip bias that fits, first to unseen textures, then
+// to sampled ones. Only when even normal tails overflow can a stream go past
+// its tail. In that case the images drawn by UI give up their tails last.
+texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64, turn := u64(0)) -> (reduced, pending: int) {
+	Class :: enum {Unseen, Shown, Ui}
+	Bias :: struct {
+		levels: [Class]f32,
+		emergency: bool,
+		turn: u64,
+	}
+	target :: proc(stream: ^Texture_Stream, max_size: int, bias: Bias) -> u8 {
+		group := Class.Shown if stream.shown else Class.Unseen
+		if bias.emergency && stream.shown && bias.turn != 0 && stream.ui_turn == bias.turn {
+			// Protect only the tail, even for a full-screen image.
+			_, tail := texture_level_range(stream, max_size)
+			return u8(min(tail + int(bias.levels[.Ui]), int(stream.levels) - 1))
+		}
+		return texture_target(stream, max_size, bias.levels[group], bias.emergency)
+	}
+	total :: proc(streams: []Texture_Stream, max_size: int, bias: Bias) -> (bytes: u64) {
 		for &stream in streams {
-			if stream.levels > 0 {bytes += stream.chain[texture_target(&stream, max_size, shown if stream.shown else unseen, emergency)]}
+			if stream.levels > 0 {bytes += stream.chain[target(&stream, max_size, bias)]}
 		}
 		return
 	}
-	// Bytes fall as a bias grows: the least that fits, to a fraction of a level.
-	least :: proc(streams: []Texture_Stream, max_size: int, room: u64, unseen: f32, shown, emergency: bool) -> f32 {
-		low, high := f32(0), f32(rhi.MAX_TEXTURE_MIPS + 2)
-		for _ in 0 ..< 16 {
-			middle := (low + high) * 0.5
-			if total(streams, max_size, middle if shown else 0, unseen if shown else middle, emergency) > room {low = middle} else {high = middle}
-		}
-		return high
-	}
-	shown, unseen: f32
-	emergency := false
-	if total(streams, max_size, 0, 0, false) > room {
-		unseen = f32(rhi.MAX_TEXTURE_MIPS + 2)
-		// Only when even the tails overflow may streams use their last mip.
-		emergency = total(streams, max_size, unseen, unseen, false) > room
-		if total(streams, max_size, 0, unseen, emergency) > room {
-			shown = least(streams, max_size, room, unseen, true, emergency)
-		} else {
-			unseen = least(streams, max_size, room, 0, false, emergency)
+	bias := Bias{turn = turn}
+	if total(streams, max_size, bias) > room {
+		MAX_BIAS :: f32(rhi.MAX_TEXTURE_MIPS + 2)
+		tails := Bias{levels = {.Unseen = MAX_BIAS, .Shown = MAX_BIAS, .Ui = 0}}
+		bias.emergency = total(streams, max_size, tails) > room
+		for group in Class {
+			bias.levels[group] = MAX_BIAS
+			if total(streams, max_size, bias) > room {continue}
+			low, high := f32(0), MAX_BIAS
+			for _ in 0 ..< 16 {
+				middle := (low + high) * 0.5
+				bias.levels[group] = middle
+				if total(streams, max_size, bias) > room {low = middle} else {high = middle}
+			}
+			bias.levels[group] = high
+			break
 		}
 	}
 	for &stream in streams {
 		if stream.levels == 0 {continue}
-		stream.target = texture_target(&stream, max_size, shown if stream.shown else unseen, emergency)
+		stream.target = target(&stream, max_size, bias)
 		if stream.target != stream.top {pending += 1}
-		if stream.shown && (shown > 0 || emergency) && stream.target > texture_target(&stream, max_size, 0) {reduced += 1}
+		if stream.shown && (bias.levels[.Shown] > 0 || bias.emergency) &&
+		   stream.target > texture_target(&stream, max_size, 0) {reduced += 1}
 	}
 	return
 }

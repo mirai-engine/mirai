@@ -22,6 +22,7 @@ import "mirai:std/base"
 Residency_Budget :: struct {
 	frame, installed: u64,
 	textures:         u64,
+	tail_limit:       u64, // texture allowance retaining the replacement half of the reserve
 	replacement:      u64, // room for replacements, including pending texture uploads
 	margin:           u64, // between replacement headroom and tight eviction
 	limited, tight:   bool,
@@ -70,6 +71,8 @@ residency_budget :: proc(r: ^Renderer, used, budget: u64) {
 		free := budget - min(resident, budget)
 		b.replacement = free - min(free, reserve / 2)
 		b.textures = room - min(other, room)
+		hard := budget - reserve / 2
+		b.tail_limit = hard - min(other, hard)
 		// Shrink immediately. Let a block of headroom accumulate before
 		// promoting again, including when the driver frees a deferred copy.
 		if before.limited && b.textures > before.textures && b.textures - before.textures < RESIDENCY_STEP {
