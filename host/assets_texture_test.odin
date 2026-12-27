@@ -697,13 +697,13 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         r.transfers=nil
         geometry,prepared:u64
         for event in immediate.events[:immediate.count] {
-            if event.kind==.Mesh {geometry+=event.bytes}
+            if event.kind==.Mesh_Queued {geometry+=event.bytes}
             if event.kind==.Prepared_Inputs {prepared+=event.bytes}
         }
-        testing.expect(t,geometry>0 && immediate.deferred_bytes==0 && immediate.levels_bytes==0)
+        testing.expect(t,geometry>0 && immediate.deferred_bytes==geometry+size_of(render.Gpu_Mesh) && immediate.levels_bytes==0)
         testing.expect_value(t,prepared,u64(len(ahead.indices)+len(ahead.positions))*4)
-        testing.expect_value(t,immediate.geometry_bytes,geometry+prepared+size_of(render.Gpu_Mesh))
-        fmt.printfln("%v generated %d, prepared inputs %d, charged 0",mode,geometry,prepared)
+        testing.expect_value(t,immediate.geometry_bytes,immediate.deferred_bytes)
+        fmt.printfln("%v generated %d, prepared inputs %d, charged %d",mode,geometry,prepared,immediate.deferred_bytes)
         expected_image,_,_,ref_ok:=render.renderer_capture(r)
         defer delete(expected_image)
         if !testing.expect(t,ref_ok && mem.compare(expected_image,blank)!=0) {return}
