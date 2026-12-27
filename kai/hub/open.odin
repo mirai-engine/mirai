@@ -22,9 +22,12 @@ Open_Ledger :: struct {
 // Serialized by membership_lock.
 @(private)
 open_check :: proc(se:^Caller,now:i64) -> string {
-    sv:=se.sv
+    return open_check_ip(se.sv,rate_ip(kai.ip_of(se.c.remote.address)),now)
+}
+
+@(private)
+open_check_ip :: proc(sv:^Server,from:kai.Ip,now:i64) -> string {
     l:=&sv.open
-    from:=rate_ip(kai.ip_of(se.c.remote.address))
     today:=0
     #reverse for x,i in l.made {
         if now-x.at>=DAY_NS {

@@ -72,7 +72,7 @@ web_proposal_diff :: proc(r:^HTTP_Repo,p:^authority.Proposal) -> HTTP_Response {
     k,_:=store_take(r.sv,r.team,r.doc.id)
     if k==nil {return http_error(503)}
     defer store_done(r.sv,k)
-    refs,e:=authority.refs_read(r.sv.backing,r.doc.id,r.key)
+    refs,e:=authority.refs_read_as(r.sv.backing,r.doc.id,r.user.id)
     if e!=.None {return web_result(e)}
     tips,_,read:=shown_tips(r.sv,k,&refs,.Anyone)
     if !read || !tips_reach(r.sv,k,tips,head) || base!={} && !tips_reach(r.sv,k,tips,base) {return http_error(404)}
@@ -83,7 +83,7 @@ web_proposal_diff :: proc(r:^HTTP_Repo,p:^authority.Proposal) -> HTTP_Response {
 
 @(private)
 web_proposals :: proc(r:^HTTP_Repo,tail:string) -> HTTP_Response {
-    b,id,key:=r.sv.backing,r.doc.id,r.key
+    b,id,actor:=r.sv.backing,r.doc.id,r.user.id
     now:=time.now()._nsec
     number,action:=http_split(tail,'/')
     n:=web_number(number)
@@ -94,7 +94,7 @@ web_proposals :: proc(r:^HTTP_Repo,tail:string) -> HTTP_Response {
         if tail=="" {
             status:=r.query["status"]
             if status!="" && status!="all" && status!="open" && status!="merged" && status!="closed" {return http_error(400)}
-            list,le:=authority.proposal_list(b,id,key)
+            list,le:=authority.proposal_list_as(b,id,actor)
             if le!=.None {return web_result(le)}
             items:=make([dynamic]Web_Proposal,context.temp_allocator)
             #reverse for &x in list {
@@ -103,7 +103,7 @@ web_proposals :: proc(r:^HTTP_Repo,tail:string) -> HTTP_Response {
             }
             return http_json(struct {proposals:[]Web_Proposal}{items[:]})
         }
-        p,e=authority.proposal_read(b,id,key,u32(n))
+        p,e=authority.proposal_read_as(b,id,actor,u32(n))
         if e!=.None {return web_result(e)}
         if action=="diff" {return web_proposal_diff(r,&p)}
         if action!="" {return http_error(404)}
@@ -114,7 +114,7 @@ web_proposals :: proc(r:^HTTP_Repo,tail:string) -> HTTP_Response {
         input:struct {title,body,target_branch:string}
         if !web_body(r.q,&input) {return http_error(400)}
         if input.target_branch=="" {input.target_branch=kai.BRANCH_DEFAULT}
-        p,e=authority.proposal_create(b,id,key,input.title,input.body,input.target_branch,now)
+        p,e=authority.proposal_create_as(b,id,actor,input.title,input.body,input.target_branch,now)
     } else {
         input:struct {solution:u16,path,body,verdict:string,line:u32}
         if !web_body(r.q,&input) {return http_error(400)}
@@ -126,7 +126,7 @@ web_proposals :: proc(r:^HTTP_Repo,tail:string) -> HTTP_Response {
             if action=="merge" {sync.rw_mutex_unlock(&k.gate.lock)} else {sync.rw_mutex_shared_unlock(&k.gate.lock)}
         }
         switch action {
-        case "comments": p,e=authority.proposal_comment(b,id,key,u32(n),input.solution,input.path,input.line,input.body,now)
+        case "comments": p,e=authority.proposal_comment_as(b,id,actor,u32(n),input.solution,input.path,input.line,input.body,now)
         case "reviews":
             verdict:authority.Review_Verdict
             switch input.verdict {
@@ -135,12 +135,12 @@ web_proposals :: proc(r:^HTTP_Repo,tail:string) -> HTTP_Response {
             case "comment": verdict=.Comment
             case: return http_error(400)
             }
-            p,e=authority.proposal_review(b,id,key,u32(n),input.solution,verdict,input.body,now)
-        case "close": p,e=authority.proposal_close(b,id,key,u32(n),input.solution,now)
+            p,e=authority.proposal_review_as(b,id,actor,u32(n),input.solution,verdict,input.body,now)
+        case "close": p,e=authority.proposal_close_as(b,id,actor,u32(n),input.solution,now)
         case "merge":
-            caller:=Caller{sv=r.sv,key=key}
+            caller:=Caller{sv=r.sv,key=r.key}
             failure:Proposal_Failure
-            p,e=proposal_advance(&caller,k,r.team,.Proposal_Merge,u32(n),input.solution,{},"",now,&failure)
+            p,e=proposal_advance(&caller,k,r.team,.Proposal_Merge,u32(n),input.solution,{},"",now,&failure,actor)
             if e==.Locked {return http_error(409,fmt.tprintf("Locked: %s",failure.lock.path))}
         case: return http_error(404)
         }

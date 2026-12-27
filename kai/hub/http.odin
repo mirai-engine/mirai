@@ -28,10 +28,15 @@ HTTP_Server :: struct {
     lock:sync.Mutex, // subscriptions
     streams:int,
     script_hash:[44]u8,
+    // All ceremony state and rates are protected by sv.membership_lock.
+    challenges:map[[32]u8]Web_Challenge,
+    pairs:[dynamic]Web_Pair,
+    auth_rate,poll_rate,recovery_rate:Rate_Table,
 }
 HTTP_Worker :: struct {
     sv:^Server,
     socket:net.TCP_Socket,
+    ip:kai.Ip,
     task:^thread.Thread,
     busy:bool, // atomic
     watch:kai.Repo_Id,
@@ -40,12 +45,14 @@ HTTP_Worker :: struct {
 HTTP_Request :: struct {
     worker:^HTTP_Worker,
     sv:^Server,
-    method,path,cookie:string,
+    method,path,cookie,host:string,
     query:map[string]string,
     csrf,secure:bool,
     body:[]u8,
     user:authority.User,
     key:kai.Key,
+    grant:Web_Grant,
+    ip:kai.Ip, // Client rate bucket, resolved once from the unmasked peer.
 }
 HTTP_Response :: struct {
     status:int,
@@ -64,11 +71,39 @@ http_origin_valid :: proc(url:string) -> bool {
     if host==origin || host=="" || len(origin)>2048 || host[0]==':' {return false}
     for c in host {
         switch c {
-        case 'a'..='z','A'..='Z','0'..='9','-','.',':','[',']':
+        case 'a'..='z','0'..='9','-','.',':','[',']':
         case: return false
         }
     }
-    return true
+    port:string
+    if host[0]=='[' {
+        end:=strings.index_byte(host,']')
+        if end<2 {return false}
+        if _,ok:=net.parse_ip6_address(host[1:end]);!ok {return false}
+        port=host[end+1:]
+    } else {
+        name,_:=http_split(host,':')
+        if strings.contains_any(name,"[]") {return false}
+        port=host[len(name):]
+    }
+    if port=="" {return true}
+    if port[0]!=':' || len(port)<2 || port[1]=='0' {return false}
+    n:=web_number(port[1:])
+    return n>0 && n<=65535 && n!=(strings.has_prefix(origin,"https://")?443:80)
+}
+
+// Trust a single bare address only from a local proxy with a configured origin.
+// Check the exact peer before masking IPv6 addresses to their /64 rate bucket.
+@(private)
+http_client_ip :: proc(peer:kai.Ip,public,real:string) -> kai.Ip {
+    if public!="" && (peer==kai.ip_of(net.IP4_Loopback) || peer==kai.Ip{15=1}) && len(real)>0 && len(real)<=45 {
+        if strings.contains(real,":") {
+            if v6,ok:=net.parse_ip6_address(real);real[0]!='[' && ok {return rate_ip(kai.ip_of(v6))}
+        } else if strings.count(real,".")==3 && real[len(real)-1]!='.' {
+            if v4,ok:=net.parse_ip4_address(real);ok {return rate_ip(kai.ip_of(v4))}
+        }
+    }
+    return rate_ip(peer)
 }
 
 @(private)
@@ -112,14 +147,14 @@ http_accept :: proc(sv:^Server) {
     defer kai.thread_end()
     h:=sv.http
     for !sync.atomic_load(&sv.stopping) {
-        socket,_,e:=net.accept_tcp(h.listener)
+        socket,peer,e:=net.accept_tcp(h.listener)
         if e!=nil {time.sleep(8*time.Millisecond);continue}
         started:=false
         if net.set_blocking(socket,false)==nil {
             for &w in h.workers {
                 if sync.atomic_load(&w.busy) {continue}
                 if w.task!=nil {thread.join(w.task);thread.destroy(w.task)}
-                w.sv,w.socket=sv,socket
+                w.sv,w.socket,w.ip=sv,socket,kai.ip_of(peer.address)
                 sync.atomic_store(&w.busy,true)
                 w.task=thread.create_and_start_with_poly_data(&w,http_worker,server_context(sv))
                 started=w.task!=nil
@@ -188,7 +223,6 @@ http_reason :: proc(n:int) -> string {
     switch n {
     case 200: return "OK"
     case 201: return "Created"
-    case 302: return "Found"
     case 400: return "Bad Request"
     case 401: return "Unauthorized"
     case 403: return "Forbidden"
@@ -196,6 +230,7 @@ http_reason :: proc(n:int) -> string {
     case 405: return "Method Not Allowed"
     case 408: return "Request Timeout"
     case 409: return "Conflict"
+    case 429: return "Too Many Requests"
     case 413: return "Content Too Large"
     case 503: return "Service Unavailable"
     }
@@ -298,11 +333,17 @@ http_read :: proc(q:^HTTP_Request) -> int {
         q.query[key]=value
         query=tail
     }
+    real:string
+    seen_real:=false
     length:=-1
     for line in lines[1:] {
         name,value:=http_split(line,':')
         value=strings.trim_space(value)
         switch strings.to_lower(name,context.temp_allocator) {
+        case "host": q.host=value
+        case "x-real-ip":
+            real=seen_real?"":value
+            seen_real=true
         case "transfer-encoding": return 400
         case "content-length":
             if length!=-1 || len(value)>15 {return 400}
@@ -318,6 +359,7 @@ http_read :: proc(q:^HTTP_Request) -> int {
             }
         }
     }
+    q.ip=http_client_ip(q.worker.ip,q.sv.options.http_public,real)
     if length>0 {
         q.body=make([]u8,length,context.temp_allocator)
         at:=copy(q.body,buf[end+4:n])

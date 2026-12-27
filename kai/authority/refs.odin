@@ -416,8 +416,12 @@ refs_save :: proc(b:Backing,repo:kai.Repo_Id,refs:^Refs,expect:Version,allocator
 
 @(private)
 require_role :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,need:kai.Role,allocator:runtime.Allocator) -> (role:kai.Role,owner:[16]u8,error:Error) {
+    return require_role_as(b,repo,user_of(b,actor),need,allocator)
+}
+
+require_role_as :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Principal_Id,need:kai.Role,allocator:runtime.Allocator) -> (role:kai.Role,owner:[16]u8,error:Error) {
     doc:=repo_read(b,repo,allocator) or_return
-    role=repo_role(b,&doc,user_of(b,actor))
+    role=repo_role(b,&doc,actor)
     if role<need {return {},{},.Unauthorized}
     return role,doc.owner.id,.None
 }
@@ -431,9 +435,13 @@ require_role :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,need:kai.Role,allo
 // does, with no role of its own in it, is given its branches and no more: no
 // lock and no journal, which name its members.
 refs_read :: proc(b:Backing,repo:kai.Repo_Id,who:kai.Key,scoped:=false,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
-    doc:=repo_read(b,repo,allocator) or_return
     who_id,revoked:=device_lookup(b,who)
     if revoked {return {},.Unauthorized}
+    return refs_read_as(b,repo,who_id,scoped,allocator)
+}
+
+refs_read_as :: proc(b:Backing,repo:kai.Repo_Id,who_id:kai.Principal_Id,scoped:=false,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
+    doc:=repo_read(b,repo,allocator) or_return
     member:=repo_is_member(b,&doc,who_id)
     whole,writes:=scoped,scoped
     if !scoped {
@@ -478,13 +486,15 @@ private_move :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,expect,next:kai.Re
 // what it reached as the caller looked it reaches still.
 // taken: the branches main takes in with the move, which go in the same write,
 // each if it is still there: one published to since stays, as a protected one.
-branch_move :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,next:kai.Revision,now:i64,ids:=[2]kai.Commit_Id{},changed:[]string=nil,stands:^Lock=nil,taken:[]Branch=nil,alone:=false,allocator:=context.temp_allocator) -> (held:kai.Revision,error:Error) {
-    role,owner:=require_role(b,repo,actor,.Writer,allocator) or_return
+branch_move :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,next:kai.Revision,now:i64,ids:=[2]kai.Commit_Id{},changed:[]string=nil,stands:^Lock=nil,taken:[]Branch=nil,alone:=false,allocator:=context.temp_allocator,principal:=kai.Principal_Id{},journal:=kai.Key{}) -> (held:kai.Revision,error:Error) {
+    user,by:=principal,journal
+    if user=={} {user,by=user_of(b,actor),actor}
+    role,owner:=require_role_as(b,repo,user,.Writer,allocator) or_return
     if next=={} && name==kai.BRANCH_DEFAULT {return {},.Invalid_Argument}
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,repo,allocator) or_return
         moved:Error
-        if held,moved=refs_branch_move(&refs,name,expect,next,actor,now);moved!=.None || next==expect {return held,moved}
+        if held,moved=refs_branch_move(&refs,name,expect,next,by,now);moved!=.None || next==expect {return held,moved}
         if next=={} && alone {return expect,.Unmerged}
         if against:=refs_locks_pass(&refs,name,changed,actor,role);against>=0 {
             if stands!=nil {stands^=refs.locks[against]}
@@ -494,17 +504,17 @@ branch_move :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,
         for x in taken {
             at,found:=place_text(refs.branches[:],x.name)
             if !found || refs.branches[at].target!=x.target || refs.branches[at].protected {continue}
-            refs_branch_move(&refs,x.name,x.target,{},actor,now,.Merge) or_return
+            refs_branch_move(&refs,x.name,x.target,{},by,now,.Merge) or_return
             if _,e:=append(&gone,x.name);e!=nil {return {},.Out_Of_Memory}
         }
         if e:=refs_save(b,repo,&refs,version,allocator);e!=.Conflict {
             from,to:=ids[0],ids[1]
-            for x in gone {e=logged(e,b,owner,repo,actor,now,allocator,"branch %s removed: main holds all of it",x)}
+            for x in gone {e=logged_as(e,b,owner,repo,{device=actor,principal=user},now,allocator,"branch %s removed: main holds all of it",x)}
             switch {
-            case expect=={}: return held,logged(e,b,owner,repo,actor,now,allocator,"branch %s made at %s",name,short(to[:]))
-            case next=={}: return held,logged(e,b,owner,repo,actor,now,allocator,"branch %s removed, from %s",name,short(from[:]))
+            case expect=={}: return held,logged_as(e,b,owner,repo,{device=actor,principal=user},now,allocator,"branch %s made at %s",name,short(to[:]))
+            case next=={}: return held,logged_as(e,b,owner,repo,{device=actor,principal=user},now,allocator,"branch %s removed, from %s",name,short(from[:]))
             }
-            return held,logged(e,b,owner,repo,actor,now,allocator,"branch %s moved from %s to %s: push",name,short(from[:]),short(to[:]))
+            return held,logged_as(e,b,owner,repo,{device=actor,principal=user},now,allocator,"branch %s moved from %s to %s: push",name,short(from[:]),short(to[:]))
         }
     }
     return {},.Busy
@@ -606,7 +616,11 @@ lock_set :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,h:Lock,now:i64,force:=
 // an admin's, protected paths too, and with force another's. How many it
 // dropped; those that were not actor's own locks go in the team's log.
 lock_drop :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,paths:[]string,now:i64,force:=false,allocator:=context.temp_allocator) -> (count:int,error:Error) {
-    role,owner:=require_role(b,repo,actor,.Writer,allocator) or_return
+    return lock_drop_as(b,repo,user_of(b,actor),paths,now,force,allocator,actor)
+}
+
+lock_drop_as :: proc(b:Backing,repo:kai.Repo_Id,user:kai.Principal_Id,paths:[]string,now:i64,force:=false,allocator:=context.temp_allocator,actor:=kai.Key{}) -> (count:int,error:Error) {
+    role,owner:=require_role_as(b,repo,user,.Writer,allocator) or_return
     if force && role!=.Admin {return 0,.Unauthorized}
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,repo,allocator) or_return
@@ -617,7 +631,7 @@ lock_drop :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,paths:[]string,now:i6
         if e==.Conflict {continue}
         for &x in dropped {
             if x.kind==.Taken && x.holders[0]==actor {continue}
-            e=logged(e,b,owner,repo,actor,now,allocator,"%s %s dropped",x.kind==.Protected?"protected path":"lock of",x.path)
+            e=logged_as(e,b,owner,repo,{device=actor,principal=user},now,allocator,"%s %s dropped",x.kind==.Protected?"protected path":"lock of",x.path)
         }
         return len(dropped),e
     }

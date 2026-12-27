@@ -56,6 +56,47 @@ account_test_call :: proc(t:^testing.T,s:^Session,server,name,fields:string,
 }
 
 @(test)
+account_web_urls_keep_tokens_on_their_server :: proc(t:^testing.T) {
+    for c in ([]struct {server,origin,token,want:string}{
+        {"","","","https://kai.mirai.net.ar/"},
+        {vcs.OFFICIAL_SERVER,"","abc","https://kai.mirai.net.ar/#token=abc"},
+        {"custom","https://kai.test:8443/","abc","https://kai.test:8443/#token=abc"},
+        {"custom","http://127.0.0.1:9000","abc","http://127.0.0.1:9000/#token=abc"},
+        {"custom","","abc",""},
+        {"custom","file:///tmp","abc",""},
+        {"custom","https://kai.test/?next=","abc",""},
+        {"custom","https://kai.test","",""},
+    }) {
+        testing.expect_value(t,account_web_url(c.server,c.origin,c.token),c.want)
+    }
+}
+
+@(test)
+account_web_worker_uses_the_machine_login :: proc(t:^testing.T) {
+    sv:hub.Server
+    why,ok:=hub.server_start(&sv,{root=base.test_folder(t,"account-web"),host="127.0.0.1",
+        port=-1,open=true,http_public="https://kai.test"})
+    if !testing.expect(t,ok,why) {return}
+    defer hub.server_stop(&sv)
+    k:=kai_fixture(t,"account-web-machine")
+    if k==nil {return}
+    kai_team_open(&k.s)
+    team:=k.s.kai.team
+    m:=&team.machine
+    if !testing.expect_value(t,remote.machine_login(m,kai_server_text(&sv),"ana","Ana","Desk"),
+                             vcs.Error.None) {return}
+    if !testing.expect_value(t,account_start(team,"account.web",{server=m.server},0),"") {return}
+    q:=team.account.task
+    account_test_wait(q)
+    // Inspect the result before account_poll hands it to the system browser.
+    defer account_task_free(q)
+    team.account.task=nil
+    prefix :: "https://kai.test/#token="
+    testing.expect(t,q.error==.None && q.why=="" && strings.has_prefix(q.web_url,prefix) &&
+                     len(q.web_url)==len(prefix)+64)
+}
+
+@(test)
 account_sensitive_methods_require_ui :: proc(t:^testing.T) {
     k:=kai_fixture(t,"account-ui-only")
     if k==nil {return}
@@ -298,7 +339,8 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     frame(t,s,{size={900,900},pointer_absent=true})
     _,username:=ui.widget_rect(&ctx,ui.id(&ctx,"account_username"))
     _,display:=ui.widget_rect(&ctx,ui.id(&ctx,"account_name"))
-    testing.expect(t,username && display && a.display_len==0)
+    _,web:=ui.widget_rect(&ctx,ui.id(&ctx,"account_web"))
+    testing.expect(t,web && username && display && a.display_len==0)
     click(t,s,ui.id(&ctx,"account_submit",0))
     if !testing.expect(t,a.task!=nil) {return}
     account_test_wait(a.task)
@@ -428,6 +470,8 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
             fr:=ui.frame_end(&ctx)
             testing.expect(t,!fr.overflow && ctx.stats.layout_errors==0)
         }
+        link,link_ok:=ui.widget_rect(&ctx,ui.id(&ctx,"account_web"))
+        testing.expect(t,link_ok && link.w>0 && link.x+link.w<=vp.x)
         disp,disp_ok:=ui.widget_rect(&ctx,ui.id(&ctx,"account_display"))
         testing.expectf(t,disp_ok && disp.w<=LAUNCHER_FIELD_SHORT && disp.x+disp.w<=vp.x,"display %v at %v",disp,vp)
         ui.id_push(&ctx,ui.id(&ctx,a.view.me.devices[0].public_key))

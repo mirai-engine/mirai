@@ -115,11 +115,11 @@ Team_Change :: struct {
 }
 
 @(private)
-team_change :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,now:i64,q:Team_Change) -> Error {
+team_change :: proc(b:Backing,id:kai.Team_Id,who:Actor,now:i64,q:Team_Change) -> Error {
     if id=={} {return .Invalid_Argument}
     for _ in 0..<UPDATE_TRIES {
         c,cv:=catalog_load(b) or_return
-        actor:=user_of(b,key)
+        actor:=actor_id(b,who)
         if actor=={} {return .Unauthorized}
         o,v,e:=team_load(b,id,context.temp_allocator)
         if q.op==.Create {
@@ -193,30 +193,30 @@ team_change :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,now:i64,q:Team_Change) 
         index_invites(&c,{.Team,([16]u8)(id)},o.invites[:]) or_return
         doc:=team_bytes(&o) or_return
         if se:=catalog_commit(b,&c,cv,{.Team,([16]u8)(id),v,doc});se!=.Conflict {
-            return logged(se,b,([16]u8)(id),{},key,now,context.temp_allocator,"team %s %v %v",o.handle,q.op,q.m.user)
+            return logged_as(se,b,([16]u8)(id),{},who,now,context.temp_allocator,"team %s %v %v",o.handle,q.op,q.m.user)
         }
     }
     return .Busy
 }
 
 team_create :: proc(b:Backing,id:kai.Team_Id,handle,name:string,key:kai.Key,now:i64) -> Error {
-    return team_change(b,id,key,now,{op=.Create,handle=handle,name=name})
+    return team_change(b,id,{device=key},now,{op=.Create,handle=handle,name=name})
 }
 team_member_set :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,m:Team_Member,now:i64) -> Error {
-    return team_change(b,id,key,now,{op=.Set,m=m})
+    return team_change(b,id,{device=key},now,{op=.Set,m=m})
 }
 team_member_remove :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,user:kai.Principal_Id,now:i64) -> Error {
-    return team_change(b,id,key,now,{op=.Remove,m={user=user}})
+    return team_change(b,id,{device=key},now,{op=.Remove,m={user=user}})
 }
 policy_set :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,policy:Cache_Policy,now:i64) -> Error {
-    return team_change(b,id,key,now,{op=.Policy,policy=policy})
+    return team_change(b,id,{device=key},now,{op=.Policy,policy=policy})
 }
 team_token_make :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,secret:[32]u8,scopes:Scopes,label:string,now,seconds:i64) -> Error {
     if seconds<=0 || seconds>TOKEN_SECONDS_MAX {return .Invalid_Argument}
-    return team_change(b,id,key,now,{op=.Token_Make,token={hash=secret_hash(secret),scopes=scopes,label=label,expires=now+seconds*1e9}})
+    return team_change(b,id,{device=key},now,{op=.Token_Make,token={hash=secret_hash(secret),scopes=scopes,label=label,expires=now+seconds*1e9}})
 }
 team_token_drop :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,hash:[32]u8,now:i64) -> Error {
-    return team_change(b,id,key,now,{op=.Token_Drop,token={hash=hash}})
+    return team_change(b,id,{device=key},now,{op=.Token_Drop,token={hash=hash}})
 }
 team_token_allows :: proc(o:^Team,secret:[32]u8,scope:Scope,now:i64) -> bool {
     hash:=secret_hash(secret)
@@ -239,12 +239,16 @@ team_read :: proc(b:Backing,id:kai.Team_Id,allocator:=context.temp_allocator) ->
 }
 
 team_invite_make :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,x:Invite,now:i64) -> Error {
-    return team_change(b,id,key,now,{op=.Invite_Make,invite=x})
+    return team_change(b,id,{device=key},now,{op=.Invite_Make,invite=x})
 }
 team_invite_drop :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,invite:[16]u8,now:i64) -> Error {
-    return team_change(b,id,key,now,{op=.Invite_Drop,invite={id=invite}})
+    return team_change(b,id,{device=key},now,{op=.Invite_Drop,invite={id=invite}})
 }
 team_invite_redeem :: proc(b:Backing,id:kai.Team_Id,key:kai.Key,hash:[32]u8,now:i64) -> (role:kai.Role,error:Error) {
-    error=team_change(b,id,key,now,{op=.Redeem,invite={hash=hash},role=&role})
+    error=team_change(b,id,{device=key},now,{op=.Redeem,invite={hash=hash},role=&role})
+    return
+}
+team_invite_redeem_as :: proc(b:Backing,id:kai.Team_Id,actor:kai.Principal_Id,hash:[32]u8,now:i64) -> (role:kai.Role,error:Error) {
+    error=team_change(b,id,{principal=actor},now,{op=.Redeem,invite={hash=hash},role=&role})
     return
 }

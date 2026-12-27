@@ -1223,3 +1223,110 @@ builds_are_recorded_by_commit :: proc(t:^testing.T) {
     testing.expect_value(t,artifact_set(b,REPO,key(ADMIN),r,NOW),Error.Too_Large)
     testing.expect_value(t,artifact_set(b,REPO,key(ADMIN),r,NOW+DAY),Error.None)
 }
+
+@(test)
+passkey_catalog_recovery_and_last_credential :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b:=memory_backing(&m)
+    u:=User{id=principal(27),handle="alice",name="Alice"}
+    p:=Passkey{id={0,1,255},public_key={1,2,3},name="First",sign_count=7}
+    other:=Passkey{id={0,2,255},public_key={4,5,6},name="Second"}
+    testing.expect_value(t,user_create_passkey(b,u,p,secret(1),1),Error.None)
+    testing.expect_value(t,user_create_passkey(b,{id=principal(8),handle="bob",name="Bob"},p,secret(2),1),Error.Exists)
+    testing.expect_value(t,user_passkey_remove(b,u.id,p.id,1),Error.Last_Admin)
+    testing.expect_value(t,user_device_attach_as(b,u.id,key(7),"Desktop",2),Error.None)
+    testing.expect_value(t,user_device_revoke_as(b,u.id,key(7),3),Error.None)
+    testing.expect_value(t,user_passkey_remove(b,u.id,p.id,4),Error.Last_Admin)
+    testing.expect_value(t,user_recovery_set(b,u.id,{},5),Error.Invalid_Argument)
+    testing.expect_value(t,user_recovery_set(b,{},secret(1),6),Error.Invalid_Argument)
+    held,e:=user_read(b,u.id)
+    if !testing.expect(t,e==.None && len(held.passkeys)==1) {return}
+    testing.expect_value(t,held.passkeys[0].sign_count,u32(7))
+    doc,_:=user_bytes(&held)
+    for i in 0..<len(doc) {
+        _,err:=user_of_bytes(doc[:i])
+        testing.expect_value(t,err,Error.Corrupt)
+    }
+    testing.expect_value(t,user_recover_passkey(b,"Alice",secret(3),other,secret(2),7),Error.Unauthorized)
+    testing.expect_value(t,user_recover_passkey(b,"Alice",secret(1),other,secret(2),8),Error.None)
+    testing.expect_value(t,user_recover_passkey(b,"Alice",secret(1),p,secret(3),9),Error.Unauthorized)
+    c,_:=catalog_read(b)
+    _,old:=catalog_passkey(&c,p.id)
+    actor,ok:=catalog_passkey(&c,other.id)
+    testing.expect(t,!old && ok && actor==u.id)
+    testing.expect_value(t,user_device_attach_as(b,u.id,key(8),"Laptop",10),Error.None)
+    testing.expect_value(t,user_passkey_remove(b,u.id,other.id,11),Error.None)
+    testing.expect_value(t,user_device_revoke_as(b,u.id,key(8),12),Error.Last_Admin)
+    testing.expect_value(t,team_create(b,TEAM,"work","Work",key(8),13),Error.None)
+    testing.expect_value(t,repo_create_as(b,u.id,{id=repo(9),owner=team_owner(TEAM),name="test"},14),Error.None)
+}
+
+@(test)
+passkey_upgrade_legacy_user_and_catalog :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b:=memory_backing(&m)
+    id:=principal(15)
+    u:=User{id=id,handle="guest",name="Guest",devices=make([dynamic]Device,context.temp_allocator)}
+    append(&u.devices,Device{key=key(15),name="PC"})
+    wire,_:=user_wire_bytes(&u)
+    testing.expect(t,wire[6]==1 && wire[7]==0)
+    _,e:=b.put(b.data,doc_name("user",id),wire,{})
+    testing.expect_value(t,e,Error.None)
+    w:=doc_begin(.Catalog,1,context.temp_allocator)
+    kai.write_value(&w,u64le(1))
+    kai.write_value(&w,u32le(1))
+    kai.write_sized(&w,u.handle)
+    kai.write_value(&w,user_owner(id))
+    kai.write_value(&w,u32le(0))
+    kai.write_value(&w,u32le(1))
+    kai.write_value(&w,key(15))
+    kai.write_value(&w,id)
+    kai.write_value(&w,u32le(0))
+    kai.write_value(&w,Doc_Kind.None)
+    testing.expect_value(t,save(b,"catalog",&w,{}),Error.None)
+    testing.expect_value(t,user_of(b,key(15)),id)
+    p:=Passkey{id={1},public_key={1},name="Phone"}
+    testing.expect_value(t,user_passkey_add(b,id,p,1),Error.None)
+    upgraded,ue:=user_read(b,id)
+    testing.expect(t,ue==.None && len(upgraded.passkeys)==1 && len(upgraded.devices)==1)
+    after,_:=user_wire_bytes(&upgraded)
+    testing.expect(t,bytes.equal(wire,after))
+}
+
+@(test)
+passkey_recovery_rechecks_hash_after_cas_conflict :: proc(t:^testing.T) {
+    m:=Memory{t=t}
+    defer memory_destroy(&m)
+    b:=memory_backing(&m)
+    id:=principal(1)
+    first:=Passkey{id={1},public_key={1},name="Phone"}
+    testing.expect_value(t,user_create_passkey(b,{id=id,handle="a",name="A"},first,secret(1),1),Error.None)
+    m.before_put=proc(m:^Memory) {
+        winner:=Passkey{id={2},public_key={2},name="PC"}
+        testing.expect_value(m.t,user_recover_passkey(memory_backing(m),"a",secret(1),winner,secret(2),2),Error.None)
+    }
+    testing.expect_value(t,user_recover_passkey(b,"a",secret(1),first,secret(3),3),Error.Unauthorized)
+    c,e:=catalog_read(b)
+    testing.expect(t,e==.None && m.conflicts==1 && len(c.passkey_owner)==1 && c.passkey_owner["\x02"]==id)
+}
+
+@(test)
+passkey_index_allocation_failure :: proc(t:^testing.T) {
+    fail :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old:rawptr,old_size:int,
+                 loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        return nil,.Out_Of_Memory
+    }
+    a:=runtime.Allocator{procedure=fail}
+    c:=Catalog{passkey_owner=make(map[string]kai.Principal_Id,a)}
+    testing.expect_value(t,index_passkey(&c,"credential",principal(1)),Error.Out_Of_Memory)
+    testing.expect_value(t,len(c.passkey_owner),0)
+    c.passkey_owner=make(map[string]kai.Principal_Id,context.temp_allocator)
+    testing.expect_value(t,index_passkey(&c,"credential",principal(1)),Error.None)
+    w:=catalog_encode(&c)
+    body,e:=body_of(w.data[:],.Catalog)
+    if !testing.expect_value(t,e,Error.None) {return}
+    _,e=catalog_decode(body,a,2)
+    testing.expect_value(t,e,Error.Out_Of_Memory)
+}

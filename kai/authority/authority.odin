@@ -30,7 +30,7 @@ TOKEN_SECONDS_MAX :: 366*24*3600
 
 // Kinds from 16 on are reserved for the host's Extension.
 Doc_Kind :: enum u8 {None,User,Team,Repo,Catalog,Refs,Uploads,Artifacts,Proposal,Extension_Base=16}
-DOC_VERSIONS :: #partial #sparse [Doc_Kind]u16{.User=1,.Team=1,.Repo=1,.Catalog=1,.Refs=1,.Uploads=1,.Artifacts=1,.Proposal=1}
+DOC_VERSIONS :: #partial #sparse [Doc_Kind]u16{.User=2,.Team=1,.Repo=1,.Catalog=2,.Refs=1,.Uploads=1,.Artifacts=1,.Proposal=1}
 
 @(private)
 Doc_Head :: struct #packed {
@@ -50,7 +50,7 @@ Error :: enum u8 {
     Missing,          // no such team, repository, member, invite, token or lock
     Exists,           // a team of that id, a repository of that name or a member of that key is there already
     Unauthorized,     // the role of who acts does not allow it
-    Last_Admin,       // the last team admin or active account device
+    Last_Admin,       // the last team admin or active account credential
     Expired,          // an invite or a token past its time
     Moved,            // a branch is not where whoever moves it saw it
     Locked,           // another member holds the path
@@ -74,7 +74,7 @@ error_text :: proc(error:Error) -> string {
     case .Missing: return "the server has no such team, repository, member, invite, token or locked path"
     case .Exists: return "it is there already: a handle, repository name, device or membership is already in use"
     case .Unauthorized: return "the current user lacks permission for this operation"
-    case .Last_Admin: return "the team would have no admin left: make another member an admin first"
+    case .Last_Admin: return "a team must keep an admin and an account must keep an active credential"
     case .Expired: return "the invite or the token is past its time: ask an admin for a new one"
     case .Moved: return "the branch moved since this machine read it: take it with "+kai.PROGRAM+" pull, then push again"
     case .Locked: return "another member locked that file: ask them to release it, or an admin to take it over"
@@ -119,6 +119,7 @@ doc_version :: proc(kind:Doc_Kind,head:[]u8) -> (held,reads:u16) {
     if len(head)<DOC_HEAD_BYTES {return}
     h:=(^Doc_Head)(raw_data(head))^
     if h.magic==DOC_MAGIC && h.kind==kind {held=h.version}
+    if held==1 && (kind==.User || kind==.Catalog) {reads=1}
     return
 }
 
@@ -134,8 +135,8 @@ load :: proc(b:Backing,name:string,kind:Doc_Kind,allocator:runtime.Allocator) ->
 // The body of a document of kind, of any origin.
 @(private)
 body_of :: proc(bytes:[]u8,kind:Doc_Kind) -> (body:[]u8,error:Error) {
-    versions:=DOC_VERSIONS
-    return doc_open(bytes,kind,versions[kind])
+    _,reads:=doc_version(kind,bytes)
+    return doc_open(bytes,kind,reads)
 }
 
 // The body of a document of kind at version, of any origin.
@@ -359,4 +360,15 @@ Accounts :: struct {
 resolve :: proc(a:Accounts,key:kai.Key) -> (user:kai.Principal_Id,revoked:bool) {
     if a.lookup==nil || key=={} {return}
     return a.lookup(a.data,key)
+}
+
+// Device callers resolve their binding on every CAS retry. HTTP callers
+// supply the principal verified by the server for this request.
+@(private)
+Actor :: struct {device:kai.Key,principal:kai.Principal_Id}
+
+@(private)
+actor_id :: proc(b:Backing,who:Actor) -> kai.Principal_Id {
+    if who.device!={} {return user_of(b,who.device)}
+    return who.principal
 }

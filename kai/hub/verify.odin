@@ -111,6 +111,7 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
     }
     catalog,e:=authority.catalog_read(sv.backing)
     if e!=.None {problem(&v,"catalog: %s",authority.error_text(e))}
+    passkeys:=make(map[string]kai.Principal_Id,context.temp_allocator)
     devices:=make(map[kai.Key]kai.Principal_Id,context.temp_allocator)
     invites:=make(map[[32]u8]authority.Invite_Scope,context.temp_allocator)
     for h in catalog.handles {
@@ -118,6 +119,10 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
         if h.owner.kind==.User {
             u,ue:=authority.user_read(sv.backing,kai.Principal_Id(team))
             if ue!=.None || !strings.equal_fold(u.handle,h.handle_lower) {problem(&v,"user %s: inconsistent catalog entry (%v)",h.handle_lower,ue)}
+            for p in u.passkeys {
+                if string(p.id) in passkeys {problem(&v,"duplicate passkey for %s",u.handle)}
+                passkeys[string(p.id)]=u.id
+            }
             for d in u.devices {devices[d.key]=u.id}
         } else {
             o,oe:=authority.team_read(sv.backing,team)
@@ -133,6 +138,11 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
         for i in x.invites {invites[i.hash]={.Repo,([16]u8)(r.repo_id)}}
         add(&places,kai.Team_Id(r.owner.id),r.repo_id,true)
     }
+    for id,user in catalog.passkey_owner {
+        if passkeys[id]!=user {problem(&v,"catalog: inconsistent passkey of user %s",id_text(user))}
+        delete_key(&passkeys,id)
+    }
+    if len(passkeys)>0 {problem(&v,"catalog: %d passkeys missing",len(passkeys))}
     for d in catalog.devices {
         if devices[d.key]!=d.user_id {problem(&v,"catalog: inconsistent device of user %s",id_text(d.user_id))}
         delete_key(&devices,d.key)

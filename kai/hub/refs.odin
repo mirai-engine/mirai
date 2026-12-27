@@ -170,7 +170,7 @@ move_paths :: proc(sv:^Server,k:^Kept,from:kai.Revision,to:store.Hash) -> (paths
 // A push and a proposal merge follow the same ancestry, path lock and
 // protected branch rules. branch_move rechecks the expected tip under CAS.
 @(private)
-move_forward :: proc(se:^Caller,k:^Kept,refs:^authority.Refs,name:string,expect,target:kai.Revision,now:i64,stands:^authority.Lock) -> (kai.Revision,authority.Error) {
+move_forward :: proc(se:^Caller,k:^Kept,refs:^authority.Refs,name:string,expect,target:kai.Revision,now:i64,stands:^authority.Lock,principal:=kai.Principal_Id{}) -> (kai.Revision,authority.Error) {
     sv:=se.sv
     at:=authority.refs_branch(refs,name)
     if at!=expect {return at,.Moved}
@@ -182,6 +182,12 @@ move_forward :: proc(se:^Caller,k:^Kept,refs:^authority.Refs,name:string,expect,
     if e!=.None {return at,.Io}
     taken:[]authority.Branch
     if name==kai.BRANCH_DEFAULT {taken=branches_taken(sv,k,refs,expect,target)}
+    // Web merges use the server key for the legacy journal only. A browser
+    // cannot acquire a device's lock privileges through this attribution.
+    if principal!={} {
+        return authority.branch_move(sv.backing,k.repo,se.key,name,expect,target,now,step.ids,changed,stands,taken,
+                                     principal=principal,journal=se.key=={}?sv.identity.key:se.key)
+    }
     return authority.branch_move(sv.backing,k.repo,se.key,name,expect,target,now,step.ids,changed,stands,taken)
 }
 
@@ -189,7 +195,7 @@ move_forward :: proc(se:^Caller,k:^Kept,refs:^authority.Refs,name:string,expect,
 // named like a secret that was not removed for good: whoever reads one takes
 // its history. No branch moves from the last look to the write.
 @(private)
-public_set :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,who:kai.Key,x:authority.Repo,now:i64) -> (why:string,refusal:kai.Refusal,error:authority.Error) {
+public_set :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,who:kai.Key,x:authority.Repo,now:i64,principal:=kai.Principal_Id{}) -> (why:string,refusal:kai.Refusal,error:authority.Error) {
     looked:[]kai.Revision
     looked,why,refusal=secrets_look(sv,k,team,x.id,nil)
     if refusal!=.None {return}
@@ -197,6 +203,7 @@ public_set :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,who:kai.Key,x:authority.R
     defer sync.rw_mutex_unlock(&k.gate.lock)
     _,why,refusal=secrets_look(sv,k,team,x.id,looked)
     if refusal!=.None {return}
+    if principal!={} {return "",.None,authority.repo_update_as(sv.backing,principal,x,now)}
     return "",.None,authority.repo_update(sv.backing,who,x,now)
 }
 

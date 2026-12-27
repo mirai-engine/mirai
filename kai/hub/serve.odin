@@ -132,6 +132,7 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         fmt.printfln("%s serve --verify: %d problem%s under %s",kai.PROGRAM,problems,problems==1?"":"s",options.root)
         return problems>0?1:0
     }
+    options.udp_public=public
     options.sweeps=true
     // Before any thread starts, so each leaves the stop to the one that waits for it.
     stop:kai.Stop

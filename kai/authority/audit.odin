@@ -164,3 +164,14 @@ audit_parse :: proc(line:string) -> (entry:Audit_Entry,ok:bool) {
     entry.at,entry.what=at,rest
     return entry,true
 }
+
+// Keep the kai/29 audit prefix intact. A browser has no signing key, so
+// leave that field zero and record the authenticated principal in the text.
+@(private)
+logged_as :: proc(e:Error,b:Backing,team:[16]u8,repo:kai.Repo_Id,who:Actor,now:i64,allocator:runtime.Allocator,format:string,args:..any) -> Error {
+    if e!=.None {return e}
+    if who.device!={} {return audit(b,team,repo,who.device,now,allocator,format,..args)}
+    id:=who.principal
+    buf:[32]u8
+    return audit(b,team,repo,{},now,allocator,"user %s %s",kai.hex_text(id[:],buf[:]),fmt.tprintf(format,..args))
+}

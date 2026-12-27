@@ -89,11 +89,11 @@ Repo_Op :: enum {Create,Update,Set_Visibility,Set_Access,Transfer,Delete,Set,Rem
 Repo_Change :: struct {op:Repo_Op,doc:Repo,m:Repo_Member,invite:Invite,role:^kai.Role}
 
 @(private)
-repo_change :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,now:i64,q:Repo_Change) -> Error {
+repo_change :: proc(b:Backing,id:kai.Repo_Id,who:Actor,now:i64,q:Repo_Change) -> Error {
     if id=={} {return .Invalid_Argument}
     for _ in 0..<UPDATE_TRIES {
         c,cv:=catalog_load(b) or_return
-        actor:=user_of(b,key)
+        actor:=actor_id(b,who)
         if actor=={} {return .Unauthorized}
         o,v,e:=repo_load(b,id,context.temp_allocator)
         old:=o.owner
@@ -163,36 +163,51 @@ repo_change :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,now:i64,q:Repo_Change) 
             }
         }
         if se:=catalog_commit(b,&c,cv,{.Repo,([16]u8)(id),v,doc});se!=.Conflict {
-            if se==.None && q.op==.Transfer {audit(b,old.id,id,key,now,context.temp_allocator,"transferred %s to %v",o.name,o.owner)}
-            return logged(se,b,o.owner.id,id,key,now,context.temp_allocator,"repo %s %v %v",o.name,q.op,q.m.user)
+            if se==.None && q.op==.Transfer {logged_as(.None,b,old.id,id,who,now,context.temp_allocator,"transferred %s to %v",o.name,o.owner)}
+            return logged_as(se,b,o.owner.id,id,who,now,context.temp_allocator,"repo %s %v %v",o.name,q.op,q.m.user)
         }
     }
     return .Busy
 }
 
 repo_create :: proc(b:Backing,key:kai.Key,x:Repo,now:i64) -> Error {
-    return repo_change(b,x.id,key,now,{op=.Create,doc=x})
+    return repo_change(b,x.id,{device=key},now,{op=.Create,doc=x})
+}
+repo_create_as :: proc(b:Backing,actor:kai.Principal_Id,x:Repo,now:i64) -> Error {
+    return repo_change(b,x.id,{principal=actor},now,{op=.Create,doc=x})
 }
 repo_update :: proc(b:Backing,key:kai.Key,x:Repo,now:i64) -> Error {
-    return repo_change(b,x.id,key,now,{op=.Update,doc=x})
+    return repo_change(b,x.id,{device=key},now,{op=.Update,doc=x})
+}
+repo_update_as :: proc(b:Backing,actor:kai.Principal_Id,x:Repo,now:i64) -> Error {
+    return repo_change(b,x.id,{principal=actor},now,{op=.Update,doc=x})
 }
 repo_set_visibility :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,visibility:Visibility,now:i64) -> Error {
-    return repo_change(b,id,key,now,{op=.Set_Visibility,doc={visibility=visibility}})
+    return repo_change(b,id,{device=key},now,{op=.Set_Visibility,doc={visibility=visibility}})
 }
 repo_set_team_access :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,access:Team_Access,now:i64) -> Error {
-    return repo_change(b,id,key,now,{op=.Set_Access,doc={team_access=access}})
+    return repo_change(b,id,{device=key},now,{op=.Set_Access,doc={team_access=access}})
 }
 repo_transfer :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,owner:Owner,now:i64) -> Error {
-    return repo_change(b,id,key,now,{op=.Transfer,doc={owner=owner}})
+    return repo_change(b,id,{device=key},now,{op=.Transfer,doc={owner=owner}})
+}
+repo_transfer_as :: proc(b:Backing,id:kai.Repo_Id,actor:kai.Principal_Id,owner:Owner,now:i64) -> Error {
+    return repo_change(b,id,{principal=actor},now,{op=.Transfer,doc={owner=owner}})
 }
 repo_member_set :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,m:Repo_Member,now:i64) -> Error {
-    return repo_change(b,id,key,now,{op=.Set,m=m})
+    return repo_change(b,id,{device=key},now,{op=.Set,m=m})
+}
+repo_member_set_as :: proc(b:Backing,id:kai.Repo_Id,actor:kai.Principal_Id,m:Repo_Member,now:i64) -> Error {
+    return repo_change(b,id,{principal=actor},now,{op=.Set,m=m})
 }
 repo_member_remove :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,user:kai.Principal_Id,now:i64) -> Error {
-    return repo_change(b,id,key,now,{op=.Remove,m={user=user}})
+    return repo_change(b,id,{device=key},now,{op=.Remove,m={user=user}})
+}
+repo_member_remove_as :: proc(b:Backing,id:kai.Repo_Id,actor:kai.Principal_Id,user:kai.Principal_Id,now:i64) -> Error {
+    return repo_change(b,id,{principal=actor},now,{op=.Remove,m={user=user}})
 }
 repo_delete :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,now:i64) -> Error {
-    return repo_change(b,id,key,now,{op=.Delete})
+    return repo_change(b,id,{device=key},now,{op=.Delete})
 }
 
 repo_bytes :: proc(o:^Repo,allocator:=context.temp_allocator) -> ([]u8,Error) {
@@ -219,12 +234,22 @@ repo_read :: proc(b:Backing,id:kai.Repo_Id,allocator:=context.temp_allocator) ->
 }
 
 repo_invite_make :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,x:Invite,now:i64) -> Error {
-    return repo_change(b,id,key,now,{op=.Invite_Make,invite=x})
+    return repo_change(b,id,{device=key},now,{op=.Invite_Make,invite=x})
+}
+repo_invite_make_as :: proc(b:Backing,id:kai.Repo_Id,actor:kai.Principal_Id,x:Invite,now:i64) -> Error {
+    return repo_change(b,id,{principal=actor},now,{op=.Invite_Make,invite=x})
 }
 repo_invite_drop :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,invite:[16]u8,now:i64) -> Error {
-    return repo_change(b,id,key,now,{op=.Invite_Drop,invite={id=invite}})
+    return repo_change(b,id,{device=key},now,{op=.Invite_Drop,invite={id=invite}})
+}
+repo_invite_drop_as :: proc(b:Backing,id:kai.Repo_Id,actor:kai.Principal_Id,invite:[16]u8,now:i64) -> Error {
+    return repo_change(b,id,{principal=actor},now,{op=.Invite_Drop,invite={id=invite}})
 }
 repo_invite_redeem :: proc(b:Backing,id:kai.Repo_Id,key:kai.Key,hash:[32]u8,now:i64) -> (role:kai.Role,error:Error) {
-    error=repo_change(b,id,key,now,{op=.Redeem,invite={hash=hash},role=&role})
+    error=repo_change(b,id,{device=key},now,{op=.Redeem,invite={hash=hash},role=&role})
+    return
+}
+repo_invite_redeem_as :: proc(b:Backing,id:kai.Repo_Id,actor:kai.Principal_Id,hash:[32]u8,now:i64) -> (role:kai.Role,error:Error) {
+    error=repo_change(b,id,{principal=actor},now,{op=.Redeem,invite={hash=hash},role=&role})
     return
 }

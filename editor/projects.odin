@@ -1209,10 +1209,10 @@ projects_content :: proc(s:^Session,popup:bool) {
     open:=false
     if p.view==.Account && s.kai!=nil && s.kai.team!=nil && !account_signed_in(s.kai.team) {
         game_transfer_build(s,s.kai.team.account.task)
-        if popup {
-            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),align_x=.End}) {
-                if launcher_icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,"Close",size=28).clicked {projects_hide(s)}
-            }
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(LAUNCHER_HEADER_HEIGHT),
+                       gap=8,align_x=.End,align_y=.Center}) {
+            account_web_button(s,s.kai.team)
+            if popup && launcher_icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,"Close",size=28).clicked {projects_hide(s)}
         }
         account_page(s)
         return
@@ -1250,6 +1250,7 @@ projects_content :: proc(s:^Session,popup:bool) {
             if launcher_icon_button(ctx,ui.id(ctx,"explore_refresh"),.Refresh,"Refresh public games",disabled=busy || loading).clicked {p.explore_pending=true}
         } else if p.view in ACCOUNT_VIEWS && s.kai!=nil && s.kai.team!=nil && s.kai.team.status==.Open {
             a:=&s.kai.team.account
+            if p.view==.Account {account_web_button(s,s.kai.team)}
             if p.view==.Friends {
                 match_paste(s,s.kai.team)
                 if account_signed_in(s.kai.team) && launcher_button(ctx,ui.id(ctx,"add_friend"),{label="Add friend",icon=.Plus,variant="accent",height=34}).clicked {

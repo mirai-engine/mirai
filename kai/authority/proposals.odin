@@ -251,13 +251,19 @@ proposal_load :: proc(b:Backing,repo:kai.Repo_Id,number:u32) -> (p:Proposal,v:Ve
 }
 
 proposal_read :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,number:u32,scoped:=false) -> (p:Proposal,error:Error) {
-    if !scoped {require_role(b,repo,key,.Reader,context.temp_allocator) or_return}
+    return proposal_read_as(b,repo,user_of(b,key),number,scoped)
+}
+proposal_read_as :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Principal_Id,number:u32,scoped:=false) -> (p:Proposal,error:Error) {
+    if !scoped {require_role_as(b,repo,actor,.Reader,context.temp_allocator) or_return}
     p,_=proposal_load(b,repo,number) or_return
     return
 }
 
 proposal_list :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,scoped:=false,after:u32=0,page:=false) -> (list:[]Proposal,error:Error) {
-    if !scoped {require_role(b,repo,key,.Reader,context.temp_allocator) or_return}
+    return proposal_list_as(b,repo,user_of(b,key),scoped,after,page)
+}
+proposal_list_as :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Principal_Id,scoped:=false,after:u32=0,page:=false) -> (list:[]Proposal,error:Error) {
+    if !scoped {require_role_as(b,repo,actor,.Reader,context.temp_allocator) or_return}
     numbers:=proposal_numbers(b,repo) or_return
     out:=make([dynamic]Proposal,context.temp_allocator)
     total:=0
@@ -298,8 +304,11 @@ proposal_tips :: proc(b:Backing,repo:kai.Repo_Id) -> (out:[]kai.Revision,error:E
 // The list is only a hint. A conditional create wins a number, even when
 // several callers read the same list. Numbers are never reused.
 proposal_create :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,title,body,target:string,now:i64) -> (p:Proposal,error:Error) {
+    return proposal_create_as(b,repo,user_of(b,key),title,body,target,now)
+}
+proposal_create_as :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Principal_Id,title,body,target:string,now:i64) -> (p:Proposal,error:Error) {
     doc:=repo_read(b,repo) or_return
-    author:=user_of(b,key)
+    author:=actor
     if author=={} || repo_role(b,&doc,author)<.Reader {return {},.Unauthorized}
     numbers:=proposal_numbers(b,repo) or_return
     p={repo=repo,author=author,title=title,body=body,target_branch=target,created_at=now,updated_at=now}
@@ -330,10 +339,10 @@ Proposal_Change :: struct {
 }
 
 @(private)
-proposal_change :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,number:u32,now:i64,q:Proposal_Change) -> (p:Proposal,error:Error) {
+proposal_change :: proc(b:Backing,repo:kai.Repo_Id,who:Actor,number:u32,now:i64,q:Proposal_Change) -> (p:Proposal,error:Error) {
     for _ in 0..<UPDATE_TRIES {
         doc:=repo_read(b,repo) or_return
-        actor:=user_of(b,key)
+        actor:=actor_id(b,who)
         role:=repo_role(b,&doc,actor)
         if actor=={} || role<.Reader || q.op==.Review && !repo_is_member(b,&doc,actor) ||
            (q.op==.Merge || q.op==.Check) && role<.Writer {return {},.Unauthorized}
@@ -395,20 +404,32 @@ proposal_change :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,number:u32,now:i6
 }
 
 proposal_submit :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,n:u32,id:u16,title:string,head,base:kai.Revision,commit:kai.Commit_Id,now:i64) -> (Proposal,Error) {
-    return proposal_change(b,repo,key,n,now,{op=.Submit,id=id,text=title,head=head,base=base,commit=commit})
+    return proposal_change(b,repo,{device=key},n,now,{op=.Submit,id=id,text=title,head=head,base=base,commit=commit})
 }
 proposal_comment :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,n:u32,id:u16,path:string,line:u32,body:string,now:i64) -> (Proposal,Error) {
-    return proposal_change(b,repo,key,n,now,{op=.Comment,id=id,path=path,line=line,text=body})
+    return proposal_change(b,repo,{device=key},n,now,{op=.Comment,id=id,path=path,line=line,text=body})
+}
+proposal_comment_as :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Principal_Id,n:u32,id:u16,path:string,line:u32,body:string,now:i64) -> (Proposal,Error) {
+    return proposal_change(b,repo,{principal=actor},n,now,{op=.Comment,id=id,path=path,line=line,text=body})
 }
 proposal_review :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,n:u32,id:u16,verdict:Review_Verdict,body:string,now:i64) -> (Proposal,Error) {
-    return proposal_change(b,repo,key,n,now,{op=.Review,id=id,verdict=verdict,text=body})
+    return proposal_change(b,repo,{device=key},n,now,{op=.Review,id=id,verdict=verdict,text=body})
+}
+proposal_review_as :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Principal_Id,n:u32,id:u16,verdict:Review_Verdict,body:string,now:i64) -> (Proposal,Error) {
+    return proposal_change(b,repo,{principal=actor},n,now,{op=.Review,id=id,verdict=verdict,text=body})
 }
 proposal_check_set :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,n:u32,id:u16,check:Proposal_Check,now:i64) -> (Proposal,Error) {
-    return proposal_change(b,repo,key,n,now,{op=.Check,id=id,check=check})
+    return proposal_change(b,repo,{device=key},n,now,{op=.Check,id=id,check=check})
 }
 proposal_mark_merged :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,n:u32,id:u16,head:kai.Revision,now:i64) -> (Proposal,Error) {
-    return proposal_change(b,repo,key,n,now,{op=.Merge,id=id,head=head})
+    return proposal_change(b,repo,{device=key},n,now,{op=.Merge,id=id,head=head})
+}
+proposal_mark_merged_as :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Principal_Id,n:u32,id:u16,head:kai.Revision,now:i64) -> (Proposal,Error) {
+    return proposal_change(b,repo,{principal=actor},n,now,{op=.Merge,id=id,head=head})
 }
 proposal_close :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,n:u32,id:u16,now:i64) -> (Proposal,Error) {
-    return proposal_change(b,repo,key,n,now,{op=.Close,id=id})
+    return proposal_change(b,repo,{device=key},n,now,{op=.Close,id=id})
+}
+proposal_close_as :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Principal_Id,n:u32,id:u16,now:i64) -> (Proposal,Error) {
+    return proposal_change(b,repo,{principal=actor},n,now,{op=.Close,id=id})
 }

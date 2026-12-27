@@ -101,7 +101,7 @@ Account_Task :: struct {
     method:string,
     params:Api_Account_Params,
     error:vcs.Error,
-    why:string,
+    why,web_url:string,
     me:Api_Account,
     registration:online.Registration,
     pair:Api_Pair,
@@ -197,6 +197,20 @@ account_worker :: proc(q:^Account_Task) {
     defer vcs.thread_end()
     defer sync.atomic_store(&q.done,true)
     context.temp_allocator=vmem.arena_allocator(&q.arena)
+    if q.method=="account.web" {
+        machine:=remote.Machine{identity=q.identity,server=q.params.server,
+                                cancel=&q.cancel,allocator=context.allocator}
+        q.identity={}
+        token,origin,e:=remote.machine_web_token(&machine)
+        q.error=e
+        if e==.Unreachable {q.why="Could not reach Kai. Check your connection and try again."}
+        else if e!=.None {q.why=machine.why!=""?machine.why:vcs.error_text(e)}
+        else {
+            q.web_url=account_web_url(machine.server,origin,token)
+            if q.web_url=="" {q.why="This Kai server needs a valid --http-public URL."}
+        }
+        return
+    }
     l:remote.Session
     defer remote.session_close(&l)
     if q.method=="explore.uninstall" {

@@ -262,9 +262,9 @@ login_web :: proc(t:^testing.T) {
     data:=command(t,path,{"login","--web","--server",server,"--json"})
     result:struct {token,url:string}
     testing.expect(t,json.unmarshal(transmute([]u8)data,&result,allocator=context.temp_allocator)==nil)
-    testing.expect(t,len(result.token)==64 && result.url==fmt.tprintf("https://kai.test/auth/login?token=%s",result.token))
+    testing.expect(t,len(result.token)==64 && result.url==fmt.tprintf("https://kai.test/#token=%s",result.token))
     url:=command(t,path,{"login","--web"})
-    testing.expect(t,strings.has_prefix(url,"https://kai.test/auth/login?token=") && url!=result.url)
+    testing.expect(t,strings.has_prefix(url,"https://kai.test/#token=") && url!=result.url)
     testing.expect_value(t,run({"login","--web","--link"}),2)
 }
 

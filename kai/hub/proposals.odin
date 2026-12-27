@@ -104,21 +104,23 @@ Proposal_Failure :: struct {refusal:kai.Refusal,why:string,lock:authority.Lock}
 
 // Both transports hold k.gate.lock exclusively for a merge, shared for submit.
 @(private)
-proposal_advance :: proc(se:^Caller,k:^Kept,team:kai.Team_Id,kind:kai.Msg,n:u32,solution:u16,submitted:kai.Revision,title:string,now:i64,failure:^Proposal_Failure) -> (authority.Proposal,authority.Error) {
+proposal_advance :: proc(se:^Caller,k:^Kept,team:kai.Team_Id,kind:kai.Msg,n:u32,solution:u16,submitted:kai.Revision,title:string,now:i64,failure:^Proposal_Failure,principal:=kai.Principal_Id{}) -> (authority.Proposal,authority.Error) {
     sv,b,repo,head:=se.sv,se.sv.backing,k.repo,submitted
+    actor:=principal
+    if actor=={} {actor=authority.user_of(b,se.key)}
     doc,de:=authority.repo_read(b,repo)
     if de!=.None {return {},de}
-    if kind==.Proposal_Merge && authority.repo_role(b,&doc,authority.user_of(b,se.key))<.Writer {return {},.Unauthorized}
-    p,e:=authority.proposal_read(b,repo,se.key,n)
+    if kind==.Proposal_Merge && authority.repo_role(b,&doc,actor)<.Writer {return {},.Unauthorized}
+    p,e:=authority.proposal_read_as(b,repo,actor,n)
     if e!=.None {return {},e}
     if p.status!=.Open {return {},.Stale}
     if int(solution)>len(p.solutions) || kind==.Proposal_Merge && solution==0 {return {},.Missing}
     if solution!=0 {
         x:=&p.solutions[solution-1]
         if x.status!=.Open {return {},.Stale}
-        if kind==.Proposal_Merge {head=x.head} else if x.author!=authority.user_of(b,se.key) {return {},.Unauthorized}
+        if kind==.Proposal_Merge {head=x.head} else if x.author!=actor {return {},.Unauthorized}
     }
-    refs,re:=authority.refs_read(b,repo,se.key)
+    refs,re:=authority.refs_read_as(b,repo,actor)
     if re!=.None {return {},re}
     base:=authority.refs_branch(&refs,p.target_branch)
     gone,ge:=authority.refs_obliterated(&refs)
@@ -143,12 +145,12 @@ proposal_advance :: proc(se:^Caller,k:^Kept,team:kai.Team_Id,kind:kai.Msg,n:u32,
         if e==.None {ref_wrote(se,k,repo,head)}
     } else {
         stands:authority.Lock
-        _,e=move_forward(se,k,&refs,p.target_branch,base,head,now,&stands)
+        _,e=move_forward(se,k,&refs,p.target_branch,base,head,now,&stands,principal)
         if e==.Locked {failure.lock=stands;return {},.Locked}
         if e==.Moved {return {},.Diverged}
         if e!=.None {return {},e}
         ref_wrote(se,k,repo,head)
-        p,e=authority.proposal_mark_merged(b,repo,se.key,n,solution,head,now)
+        p,e=authority.proposal_mark_merged_as(b,repo,actor,n,solution,head,now)
         server_event(sv,team,.Refs,repo)
     }
     return p,e

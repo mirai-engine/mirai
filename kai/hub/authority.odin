@@ -94,12 +94,7 @@ request_authority :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool 
         if e==.Last_Admin {return refuse(se,id,.Unauthorized,"pair another device before revoking the last active device")}
         if e!=.None {return settle(se,id,e)}
         sent:=answer(se,id)
-        sync.mutex_lock(&sv.lock)
-        for &x in sv.slots {
-            if x.c!=nil && x.c.peer==key {live_forget(sv,&x);kai.conn_close(x.c)}
-        }
-        account_event(sv,user)
-        sync.mutex_unlock(&sv.lock)
+        device_revoked(sv,user,key)
         return sent
     case .User_Read,.Repo_List:
         handle:string
@@ -120,7 +115,7 @@ request_authority :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool 
         if kind==.User_Read {
             u,e:=authority.user_read(b,user)
             if e!=.None {return settle(se,id,e)}
-            doc,de:=authority.user_bytes(&u)
+            doc,de:=authority.user_wire_bytes(&u)
             if de!=.None {return settle(se,id,de)}
             kai.write_value(&w,u32le(len(doc)))
             kai.write_bytes(&w,doc)
@@ -387,10 +382,12 @@ directory :: proc(se:^Caller,user:kai.Principal_Id,scope:authority.Invite_Scope)
 
 // Caller holds the server fence exclusively while quota ownership changes.
 @(private)
-transfer_repo :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,key:kai.Key,owner:authority.Owner,now:i64) -> authority.Error {
+transfer_repo :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,key:kai.Key,owner:authority.Owner,now:i64,principal:=kai.Principal_Id{}) -> authority.Error {
     next:=kai.Team_Id(owner.id)
     if !authority.owner_valid(owner) {return .Invalid_Argument}
-    e:=authority.repo_transfer(sv.backing,repo,key,owner,now)
+    e:authority.Error
+    if principal!={} {e=authority.repo_transfer_as(sv.backing,repo,principal,owner,now)}
+    else {e=authority.repo_transfer(sv.backing,repo,key,owner,now)}
     if e==.None && next!=team {
         sync.mutex_lock(&sv.lock)
         from,to:=team_stores(sv,team),team_stores(sv,next)

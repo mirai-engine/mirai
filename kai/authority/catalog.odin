@@ -15,6 +15,7 @@ Catalog :: struct {
     repos:[dynamic]Repo_Entry,
     devices:[dynamic]Device_Entry,
     invites:[dynamic]Invite_Entry,
+    passkey_owner:map[string]kai.Principal_Id, // binary credential ID
     generation:u64,
     pending:Pending,
 }
@@ -37,6 +38,8 @@ catalog_encode :: proc(c:^Catalog) -> (w:kai.Writer) {
     for x in c.devices {kai.write_value(&w,x.key);kai.write_value(&w,x.user_id)}
     kai.write_value(&w,u32le(len(c.invites)))
     for x in c.invites {kai.write_value(&w,x.code_hash);kai.write_value(&w,x.scope_kind);kai.write_value(&w,x.scope_id)}
+    kai.write_value(&w,u32le(len(c.passkey_owner)))
+    for id,user in c.passkey_owner {kai.write_sized(&w,id);kai.write_value(&w,user)}
     kai.write_value(&w,c.pending.kind)
     if c.pending.kind!=.None {
         kai.write_value(&w,c.pending.id)
@@ -47,7 +50,13 @@ catalog_encode :: proc(c:^Catalog) -> (w:kai.Writer) {
 }
 
 @(private)
-catalog_decode :: proc(body:[]u8,a:runtime.Allocator) -> (c:Catalog,error:Error) {
+index_passkey :: proc(c:^Catalog,id:string,user:kai.Principal_Id) -> Error {
+    if _,e:=map_insert(&c.passkey_owner,id,user);e!=nil {return .Out_Of_Memory}
+    return .None
+}
+
+@(private)
+catalog_decode :: proc(body:[]u8,a:runtime.Allocator,version:u16) -> (c:Catalog,error:Error) {
     r:=kai.Reader{data=body}
     c.generation=u64(kai.read_value(&r,u64le))
     c.handles=make([dynamic]Handle_Entry,a)
@@ -77,6 +86,16 @@ catalog_decode :: proc(body:[]u8,a:runtime.Allocator) -> (c:Catalog,error:Error)
         x:=Invite_Entry{kai.read_value(&r,[32]u8),kai.read_value(&r,Invite_Kind),kai.read_value(&r,[16]u8)}
         if r.short || x.code_hash=={} || x.scope_id=={} || x.scope_kind>max(Invite_Kind) {return {},.Corrupt}
         if _,e:=append(&c.invites,x);e!=nil {return {},.Out_Of_Memory}
+    }
+    c.passkey_owner=make(map[string]kai.Principal_Id,a)
+    if version>=2 {
+        n=int(kai.read_value(&r,u32le))
+        for _ in 0..<n {
+            id:=kai.read_sized(&r)
+            user:=kai.read_value(&r,kai.Principal_Id)
+            if r.short || len(id)<1 || len(id)>256 || user=={} || id in c.passkey_owner {return {},.Corrupt}
+            index_passkey(&c,id,user) or_return
+        }
     }
     p:=&c.pending
     p.kind=kai.read_value(&r,Doc_Kind)
@@ -117,8 +136,9 @@ catalog_finish :: proc(b:Backing,c:^Catalog,v:Version) -> Error {
 @(private)
 catalog_load :: proc(b:Backing,a:=context.temp_allocator) -> (c:Catalog,v:Version,error:Error) {
     for _ in 0..<UPDATE_TRIES {
-        body,version,e:=load(b,"catalog",.Catalog,a)
+        data,version,e:=b.get(b.data,"catalog",a)
         if e==.Missing {
+            c.passkey_owner=make(map[string]kai.Principal_Id,a)
             c.handles=make([dynamic]Handle_Entry,a)
             c.repos=make([dynamic]Repo_Entry,a)
             c.devices=make([dynamic]Device_Entry,a)
@@ -126,7 +146,8 @@ catalog_load :: proc(b:Backing,a:=context.temp_allocator) -> (c:Catalog,v:Versio
             return
         }
         if e!=.None {return {},{},e}
-        c=catalog_decode(body,a) or_return
+        held,_:=doc_version(.Catalog,data)
+        c=catalog_decode(body_of(data,.Catalog) or_return,a,held) or_return
         if c.pending.kind==.None {return c,version,.None}
         catalog_finish(b,&c,version) or_return
     }
@@ -147,6 +168,11 @@ catalog_commit :: proc(b:Backing,c:^Catalog,v:Version,p:Pending) -> Error {
     if len(w.data)>DOCUMENT_MAX {return .Too_Large}
     next:=b.put(b.data,"catalog",w.data[:],v) or_return
     return catalog_finish(b,c,next)
+}
+
+catalog_passkey :: proc(c:^Catalog,credential_id:[]u8) -> (kai.Principal_Id,bool) {
+    id,ok:=c.passkey_owner[string(credential_id)]
+    return id,ok
 }
 
 catalog_owner :: proc(c:^Catalog,handle:string) -> (Owner,bool) {

@@ -45,7 +45,7 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
         if .Web in a.flags {
             token,origin,e:=remote.machine_web_token(t)
             if e!=.None {return fail_why(verb,t,e)}
-            url:=origin!=""?fmt.tprintf("%s/auth/login?token=%s",origin,token):""
+            url:=origin!=""?fmt.tprintf("%s/#token=%s",origin,token):""
             if .Json in a.flags {return print_report(struct {token,url:string}{token,url})}
             fmt.println(url!=""?url:token)
             return 0

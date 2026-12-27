@@ -96,9 +96,12 @@ form input{max-width:100%}dialog form{display:grid;gap:12px}.narrow{max-width:62
 .wrap-table{overflow-x:auto}.line code{text-align:left}.panel .row>*{min-width:0}.thread .row{flex-wrap:wrap}.tabs{overflow:auto}
 .filename button{text-align:left}.entry .msg{display:block;text-align:left}.menu button{white-space:normal}.bar button{max-width:100%}
 @media(max-width:680px){.global .repo{max-width:42vw}.global .quick{display:none}.toolbar select{max-width:45vw}.nav button .num{display:none}.directory .entry{padding:13px}.global .userlabel{display:none}.statusrow>span{white-space:normal}.grid>aside.review{display:block}.filename button{max-width:70vw}}
+.auth{display:grid;gap:14px}.auth button{white-space:normal;min-height:38px}.auth label{display:block;font-size:13px}.auth label input{display:block;margin-top:6px}.auth summary{cursor:pointer;color:var(--sub);font-size:13px}.auth details label{margin-top:12px}.auth details,.auth section{border-top:1px solid var(--line);padding-top:15px}.auth-links{justify-content:space-between}.credential{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.auth p{margin:0;color:var(--sub)}.center,.secret{text-align:center}.secret{background:var(--field);padding:15px;border:1px solid var(--border);border-radius:7px;font-size:16px;user-select:all;overflow-wrap:anywhere}.pair-code{font-weight:600;font-size:25px;letter-spacing:.1em}.qr{width:min(246px,100%);height:auto;margin:auto;border-radius:9px}#enter-pair{display:flex;flex-wrap:wrap}#enter-pair input{width:auto;min-width:100px;text-transform:uppercase}
 </style></head>
 <body><div id="app"></div><dialog id="dialog"></dialog><div id="toast" role="status"></div>
 <script>
+let webToken=location.hash.startsWith('#token=')?location.hash.slice(7):null
+if(webToken!==null)history.replaceState(history.state,'',location.pathname+location.search)
 const $=s=>document.querySelector(s),app=$('#app'),esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const paths={changes:'M14 3H5v18h14V8z M14 3v6h5 M8 13h8 M8 17h5',graph:'M6 8v8 M18 8c0 6-12 2-12 8 M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0',lock:'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3',work:'M3 6l9-4 9 4-9 4z M3 11l9 4 9-4 M3 16l9 5 9-5',users:'M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M3 21v-2a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v2 M17 4q6 4 0 8 M19 15q3 1 3 6',down:'M6 9l6 6 6-6',push:'M12 20V4 M5 11l7-7 7 7',pull:'M12 4v16 M5 13l7 7 7-7',pc:'M3 4h18v12H3z M12 16v4 M8 20h8',sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5',moon:'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12z',photo:'M3 4h18v16H3z M3 17l6-6 5 5 3-3 4 4 M17 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',code:'M7 7l-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16',cube:'M12 2l9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10',copy:'M9 9h12v12H9z M5 15H3V3h12v2',ok:'M4 12l5 5L20 6',undo:'M4 5v7h7 M4 12q6-8 13-4t2 12',world:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20 M12 2q-8 10 0 20 8-10 0-20',slide:'M9 7l-5 5 5 5 M15 7l5 5-5 5',sound:'M3 10v4 M7 6v12 M12 2v20 M17 7v10 M21 9v6'}
 const i=k=>'<svg aria-hidden="true" class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'
@@ -123,7 +126,7 @@ const meta=(ic,t,v)=>`<div class="row">${i(ic)}<span>${esc(t)}</span><div class=
 const imageFile=p=>/\.(png|jpe?g|webp|gif|svg|avif)$/i.test(p)
 const fileIcon=p=>i(imageFile(p)?'photo':/\.(md|txt)$/i.test(p)?'changes':'file')
 const options=(items,active)=>items.map(([k,v])=>`<option value="${esc(k)}" ${k==active?'selected':''}>${esc(v)}</option>`).join('')
-const repoUrl=r=>'/'+enc(['api','auth','invite'].includes(r.owner)?'@'+r.owner:r.owner)+'/'+enc(r.name)
+const repoUrl=r=>'/'+enc(['api','auth','invite','pair'].includes(r.owner)?'@'+r.owner:r.owner)+'/'+enc(r.name)
 const repoButton=r=>btn('go:'+repoUrl(r),`<span class="sub">${r.personal?'@':''}${esc(r.owner)}</span> / <b>${esc(r.name)}</b>`,'plain')
 const link=(o,label,cls='link')=>btn('go:'+base+'?'+qs(o),label,cls)
 const commitLink=id=>`<span class="hash">${link({tab:'commits',ref,commit:id},'<code>'+esc(id.slice(0,8))+'</code>')}${copy(id,'Copiar hash')}</span>`
@@ -144,11 +147,206 @@ function dialog(title,body){
   modal.showModal()
   modal.querySelector('input,textarea')?.focus()
 }
+// QR version 4-L, byte mode, one block of 80 data + 20 parity bytes, mask 0.
+// The approval URL is ASCII. Long custom domains retain the manual code.
+function pairQR(url){
+  if(url.length>78)return ''
+  const bits=[],push=(v,n)=>{for(let j=n-1;j>=0;j--)bits.push(v>>j&1)}
+  push(4,4);push(url.length,8)
+  for(const c of url)push(c.charCodeAt(0),8)
+  push(0,4)
+  for(let pad=0;bits.length<640;pad++)push(pad%2?17:236,8)
+  function mul(a,b){
+    let v=0
+    while(b){
+      if(b&1)v^=a
+      a=(a<<1)^((a&128)?285:0)
+      b>>=1
+    }
+    return v
+  }
+  let gen=[1],root=1
+  for(let j=0;j<20;j++){
+    gen.push(0)
+    for(let k=gen.length-1;k>0;k--)gen[k]^=mul(gen[k-1],root)
+    root=mul(root,2)
+  }
+  const ecc=Array(20).fill(0)
+  for(let j=0;j<640;j+=8){
+    const factor=bits.slice(j,j+8).reduce((v,b)=>v*2+b,0)^ecc.shift()
+    ecc.push(0)
+    for(let k=0;k<20;k++)ecc[k]^=mul(gen[k+1],factor)
+  }
+  for(const v of ecc)push(v,8)
+  const m=Array.from({length:33},()=>Array(33).fill(null))
+  for(let j=0;j<33;j++)m[j][6]=m[6][j]=1-j%2
+  for(const [cx,cy] of [[3,3],[29,3],[3,29],[26,26]]){
+    const align=cx===26,r=align?2:4
+    for(let y=-r;y<=r;y++)for(let x=-r;x<=r;x++){
+      const d=Math.max(Math.abs(x),Math.abs(y))
+      if(m[cy+y]&&cx+x>=0&&cx+x<33)m[cy+y][cx+x]=align?d!==1:d!==2&&d!==4
+    }
+  }
+  for(let j=0;j<15;j++){
+    const b=0x77c4>>j&1
+    if(j<8)m[j<6?j:j+1][8]=m[8][32-j]=b
+    else m[8][j===8?7:14-j]=m[18+j][8]=b
+  }
+  m[25][8]=1
+  let at=0,up=true
+  for(let right=32;right>0;right-=2){
+    if(right===6)right--
+    for(let row=0;row<33;row++){
+      const y=up?32-row:row
+      for(const x of [right,right-1])if(m[y][x]===null)m[y][x]=(bits[at++]||0)^((x+y)%2===0)
+    }
+    up=!up
+  }
+  const path=m.map((row,y)=>row.map((v,x)=>v?'M'+x+' '+y+'h1v1h-1z':'').join('')).join('')
+  return '<svg class="qr" role="img" aria-label="Código QR para vincular" viewBox="-4 -4 41 41" shape-rendering="crispEdges"><rect x="-4" y="-4" width="41" height="41" fill="white"/><path fill="black" d="'+path+'"/></svg>'
+}
+const authPost=(path,body={})=>request('/auth/'+path,'POST',body)
+const binary=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
+const encoded=data=>btoa(String.fromCharCode(...new Uint8Array(data))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+function deviceLabel(){
+  const ua=navigator.userAgent
+  const browser=/Edg/.test(ua)?'Edge':/Firefox/.test(ua)?'Firefox':/Chrome/.test(ua)?'Chrome':/Safari/.test(ua)?'Safari':'Navegador'
+  return browser+' · '+(/Android|iPhone|iPad|Windows|Mac|Linux/.exec(ua)?.[0]||'Web')
+}
 function login(){
-  dialog('Iniciar sesión',`<p>En un dispositivo conectado a Kai, ejecutá este comando y abrí el enlace o pegá el token acá.</p>
-  <div class="clone row mb"><code class="grow">kai login --web</code>${copy('kai login --web')}</div>
-  <form id="login"><input name="token" type="password" autocomplete="off" placeholder="Token de un solo uso" required>
-  <small>El token vence en 5 minutos.</small><button class="primary">Iniciar sesión</button></form>`)
+  dialog('Iniciar sesión',`<div class="auth">
+    ${btn('passkey',i('lock')+'Entrar con passkey','primary')}
+    ${btn('web-pair',i('pc')+'Entrar desde otro dispositivo','btn')}
+    <div class="row auth-links">${btn('signup','Crear cuenta','link')}${btn('recover','Recuperar cuenta','sub')}</div>
+    <details><summary>Token de CLI</summary><form id="login" class="mt"><input name="token" type="password" autocomplete="off" placeholder="Token o enlace de un solo uso" required>
+    <small>Usá <code>kai login --web</code>. El token vence en 60 segundos.</small><button class="btn">Entrar con token</button></form></details></div>`)
+}
+function registerForm(recover){
+  const code=location.pathname.startsWith('/invite/')?inviteCode||'':''
+  dialog(recover?'Recuperar cuenta':'Crear cuenta',`<form class="auth" id="${recover?'recover':'signup'}">
+    <label>Usuario<input name="handle" required maxlength="64" autocomplete="username webauthn" autocapitalize="none" spellcheck="false"></label>
+    ${recover?`<label>Código de recuperación<input name="recovery_code" required autocomplete="off" spellcheck="false"></label>
+      <small>La nueva passkey reemplazará todas las anteriores y se cerrarán las sesiones abiertas. Los dispositivos vinculados seguirán activos.</small>`:
+      `<label>Nombre <span class="mut">(opcional)</span><input name="name" maxlength="64" autocomplete="name"></label>
+      <details ${code?'open':''}><summary>Invitación o acceso de operador</summary>
+      <label>Código de invitación<input name="invite_code" value="${esc(code)}" autocomplete="off"></label>
+      <label>Clave del operador<input name="operator" type="password" autocomplete="off"></label></details>`}
+    <button class="primary">${recover?'Crear nueva passkey':'Crear cuenta con passkey'}</button>${btn('login','Volver','sub')}</form>`)
+}
+async function passkey(intent,data={},reauthUser){
+  if(!window.PublicKeyCredential||!navigator.credentials)throw Error('Para usar passkeys necesitás HTTPS o localhost y un navegador compatible.')
+  const create=intent!=='login',path=create?'register':'login'
+  const {challenge_id,publicKey}=await authPost(path+'/start',create?{intent,passkey_name:deviceLabel(),...data}:{})
+  publicKey.challenge=binary(publicKey.challenge)
+  if(create){
+    publicKey.user.id=binary(publicKey.user.id)
+    publicKey.excludeCredentials=(publicKey.excludeCredentials||[]).map(x=>({...x,id:binary(x.id)}))
+  }else publicKey.allowCredentials=(reauthUser?.passkeys||[]).map(x=>({type:'public-key',id:binary(x.id)}))
+  const key=await navigator.credentials[create?'create':'get']({publicKey})
+  if(reauthUser&&!reauthUser.passkeys.some(x=>x.id===encoded(key.rawId)))throw Error('Elegí una passkey de @'+reauthUser.handle+'.')
+  const r=key.response,response={clientDataJSON:encoded(r.clientDataJSON)}
+  if(create)response.attestationObject=encoded(r.attestationObject)
+  else{
+    response.authenticatorData=encoded(r.authenticatorData)
+    response.signature=encoded(r.signature)
+    if(r.userHandle)response.userHandle=encoded(r.userHandle)
+  }
+  const out=await authPost(path+'/finish',{challenge_id,credential_id:encoded(key.rawId),response})
+  if(reauthUser){
+    if(out.user.id!==reauthUser.id)throw Error('La cuenta cambió. Actualizá la página.')
+    return
+  }
+  generated.clear()
+  if(out.recovery_code)return showRecovery(out,intent)
+  modal.close()
+  await render()
+  if(intent==='add_passkey')account()
+}
+async function securityAction(run){
+  const user=me.user
+  try{return await run()}catch(error){
+    if(error.status!==403||error.message!=='reauth_required')throw error
+    if(!user?.passkeys.length)throw Error('Para continuar, iniciá sesión con un token nuevo de kai login --web en un dispositivo vinculado. La autorización por QR no alcanza.')
+    if(!confirm('Confirmá tu identidad con una passkey de @'+user.handle+' para continuar.'))throw Error('Operación cancelada.')
+    await passkey('login',{},user)
+    return run()
+  }
+}
+function showRecovery(out,intent){
+  dialog('Código de recuperación',`<div class="auth" id="recovery"><p>Guardá este código en un lugar seguro. Solo se muestra una vez y permite recuperar tu cuenta si perdés la passkey.</p>
+      <code class="secret">${esc(out.recovery_code)}</code>
+      ${out.invite_error?'<p>Se creó tu cuenta, pero no se pudo aceptar la invitación. Volvé a abrir el enlace para reintentar.</p>':''}
+      <div class="row">${btn('copy:'+out.recovery_code,i('copy')+'Copiar','btn grow')}${btn('download-code','Descargar .txt','btn grow')}</div>
+      ${btn('saved:'+intent,'Ya lo guardé','primary mt')}</div>`)
+  modal.querySelector('[data-a="cancel"]').remove()
+}
+modal.addEventListener('cancel',e=>{if($('#recovery'))e.preventDefault()})
+function account(reviewDevices=false){
+  const u=me.user
+  if(!u)return login()
+  const row=(name,detail,action)=>`<div class="row credential"><div class="grow"><b>${esc(name)}</b><br><small>${esc(detail)}</small></div>${action?btn('remove-key:'+action,'Revocar','red'):badge('Revocado')}</div>`
+  dialog('Cuenta y seguridad',`<div class="row mb">${who(u.handle)}${btn('logout','Cerrar sesión','btn end')}</div>
+    <div class="auth"><section><h3>Passkeys</h3>
+    ${u.passkeys.map(x=>row(x.name,new Date(x.added_at).toLocaleDateString('es-AR'),'passkeys/'+x.id)).join('')}
+    ${btn('add-key',i('plus')+'Agregar passkey','btn mt')}</section>
+    <section id="devices" tabindex="-1"><h3>Dispositivos</h3>
+    ${reviewDevices?'<p>Revisá los dispositivos vinculados y revocá los que no reconozcas.</p>':''}${u.devices.map(x=>row(x.name,x.key.slice(0,12)+'…',x.revoked?'':'devices/'+x.key)).join('')||'<small>No hay dispositivos vinculados.</small>'}</section>
+    <section><h3>Código de recuperación</h3>
+    <p>${me.has_recovery_code?'Ya tenés un código. Al regenerarlo, el anterior dejará de funcionar.':'Todavía no generaste un código.'}</p>
+    ${btn('rotate-code',me.has_recovery_code?'Regenerar código':'Generar código de recuperación','btn')}</section>
+    <section><h3>Sesiones web (${me.sessions_count})</h3>
+    ${btn('revoke-others','Cerrar otras sesiones','btn mt')}</section>
+    <section><h3 class="mb">Vincular otro dispositivo</h3>${pairForm()}</section></div>`)
+  if(reviewDevices){
+    $('#devices').focus()
+    $('#devices').scrollIntoView({block:'start'})
+  }else modal.scrollTop=0
+}
+function pairForm(){
+  return '<form id="enter-pair" class="row"><input class="grow mono" name="code" aria-label="Código de vinculación" placeholder="K7PM-4XTQ" required minlength="8" maxlength="9" autocomplete="off" spellcheck="false"><button class="btn">Continuar</button></form>'
+}
+async function approval(code){
+  let content=''
+  if(!me.user)content='<p>Iniciá sesión para confirmar la vinculación.</p>'+btn('passkey','Entrar con passkey','primary')
+  else if(!code)content=pairForm()
+  else{
+    const x=await request('/auth/device/'+enc(code))
+    content=`<h2>¿Autorizar ${x.kind==='web'?'este navegador':'esta app'}?</h2>
+      <p>${esc(x.label)} solicita acceso a <b>@${esc(me.user.handle)}</b>.</p>
+      <code class="secret pair-code">${esc(x.code)}</code>
+      <p>Autorizá solo si iniciaste la solicitud y el código coincide con el de tu otro dispositivo.</p>
+      <div class="row end">${btn('go:/','Cancelar','btn')}${btn('approve:'+x.code,'Autorizar','primary')}</div>`
+  }
+  return `<main class="narrow"><section class="panel auth">${content}</section></main>`
+}
+async function webPair(){
+  const x=await authPost('device/start',{kind:'web',label:deviceLabel()})
+  if(!modal.open||!modal.querySelector('[data-a="web-pair"]'))return
+  dialog('Entrar desde otro dispositivo',`<div class="auth center">
+    <p>Escaneá el QR con tu teléfono o ingresá el código en <b>Cuenta y seguridad</b> desde un dispositivo conectado.</p>
+    ${pairQR(x.approve_url)}<code class="pair-code">${esc(x.code)}</code>
+    <small id="countdown"></small>${btn('login','Volver','sub')}</div>`)
+  const clock=$('#countdown')
+  let busy=false,next=0
+  const tick=async()=>{
+    if(!modal.open||!clock.isConnected){clearInterval(timer);return}
+    const left=Math.max(0,Math.ceil((x.expires_ms-Date.now())/1000))
+    clock.textContent='Vence en '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0')
+    if(!left){clearInterval(timer);clock.textContent='El código venció. Volvé a intentarlo.';return}
+    if(busy||next>Date.now())return
+    busy=true;next=Date.now()+2000
+    try{
+      const result=await authPost('device/poll',{poll_secret:x.poll_secret})
+      if(result.status==='approved'){
+        clearInterval(timer);modal.close();generated.clear()
+        await render()
+        if(me?.user)app.querySelector('main')?.insertAdjacentHTML('afterbegin',`<div class="panel padded row mb">${i('ok')} Sesión iniciada ${btn('add-key','Guardar una passkey en este equipo','btn end')}</div>`)
+      }
+    }catch(error){clearInterval(timer);if(clock.isConnected)report(error)}
+    finally{busy=false}
+  }
+  const timer=setInterval(tick,1000)
+  tick()
 }
 async function request(path,method='GET',body){
   const response=await fetch('/api/v1'+path,{method,headers:method==='GET'?{}:{'Content-Type':'application/json','X-Kai-Requested':'1'},body:body===undefined?undefined:JSON.stringify(body)})
@@ -232,7 +430,10 @@ async function render(){
     tab=params.get('tab')||'code'
     ref=params.get('ref')||'main'
     let body
-    if(parts.length===2&&parts[0]!=='invite'){
+    if(parts.length===2&&parts[0]==='pair'){
+      subscribe('')
+      body=await approval(parts[1])
+    }else if(parts.length===2&&parts[0]!=='invite'){
       base='/'+parts.map(enc).join('/')
       api='/repos'+base
       const detail=await request(api)
@@ -503,7 +704,44 @@ async function action(el){
     case 'login': return login()
     case 'new-repo': return newRepo()
     case 'repos': return dialog('Repositorios','<div class="results">'+me.repos.map(repoButton).join('')+'</div>')
-    case 'account': return dialog('@'+me.user.handle,`<p>${esc(me.user.name)} · ${esc(me.user.devices.join(', '))}</p>${btn('logout','Cerrar sesión','btn')}`)
+    case 'account': return account()
+    case 'signup': case 'recover': return registerForm(key==='recover')
+    case 'passkey': return passkey('login')
+    case 'add-key': return securityAction(()=>passkey('add_passkey'))
+    case 'rotate-code':
+      if(me.has_recovery_code&&!confirm('¿Regenerar el código? El anterior dejará de funcionar.'))return
+      return showRecovery(await securityAction(()=>authPost('recovery/rotate')),'rotate')
+    case 'revoke-others': {
+      if(!confirm('¿Cerrar todas las otras sesiones web de esta cuenta?'))return
+      const {revoked}=await authPost('sessions/revoke-others')
+      await render()
+      if(me?.user)account()
+      toast(revoked?'Se cerraron las otras sesiones.':'No había otras sesiones abiertas.')
+      return
+    }
+    case 'remove-key':
+      if(!confirm('¿Revocar este acceso? Las sesiones asociadas se cerrarán.'))return
+      try{await securityAction(()=>request('/auth/'+value,'DELETE'))}
+      catch(error){if(error.status===409)throw Error('Agregá otra passkey o dispositivo antes de revocar el último acceso.');throw error}
+      modal.close();await render()
+      if(me?.user)account()
+      return
+    case 'web-pair': return webPair()
+    case 'approve':
+      await securityAction(()=>authPost('device/approve',{code:value}))
+      toast('Dispositivo autorizado');return go('/')
+    case 'download-code': {
+      const a=document.createElement('a')
+      a.href=URL.createObjectURL(new Blob(['Kai · '+location.origin+'\n'+$('#recovery code').textContent+'\n'],{type:'text/plain'}))
+      a.download='kai-recuperacion.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+      return
+    }
+    case 'saved':
+      modal.close();modal.replaceChildren()
+      if(value==='signup'&&location.pathname.startsWith('/invite/'))return go('/')
+      await render()
+      if(me?.user&&value!=='signup')account(value==='recover')
+      return
     case 'logout': await request('/auth/logout','POST',{});generated.clear();return go('/')
     case 'redeem': await request('/invites/'+enc(inviteCode)+'/redeem','POST',{});toast('Invitación aceptada');return go('/')
     case 'copy': {
@@ -551,6 +789,12 @@ async function action(el){
 async function submit(form){
   const data=Object.fromEntries(new FormData(form))
   switch(form.id){
+    case 'signup': case 'recover': return passkey(form.id,data)
+    case 'enter-pair': {
+      const code=data.code.toUpperCase().replaceAll('-','')
+      if(!/^[A-Z2-9]{8}$/.test(code))throw Error('Ingresá un código de 8 caracteres.')
+      return go('/pair/'+code.slice(0,4)+'-'+code.slice(4))
+    }
     case 'login':
       await request('/auth/redeem','POST',{token:data.token.trim().split('token=').at(-1)})
       generated.clear();modal.close();break
@@ -611,6 +855,19 @@ document.addEventListener('input',({target:x})=>{
 document.addEventListener('keydown',e=>{
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&repo&&!modal.open){e.preventDefault();finder()}
 })
-window.addEventListener('popstate',()=>{modal.close();render()})
-render()
+window.addEventListener('popstate',()=>{if(!$('#recovery')){modal.close();render()}})
+async function boot(){
+  if(webToken!==null){
+    try{
+      const current=await request('/me').catch(error=>{if(error.status!==401)throw error})
+      if(!current?.user||confirm('Ya iniciaste sesión como @'+current.user.handle+'. ¿Reemplazar esta sesión con el token de CLI?')){
+        await authPost('redeem',{token:webToken})
+      }
+    }
+    catch{toast('El token no es válido o venció. Iniciá sesión de nuevo.')}
+    finally{webToken=null}
+  }
+  await render()
+}
+boot()
 </script></body></html>

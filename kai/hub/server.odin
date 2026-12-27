@@ -54,6 +54,7 @@ Server_Options :: struct {
     extension:Extension, // what the program that runs it adds (extension.odin)
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
+    udp_public:string, // --public host:port for approved native clients
     http,http_public:string, // optional TCP address and external browser origin
     host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
     port:int,     // UDP; 0: kai.KAI_PORT; -1: one the system chooses
@@ -302,6 +303,7 @@ server_free :: proc(sv:^Server) {
     delete(sv.pairs.entries)
     delete(sv.web.tokens)
     delete(sv.web.sessions)
+    if sv.http!=nil {delete(sv.http.challenges);delete(sv.http.pairs)}
     free(sv.http,sv.allocator)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))

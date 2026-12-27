@@ -70,7 +70,6 @@ web_author :: proc(r:^HTTP_Repo,key:kai.Key) -> (handle,name,device:string) {
 @(private)
 http_route :: proc(q:^HTTP_Request) -> HTTP_Response {
     sv:=q.sv
-    if q.path=="/auth/login" {return web_login(q,true)}
     if !strings.has_prefix(q.path,"/api/") {
         if strings.has_prefix(q.path,"/auth/") || q.path=="/api" || q.path=="/auth" {return http_error(404)}
         if q.method!="GET" {return http_error(405)}
@@ -79,7 +78,6 @@ http_route :: proc(q:^HTTP_Request) -> HTTP_Response {
     if !strings.has_prefix(q.path,"/api/v1/") {return http_error(404)}
     if q.method!="GET" && !q.csrf {return http_error(403)}
     route:=q.path[len("/api/v1/"):]
-    if route=="auth/redeem" {return web_login(q,false)}
     if route=="auth/logout" {
         if q.method!="POST" {return http_error(405)}
         web_forget(q)
@@ -94,9 +92,10 @@ http_route :: proc(q:^HTTP_Request) -> HTTP_Response {
     defer {
         if exclusive {sync.rw_mutex_unlock(&sv.fence)} else {sync.rw_mutex_shared_unlock(&sv.fence)}
     }
-    if q.method!="GET" {
+    if q.method!="GET" || strings.has_prefix(route,"auth/") {
         sync.mutex_lock(&sv.membership_lock)
         defer sync.mutex_unlock(&sv.membership_lock)
+        if strings.has_prefix(route,"auth/") {return web_auth_route(q,route[5:])}
         return web_dispatch(q,route)
     }
     return web_dispatch(q,route)
@@ -151,7 +150,7 @@ web_dispatch :: proc(q:^HTTP_Request,route:string) -> HTTP_Response {
     case "access","members","invites": return web_access(&r,part,sub)
     case "proposals": return web_proposals(&r,sub)
     }
-    r.refs,e=authority.refs_read(b,id,q.key)
+    r.refs,e=authority.refs_read_as(b,id,q.user.id)
     if e!=.None {return web_result(e)}
     if action=="locks" {return web_locks(&r)}
     if q.method!="GET" {return http_error(405)}
@@ -182,7 +181,7 @@ web_repo_create :: proc(q:^HTTP_Request,c:^authority.Catalog) -> HTTP_Response {
     if _,taken:=authority.catalog_repo(c,owner,input.name);taken {return http_error(409)}
     doc:=authority.Repo{id=kai.random_id(kai.Repo_Id),owner=owner,name=input.name,
                        visibility=input.visibility=="public"?.Public:.Private}
-    if err:=authority.repo_create(b,q.key,doc,time.now()._nsec);err!=.None {return web_result(err)}
+    if err:=authority.repo_create_as(b,q.user.id,doc,time.now()._nsec);err!=.None {return web_result(err)}
     server_event(q.sv,kai.Team_Id(owner.id),.Team,{})
     name,_:=strings.replace_all(doc.name,"'","'\\''",context.temp_allocator)
     clone:=fmt.tprintf("kai clone '%s/%s'",handle,name)
@@ -236,12 +235,23 @@ web_index :: proc(q:^HTTP_Request,c:^authority.Catalog,me:bool) -> HTTP_Response
             x.owner.kind==.User,WEB_ROLES[role],kai.BRANCH_DEFAULT,len(refs.branches),web_open_count(b,doc.id)})
     }
     if !me {return http_json(struct {repos:[]Web_Repo_Row}{repos[:]})}
-    out:struct {authenticated:bool,user:Maybe(Web_User) `json:",omitempty"`,teams:[]Web_Team,repos:[]Web_Repo_Row}
+    out:struct {authenticated,has_recovery_code:bool,sessions_count:int,user:Maybe(Web_User) `json:",omitempty"`,teams:[]Web_Team,repos:[]Web_Repo_Row}
     u:=web_user(&q.user)
     out.authenticated=q.user.id!={}
-    if out.authenticated {out.user=u}
+    if out.authenticated {
+        out.user=u
+        out.has_recovery_code=q.user.recovery_hash!={}
+        out.sessions_count=web_sessions(q,time.now()._nsec)
+    }
     out.teams,out.repos=teams[:],repos[:]
     return http_json(out)
+}
+
+@(private)
+web_owns_lock :: proc(u:^authority.User,x:^authority.Lock) -> bool {
+    if x.kind!=.Taken {return false}
+    for d in u.devices {if d.key==authority.lock_holder(x) {return true}}
+    return false
 }
 
 @(private)
@@ -252,7 +262,7 @@ web_locks :: proc(r:^HTTP_Repo) -> HTTP_Response {
         for &x in r.refs.locks {
             key:=authority.lock_holder(&x)
             handle,_,device:=web_author(r,key)
-            append(&list,Row{x.path,handle,device,kai.BRANCH_DEFAULT,x.at/WEB_MS,key==r.key && x.kind==.Taken})
+            append(&list,Row{x.path,handle,device,kai.BRANCH_DEFAULT,x.at/WEB_MS,web_owns_lock(&r.user,&x)})
         }
         return http_json(struct {locks:[]Row}{list[:]})
     }
@@ -261,8 +271,10 @@ web_locks :: proc(r:^HTTP_Repo) -> HTTP_Response {
     if !kai.path_valid(path) || force!="" && force!="0" && force!="1" {return http_error(400)}
     for &x in r.refs.locks {
         if x.path!=path {continue}
-        if (x.kind!=.Taken || authority.lock_holder(&x)!=r.key) && (r.role!=.Admin || force!="1") {return http_error(403)}
-        n,e:=authority.lock_drop(r.sv.backing,r.doc.id,r.key,{path},time.now()._nsec,force=="1")
+        actor:=r.key
+        if web_owns_lock(&r.user,&x) {actor=authority.lock_holder(&x)}
+        else if r.role!=.Admin || force!="1" {return http_error(403)}
+        n,e:=authority.lock_drop_as(r.sv.backing,r.doc.id,r.user.id,{path},time.now()._nsec,force=="1",actor=actor)
         if e!=.None {return web_result(e)}
         if n==0 {return http_error(409)}
         server_event(r.sv,r.team,.Refs,r.doc.id,.locks)
@@ -335,7 +347,7 @@ web_access :: proc(r:^HTTP_Repo,part,sub:string) -> HTTP_Response {
                 owner,found=authority.catalog_owner(r.catalog,input.transfer)
                 if !found || owner.kind!=.Team {return http_error(404)}
             }
-            e=transfer_repo(r.sv,r.team,id,r.key,owner,now)
+            e=transfer_repo(r.sv,r.team,id,r.key,owner,now,r.user.id)
         } else {
             if input.visibility!="public" && input.visibility!="private" {return http_error(400)}
             doc:=r.doc
@@ -344,10 +356,10 @@ web_access :: proc(r:^HTTP_Repo,part,sub:string) -> HTTP_Response {
                 k,_:=store_take(r.sv,r.team,id)
                 if k==nil {return http_error(503)}
                 defer store_done(r.sv,k)
-                why,no,err:=public_set(r.sv,k,r.team,r.key,doc,now)
+                why,no,err:=public_set(r.sv,k,r.team,r.key,doc,now,r.user.id)
                 if no!=.None {return http_error(409,why)}
                 e=err
-            } else {e=authority.repo_update(b,r.key,doc,now)}
+            } else {e=authority.repo_update_as(b,r.user.id,doc,now)}
         }
     case "members":
         input:struct {handle,role:string}
@@ -357,8 +369,8 @@ web_access :: proc(r:^HTTP_Repo,part,sub:string) -> HTTP_Response {
         else {return http_error(405)}
         user,ok:=authority.catalog_owner(r.catalog,strings.trim_prefix(input.handle,"@"))
         if !ok || user.kind!=.User {return http_error(404)}
-        if r.method=="POST" {e=authority.repo_member_set(b,id,r.key,{kai.Principal_Id(user.id),web_role(input.role)},now)}
-        else {e=authority.repo_member_remove(b,id,r.key,kai.Principal_Id(user.id),now)}
+        if r.method=="POST" {e=authority.repo_member_set_as(b,id,r.user.id,{kai.Principal_Id(user.id),web_role(input.role)},now)}
+        else {e=authority.repo_member_remove_as(b,id,r.user.id,kai.Principal_Id(user.id),now)}
     case "invites":
         if r.method=="POST" && sub=="" {
             input:=struct {role,label:string,days:int,max_uses:u16}{days=3,max_uses=1}
@@ -367,7 +379,7 @@ web_access :: proc(r:^HTTP_Repo,part,sub:string) -> HTTP_Response {
             hash,_:=authority.code_hash(code)
             x:=authority.Invite{id=kai.random_id([16]u8),hash=hash,role=web_role(input.role),label=input.label,
                 expires=now+i64(input.days)*86400*1e9,max_uses=input.max_uses}
-            e=authority.repo_invite_make(b,id,r.key,x,now)
+            e=authority.repo_invite_make_as(b,id,r.user.id,x,now)
             if e!=.None {return web_result(e)}
             server_event(r.sv,r.team,.Refs,id)
             url:=fmt.tprintf("%s/invite/%s",strings.trim_suffix(r.sv.options.http_public,"/"),code)
@@ -376,7 +388,7 @@ web_access :: proc(r:^HTTP_Repo,part,sub:string) -> HTTP_Response {
         if r.method!="DELETE" {return http_error(405)}
         invite:[16]u8
         if !kai.hex_parse(sub,invite[:]) {return http_error(400)}
-        e=authority.repo_invite_drop(b,id,r.key,invite,now)
+        e=authority.repo_invite_drop_as(b,id,r.user.id,invite,now)
     }
     if e==.None {
         server_event(r.sv,r.team,.Team,{})
@@ -394,20 +406,7 @@ web_invitation :: proc(q:^HTTP_Request,c:^authority.Catalog,tail:string) -> HTTP
     if !ok || !found {return http_error(404)}
     if action=="redeem" && q.method=="POST" {
         if q.user.id=={} {return http_error(401)}
-        role:kai.Role
-        e:authority.Error
-        if scope.kind==.Team {
-            team:=kai.Team_Id(scope.id)
-            role,e=authority.team_invite_redeem(b,team,q.key,hash,now)
-            if e==.None {server_event(q.sv,team,.Team,{})}
-        } else {
-            repo:=kai.Repo_Id(scope.id)
-            role,e=authority.repo_invite_redeem(b,repo,q.key,hash,now)
-            if e==.None {
-                doc,_:=authority.repo_read(b,repo)
-                server_event(q.sv,kai.Team_Id(doc.owner.id),.Refs,repo)
-            }
-        }
+        role,e:=web_redeem_invite(q.sv,q.user.id,scope,hash,now)
         if e!=.None {return web_result(e)}
         return http_json(struct {ok:bool,role:string}{true,WEB_ROLES[role]})
     }
@@ -429,4 +428,24 @@ web_invitation :: proc(q:^HTTP_Request,c:^authority.Catalog,tail:string) -> HTTP
         }
     }
     return http_error(404)
+}
+
+@(private)
+web_redeem_invite :: proc(sv:^Server,user:kai.Principal_Id,scope:authority.Invite_Scope,hash:[32]u8,now:i64) -> (kai.Role,authority.Error) {
+    b:=sv.backing
+    role:kai.Role
+    e:authority.Error
+    if scope.kind==.Team {
+        team:=kai.Team_Id(scope.id)
+        role,e=authority.team_invite_redeem_as(b,team,user,hash,now)
+        if e==.None {server_event(sv,team,.Team,{})}
+    } else {
+        repo:=kai.Repo_Id(scope.id)
+        role,e=authority.repo_invite_redeem_as(b,repo,user,hash,now)
+        if e==.None {
+            doc,_:=authority.repo_read(b,repo)
+            server_event(sv,kai.Team_Id(doc.owner.id),.Refs,repo)
+        }
+    }
+    return role,e
 }

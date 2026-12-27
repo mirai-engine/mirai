@@ -13,7 +13,7 @@ import "mirai:kai/remote"
 import "mirai:std/base"
 
 HTTP_GAME :: "/api/v1/repos/studio/game"
-HTTP_Test :: struct {t:^testing.T,sv:Server,a:Machine,repo:kai.Repo_Id,cookie:string,folder:string}
+HTTP_Test :: struct {t:^testing.T,sv:Server,a:Machine,repo:kai.Repo_Id,cookie:string,folder:string,real_ip:string}
 
 @(private)
 web_test_connect :: proc(h:^HTTP_Test) -> net.TCP_Socket {
@@ -27,8 +27,8 @@ web_test_connect :: proc(h:^HTTP_Test) -> net.TCP_Socket {
 web_test_call :: proc(h:^HTTP_Test,path:string,method:="GET",data:="",status:=200,guest:=false,csrf:=true,loc:=#caller_location) -> string {
     s:=web_test_connect(h)
     defer net.close(s)
-    req:=fmt.tprintf("%s %s HTTP/1.1\r\nHost: localhost\r\n%s%sContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
-        method,path,csrf?"X-Kai-Requested: 1\r\n":"",guest || h.cookie==""?"":fmt.tprintf("Cookie: %s\r\n",h.cookie),len(data),data)
+    req:=fmt.tprintf("%s %s HTTP/1.1\r\nHost: localhost\r\n%s%s%sContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+        method,path,h.real_ip==""?"":fmt.tprintf("X-Real-IP: %s\r\n",h.real_ip),csrf?"X-Kai-Requested: 1\r\n":"",guest || h.cookie==""?"":fmt.tprintf("Cookie: %s\r\n",h.cookie),len(data),data)
     if !testing.expect(h.t,http_send(s,transmute([]u8)req),loc=loc) {return ""}
     out:=make([dynamic]u8,context.temp_allocator)
     buf:[8192]u8
@@ -59,9 +59,9 @@ web_test_start :: proc(t:^testing.T,h:^HTTP_Test) -> bool {
     h.repo=repo
     token,url,e:=remote.web_token(&h.a.l)
     testing.expect(t,ok && e==.None && url=="https://kai.test" && len(token)==64)
-    login:=fmt.tprintf("/auth/login?token=%s",token)
-    web_test_call(h,login,status=302)
-    web_test_call(h,login,status=401)
+    login:=fmt.tprintf(`{{"token":"%s"}}`,token)
+    web_test_call(h,"/api/v1/auth/redeem","POST",login)
+    web_test_call(h,"/api/v1/auth/redeem","POST",login,401)
     return true
 }
 
@@ -276,9 +276,13 @@ http_expiry_csrf_and_limits :: proc(t:^testing.T) {
     testing.expect(t,kai.hex_parse(token,id[:]))
     a:=&h.sv.web
     sync.mutex_lock(&a.lock)
-    grant:=a.tokens[id];grant.expires=1;a.tokens[id]=grant
+    grant:=a.tokens[id]
+    testing.expect_value(t,grant.expires/WEB_MS-grant.created_ms,i64(60000))
+    grant.expires=1;a.tokens[id]=grant
     sync.mutex_unlock(&a.lock)
-    web_test_call(&h,fmt.tprintf("/auth/login?token=%s",token),status=401)
+    web_test_call(&h,"/auth/login?token=unused",status=404)
+    web_test_call(&h,"/auth/device?code=unused",status=404)
+    web_test_call(&h,"/api/v1/auth/redeem","POST",fmt.tprintf(`{{"token":"%s"}}`,token),401)
     for method in ([]string{"POST","PUT","PATCH","DELETE"}) {
         web_test_call(&h,"/api/v1/auth/redeem",method,"{}",403,csrf=false)
     }
@@ -389,6 +393,6 @@ http_create_and_browse_empty_repos :: proc(t:^testing.T) {
     doc,_:=authority.repo_read(h.sv.backing,h.repo)
     testing.expect_value(t,test_grant(&h.a.l,kai.Team_Id(doc.owner.id),&writer.l,.Writer),kai.Error.None)
     token,_,_:=remote.web_token(&writer.l)
-    web_test_call(&h,fmt.tprintf("/auth/login?token=%s",token),status=302)
+    web_test_call(&h,"/api/v1/auth/redeem","POST",fmt.tprintf(`{{"token":"%s"}}`,token))
     web_test_call(&h,R,"POST",`{"owner":"studio","name":"blocked"}`,403)
 }

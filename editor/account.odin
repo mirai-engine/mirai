@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import sdl "vendor:sdl3"
 import "mirai:cook/build"
 import "mirai:editor/api"
 import vcs "mirai:kai"
@@ -220,6 +221,10 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         a.task=nil
         editor_ui_wake(s)
         switch {
+        case q.method=="account.web":
+            if q.why!="" {notify(s,q.why)}
+            else {account_web_open(s,q.web_url)}
+            account_task_free(q)
         case q.method=="explore.list":
             account_task_free(a.catalog)
             a.catalog=q
@@ -297,6 +302,43 @@ account_codes_build :: proc(s:^Session,a:^Account_View) {
             account_codes_confirm(a)
         }
     }
+}
+
+@(private)
+account_web_url :: proc(server,origin,token:string) -> string {
+    official :: "https://"+vcs.OFFICIAL_HOST
+    if server=="" && token=="" {return official+"/"}
+    if token=="" {return ""}
+    site:=strings.trim_suffix(origin,"/")
+    if origin=="" && server==vcs.OFFICIAL_SERVER {site=official}
+    // Only hand the OS a web origin, never an arbitrary URI from a custom server.
+    host:=strings.trim_prefix(site,"https://")
+    if host==site {host=strings.trim_prefix(site,"http://")}
+    if host==site || host=="" || len(site)>2048 {return ""}
+    for c in host {
+        switch c {
+        case 'a'..='z','0'..='9','-','.',':','[',']':
+        case: return ""
+        }
+    }
+    return fmt.tprintf("%s/#token=%s",site,token)
+}
+
+@(private)
+account_web_open :: proc(s:^Session,url:string) {
+    link,e:=strings.clone_to_cstring(url,context.temp_allocator)
+    if e!=nil || !sdl.OpenURL(link) {notify(s,"Could not open Kai Web in your browser")}
+}
+
+@(private)
+account_web_button :: proc(s:^Session,t:^Kai_Team) {
+    ctx:=s.gui.ctx
+    signed:=t.machine.user_id!={}
+    if !launcher_button(ctx,ui.id(ctx,"account_web"),{label="Open Kai Web",icon=.Link,
+       variant="field",height=34,disabled=signed && t.account.task!=nil}).clicked {return}
+    if st:=api_state(s);st!=nil && (st.stepping || st.in_call>0) {return}
+    if !signed {account_web_open(s,account_web_url("","",""));return}
+    if why:=account_start(t,"account.web",{server=t.machine.server},0);why!="" {notify(s,why)}
 }
 
 account_signed_in :: proc(t:^Kai_Team) -> bool {
