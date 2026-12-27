@@ -55,7 +55,10 @@ USAGE_SETUP ::
     "kai init [--reset] | " +
     "kai clone [<owner>/]<repo> [folder] [--only path,...] [--token T] | " +
     "kai only <path...>|--all|--drop-unused | " +
-    "kai login [<code>] [--link | --web [--json]] [--server host:port#key] [--operator hex] [--handle H] [--name person] [--device machine] | " +
+    "kai login --handle H [--name person] [--device machine] [--operator hex] [--server host:port#key] | " +
+    "kai login [--web [--json]] [--device machine] [--server host:port#key] | " +
+    "kai pair [--device machine] [--server host:port#key] | " +
+    "kai approve <code> | " +
     "kai join <code|url> [--server host:port#key] [--handle H] [--name person] [--device machine] | " +
     "kai whoami [<name> <device>] | " +
     "kai team new <handle> [name] | " +
@@ -80,10 +83,10 @@ USAGE_ADMIN ::
     "kai serve [options] [--store S]"
 
 @(private)
-Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Offline,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Public,Wip,Backups,Remote,Link,Web,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
+Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Offline,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Public,Wip,Backups,Remote,Web,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
 
 @(private)
-FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Link="--link",.Web="--web",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
+FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
 
 // What the commands take, besides --store and their positionals.
 @(private)
@@ -111,7 +114,7 @@ OPTIONS :: [?][2]string{
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
     {"branch","--project --cow --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
     {"clean","--project --cache-max --remote --json"},{"push","--project -m --team --wip --public --retry --json"},{"clone","--only --token"},{"pull","--project --wip --json"},{"lock","--project --release --force"},
-    {"login","--server --operator --link --web --json --handle --name --device"},{"join","--server --handle --name --device"},{"whoami",""},
+    {"login","--server --operator --web --json --handle --name --device"},{"pair","--server --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},
     {"access","--project --json"},{"members","--project --role --days --uses --label --json"},
     {"watch","--project --once --json"},{"artifacts","--project --platform --label --keep --keep-days --json"},
     {"team",""},{"team stats","--json"},{"team new",""},{"team list",""},{"team show",""},
@@ -331,8 +334,11 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
     case "private": fits=n==0 || n==1 && sub=="list" || n==2 && (sub=="add" || sub=="remove")
     case "clean": fits=n==0 || n==1 && .Remote in f
     case "login":
-        if .Web in f {fits=n==0 && .Link not_in f && a.operator=="" && a.handle=="" && a.name=="" && a.device==""}
-        else {fits=.Json not_in f && (n==0 || n==1 && .Link not_in f && a.operator=="" && a.handle=="" && a.name=="")}
+        fits=n==0 && (.Web in f?a.operator=="" && a.handle=="" && a.name=="":.Json not_in f)
+    case "pair": fits=n==0
+    case "approve":
+        _,code:=authority.code_hash(sub,2)
+        fits=n==1 && code
     case "whoami": fits=n==0 || n==2
     case "access":
         fits=n==0 || n==1 && (sub=="public" || sub=="private") || n==2 && sub=="transfer"

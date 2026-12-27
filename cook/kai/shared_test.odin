@@ -124,7 +124,7 @@ shaders_are_shared_by_who_is_trusted_through_the_hosted_cache :: proc(t:^testing
         if !testing.expect(t,error==.None && remote.machine_open(&x,&stores[i])==.None) {return}
         testing.expect_value(t,remote.machine_profile_set(&x,name,"desk"),vcs.Error.None)
     }
-    testing.expect_value(t,remote.machine_login(&machines[0],server,"admin","Admin","desk",sv.operator),vcs.Error.None)
+    testing.expect_value(t,remote.machine_login(&machines[0],server,"ana","Admin","desk",sv.operator),vcs.Error.None)
     team,te:=remote.machine_team_create(&machines[0],"studio","Studio")
     if !testing.expect_value(t,te,vcs.Error.None) {return}
     for &x in machines[1:3] {

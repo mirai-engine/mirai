@@ -16,9 +16,9 @@ import "mirai:kai/remote"
 
 @(private="file")
 AUTH :: "/api/v1/auth/"
-@(private="file")
+@(private)
 Test_Key :: struct {ec:ecdsa.Private_Key,ed:kai.Identity,id:[16]u8,cose:[]u8}
-@(private="file")
+@(private)
 test_passkey :: proc(t:^testing.T,ec:bool) -> (k:Test_Key) {
     k.id=kai.random_id([16]u8)
     w:=kai.writer_make(context.temp_allocator)
@@ -39,7 +39,7 @@ test_passkey :: proc(t:^testing.T,ec:bool) -> (k:Test_Key) {
     return
 }
 
-@(private="file")
+@(private)
 test_auth_body :: proc(h:^HTTP_Test,k:^Test_Key,start:string,wrong:="",count:u32=2) -> string {
     create:=start!=""
     path:=create?AUTH+"register/start":AUTH+"login/start"
@@ -92,7 +92,7 @@ test_auth_body :: proc(h:^HTTP_Test,k:^Test_Key,start:string,wrong:="",count:u32
                        x.challenge_id,web_b64(k.id[:]),client_data,auth,web_b64(sig))
 }
 
-@(private="file")
+@(private)
 test_signup :: proc(h:^HTTP_Test,k:^Test_Key) -> string {
     h.cookie=""
     body:=test_auth_body(h,k,`{"intent":"signup","handle":"ivy","name":"Ivy","passkey_name":"Phone"}`)
@@ -197,8 +197,9 @@ http_passkey_rsa :: proc(t:^testing.T) {
     testing.expect(t,!web_cose(w.data[:],msg,sig[:]))
 }
 
+// The request a device made over UDP, approved from a browser.
 @(test)
-http_unified_pairing :: proc(t:^testing.T) {
+http_approves_what_udp_started :: proc(t:^testing.T) {
     h:HTTP_Test
     if !web_test_start(t,&h) {return}
     defer web_test_end(&h)
@@ -206,61 +207,124 @@ http_unified_pairing :: proc(t:^testing.T) {
     recovery:=test_signup(&h,&k)
     if h.cookie=="" {return}
     owner:=h.cookie
-    identity:=kai.identity_make()
-    browser:string
-    for native in ([]bool{false,true}) {
-        body:=native?fmt.tprintf(`{{"kind":"native","label":"Desk","device_key":"%s"}}`,id_text(identity.key)):`{"kind":"web","label":"Firefox"}`
-        started:=web_test_call(&h,AUTH+"device/start","POST",body,guest=true)
-        x:struct {code,poll_secret,proof_challenge,approve_url:string}
-        if !testing.expect(t,json.unmarshal(transmute([]u8)started,&x,allocator=context.temp_allocator)==nil && len(x.code)==9 && len(x.poll_secret)==64,started) {return}
+    device:remote.Session
+    pending :: AUTH+"device/pending?code="
+    approve :: AUTH+"device/approve"
+    // From the device's own address one click is enough. From another the code is typed.
+    for ip in ([]string{"","192.0.2.9"}) {
+        if !testing.expect_value(t,remote.session_open(&device,rig_name(&h.sv),kai.identity_make()),kai.Error.None) {return}
+        defer remote.session_close(&device)
+        h.real_ip=ip
+        x,e:=remote.pair_start(&device,"Desk")
+        if !testing.expect_value(t,e,kai.Error.None) {return}
         testing.expect_value(t,x.approve_url,fmt.tprintf("https://kai.test/pair/%s",x.code))
-        web_test_call(&h,fmt.tprintf("/pair/%s",x.code))
-        preview:=fmt.tprintf(AUTH+"device/%s",x.code)
+        web_test_call(&h,fmt.tprintf("/pair/%s",x.code),guest=true)
+        preview:=fmt.tprintf(pending+"%s",x.code)
         web_test_call(&h,preview,status=401,guest=true)
-        web_test_call(&h,preview)
-        poll:=fmt.tprintf(`{{"poll_secret":"%s"}}`,x.poll_secret)
-        if native {
-            testing.expect_value(t,len(x.proof_challenge),64)
-            bad:=fmt.tprintf(`{{"poll_secret":"%s","signature":"%s"}}`,x.poll_secret,id_text(kai.Signature{}))
-            web_test_call(&h,AUTH+"device/poll","POST",bad,401,guest=true)
-            message:=fmt.tprintf("kai-device-pair:%s:%s",x.code,x.proof_challenge)
-            signed:=kai.sign(&identity,transmute([]u8)message)
-            poll=fmt.tprintf(`{{"poll_secret":"%s","signature":"%s"}}`,x.poll_secret,id_text(signed))
+        web_test_call(&h,preview,"POST","{}",405)
+        web_test_call(&h,pending+"AAAA-BBBB",status=404)
+        web_test_call(&h,pending+"x",status=400)
+        text:=web_test_call(&h,preview)
+        seen:struct {label:string,expires_ms:i64,same_ip,require_code_confirm:bool}
+        testing.expect(t,json.unmarshal(transmute([]u8)text,&seen,allocator=context.temp_allocator)==nil,text)
+        testing.expect(t,seen.label=="Desk" && seen.expires_ms==x.expires_ms && seen.same_ip==(ip=="") && seen.require_code_confirm==(ip!=""),text)
+        testing.expect(t,!strings.contains(text,x.code),text)
+        body:=fmt.tprintf(`{{"code":"%s"}}`,x.code)
+        web_test_call(&h,approve,"POST",body,401,guest=true)
+        web_test_call(&h,approve,"POST",body,403,csrf=false)
+        if ip!="" {
+            for typed in ([]string{"","AAAA-BBBB"}) {
+                refused:=web_test_call(&h,approve,"POST",fmt.tprintf(`{{"code":"%s","confirm_code":"%s"}}`,x.code,typed),403)
+                testing.expect_value(t,refused,`{"error":"code_confirmation_required"}`)
+            }
+            testing.expect_value(t,authority.user_of(h.sv.backing,device.identity.key),kai.Principal_Id{})
+            bare,_:=strings.replace_all(strings.to_lower(x.code,context.temp_allocator),"-","",context.temp_allocator)
+            body=fmt.tprintf(`{{"code":"%s","confirm_code":"%s"}}`,x.code,bare)
         }
-        testing.expect(t,strings.contains(web_test_call(&h,AUTH+"device/poll","POST",poll,guest=true),"pending"))
-        approve:=fmt.tprintf(`{{"code":"%s"}}`,x.code)
-        web_test_call(&h,AUTH+"device/approve","POST",approve,403,csrf=false)
-        web_test_call(&h,AUTH+"device/approve","POST",approve)
-        web_test_call(&h,AUTH+"device/approve","POST",approve,409)
-        if native {testing.expect(t,authority.user_of(h.sv.backing,identity.key)!={})}
-        out:=web_test_call(&h,AUTH+"device/poll","POST",poll,guest=true)
-        testing.expect(t,strings.contains(out,"approved") && strings.contains(out,"ivy"),out)
-        web_test_call(&h,AUTH+"device/poll","POST",poll,404,guest=true)
-        if !native {
-            browser=h.cookie
-            testing.expect(t,browser!=owner && strings.contains(web_test_call(&h,"/api/v1/me"),"ivy"))
-            web_test_call(&h,"/api/v1/repos","POST",`{"name":"approved"}`,201)
-            h.cookie=owner
-        }
+        web_test_call(&h,approve,"POST",body)
+        web_test_call(&h,approve,"POST",body)
+        web_test_call(&h,preview,status=409)
+        event,ee:=remote.event_wait(&device,3*time.Second)
+        testing.expect(t,ee==.None && event.kind==.Account)
+        a,ae:=remote.pair_poll(&device,x.code)
+        testing.expect(t,ae==.None && a.state==.Approved && a.handle=="ivy")
     }
+    h.real_ip=""
+    for old in ([]string{"start","poll"}) {web_test_call(&h,fmt.tprintf(AUTH+"device/%s",old),"POST","{}",404)}
     l:remote.Session
+    identity:=kai.identity_make()
     if !testing.expect_value(t,remote.session_open(&l,rig_name(&h.sv),identity),kai.Error.None) {return}
     defer remote.session_close(&l)
+    x,xe:=remote.pair_start(&l,"Laptop")
+    testing.expect_value(t,xe,kai.Error.None)
+    web_test_call(&h,approve,"POST",fmt.tprintf(`{{"code":"%s"}}`,x.code))
     account,e:=remote.user_read(&l)
-    testing.expect(t,e==.None && account.user.handle=="ivy" && account.user.recovery_hash=={} && len(account.user.passkeys)==0)
-    token,_,te:=remote.web_token(&l)
-    testing.expect_value(t,te,kai.Error.None)
-    web_test_call(&h,AUTH+"redeem","POST",fmt.tprintf(`{{"token":"%s"}}`,token),guest=true)
-    device:=h.cookie
+    testing.expect(t,e==.None && account.user.handle=="ivy" && len(account.user.devices)==3 && len(account.user.passkeys)==1 && account.user.passkeys[0].name=="Phone")
+    h.cookie=""
+    from_device:=test_session(&h,&l)
     h.cookie=owner
     web_test_call(&h,fmt.tprintf(AUTH+"devices/%s",id_text(identity.key)),"DELETE")
-    h.cookie=device
+    h.cookie=from_device
     web_test_call(&h,"/api/v1/me",status=401)
     h.cookie=""
     next:=test_passkey(t,true)
     web_test_call(&h,AUTH+"register/finish","POST",test_auth_body(&h,&next,fmt.tprintf(`{{"intent":"recover","handle":"ivy","recovery_code":"%s"}}`,recovery)))
-    h.cookie=browser
+    h.cookie=owner
     web_test_call(&h,"/api/v1/me",status=401)
+}
+
+// A browser of the account another device of l is of, by its login token.
+@(private="file")
+test_session :: proc(h:^HTTP_Test,l:^remote.Session) -> string {
+    original:=h.cookie
+    token,_,e:=remote.web_token(l)
+    testing.expect_value(h.t,e,kai.Error.None)
+    web_test_call(h,AUTH+"redeem","POST",fmt.tprintf(`{{"token":"%s"}}`,token),guest=true)
+    browser:=h.cookie
+    testing.expect(h.t,browser!=original)
+    h.cookie=original
+    return browser
+}
+
+// Whose token it is can be asked without spending it, and signs nobody in.
+@(test)
+http_token_is_previewed_before_it_signs_in :: proc(t:^testing.T) {
+    h:HTTP_Test
+    if !web_test_start(t,&h) {return}
+    defer web_test_end(&h)
+    h.cookie=""
+    token,_,_:=remote.web_token(&h.a.l)
+    body:=fmt.tprintf(`{{"token":"%s"}}`,token)
+    preview :: AUTH+"redeem/preview"
+    web_test_call(&h,preview,status=405)
+    web_test_call(&h,preview,"POST",body,403,csrf=false)
+    web_test_call(&h,preview,"POST",`{"token":"x"}`,401)
+    for _ in 0..<2 {
+        testing.expect_value(t,web_test_call(&h,preview,"POST",body),fmt.tprintf(`{{"handle":"%s","name":"ana"}}`,test_handle(&h.a.l)))
+        testing.expect(t,h.cookie=="")
+    }
+    web_test_call(&h,AUTH+"redeem","POST",body)
+    testing.expect(t,h.cookie!="")
+    web_test_call(&h,preview,"POST",body,401)
+    web_test_call(&h,AUTH+"redeem","POST",body,401)
+}
+
+// An account made from a command line is recovered in a browser with the code it was told.
+@(test)
+http_recovers_an_account_registered_over_udp :: proc(t:^testing.T) {
+    h:HTTP_Test
+    if !web_test_start(t,&h) {return}
+    defer web_test_end(&h)
+    l:remote.Session
+    if !testing.expect_value(t,remote.session_open_guest(&l,rig_name(&h.sv)),kai.Error.None) {return}
+    defer remote.session_close(&l)
+    made,e:=remote.user_register(&l,"ben","Ben","pc")
+    testing.expect_value(t,e,kai.Error.None)
+    h.cookie=""
+    k:=test_passkey(t,true)
+    recover:=fmt.tprintf(`{{"intent":"recover","handle":"ben","recovery_code":"%s"}}`,made.recovery_code)
+    web_test_call(&h,AUTH+"register/finish","POST",test_auth_body(&h,&k,recover))
+    testing.expect(t,strings.contains(web_test_call(&h,"/api/v1/me"),`"handle":"ben"`))
 }
 
 @(test)
@@ -280,7 +344,7 @@ http_passkey_closed_signup :: proc(t:^testing.T) {
     invite:struct {code:string}
     if !testing.expect(t,json.unmarshal(transmute([]u8)info,&invite,allocator=context.temp_allocator)==nil && invite.code!="") {return}
     h.cookie=""
-    signup:=fmt.tprintf(`{{"intent":"signup","handle":"guest","invite_code":"%s"}}`,invite.code)
+    signup:=fmt.tprintf(`{{"intent":"signup","handle":"gus","invite_code":"%s"}}`,invite.code)
     alt:=test_passkey(t,false)
     web_test_call(&h,AUTH+"register/finish","POST",test_auth_body(&h,&alt,signup),201)
     web_test_call(&h,"/api/v1/repos/ivy/web")
@@ -295,15 +359,10 @@ http_passkey_expiry_and_quota :: proc(t:^testing.T) {
     k:=test_passkey(t,true)
     test_signup(&h,&k)
     login:=test_auth_body(&h,&k,"")
-    started:=web_test_call(&h,AUTH+"device/start","POST",`{"kind":"web"}`,guest=true)
-    x:struct {poll_secret:string}
-    testing.expect(t,json.unmarshal(transmute([]u8)started,&x,allocator=context.temp_allocator)==nil)
     sync.mutex_lock(&h.sv.membership_lock)
     for _,&v in h.sv.http.challenges {v.expires=1}
-    for &v in h.sv.http.pairs {v.expires=1}
     sync.mutex_unlock(&h.sv.membership_lock)
     web_test_call(&h,AUTH+"login/finish","POST",login,401)
-    web_test_call(&h,AUTH+"device/poll","POST",fmt.tprintf(`{{"poll_secret":"%s"}}`,x.poll_secret),404)
     // The existing UDP fixture consumed the first of three daily slots.
     other:=test_passkey(t,false)
     signup:=test_auth_body(&h,&other,`{"intent":"signup","handle":"last"}`)
@@ -402,57 +461,31 @@ http_proxy_rate_and_pending_limits :: proc(t:^testing.T) {
         defer server_stop(&h.sv)
         h.real_ip="192.0.2.1"
         for i in 0..<17 {web_test_call(&h,AUTH+"login/start","POST","{}",i<16?200:429)}
-        for i in 0..<6 {web_test_call(&h,AUTH+"device/start","POST",`{"kind":"web"}`,i<5?200:429)}
         h.real_ip="192.0.2.2"
         status:=public==""?429:200
         web_test_call(&h,AUTH+"login/start","POST","{}",status)
-        web_test_call(&h,AUTH+"device/start","POST",`{"kind":"web"}`,status)
         sync.mutex_lock(&h.sv.membership_lock)
         for _,&x in h.sv.http.challenges {x.expires=1}
-        for &x in h.sv.http.pairs {x.expires=1}
         sync.mutex_unlock(&h.sv.membership_lock)
         h.real_ip="192.0.2.1"
         web_test_call(&h,AUTH+"login/start","POST","{}")
-        web_test_call(&h,AUTH+"device/start","POST",`{"kind":"web"}`)
         body :: `{"intent":"recover","handle":"a","recovery_code":"bad"}`
         for i in 0..<9 {web_test_call(&h,AUTH+"register/start","POST",body,i<8?401:429)}
         h.real_ip="192.0.2.2"
         web_test_call(&h,AUTH+"register/start","POST",body,public==""?429:401)
-        // Fill both request budgets without delaying the test for hundreds of round trips.
+        // Fill the request budget without delaying the test for as many round trips.
         sync.mutex_lock(&h.sv.membership_lock)
         bucket:=http_client_ip(kai.ip_of(net.IP4_Loopback),public,"192.0.2.1")
         now:=time.now()._nsec/1_000_000_000
         for _ in 0..<60 {rate_take(&h.sv.http.auth_rate,bucket,now,60,60)}
-        for _ in 0..<180 {rate_take(&h.sv.http.poll_rate,bucket,now,60,180)}
         sync.mutex_unlock(&h.sv.membership_lock)
         for client,i in ([]string{"192.0.2.1","192.0.2.2"}) {
             h.real_ip=client
             limited:=i==0 || public==""
             web_test_call(&h,AUTH+"login/start","POST","{}",limited?429:200)
-            web_test_call(&h,AUTH+"device/poll","POST","{}",limited?429:400)
+            web_test_call(&h,AUTH+"device/pending",status=limited?429:401)
         }
     }
-}
-
-@(private="file")
-test_browser_approval :: proc(h:^HTTP_Test) -> string {
-    text:=web_test_call(h,AUTH+"device/start","POST",`{"kind":"web"}`,guest=true)
-    x:struct {code,poll_secret:string}
-    testing.expect(h.t,json.unmarshal(transmute([]u8)text,&x,allocator=context.temp_allocator)==nil)
-    web_test_call(h,AUTH+"device/approve","POST",fmt.tprintf(`{{"code":"%s"}}`,x.code))
-    return fmt.tprintf(`{{"poll_secret":"%s"}}`,x.poll_secret)
-}
-
-@(private="file")
-test_browser :: proc(h:^HTTP_Test) -> string {
-    original:=h.cookie
-    poll:=test_browser_approval(h)
-    web_test_call(h,AUTH+"device/poll","POST",poll,guest=true)
-    browser:=h.cookie
-    testing.expect(h.t,browser!=original)
-    web_test_call(h,"/api/v1/me")
-    h.cookie=original
-    return browser
 }
 
 @(test)
@@ -464,17 +497,11 @@ http_direct_auth_and_device_revocation :: proc(t:^testing.T) {
     k:=test_passkey(t,false)
     add :: `{"intent":"add_passkey"}`
     web_test_call(&h,AUTH+"register/finish","POST",test_auth_body(&h,&k,add,"packed"),201)
-    browser:=test_browser(&h)
-    pending:=test_browser_approval(&h)
+    browser:=test_session(&h,&h.a.l)
     another:=test_passkey(t,true)
     finish:=test_auth_body(&h,&another,add)
-    _,sid:=http_split(device,'=')
-    id:[32]u8
-    testing.expect(t,kai.hex_parse(sid,id[:]))
     sync.mutex_lock(&h.sv.web.lock)
-    grant:=h.sv.web.sessions[id]
-    grant.created_ms-=601000
-    h.sv.web.sessions[id]=grant
+    for _,&grant in h.sv.web.sessions {grant.created_ms-=601000}
     sync.mutex_unlock(&h.sv.web.lock)
     remove:=fmt.tprintf(AUTH+"devices/%s",id_text(h.a.identity.key))
     passkey:=fmt.tprintf(AUTH+"passkeys/%s",web_b64(k.id[:]))
@@ -493,7 +520,6 @@ http_direct_auth_and_device_revocation :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(web_test_call(&h,HTTP_GAME+"/locks"),`"own":true`))
     web_test_call(&h,HTTP_GAME+"/locks?path=owned","DELETE")
     web_test_call(&h,remove,"DELETE")
-    web_test_call(&h,AUTH+"device/poll","POST",pending,401,guest=true)
     for cookie in ([]string{browser,device}) {
         h.cookie=cookie
         web_test_call(&h,"/api/v1/me",status=401)
@@ -501,14 +527,13 @@ http_direct_auth_and_device_revocation :: proc(t:^testing.T) {
 }
 
 @(test)
-http_passkey_approver_rechecked_on_stream :: proc(t:^testing.T) {
+http_session_credential_rechecked_on_stream :: proc(t:^testing.T) {
     h:HTTP_Test
     if !web_test_start(t,&h) {return}
     defer web_test_end(&h)
     k:=test_passkey(t,false)
     web_test_call(&h,AUTH+"register/finish","POST",test_auth_body(&h,&k,`{"intent":"add_passkey"}`),201)
     web_test_call(&h,AUTH+"login/finish","POST",test_auth_body(&h,&k,""))
-    h.cookie=test_browser(&h)
     s:=web_test_connect(&h)
     defer net.close(s)
     req:=fmt.tprintf("GET /api/v1/events?repo=studio%%2Fgame HTTP/1.1\r\nHost: localhost\r\nCookie: %s\r\n\r\n",h.cookie)
@@ -534,8 +559,8 @@ http_cli_recovery_rotation :: proc(t:^testing.T) {
     original:=h.cookie
     user:=authority.user_of(h.sv.backing,h.a.identity.key)
     u,e:=authority.user_read(h.sv.backing,user)
-    testing.expect(t,e==.None && u.recovery_hash=={} && len(u.passkeys)==0)
-    testing.expect(t,strings.contains(web_test_call(&h,"/api/v1/me"),`"has_recovery_code":false`))
+    registered:=u.recovery_hash
+    testing.expect(t,e==.None && registered!={} && len(u.passkeys)==0)
     rotate :: AUTH+"recovery/rotate"
     web_test_call(&h,rotate,"POST","{}",401,guest=true)
     web_test_call(&h,rotate,"POST","{}",403,csrf=false)
@@ -545,7 +570,7 @@ http_cli_recovery_rotation :: proc(t:^testing.T) {
         x:struct {recovery_code:string}
         testing.expect(t,json.unmarshal(transmute([]u8)text,&x,allocator=context.temp_allocator)==nil && len(x.recovery_code)==32)
         u,e=authority.user_read(h.sv.backing,user)
-        testing.expect(t,e==.None && u.recovery_hash!={} && u.recovery_hash==recovery_hash(x.recovery_code))
+        testing.expect(t,e==.None && u.recovery_hash!=registered && u.recovery_hash==recovery_hash(x.recovery_code))
         me:=web_test_call(&h,"/api/v1/me")
         testing.expect(t,strings.contains(me,`"has_recovery_code":true`) && !strings.contains(me,x.recovery_code))
         if recover!="" {web_test_call(&h,AUTH+"register/start","POST",recover,401)}
@@ -567,7 +592,7 @@ http_session_cap_and_revoke_others :: proc(t:^testing.T) {
     if !web_test_start(t,&h) {return}
     defer web_test_end(&h)
     oldest:=h.cookie
-    browser:=test_browser(&h)
+    browser:=test_session(&h,&h.a.l)
     key:=test_passkey(t,false)
     test_signup(&h,&key)
     unrelated:=h.cookie
@@ -576,7 +601,7 @@ http_session_cap_and_revoke_others :: proc(t:^testing.T) {
     now:=time.now()._nsec
     latest:string
     for i in 0..<31 {
-        latest=web_session(&q,.Device,nil,now+i64(i)*WEB_MS)
+        latest=web_session(&q,web_approver(.Device,q.key[:]),now+i64(i)*WEB_MS)
         testing.expect(t,latest!="")
     }
     h.cookie=oldest
@@ -589,7 +614,7 @@ http_session_cap_and_revoke_others :: proc(t:^testing.T) {
     testing.expect_value(t,web_test_call(&h,revoke,"POST","{}"),`{"revoked":31}`)
     testing.expect_value(t,web_test_call(&h,revoke,"POST","{}"),`{"revoked":0}`)
     testing.expect(t,strings.contains(web_test_call(&h,"/api/v1/me"),`"sessions_count":1`))
-    h.cookie=fmt.tprintf("kai_session=%s",latest)
+    h.cookie=fmt.tprintf("__Host-kai_session=%s",latest)
     web_test_call(&h,"/api/v1/me",status=401)
     h.cookie=unrelated
     web_test_call(&h,"/api/v1/me")

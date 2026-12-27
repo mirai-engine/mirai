@@ -19,14 +19,14 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
 | `transport` | 0 | The [UDP transport](../../../transport/README.md) of the engine, which carries every connection of Kai (`core:`). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/29`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/30`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
 | `kai/authority` | 5 | Server documents (user, team, repo, catalog, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources) and `Machine` (what this machine was told of its teams). |
 | `kai/cache` | 7 | Team build-cache client (`kai_cache`). |
 | `kai/client` | 7 | Workspace verbs, reports, locks, backups, sandboxes and `.kaiignore` defaults of any folder; a `Host` adds what a program knows of its projects. |
 | `kai/hub` | 7 | Team server and its sweep; a `hub.Extension` adds services. |
 | `kai/cli`, `tools/kai` | 8 / — | The command line, and the standalone `kai` (client and `serve`). |
-| `online`, `online/service` | 7 / 8 | Mirai's platform: clients of accounts, friends, releases, matches and live editing, and their services as an extension of the hub. |
+| `online`, `online/service` | 7 / 8 | Mirai's platform: clients of friends, presence, releases, matches and live editing, and their services as an extension of the hub. Its users are those of Kai. |
 | `cook/kai` | 7 | Kai over Mirai projects: the `Host` (asset merge, manifest, plugin checkouts) and the shared cook cache (`kai_assets`). |
 | `tools/hub` | — | `mirai-hub`: the server with Mirai's services alone, for a headless machine. |
 
@@ -110,10 +110,9 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
   unchanged older builds; explicit versions and match invitations never evict a newer one. A build
   whose files changed is downloaded again and the old folder kept in
   `releases/recovered-*/<release_id>`.
-- **Accounts.** The account principal owns releases across paired and recovered devices, and each
-  device signs with its own key. Registration, recovery, approval and revocation in the editor need
-  a local Projects > Account gesture. Recovery codes appear once in the UI, never in an RPC or MCP
-  result.
+- **Accounts.** A Mirai account is the Kai user, by its `Principal_Id`: Mirai keeps no handle, name
+  or device of its own ([accounts](references/team.md#accounts)). The user owns releases across its
+  devices, each signs with its own key, and a device of no account publishes nothing.
 - **Friends and matches.** Match invitations grant no project rights. A match lease pins a release
   while the host renews ([networking](../mirai-networking/SKILL.md)).
 
@@ -131,7 +130,10 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
    only what needs an asset, a manifest or a plugin into `cook/kai`; never into `editor` or
    `tools/mirai`. Surface actionable errors via `t.why`. A message names commands with
    `kai.PROGRAM`, never `mirai kai`.
-5. A service of Mirai's platform goes into `online/service` behind `hub.Extension`, with its
+5. Who a user is stays in `kai/authority`. A service that needs it calls
+   `authority.device_lookup`, `user_read` or `users_read` on `sv.backing`, and keys what it keeps by
+   `Principal_Id`. Never copy a handle, a name or a device into `accounts.db`.
+6. A service of Mirai's platform goes into `online/service` behind `hub.Extension`, with its
    messages from `kai.MSG_EXTENSION` on, never into `kai/hub`.
 
 ## Invariants
@@ -179,12 +181,13 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 | Hub server, sweep, verify & introductions | `mirai test kai/hub --no-gpu` |
 | R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
 | Quotas and server folder step | `mirai test kai/hub quota_test.odin migrate_test.odin --no-gpu` |
-| Accounts, releases, matches and HTTP routes | `mirai test online online/service --no-gpu` |
+| Friends, releases, matches and HTTP routes | `mirai test online online/service --no-gpu` |
 | Workspace & flows | `mirai test kai/client --no-gpu` |
 | Asset merge, plugin checkouts & cook cache | `mirai test cook/kai --no-gpu` |
 | Random steps against a small model | `MIRAI_KAI_MODEL="<seed> <seeds> <steps>" mirai test kai/client random_steps_hold_to_the_model --no-gpu` |
 | Command line | `mirai test tools/mirai arguments_test.odin --no-gpu`, then `mirai build kai` and `bin/mirai-kai init` in a folder outside the checkout |
 | Releases and accounts | `mirai test tools/mirai release_test.odin account_test.odin --no-gpu`, `mirai test editor release_test.odin account_test.odin --no-gpu` |
+| Web app | `node --test kai/hub/web_app_test.mjs` |
 | Static Linux ARM64 server binary | `mirai build hub --target linux_arm64` (when touching server/CLI) |
 
 Editor Kai tests: [mirai-editor verification](../mirai-editor/SKILL.md#verification).

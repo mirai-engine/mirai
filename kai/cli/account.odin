@@ -1,6 +1,7 @@
 package cli
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
@@ -36,24 +37,27 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
             fmt.printfln("Joined as %s. Run "+vcs.PROGRAM+" clone %s/%s.",client.role_text(x.role),client.owner_handle(t,&repo),repo.name)
         }
         return 0
+    case "pair":
+        if e:=pair(t,server,a.device,os.stdout);e!=.None {return fail_why(verb,t,e)}
+    case "approve":
+        if t.user_id=={} {return fail_why(verb,t,refresh_account(t))}
+        label,e:=remote.machine_pair_approve(t,args[0])
+        if e!=.None {return fail_why(verb,t,e)}
+        fmt.printfln("%s joined @%s.",label,t.handle)
+        return 0
     case "login":
         operator:[32]u8
         if a.operator!="" && !vcs.hex_parse(a.operator,operator[:]) {return usage_refuse()}
-        code:=len(args)>0?args[0]:""
-        if _,ok:=authority.code_hash(code,2);code!="" && !ok {return usage_refuse()}
-        if e:=client.login(t,server,a.handle,a.name,a.device,operator,code);e!=.None {return fail_why(verb,t,e)}
+        e:vcs.Error
+        if a.handle!="" || a.name!="" || a.operator!="" {e=client.login(t,server,a.handle,a.name,a.device,operator)}
+        else {e=pair(t,server,a.device,.Web in a.flags?os.stderr:os.stdout)}
+        if e!=.None {return fail_why(verb,t,e)}
         if .Web in a.flags {
-            token,origin,e:=remote.machine_web_token(t)
-            if e!=.None {return fail_why(verb,t,e)}
+            token,origin,we:=remote.machine_web_token(t)
+            if we!=.None {return fail_why(verb,t,we)}
             url:=origin!=""?fmt.tprintf("%s/#token=%s",origin,token):""
             if .Json in a.flags {return print_report(struct {token,url:string}{token,url})}
             fmt.println(url!=""?url:token)
-            return 0
-        }
-        if .Link in a.flags {
-            code,e:=remote.machine_pair_make(t)
-            if e!=.None {return fail_why(verb,t,e)}
-            fmt.println(code)
             return 0
         }
     case "whoami":
@@ -68,6 +72,26 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
         for d in u.devices {if !d.revoked {fmt.printfln("  %s%s",d.name,d.key==t.identity.key?" (this device)":"")}}
     }
     return 0
+}
+
+// Joins an account that exists, saying on out what approves this device.
+@(private)
+pair :: proc(t:^remote.Machine,server,device:string,out:^os.File) -> vcs.Error {
+    return client.pair(t,server,device,proc(user:rawptr,x:remote.Pair_Request) {
+        out:=(^os.File)(user)
+        fmt.fprintfln(out,"Code: %s (%d minutes). Approve this device from your account:",x.code,vcs.PAIR_SECONDS/60)
+        if x.approve_url!="" {fmt.fprintfln(out,"  in a browser          %s",x.approve_url)}
+        fmt.fprintfln(out,"  on a linked device    %s approve %s",vcs.PROGRAM,x.code)
+        fmt.fprintfln(out,"No account yet? Stop this and run %s login --handle <name>.",vcs.PROGRAM)
+    },out)
+}
+
+// Told of every account a command makes (remote.Machine.registered), beside
+// what the command itself answers.
+@(private)
+recovery_said :: proc(t:^remote.Machine) {
+    fmt.eprintfln("\nRecovery code: %s\nKeep it somewhere safe. It gives the account back if you lose every device, and it is shown only this once.\n",t.recovery_code)
+    remote.machine_recovery_forget(t)
 }
 
 @(private)

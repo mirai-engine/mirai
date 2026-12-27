@@ -26,7 +26,7 @@ release_refuses_corrupt_download :: proc(t:^testing.T) {
         }
         defer remote.session_close(&l)
         owner:=kai.identity_make()
-        m:=Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+        m:=Release_Manifest{game_id={0=1},publisher={0=9},release_id={0=1},created_at=1,
                                 engine_version={0='1'},net_version=1,artifact_count=1}
         digest:=store.address_of_bytes({1,2,3})
         m.artifacts[0]={size=3,entry={0='a'},digest=digest,revision=digest,tree=digest}
@@ -72,7 +72,7 @@ release_cancel_during_second_chunk_keeps_original :: proc(t:^testing.T) {
     progress:remote.Progress
     l.progress=&progress
     owner:=kai.identity_make()
-    m:=Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+    m:=Release_Manifest{game_id={0=1},publisher={0=9},release_id={0=1},created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
     digest:=store.address_of_bytes(make([]u8,kai.FRAME_FILL+1,context.temp_allocator))
     m.artifacts[0]={size=kai.FRAME_FILL+1,entry={0='a'},digest=digest,revision=digest,tree=digest}
@@ -112,7 +112,7 @@ a_download_goes_on_where_it_ended :: proc(t:^testing.T) {
     size:=i64(len(data))
     owner:=kai.identity_make()
     digest:=store.address_of_bytes(data)
-    m:=Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+    m:=Release_Manifest{game_id={0=1},publisher={0=9},release_id={0=1},created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
     m.artifacts[0]={size=i64le(size),entry={0='a'},digest=digest,revision=digest,tree=digest}
     if !testing.expect(t,release_manifest_sign(&m,&owner)==.None) {return}

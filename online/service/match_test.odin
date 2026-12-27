@@ -73,6 +73,7 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     }
     owner,host:=kai.identity_make(),kai.identity_make()
     if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
+    user:=rig_join(t,&sv,&p,"alice")
     about :: "A public game."
     png :: "\x89PNG\r\n\x1a\nauto"
     content:=transmute([]u8)hub.rig_noise(online.RELEASE_CHUNK+13)
@@ -118,7 +119,7 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
         os.remove(stage)
     }
     digest:=store.address_of_bytes(bytes)
-    m:=online.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
+    m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=user,created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
     m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
     testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
@@ -127,6 +128,7 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     art:=fmt.tprintf("%s/catalog",sv.root)
     for page in ([]string{"/api/v1/games",game}) {
         body:=play_request(t,&sv,page)
+        testing.expect(t,strings.contains(body,`"handle":"alice"`) && strings.contains(body,hub.id_text(user)))
         testing.expect(t,strings.contains(body,"iVBORw0KGgphdXRv") && strings.contains(body,about))
     }
     cover:=fmt.tprintf("%s/%s.png",art,hub.id_text(m.game_id))
@@ -279,12 +281,13 @@ match_announce_capacity_and_expiry :: proc(t:^testing.T) {
     sv:Rig
     if !rig_start(t,&sv,folder) {return}
     defer rig_stop(&sv)
-    host:=kai.identity_make()
+    host,studio:=kai.identity_make(),kai.identity_make()
     m:=online.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+        publisher=docs_user(t,sv.backing,studio.key,"studio"),
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
     m.artifacts[0]={entry={0='a'},size=1,digest={0=1},revision={0=1},tree={0=3}}
-    testing.expect_value(t,online.release_manifest_sign(&m,&host),kai.Error.None)
-    testing.expect_value(t,release_publish(sv.backing,host.key,&m,{{0=1}}),
+    testing.expect_value(t,online.release_manifest_sign(&m,&studio),kai.Error.None)
+    testing.expect_value(t,release_publish(sv.backing,studio.key,&m,{{0=1}}),
                          authority.Error.None)
     l:=online.Match_Lease{game_id=([16]u8)(m.game_id),
         release_id=([16]u8)(m.release_id),host_dh={0=1},
@@ -322,11 +325,9 @@ match_announce_capacity_and_expiry :: proc(t:^testing.T) {
     defer remote.session_close(&a)
     defer remote.session_close(&b)
     defer remote.session_close(&paired)
-    alice,ae:=online.account_register(&a,"alice","Alice","Desktop")
-    _,be:=online.account_register(&b,"bob","Bob","Desktop")
-    if !testing.expect(t,ae==.None && be==.None) {return}
-    if !testing.expect_value(t,online.account_recover(&paired,"alice",alice.recovery_codes[0],
-                                                      "Other"),kai.Error.None) {return}
+    rig_join(t,&sv,&a,"alice")
+    rig_join(t,&sv,&b,"bob")
+    if !rig_pair(t,&a,&paired,"Other") {return}
     home:=kai.ip_of(net.parse_address("2001:db8::1"))
     away:=kai.ip_of(net.parse_address("2001:db8:1::1"))
     Case :: struct {device:kai.Key,ip:kai.Ip,want:authority.Error}
@@ -407,18 +408,19 @@ public_catalog_pages_newest_first_with_ties_and_new_uploads :: proc(t:^testing.T
     owner:=kai.identity_make()
     p:remote.Session
     if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
+    user:=rig_join(t,&sv,&p,"alice")
     defer remote.session_close(&p)
     bytes:=[]u8{1,2,3}
     digest:=store.address_of_bytes(bytes)
-    publish :: proc(t:^testing.T,p:^remote.Session,owner:^kai.Identity,bytes:[]u8,
+    publish :: proc(t:^testing.T,p:^remote.Session,user:kai.Principal_Id,owner:^kai.Identity,bytes:[]u8,
                     digest:store.Hash,index:int,stamp:i64) {
-        m:=online.Release_Manifest{game_id={0=u8(index)},release_id={0=1},created_at=i64le(stamp),
+        m:=online.Release_Manifest{game_id={0=u8(index)},release_id={0=1},publisher=user,created_at=i64le(stamp),
             engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
         m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
         testing.expect_value(t,online.release_manifest_sign(&m,owner),kai.Error.None)
         testing.expect_value(t,online.release_publish(p,&m,{bytes}),kai.Error.None)
     }
-    for i in 1..=102 {publish(t,&p,&owner,bytes,digest,i,i==1?2:1)}
+    for i in 1..=102 {publish(t,&p,user,&owner,bytes,digest,i,i==1?2:1)}
     path :: "/api/v1/games"
     page:online.Public_Catalog
     data:=play_request(t,&sv,path)
@@ -426,7 +428,7 @@ public_catalog_pages_newest_first_with_ties_and_new_uploads :: proc(t:^testing.T
                          len(page.games)==100 && online.catalog_cursor_valid(page.next)) {return}
     testing.expect_value(t,page.games[0].game_id,hub.id_text(online.Game_Id{0=1}))
     testing.expect_value(t,page.games[99].game_id,hub.id_text(online.Game_Id{0=4}))
-    publish(t,&p,&owner,bytes,digest,103,3)
+    publish(t,&p,user,&owner,bytes,digest,103,3)
     data=play_request(t,&sv,fmt.tprintf("%s?after=%s",path,page.next))
     page={}
     if !testing.expect(t,json.unmarshal(transmute([]u8)data,&page,allocator=context.temp_allocator)==nil &&
@@ -448,18 +450,17 @@ ended_matches_take_their_invitations :: proc(t:^testing.T) {
     }
     defer remote.session_close(&a)
     defer remote.session_close(&b)
-    alice,ae:=online.account_register(&a,"alice","Alice","Desktop")
-    bob,be:=online.account_register(&b,"bob","Bob","Desktop")
-    if !testing.expect(t,ae==.None && be==.None) {return}
+    alice,bob:=rig_join(t,&sv,&a,"alice"),rig_join(t,&sv,&b,"bob")
     testing.expect_value(t,online.friend_request(&a,"bob"),kai.Error.None)
-    testing.expect_value(t,online.friend_respond(&b,alice.user,true),kai.Error.None)
+    testing.expect_value(t,online.friend_respond(&b,alice,true),kai.Error.None)
     if !testing.expect_value(t,online.account_watch(&b),kai.Error.None) {return}
-    host:=kai.identity_make()
+    host,studio:=kai.identity_make(),kai.identity_make()
     m:=online.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+        publisher=docs_user(t,sv.backing,studio.key,"studio"),
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
     m.artifacts[0]={entry={0='a'},size=1,digest={0=1},revision={0=1},tree={0=3}}
-    testing.expect_value(t,online.release_manifest_sign(&m,&host),kai.Error.None)
-    testing.expect_value(t,release_publish(sv.backing,host.key,&m,{{0=1}}),authority.Error.None)
+    testing.expect_value(t,online.release_manifest_sign(&m,&studio),kai.Error.None)
+    testing.expect_value(t,release_publish(sv.backing,studio.key,&m,{{0=1}}),authority.Error.None)
     ip:=kai.ip_of(net.IP4_Loopback)
     announce :: proc(t:^testing.T,sv:^Rig,l:^online.Match_Lease,host:^kai.Identity,device:kai.Key,
                      id:u8,ip:kai.Ip) {
@@ -473,7 +474,7 @@ ended_matches_take_their_invitations :: proc(t:^testing.T) {
     for how in End {
         id:=u8(how)+1
         announce(t,&sv,&l,&host,a.identity.key,id,ip)
-        testing.expect_value(t,online.friend_match_invite(&a,bob.user,{0=id},86400),kai.Error.None)
+        testing.expect_value(t,online.friend_match_invite(&a,bob,{0=id},86400),kai.Error.None)
         expect_account_event(t,&b)
         rows,e:=online.friend_invites_poll(&b)
         testing.expectf(t,e==.None && len(rows)==1,"%v: %d invitations before",how,len(rows))

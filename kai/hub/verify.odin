@@ -111,6 +111,7 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
     }
     catalog,e:=authority.catalog_read(sv.backing)
     if e!=.None {problem(&v,"catalog: %s",authority.error_text(e))}
+    google:=make(map[[32]u8]kai.Principal_Id,context.temp_allocator)
     passkeys:=make(map[string]kai.Principal_Id,context.temp_allocator)
     devices:=make(map[kai.Key]kai.Principal_Id,context.temp_allocator)
     invites:=make(map[[32]u8]authority.Invite_Scope,context.temp_allocator)
@@ -119,6 +120,10 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
         if h.owner.kind==.User {
             u,ue:=authority.user_read(sv.backing,kai.Principal_Id(team))
             if ue!=.None || !strings.equal_fold(u.handle,h.handle_lower) {problem(&v,"user %s: inconsistent catalog entry (%v)",h.handle_lower,ue)}
+            if u.google!={} {
+                if u.google in google {problem(&v,"duplicate Google identity for %s",u.handle)}
+                google[u.google]=u.id
+            }
             for p in u.passkeys {
                 if string(p.id) in passkeys {problem(&v,"duplicate passkey for %s",u.handle)}
                 passkeys[string(p.id)]=u.id
@@ -138,6 +143,11 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
         for i in x.invites {invites[i.hash]={.Repo,([16]u8)(r.repo_id)}}
         add(&places,kai.Team_Id(r.owner.id),r.repo_id,true)
     }
+    for digest,user in catalog.google_owner {
+        if google[digest]!=user {problem(&v,"catalog: inconsistent Google identity of user %s",id_text(user))}
+        delete_key(&google,digest)
+    }
+    if len(google)>0 {problem(&v,"catalog: %d Google identities missing",len(google))}
     for id,user in catalog.passkey_owner {
         if passkeys[id]!=user {problem(&v,"catalog: inconsistent passkey of user %s",id_text(user))}
         delete_key(&passkeys,id)

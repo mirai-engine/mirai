@@ -58,20 +58,13 @@ Api_Kai_Team :: struct {
 Api_Kai_Teams :: struct {
     name:string `mirai:"label=Of this machine's person; empty until kai.team names it"`,
     device:string,
-    default_server:string `mirai:"label=The server kai.team new uses when it names none (MIRAI_KAI_SERVER or the official server)"`,
+    default_server:string `mirai:"label=Where a device with no account signs in (MIRAI_KAI_SERVER or the official server)"`,
     teams:[]Api_Kai_Team,
-}
-Api_Kai_Login_Params :: struct {
-    server:string `mirai:"optional,label=Kai server host:port#key, defaults to the current or configured server"`,
-    handle:string `mirai:"optional,label=User handle for first login"`,
-    operator:string `mirai:"optional,label=Operator secret for registration on a closed server"`,
 }
 Api_Kai_Team_Params :: struct {
     name:string `mirai:"optional,label=With device: names this machine's person, which every team it makes or joins shows"`,
     device:string `mirai:"optional,label=With name: this machine's name, as Mac or Studio PC"`,
-    new:string `mirai:"optional,label=Makes a team with this handle on server, with this machine its admin"`,
-    server:string `mirai:"optional,label=With new: the server, host:port#key as mirai kai serve prints it; none: default_server"`,
-    operator:string `mirai:"optional,label=With new: the secret of who runs the server, in hex; none on a server open to anyone"`,
+    new:string `mirai:"optional,label=Makes a team with this handle on the server of the account of this device, its admin"`,
     team:string `mirai:"optional,label=The team, by its name or a prefix of its id; alone: lists only it"`,
 }
 Api_Kai_Member_Params :: struct {
@@ -173,8 +166,7 @@ Api_Kai_Lock_Params :: struct {
 
 @(private)
 kai_team_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="kai.login",summary="Signs this device in to Kai for personal and team projects.",params=type_info_of(Api_Kai_Login_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_login})
-    api_register(s,st,{name="kai.team",summary="This machine's names and its teams as their servers said last, with each server's status, members, repositories, invites and tokens; names the person and the machine, makes a team on a server, first when asked.",params=type_info_of(Api_Kai_Team_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_team})
+    api_register(s,st,{name="kai.team",summary="This machine's names and its teams as their servers said last, with each server's status, members, repositories, invites and tokens; names the person and the machine, or makes a team, first when asked.",params=type_info_of(Api_Kai_Team_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_team})
     api_register(s,st,{name="kai.member",summary="Sets a member's role in a team or removes the member from it, giving the team back as it is then. An admin's.",params=type_info_of(Api_Kai_Member_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_member})
     api_register(s,st,{name="kai.repo",summary="Changes visibility, repository membership or path protection, or removes a repository.",params=type_info_of(Api_Kai_Repo_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_repo})
     api_register(s,st,{name="kai.invite",summary="The invites of a team nobody used yet; makes one of a role for one machine, once, shown this once, or removes one, first when asked. An admin's.",params=type_info_of(Api_Kai_Invite_Params),result=type_info_of(Api_Kai_Invite),run=api_kai_invite})
@@ -349,23 +341,6 @@ api_kai_ask :: proc(s:^Session,call:^api.Call,params:Kai_Request_Params) {
 }
 
 @(private)
-api_kai_login :: proc(s:^Session,call:^api.Call) {
-    t:=api_kai_machine(s,call)
-    if t==nil {return}
-    if q,first:=api_kai_asked(s,call);!first {
-        if q!=nil {api_kai_teams_fill(s,call,t)}
-        return
-    }
-    p:=api.call_params(call,Api_Kai_Login_Params)
-    operator:[32]u8
-    if text:=strings.trim_space(p.operator);text!="" && (len(text)!=64 || !vcs.hex_parse(text,operator[:])) {
-        api.call_fail(call,api.INVALID_PARAMS,"operator must contain 64 hex digits")
-        return
-    }
-    api_kai_ask(s,call,{kind=.Login,server=strings.trim_space(p.server),text=strings.trim_space(p.handle),operator=operator})
-}
-
-@(private)
 api_kai_team :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Team_Params)
     t:=api_kai_machine(s,call)
@@ -393,27 +368,12 @@ api_kai_team :: proc(s:^Session,call:^api.Call) {
         api_kai_teams_fill(s,call,t)
         return
     }
-    if p.new=="" && (p.server!="" || p.operator!="") {
-        api.call_fail(call,api.INVALID_PARAMS,"server and operator go with new")
-        return
-    }
     if p.new!="" {
         if p.team!="" {
             api.call_fail(call,api.INVALID_PARAMS,"new makes a team: team names one that is")
             return
         }
-        server:=strings.trim_space(p.server)
-        if server=="" {server=vcs.default_server()}
-        if server=="" {
-            api.call_fail(call,api.INVALID_PARAMS,"give server: host:port#key, as mirai kai serve prints it (or set MIRAI_KAI_SERVER)")
-            return
-        }
-        operator:[32]u8
-        if text:=strings.trim_space(p.operator);text!="" && (len(text)!=64 || !vcs.hex_parse(text,operator[:])) {
-            api.call_fail(call,api.INVALID_PARAMS,"operator is the 64 hex digits mirai kai serve printed as the operator secret")
-            return
-        }
-        api_kai_ask(s,call,{kind=.Team_New,server=server,text=strings.trim_space(p.new),operator=operator})
+        api_kai_ask(s,call,{kind=.Team_New,text=strings.trim_space(p.new)})
         return
     }
     if p.team=="" {
@@ -885,7 +845,7 @@ kai_visibility :: proc(text:string) -> (authority.Visibility,bool) {
     return text=="public"?.Public:.Private,text=="private" || text=="public"
 }
 
-kai_directory_member :: proc(t:^remote.Machine,scope:authority.Invite_Scope,text:string) -> (who:authority.User,error:vcs.Error) {
+kai_directory_member :: proc(t:^remote.Machine,scope:authority.Invite_Scope,text:string) -> (who:authority.User_Public,error:vcs.Error) {
     d:=remote.machine_directory(t,scope)
     for &m in d.members {
         if !strings.equal_fold(m.user.handle,strings.trim_prefix(text,"@")) &&

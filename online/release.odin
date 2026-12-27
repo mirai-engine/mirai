@@ -204,7 +204,7 @@ Release_Manifest :: struct #packed {
     version:u16le,
     game_id:Game_Id,
     release_id:Release_Id,
-    publisher:kai.Principal_Id,
+    publisher:kai.Principal_Id, // the user of Kai who owns the game
     signing_key:kai.Key,
     created_at:i64le,
     visibility:Release_Visibility,
@@ -217,14 +217,6 @@ Release_Manifest :: struct #packed {
 
 @(private)
 RELEASE_DOMAIN :: [8]u8{'M','I','R','A','I','R','E','L'}
-
-// Used once when binding a publisher. Later devices sign with this same principal.
-release_principal :: proc(key:kai.Key) -> (id:kai.Principal_Id) {
-    k:=key
-    hash:=store.address_of_bytes(k[:])
-    copy(id[:],hash[:])
-    return
-}
 
 @(private)
 release_text :: proc(bytes:[]u8) -> string {
@@ -263,7 +255,6 @@ release_manifest_sign :: proc(m:^Release_Manifest,identity:^kai.Identity) -> kai
     m.domain=RELEASE_DOMAIN
     if m.version==0 {m.version=RELEASE_VERSION}
     m.signing_key=identity.key
-    if m.publisher=={} {m.publisher=release_principal(identity.key)}
     release_check(m) or_return
     m.signature=kai.sign(identity,mem.ptr_to_bytes(m)[:offset_of(Release_Manifest,signature)])
     return release_manifest_verify(m)

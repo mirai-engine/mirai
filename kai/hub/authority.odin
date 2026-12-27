@@ -9,12 +9,12 @@ import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
 
+// Makes the account of the asking device. recovery: the hash of the code that
+// recovers it, which whoever asked is told; zero when nobody is.
 @(private)
-register :: proc(se:^Caller,handle,name,device:string,now:i64) -> (user:kai.Principal_Id,error:authority.Error) {
-    b:=se.sv.backing
-    user=authority.user_of(b,se.key)
-    if user=={} {user=kai.random_id(kai.Principal_Id)}
-    authority.user_create(b,user,handle,name,{key=se.key,name=device,added_at=now}) or_return
+register :: proc(se:^Caller,handle,name,device:string,now:i64,recovery:=[32]u8{}) -> (user:kai.Principal_Id,error:authority.Error) {
+    user=kai.random_id(kai.Principal_Id)
+    authority.user_create(se.sv.backing,user,handle,name,{key=se.key,name=device,added_at=now},recovery) or_return
     caller_admit(se)
     return
 }
@@ -79,18 +79,23 @@ request_authority :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool 
         if free {
             if why:=open_check(se,now);why!="" {return refuse(se,id,.Full,why)}
         }
-        created,e:=register(se,handle,name,device,now)
+        if !authority.handle_valid(handle) {return refuse(se,id,.Invalid,authority.HANDLE_RULE)}
+        code,digest:=recovery_new()
+        created,e:=register(se,handle,name,device,now,digest)
         if free && e==.None {
             if sv.open.made==nil {sv.open.made=make([dynamic]Open_Made,sv.allocator)}
             append(&sv.open.made,Open_Made{rate_ip(kai.ip_of(se.c.remote.address)),now})
         }
-        return settle(se,id,e,created[:])
-    case .Pair_Make,.Pair_Redeem: return request_pair(se,kind,id,r,now)
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,created)
+        kai.write_sized(&w,code)
+        return settle(se,id,e,w.data[:])
+    case .Pair_Start,.Pair_Poll,.Pair_Approve: return request_pair(se,kind,id,r,user,now)
     case .User_Device_Revoke:
         key:=kai.read_value(r,kai.Key)
         if !whole(r) {return false}
         if user=={} {return settle(se,id,.Unauthorized)}
-        e:=authority.user_device_revoke(b,user,key)
+        e:=authority.user_device_revoke(b,user,key,google_enabled(sv))
         if e==.Last_Admin {return refuse(se,id,.Unauthorized,"pair another device before revoking the last active device")}
         if e!=.None {return settle(se,id,e)}
         sent:=answer(se,id)
@@ -115,7 +120,9 @@ request_authority :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool 
         if kind==.User_Read {
             u,e:=authority.user_read(b,user)
             if e!=.None {return settle(se,id,e)}
-            doc,de:=authority.user_wire_bytes(&u)
+            o,oe:=authority.user_public(&u)
+            if oe!=.None {return settle(se,id,oe)}
+            doc,de:=authority.user_public_bytes(&o)
             if de!=.None {return settle(se,id,de)}
             kai.write_value(&w,u32le(len(doc)))
             kai.write_bytes(&w,doc)
@@ -287,6 +294,7 @@ request_invite :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader,user:kai.Pri
             valid:=false
             for x in list {if x.hash==hash && x.expires>now {valid=true}}
             if !valid {return settle(se,id,.Expired)}
+            if !authority.handle_valid(handle) {return refuse(se,id,.Invalid,authority.HANDLE_RULE)}
             if _,e=register(se,handle,name,device,now);e!=.None {return settle(se,id,e)}
         }
         out:=remote.Redemption{scope=scope}
@@ -363,10 +371,12 @@ directory :: proc(se:^Caller,user:kai.Principal_Id,scope:authority.Invite_Scope)
     }
     w:=kai.writer_make(context.temp_allocator)
     kai.write_sized(&w,handle)
-    for id,role in members {
-        u:=authority.user_read(b,id) or_return
-        kai.write_value(&w,id)
-        kai.write_value(&w,role)
+    ids:=make([dynamic]kai.Principal_Id,context.temp_allocator)
+    for id in members {append(&ids,id)}
+    for u in authority.users_read(b,ids[:]) or_return {
+        if u.id=={} {return nil,.Missing}
+        kai.write_value(&w,u.id)
+        kai.write_value(&w,members[u.id])
         kai.write_sized(&w,u.handle)
         kai.write_sized(&w,u.name)
         for d in u.devices {

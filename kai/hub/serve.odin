@@ -132,7 +132,14 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         fmt.printfln("%s serve --verify: %d problem%s under %s",kai.PROGRAM,problems,problems==1?"":"s",options.root)
         return problems>0?1:0
     }
-    options.udp_public=public
+    options.google_client_id,_=os.lookup_env("KAI_GOOGLE_CLIENT_ID",context.temp_allocator)
+    options.google_client_secret,_=os.lookup_env("KAI_GOOGLE_CLIENT_SECRET",context.temp_allocator)
+    if (options.google_client_id=="")!=(options.google_client_secret=="") {
+        fmt.eprintln("Warning: Google sign-in disabled. Set both KAI_GOOGLE_CLIENT_ID and KAI_GOOGLE_CLIENT_SECRET.")
+    }
+    if options.http_public=="" && (options.google_client_id!="" || options.google_client_secret!="") {
+        fmt.eprintln("Warning: Google sign-in disabled. Google credentials require --http-public.")
+    }
     options.sweeps=true
     // Before any thread starts, so each leaves the stop to the one that waits for it.
     stop:kai.Stop

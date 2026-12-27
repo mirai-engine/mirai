@@ -24,10 +24,9 @@ Release_Entry :: struct #packed {
 }
 
 Release_Channel :: struct {
-    accounts:authority.Accounts,
     game_id:online.Game_Id,
-    publisher:kai.Principal_Id,
-    authorized_keys:[]kai.Key, // founding device first
+    publisher:kai.Principal_Id, // the user of Kai who published it first
+    authorized_keys:[]kai.Key, // devices of the publisher that signed a release, founding one first
     testers:[]kai.Key,
     visibility:online.Release_Visibility,
     head,previous_head:online.Release_Id,
@@ -165,7 +164,6 @@ release_load :: proc(b:authority.Backing,game:online.Game_Id,known:authority.Ver
     bytes,version:=b.get(b.data,release_name(game),context.temp_allocator) or_return
     if known!={} && version==known {return {},version,.None}
     d=release_of_bytes(bytes) or_return
-    d.accounts=b.accounts
     if d.game_id!=game {return {},{},.Corrupt}
     return d,version,.None
 }
@@ -176,30 +174,34 @@ release_read :: proc(b:authority.Backing,game:online.Game_Id) -> (d:Release_Chan
 }
 
 @(private)
-publisher_access :: proc(d:^Release_Channel,key:kai.Key) -> bool {
-    user,revoked:=authority.resolve(d.accounts,key)
+publisher_access :: proc(b:authority.Backing,d:^Release_Channel,key:kai.Key) -> bool {
+    return d.publisher!={} && authority.user_of(b,key)==d.publisher
+}
+
+// Whether key is of the publisher or of a tester: a device that is one makes
+// every device of its account one.
+@(private)
+release_trusted :: proc(b:authority.Backing,d:^Release_Channel,key:kai.Key) -> bool {
+    user,revoked:=authority.device_lookup(b,key)
     if revoked {return false}
-    if user!={} {return user==d.publisher}
-    return slice.contains(d.authorized_keys,key)
+    if user!={} && user==d.publisher || slice.contains(d.testers,key) {return true}
+    if user=={} || len(d.testers)==0 {return false}
+    c,e:=authority.catalog_read(b)
+    if e!=.None {return false}
+    for x in c.devices {if x.user_id==user && slice.contains(d.testers,x.key) {return true}}
+    return false
 }
 
 // A private channel closes every version. Publishing a public version does
 // not grant access to private builds in its history.
-release_visible :: proc(d:^Release_Channel,x:^Release_Entry,key:kai.Key) -> bool {
-    if d.visibility==.Public && (x.visibility==.Public || x.release_id==d.head) {return true}
-    if publisher_access(d,key) {return true}
-    user,revoked:=authority.resolve(d.accounts,key)
-    if revoked {return false}
-    for tester in d.testers {
-        if tester==key {return true}
-        other,_:=authority.resolve(d.accounts,tester)
-        if user!={} && user==other {return true}
-    }
-    return false
+@(private)
+release_shown :: proc(d:^Release_Channel,x:^Release_Entry) -> bool {
+    return d.visibility==.Public && (x.visibility==.Public || x.release_id==d.head)
 }
 
-// Scoped to one backing and one caller. Recheck its document version on
-// every range, without re-verifying the entire signed history on every read.
+// Scoped to one backing and one connection, which ends as its device is
+// revoked. Recheck its document version on every range, without re-verifying
+// the entire signed history on every read.
 Release_Access :: struct {
     version:authority.Version,
     key:kai.Key,
@@ -211,16 +213,16 @@ release_get :: proc(b:authority.Backing,game:online.Game_Id,key:kai.Key,id:onlin
                     access:^Release_Access=nil,write:=false) -> (
     entry:Release_Entry,error:authority.Error,
 ) {
-    if _,revoked:=authority.resolve(b.accounts,key);revoked {return {},.Unauthorized}
     known:authority.Version
     if !write && access!=nil && access.key==key && access.entry.game_id==game &&
        access.entry.release_id==id {known=access.version}
     d,v:=release_load(b,game,known) or_return
     if known!={} && v==known {return access.entry,.None}
-    if write && !publisher_access(&d,key) {return {},.Unauthorized}
+    if _,revoked:=authority.device_lookup(b,key);revoked {return {},.Unauthorized}
+    if write && !publisher_access(b,&d,key) {return {},.Unauthorized}
     i:=release_index(&d,id=={}?d.head:id)
     if i<0 {return {},.Missing}
-    if !release_visible(&d,&d.releases[i],key) {return {},.Unauthorized}
+    if !release_shown(&d,&d.releases[i]) && !release_trusted(b,&d,key) {return {},.Unauthorized}
     if access!=nil {access^={version=v,key=key,entry=d.releases[i]}}
     return d.releases[i],.None
 }
@@ -243,12 +245,11 @@ release_edit :: proc(b:authority.Backing,game:online.Game_Id,key:kai.Key,edit:Re
     for _ in 0..<authority.UPDATE_TRIES {
         d,v,e:=release_load(b,game)
         if e==.Missing && edit.action==.Publish {
-            user,revoked:=authority.resolve(b.accounts,key)
-            if revoked {return .Unauthorized}
-            if user=={} {user=online.release_principal(key)}
-            d={game_id=game,publisher=user,authorized_keys=[]kai.Key{key},accounts=b.accounts}
+            user:=authority.user_of(b,key)
+            if user=={} {return .Unauthorized}
+            d={game_id=game,publisher=user,authorized_keys=[]kai.Key{key}}
         } else if e!=.None {return e}
-        if !publisher_access(&d,key) &&
+        if !publisher_access(b,&d,key) &&
            !(edit.action==.Pin && slice.contains(d.authorized_keys,key)) {return .Unauthorized}
         switch edit.action {
         case .Publish:

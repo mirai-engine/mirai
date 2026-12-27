@@ -33,16 +33,15 @@ s3_release_redirect :: proc(t:^testing.T) {
         }
         bytes:=transmute([]u8)string("sealed release")
         hash:=store.address_of_bytes(bytes)
-        manifest:=online.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
+        user:=rig_join(t,&sv,&p,"alice")
+        manifest:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=user,created_at=1,
             engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
         manifest.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=hash,revision=hash,tree=hash}
         testing.expect_value(t,online.release_manifest_sign(&manifest,&owner),kai.Error.None)
         if !testing.expect_value(t,online.release_publish(&p,&manifest,{bytes}),kai.Error.None) {
             return
         }
-        _,registered:=online.account_register(&p,"alice","Alice","Desktop")
-        if !testing.expect_value(t,registered,kai.Error.None) ||
-           !release_add_windows(t,&sv,&p,&manifest) {return}
+        if !release_add_windows(t,&sv,&p,&manifest) {return}
         path:=fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/linux_x86_64",
                          hub.id_text(manifest.game_id),hub.id_text(manifest.release_id))
         sync.mutex_lock(&m.lock)

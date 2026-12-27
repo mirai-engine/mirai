@@ -6,10 +6,13 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:sync"
+import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/client"
 import "mirai:kai/hub"
+import "mirai:kai/remote"
 import "mirai:std/base"
+import "mirai:store"
 
 @(test)
 old_commands_are_usage_errors :: proc(t:^testing.T) {
@@ -71,9 +74,21 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     testing.expect(t,len(result.token)==64 && result.url=="" && strings.contains(reply,`"url":""`))
     command(t,a,{"init","--project",root})
     command(t,a,{"push","--project",root,"-m","first","--retry"})
-    code:=command(t,a,{"login","--link"})
-    if _,valid:=authority.code_hash(code,2);!testing.expect(t,valid,code) {return}
-    command(t,b,{"login",code,"--server",server,"--device","asus"})
+    // The device that asks, held open while the command under test approves it.
+    asus:store.Store
+    joined:remote.Machine
+    asus,_=store.open(b)
+    if !testing.expect_value(t,remote.machine_open(&joined,&asus),vcs.Error.None) {return}
+    Approver :: struct {t:^testing.T,path:string}
+    approver:=Approver{t,a}
+    pe:=client.pair(&joined,server,"asus",proc(user:rawptr,x:remote.Pair_Request) {
+        w:=(^Approver)(user)
+        testing.expect_value(w.t,command(w.t,w.path,{"approve",x.code}),"asus joined @ana.")
+    },&approver)
+    remote.machine_close(&joined)
+    store.close(&asus)
+    if !testing.expect_value(t,pe,vcs.Error.None) {return}
+    for verb in ([]string{"pair","login"}) {testing.expect(t,strings.contains(command(t,b,{verb}),"asus (this device)"))}
     command(t,b,{"clone","game",other})
     testing.expect(t,strings.contains(command(t,a,{"whoami"}),"asus"))
     status:client.Status_Report
@@ -120,17 +135,17 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     command(t,a,{"access","private","--project",root})
     invite:=command(t,a,{"members","invite","--project",root,"--role","reader","--days","2","--uses","2","--label","testing"})
     if _,valid:=authority.code_hash(invite);!testing.expect(t,valid,invite) {return}
-    command(t,c,{"join",fmt.tprintf("https://example.com/invite/%s",invite),"--handle","guest","--server",server})
+    command(t,c,{"join",fmt.tprintf("https://example.com/invite/%s",invite),"--handle","gus","--server",server})
     command(t,c,{"clone","ana/game",fmt.tprintf("%s/guest-copy",folder)})
-    command(t,a,{"members","add","@guest","--project",root})
-    testing.expect(t,strings.contains(command(t,a,{"members","--project",root}),"@guest  writer"))
-    command(t,a,{"members","add","@guest","--role","admin","--project",root})
-    testing.expect(t,strings.contains(command(t,a,{"members","--project",root}),"@guest  admin"))
-    command(t,a,{"members","remove","@guest","--project",root})
+    command(t,a,{"members","add","@gus","--project",root})
+    testing.expect(t,strings.contains(command(t,a,{"members","--project",root}),"@gus  writer"))
+    command(t,a,{"members","add","@gus","--role","admin","--project",root})
+    testing.expect(t,strings.contains(command(t,a,{"members","--project",root}),"@gus  admin"))
+    command(t,a,{"members","remove","@gus","--project",root})
     unlimited:=command(t,a,{"members","invite","--role","admin","--uses","0","--label","unlimited","--project",root})
     command(t,c,{"join",fmt.tprintf("http://localhost:8080/invite/%s/?from=lan",unlimited)})
-    testing.expect(t,strings.contains(command(t,a,{"members","--project",root}),"@guest  admin"))
-    command(t,a,{"members","remove","@guest","--project",root})
+    testing.expect(t,strings.contains(command(t,a,{"members","--project",root}),"@gus  admin"))
+    command(t,a,{"members","remove","@gus","--project",root})
     command(t,a,{"members","invite","--label","default","--project",root})
     invites:=command(t,a,{"members","invites","--project",root})
     testing.expect(t,strings.contains(invites,"unlimited 1/0 uses") && strings.contains(invites,"default 0/1 uses"),invites)
@@ -144,8 +159,8 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     command(t,b,{"clone","studio","game",fmt.tprintf("%s/studio-copy",folder)})
     team_code:=command(t,a,{"team","invite","studio","--role","reader"})
     command(t,c,{"join",team_code})
-    testing.expect(t,strings.contains(command(t,a,{"members","list","--project",root}),"@guest  reader (team)"))
-    command(t,a,{"team","member","studio","@guest","--remove"})
+    testing.expect(t,strings.contains(command(t,a,{"members","list","--project",root}),"@gus  reader (team)"))
+    command(t,a,{"team","member","studio","@gus","--remove"})
     command(t,a,{"access","transfer","personal","--project",root})
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("another edit"))==nil)
     command(t,a,{"commit","--offline","-m","another edit","--project",root})
@@ -197,7 +212,7 @@ proposal_commands :: proc(t:^testing.T) {
     command(t,a,{"login","--handle","ana","--server",server})
     command(t,a,{"init","--project",root})
     command(t,a,{"push","--project",root,"--public","-m","initial"})
-    command(t,b,{"login","--handle","guest","--server",server})
+    command(t,b,{"login","--handle","gus","--server",server})
     command(t,b,{"clone","ana/game",copy})
     act :: proc(t:^testing.T,s,root:string,args:[]string,loc:=#caller_location) -> (p:client.Proposal_Report) {
         all:=make([dynamic]string,context.temp_allocator)
@@ -265,7 +280,10 @@ login_web :: proc(t:^testing.T) {
     testing.expect(t,len(result.token)==64 && result.url==fmt.tprintf("https://kai.test/#token=%s",result.token))
     url:=command(t,path,{"login","--web"})
     testing.expect(t,strings.has_prefix(url,"https://kai.test/#token=") && url!=result.url)
-    testing.expect_value(t,run({"login","--web","--link"}),2)
+    for args in ([][]string{{"login","--link"},{"login","ABCD-EFGH"},{"login","--json"},{"login","--web","--handle","ana"},
+                            {"pair","ABCD-EFGH"},{"pair","--handle","ana"},{"approve"},{"approve","ABCD"},{"approve","ABCD-EFGH-JKLM"}}) {
+        testing.expectf(t,run(args)==2,"usage for %v",args)
+    }
 }
 
 @(test)
@@ -275,7 +293,7 @@ invite_use_limits :: proc(t:^testing.T) {
     testing.expect(t,a.uses_given && a.uses==65535)
     testing.expect_value(t,args_read("team",{"invite","studio","--uses","0"},&a),0)
     testing.expect(t,a.uses_given && a.uses==0)
-    for args in ([][]string{{"members","invite","--uses","-1"},{"members","invite","--uses","65536"},{"members","add","@guest","--uses","0"}}) {
+    for args in ([][]string{{"members","invite","--uses","-1"},{"members","invite","--uses","65536"},{"members","add","@gus","--uses","0"}}) {
         testing.expect_value(t,run(args),2)
     }
 }

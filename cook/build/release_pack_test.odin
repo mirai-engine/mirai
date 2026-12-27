@@ -343,7 +343,7 @@ release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=base.test_folder(t,"release-version")
     publisher:=kai.identity_make()
-    m:=online.Release_Manifest{game_id={0=1},release_id={0=9},created_at=1,
+    m:=online.Release_Manifest{game_id={0=1},release_id={0=9},publisher={0=3},created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
     game,id:=ka.hex(m.game_id[:]),ka.hex(m.release_id[:])
     endpoint:=fmt.tprintf("localhost:7351#%s",ka.hex(publisher.key[:]))

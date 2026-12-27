@@ -6,7 +6,7 @@ import "core:strings"
 import "mirai:kai"
 import "mirai:kai/authority"
 
-Account :: struct {user:authority.User,teams:[]kai.Team_Id,repos:[]kai.Repo_Id}
+Account :: struct {user:authority.User_Public,teams:[]kai.Team_Id,repos:[]kai.Repo_Id}
 Redemption :: struct #packed {scope:authority.Invite_Scope,role:kai.Role}
 
 @(private)
@@ -18,13 +18,28 @@ id_reply :: proc(l:^Session,kind:kai.Msg,w:^kai.Writer) -> (id:kai.Principal_Id,
     return
 }
 
-user_register :: proc(l:^Session,handle,name,device:string,operator:=[32]u8{}) -> (kai.Principal_Id,kai.Error) {
+// An account just made. Its recovery code is said this once: the server keeps
+// its hash alone.
+Registration :: struct {user:kai.Principal_Id,recovery_code:string}
+
+RECOVERY_CODE_LENGTH :: 32 // 26 symbols of base32 in groups of four
+
+user_register :: proc(l:^Session,handle,name,device:string,operator:=[32]u8{}) -> (made:Registration,error:kai.Error) {
     w:=kai.writer_make(context.temp_allocator)
     kai.write_sized(&w,handle)
     kai.write_sized(&w,name)
     kai.write_sized(&w,device)
     kai.write_value(&w,operator)
-    return id_reply(l,.User_Register,&w)
+    data:=send(l,.User_Register,&w) or_return
+    r:=kai.Reader{data=data}
+    made.user=kai.read_value(&r,kai.Principal_Id)
+    code:=kai.read_sized(&r)
+    if r.short || r.at!=len(data) || made.user=={} || len(code)!=RECOVERY_CODE_LENGTH {return {},session_fail(l,.Corrupt)}
+    for c in transmute([]u8)code {
+        if !(c>='A' && c<='Z' || c>='2' && c<='7' || c=='-') {return {},session_fail(l,.Corrupt)}
+    }
+    made.recovery_code=strings.clone(code,context.temp_allocator)
+    return
 }
 
 @(private)
@@ -48,7 +63,7 @@ user_read :: proc(l:^Session,allocator:=context.temp_allocator) -> (account:Acco
     if r.short {return {},session_fail(l,.Corrupt)}
     doc,ce:=slice.clone(bytes,allocator)
     if ce!=nil {return {},.Out_Of_Memory}
-    u,e:=authority.user_of_bytes(doc,allocator)
+    u,e:=authority.user_public_of_bytes(doc,allocator)
     if e!=.None {
         delete(doc,allocator)
         if e==.Out_Of_Memory {return {},.Out_Of_Memory}
@@ -68,21 +83,9 @@ user_device_revoke :: proc(l:^Session,key:kai.Key) -> kai.Error {
 }
 
 @(private)
-code_reply :: proc(l:^Session,data:[]u8,groups:int) -> (string,kai.Error) {
-    if _,ok:=authority.code_hash(string(data),groups);!ok {return "",session_fail(l,.Corrupt)}
+code_reply :: proc(l:^Session,data:[]u8) -> (string,kai.Error) {
+    if _,ok:=authority.code_hash(string(data));!ok {return "",session_fail(l,.Corrupt)}
     return strings.clone(string(data),context.temp_allocator),.None
-}
-
-pair_make :: proc(l:^Session) -> (code:string,error:kai.Error) {
-    data:=call(l,.Pair_Make,nil) or_return
-    return code_reply(l,data,2)
-}
-
-pair_redeem :: proc(l:^Session,code,device:string) -> (kai.Principal_Id,kai.Error) {
-    w:=kai.writer_make(context.temp_allocator)
-    kai.write_sized(&w,code)
-    kai.write_sized(&w,device)
-    return id_reply(l,.Pair_Redeem,&w)
 }
 
 team_create :: proc(l:^Session,id:kai.Team_Id,handle,name:string) -> kai.Error {
@@ -157,7 +160,7 @@ invite_make :: proc(l:^Session,scope:authority.Invite_Scope,role:kai.Role,second
     kai.write_value(&w,u16le(max_uses))
     kai.write_sized(&w,label)
     data:=send(l,.Invite_Make,&w) or_return
-    return code_reply(l,data,3)
+    return code_reply(l,data)
 }
 
 invite_drop :: proc(l:^Session,scope:authority.Invite_Scope,id:[16]u8) -> kai.Error {
@@ -235,7 +238,7 @@ token_repos :: proc(l:^Session,team:kai.Team_Id) -> (ids:[]kai.Repo_Id,error:kai
 }
 
 Directory :: struct {handle:string,members:[dynamic]Directory_Member}
-Directory_Member :: struct {user:authority.User,role:kai.Role}
+Directory_Member :: struct {user:authority.User_Public,role:kai.Role}
 
 @(private)
 directory_name :: proc(scope:authority.Invite_Scope) -> string {
@@ -269,7 +272,7 @@ directory_read :: proc(data:[]u8) -> (o:Directory,error:kai.Error) {
         }
         append(&o.members,m)
     }
-    if r.short || !authority.handle_valid(o.handle) {return {},.Corrupt}
+    if r.short || !authority.handle_formed(o.handle) {return {},.Corrupt}
     return
 }
 
@@ -291,7 +294,7 @@ machine_devices_refresh :: proc(t:^Machine,l:^Session,owner:authority.Owner) -> 
             machine_team_refresh(t,l,team,l.server) or_return
         } else {kai.told_remove(t.store,team_name(team)) or_return}
     }
-    doc,e:=authority.user_bytes(&a.user)
+    doc,e:=authority.user_public_bytes(&a.user)
     if e!=.None {return .Corrupt}
     return kai.told_set(t.store,cached_name("user-",t.user_id),nil,doc)
 }

@@ -1,44 +1,28 @@
 package service
 
 import "core:sync"
-import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/hub"
-import "mirai:online"
 import "mirai:third_party/sqlite"
 
 @(private)
-watch_begin :: proc(sv:^Service,se:^hub.Caller,id:u32,pair:bool) -> authority.Error {
-    user,first:=watch_install(sv,se,id,pair) or_return
+watch_begin :: proc(sv:^Service,se:^hub.Caller,id:u32) -> authority.Error {
+    user,first:=watch_install(sv,se,id) or_return
     if first {friends_changed(sv,user,true)}
     return .None
 }
 
-// The hub lock precedes the account lock, as in connection admission. Installation
-// and the binding check must be atomic with respect to revocation and pairing.
+// The user is read under the lock of the hub, which a revocation takes to end
+// the connections of its device: one of them never begins to watch after it.
 @(private)
-watch_install :: proc(sv:^Service,se:^hub.Caller,id:u32,pair:bool) -> (
-    user:kai.Principal_Id,first:bool,error:authority.Error,
-) {
+watch_install :: proc(sv:^Service,se:^hub.Caller,id:u32) -> (user:kai.Principal_Id,first:bool,error:authority.Error) {
     sync.mutex_guard(&sv.lock)
-    a:=&sv.accounts
-    sync.mutex_guard(&a.lock)
-    account,revoked:=device_binding(a.db,se.key) or_return
-    if revoked || pair!=(account=={}) {return {},false,.Unauthorized}
-    if pair {
-        left:=sql_scalar(a.db,`SELECT coalesce(max(expires_at),0)-unixepoch()
-            FROM device_requests WHERE public_key=? AND status=0 AND attempts<max_attempts`,
-            se.key) or_return
-        if left<=0 {return {},false,.Missing}
-        if left>online.PAIR_SECONDS {return {},false,.Corrupt}
-        hub.account_watch(se,id,{}) or_return
-        se.watch_until=time.tick_add(time.tick_now(),time.Duration(left)*time.Second)
-        return
-    }
-    first=!watching_account(sv,account)
-    hub.account_watch(se,id,account) or_return
-    return account,first,.None
+    user=authority.user_of(sv.backing,se.key)
+    if user=={} {return {},false,.Unauthorized}
+    first=!watching_account(sv,user)
+    hub.account_watch(se,id,user) or_return
+    return
 }
 
 @(private)
@@ -72,7 +56,7 @@ friends_changed :: proc(sv:^Service,user:kai.Principal_Id,presence:bool) {
         sync.mutex_guard(&a.lock)
         rows,e:=sql_prepare(a.db,`SELECT CASE WHEN user_low=?1 THEN user_high ELSE user_low END
             FROM friendships WHERE (user_low=?1 OR user_high=?1) AND status=1
-            AND (?2=0 OR (SELECT presence_opt_in FROM users WHERE id=?1)=1)`,user,i64(presence))
+            AND (?2=0 OR (SELECT presence_opt_in FROM social_settings WHERE user_id=?1)=1)`,user,i64(presence))
         if e!=.None {return}
         defer sqlite.finalize(rows)
         for {
@@ -90,8 +74,7 @@ friends_changed :: proc(sv:^Service,user:kai.Principal_Id,presence:bool) {
 @(private)
 Account_Change :: struct {
     user,other:kai.Principal_Id,
-    pair,revoke:kai.Key,
-    profile:bool,
+    profile:bool, // the friends of user read it again
 }
 
 @(private)
@@ -101,7 +84,6 @@ account_changed :: proc(sv:^Service,change:Account_Change) {
         sync.mutex_guard(&sv.lock)
         hub.account_event(sv,change.user)
         if change.other!={} {hub.account_event(sv,change.other)}
-        if change.pair!={} {hub.account_event(sv,{},change.pair)}
     }
     if change.profile {friends_changed(sv,change.user,false)}
 }

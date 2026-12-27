@@ -1398,7 +1398,7 @@ a_member_of_no_role_reads_nothing_it_was_not_given :: proc(t:^testing.T) {
     testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=private,name="game"}),kai.Error.None)
     _,ie:=remote.invite_make(&a.l,test_scope(team),.None,3600,1,"guest")
     testing.expect_value(t,ie,kai.Error.Invalid_Argument)
-    _,re:=remote.user_register(&n.l,"guest","Guest","pc")
+    _,re:=remote.user_register(&n.l,"gus","Guest","pc")
     testing.expect_value(t,re,kai.Error.None)
     work:=commit_of(t,&a.s,&a.identity,{{"secret.bin",noise_text(600<<10,1)}})
     testing.expect_value(t,remote.push_head(&a.l,&a.s,private,work,nil),kai.Error.None)

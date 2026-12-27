@@ -7,12 +7,15 @@ import "core:time"
 import "mirai:cook/build"
 import "mirai:editor/api"
 import "mirai:editor/history"
+import vcs "mirai:kai"
 import "mirai:kai/hub"
+import "mirai:kai/remote"
 import "mirai:online"
 import "mirai:online/service"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
+import "mirai:store"
 import "mirai:ui"
 
 Release_Test_Editor :: struct {api:Api,view:Release_View}
@@ -79,6 +82,15 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    {
+        held,e:=store.open(s.store.root)
+        if !testing.expect_value(t,e,store.Error.None) {return}
+        defer store.close(&held)
+        m:remote.Machine
+        testing.expect_value(t,remote.machine_open(&m,&held),vcs.Error.None)
+        defer remote.machine_close(&m)
+        testing.expect_value(t,remote.machine_login(&m,server,"pilot","Pilot","Desktop"),vcs.Error.None)
+    }
     request :: proc(t:^testing.T,s:^Session,v:^Release_View,name:string,
                     params:=Api_Release_Params{}) -> Api_Release_Result {
         method:=api.method_find(&api_state(s).server,name)

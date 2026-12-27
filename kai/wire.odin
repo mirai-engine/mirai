@@ -8,7 +8,7 @@ import "mirai:transport"
 // that does not parse ends the connection. Two that speak different ones find
 // it out as they connect (PROTOCOL).
 
-PROTOCOL :: "kai/29"
+PROTOCOL :: "kai/30"
 KAI_PORT :: 7350 // UDP of a server
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
@@ -25,12 +25,13 @@ Msg :: enum u8 {
     // id, after the Chunks and Lack of a Graph or a Get, which carry it too.
     Ok,            // id, then what the request answers
     Fail,          // id, code u8 (Refusal), then why as text
-    User_Register, // handle, name, device, operator [32]u8 -> principal id
-    User_Read,     // -> sized32 User, u16 x team id, u16 x repo id (owned and shared)
+    User_Register, // handle, name, device, operator [32]u8 -> principal id, sized recovery code: shown once, the server keeps its hash
+    User_Read,     // -> sized32 User_Public, u16 x team id, u16 x repo id (owned and shared)
     User_Device_Revoke, // device key
     Web_Token,     // -> sized one-use token, sized HTTP public origin
-    Pair_Make,     // -> XXXX-XXXX
-    Pair_Redeem,   // code, device -> principal id
+    Pair_Start,    // label, of a device with no account -> sized code XXXX-XXXX, sized approval URL (empty: no web), expires ms i64: an Event (Account) of this id says it was approved, and the connection ends when the code does
+    Pair_Poll,     // code, of the device that started it -> Pair_State u8, principal id, handle, name: the last three once Approved
+    Pair_Approve,  // code, of a device of the account -> sized label of the device that joined it
     Repo_Create,   // repo, owner (kind, id), visibility, team access, name
     Repo_Read,     // repo -> Repo
     Repo_Update,   // repo, visibility, team access, name
@@ -120,6 +121,12 @@ Msg :: enum u8 {
 
 EPHEMERAL_MAX :: 256 // per repository, held until expiry or server shutdown
 EPHEMERAL_SECONDS_MAX :: 7*24*60*60
+
+PAIR_SECONDS :: 600 // a device waits this long to be approved
+
+// What Pair_Poll says of the asking device. Approved holds for as long as the
+// device is of an account; a code the server does not know is Expired.
+Pair_State :: enum u8 {Pending,Approved,Expired}
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
 

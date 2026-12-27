@@ -301,6 +301,10 @@ request_release :: proc(se:^Release_Caller,kind:online.Msg,id:u32,r:^kai.Reader)
         if !(len(allow)==0 && sv.config.release_open || slice.contains(allow,se.key)) {
             return hub.refuse(se,id,.Unauthorized,"this device is not a pilot publisher")
         }
+        // The other requests go on with what one of these granted.
+        if (kind==.Release_Upload_Begin || kind==.Release_Commit) && authority.user_of(sv.backing,se.key)=={} {
+            return hub.refuse(se,id,.Unauthorized,"a game is published by an account: sign this device in to one first")
+        }
     }
     if kind<=.Release_Upload_Finish {
         se.disk_full=false
@@ -337,10 +341,11 @@ request_release :: proc(se:^Release_Caller,kind:online.Msg,id:u32,r:^kai.Reader)
         if !hub.whole(r) {return false}
         d,e:=release_read(b,game)
         if e!=.None {return hub.settle(se,id,e)}
+        trusted:=release_trusted(b,&d,se.key)
         ids:[online.RELEASES_MAX]online.Release_Id
         n:=0
         for &x in d.releases {
-            if x.version==online.RELEASE_VERSION && release_visible(&d,&x,se.key) {ids[n]=x.release_id;n+=1}
+            if x.version==online.RELEASE_VERSION && (trusted || release_shown(&d,&x)) {ids[n]=x.release_id;n+=1}
         }
         if n==0 {return hub.settle(se,id,.Unauthorized)}
         w:=kai.writer_make(context.temp_allocator)

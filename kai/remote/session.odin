@@ -55,6 +55,7 @@ Held :: struct {
     team:kai.Team_Id,
     repo:kai.Repo_Id,
     extension:kai.Msg, // empty-body watch to restore instead of a team
+    pairing:bool,      // of a device that asked to join an account (pair_start): it is not restored
     live:Announcement,
     id:u32, // of the Watch: each event carries it
     events:[EVENTS_HELD][EVENT_BYTES]u8,
@@ -638,14 +639,20 @@ watch_extension :: proc(l:^Session,kind:kai.Msg) -> kai.Error {
 }
 
 @(private)
-watch_start :: proc(l:^Session,kind:kai.Msg,body:[]u8,team:kai.Team_Id) -> kai.Error {
+watch_ask :: proc(l:^Session,kind:kai.Msg,body:[]u8) -> (id:u32,error:kai.Error) {
     if l.held==nil {
         me:runtime.Allocator_Error
-        if l.held,me=new(Held,l.allocator);me!=nil {return .Out_Of_Memory}
+        if l.held,me=new(Held,l.allocator);me!=nil {return 0,.Out_Of_Memory}
     }
-    id:=ask(l,kind,body) or_return
+    id=ask(l,kind,body) or_return
     // Its events may come before its answer.
     l.held^={id=id}
+    return
+}
+
+@(private)
+watch_start :: proc(l:^Session,kind:kai.Msg,body:[]u8,team:kai.Team_Id) -> kai.Error {
+    id:=watch_ask(l,kind,body) or_return
     answer:=answer_wait(l,id) or_return
     if len(answer)!=0 {return session_fail(l,.Corrupt)}
     l.held.team=team
@@ -702,7 +709,7 @@ event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
     if len(bytes)<1+size_of(kai.Team_Id) || bytes[0]==0 || bytes[0]>u8(max(kai.Event_Kind)) {return {},session_fail(l,.Corrupt)}
     event.kind=kai.Event_Kind(bytes[0])
     copy(event.team[:],bytes[1:])
-    if event.team!=l.held.team || (event.kind==.Account)!=(l.held.extension!={}) {
+    if event.team!=l.held.team || (event.kind==.Account)!=(l.held.extension!={} || l.held.pairing) {
         return {},session_fail(l,.Corrupt)
     }
     rest:=bytes[1+size_of(kai.Team_Id):]

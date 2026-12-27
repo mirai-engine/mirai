@@ -116,7 +116,7 @@ match_paste :: proc(s:^Session,t:^Kai_Team) {
         icon=ui.icon_user(u8(User_Icon.Gamepad)),variant="field",height=34,disabled=busy,
         tip="Join a match with a code from the clipboard"})
     shortcut:=.Primary in ctx.input.modifiers && .V in ctx.input.keys_pressed &&
-              ctx.edit.id==0 && ctx.popup.count==0 && a.codes==nil
+              ctx.edit.id==0 && ctx.popup.count==0 && t.recovery.length==0
     if paste.clicked || !busy && shortcut {
         if _,_,ok:=vcs.server_parse(server);!ok {
             notify(s,"Set up the Kai server in Settings > Advanced to join a match.")

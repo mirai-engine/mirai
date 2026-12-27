@@ -352,6 +352,8 @@ http_send :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
 hub_curl_env :: proc(env:[]string) -> []string {
     kept:=0
     for variable in env {
+        GOOGLE :: "KAI_GOOGLE_"
+        if len(variable)>=len(GOOGLE) && strings.equal_fold(variable[:len(GOOGLE)],GOOGLE) {continue}
         if len(variable)>=len(kai.ENV) && strings.equal_fold(variable[:len(kai.ENV)],kai.ENV) {continue}
         env[kept]=variable
         kept+=1

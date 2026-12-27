@@ -16,6 +16,7 @@ Catalog :: struct {
     devices:[dynamic]Device_Entry,
     invites:[dynamic]Invite_Entry,
     passkey_owner:map[string]kai.Principal_Id, // binary credential ID
+    google_owner:map[[32]u8]kai.Principal_Id,
     generation:u64,
     pending:Pending,
 }
@@ -40,6 +41,12 @@ catalog_encode :: proc(c:^Catalog) -> (w:kai.Writer) {
     for x in c.invites {kai.write_value(&w,x.code_hash);kai.write_value(&w,x.scope_kind);kai.write_value(&w,x.scope_id)}
     kai.write_value(&w,u32le(len(c.passkey_owner)))
     for id,user in c.passkey_owner {kai.write_sized(&w,id);kai.write_value(&w,user)}
+    // 0xff cannot be a pending kind, even in a v2 redo record awaiting replay.
+    if len(c.google_owner)>0 {
+        kai.write_value(&w,u8(0xff))
+        kai.write_value(&w,u32le(len(c.google_owner)))
+        for digest,user in c.google_owner {kai.write_value(&w,digest);kai.write_value(&w,user)}
+    }
     kai.write_value(&w,c.pending.kind)
     if c.pending.kind!=.None {
         kai.write_value(&w,c.pending.id)
@@ -56,7 +63,7 @@ index_passkey :: proc(c:^Catalog,id:string,user:kai.Principal_Id) -> Error {
 }
 
 @(private)
-catalog_decode :: proc(body:[]u8,a:runtime.Allocator,version:u16) -> (c:Catalog,error:Error) {
+catalog_decode :: proc(body:[]u8,a:runtime.Allocator) -> (c:Catalog,error:Error) {
     r:=kai.Reader{data=body}
     c.generation=u64(kai.read_value(&r,u64le))
     c.handles=make([dynamic]Handle_Entry,a)
@@ -66,7 +73,7 @@ catalog_decode :: proc(body:[]u8,a:runtime.Allocator,version:u16) -> (c:Catalog,
     n:=int(kai.read_value(&r,u32le))
     for _ in 0..<n {
         x:=Handle_Entry{kai.read_sized(&r),kai.read_value(&r,Owner)}
-        if r.short || !handle_valid(x.handle_lower) || !owner_valid(x.owner) {return {},.Corrupt}
+        if r.short || !handle_formed(x.handle_lower) || !owner_valid(x.owner) {return {},.Corrupt}
         if _,e:=append(&c.handles,x);e!=nil {return {},.Out_Of_Memory}
     }
     n=int(kai.read_value(&r,u32le))
@@ -88,17 +95,28 @@ catalog_decode :: proc(body:[]u8,a:runtime.Allocator,version:u16) -> (c:Catalog,
         if _,e:=append(&c.invites,x);e!=nil {return {},.Out_Of_Memory}
     }
     c.passkey_owner=make(map[string]kai.Principal_Id,a)
-    if version>=2 {
-        n=int(kai.read_value(&r,u32le))
-        for _ in 0..<n {
-            id:=kai.read_sized(&r)
-            user:=kai.read_value(&r,kai.Principal_Id)
-            if r.short || len(id)<1 || len(id)>256 || user=={} || id in c.passkey_owner {return {},.Corrupt}
-            index_passkey(&c,id,user) or_return
-        }
+    n=int(kai.read_value(&r,u32le))
+    for _ in 0..<n {
+        id:=kai.read_sized(&r)
+        user:=kai.read_value(&r,kai.Principal_Id)
+        if r.short || len(id)<1 || len(id)>256 || user=={} || id in c.passkey_owner {return {},.Corrupt}
+        index_passkey(&c,id,user) or_return
     }
+    c.google_owner=make(map[[32]u8]kai.Principal_Id,a)
     p:=&c.pending
-    p.kind=kai.read_value(&r,Doc_Kind)
+    kind:=kai.read_value(&r,u8)
+    if kind==0xff {
+        n=int(kai.read_value(&r,u32le))
+        if n==0 {return {},.Corrupt}
+        for _ in 0..<n {
+            digest:=kai.read_value(&r,[32]u8)
+            user:=kai.read_value(&r,kai.Principal_Id)
+            if r.short || digest=={} || user=={} || digest in c.google_owner {return {},.Corrupt}
+            if _,e:=map_insert(&c.google_owner,digest,user);e!=nil {return {},.Out_Of_Memory}
+        }
+        kind=kai.read_value(&r,u8)
+    }
+    p.kind=Doc_Kind(kind)
     if p.kind!=.None {
         if p.kind<.User || p.kind>.Repo {return {},.Corrupt}
         p.id=kai.read_value(&r,[16]u8)
@@ -138,6 +156,7 @@ catalog_load :: proc(b:Backing,a:=context.temp_allocator) -> (c:Catalog,v:Versio
     for _ in 0..<UPDATE_TRIES {
         data,version,e:=b.get(b.data,"catalog",a)
         if e==.Missing {
+            c.google_owner=make(map[[32]u8]kai.Principal_Id,a)
             c.passkey_owner=make(map[string]kai.Principal_Id,a)
             c.handles=make([dynamic]Handle_Entry,a)
             c.repos=make([dynamic]Repo_Entry,a)
@@ -146,8 +165,7 @@ catalog_load :: proc(b:Backing,a:=context.temp_allocator) -> (c:Catalog,v:Versio
             return
         }
         if e!=.None {return {},{},e}
-        held,_:=doc_version(.Catalog,data)
-        c=catalog_decode(body_of(data,.Catalog) or_return,a,held) or_return
+        c=catalog_decode(body_of(data,.Catalog) or_return,a) or_return
         if c.pending.kind==.None {return c,version,.None}
         catalog_finish(b,&c,version) or_return
     }
@@ -209,10 +227,8 @@ teams_list :: proc(b:Backing,allocator:=context.temp_allocator) -> ([]kai.Team_I
 index_handle :: proc(c:^Catalog,handle:string,owner:Owner) -> Error {
     if !handle_valid(handle) {return .Invalid_Argument}
     lower:=strings.to_lower(handle,context.temp_allocator)
-    for x in c.handles {
-        if x.owner.id==owner.id && x.owner.kind!=owner.kind || x.handle_lower==lower && x.owner!=owner {return .Exists}
-    }
-    for &x in c.handles {if x.owner==owner {x.handle_lower=lower;return .None}}
+    // The ids of users and teams are one space.
+    for x in c.handles {if x.owner.id==owner.id || x.handle_lower==lower {return .Exists}}
     if _,e:=append(&c.handles,Handle_Entry{lower,owner});e!=nil {return .Out_Of_Memory}
     return .None
 }
@@ -264,8 +280,6 @@ repo_devices :: proc(b:Backing,doc:^Repo) -> (keys:[]kai.Key,error:Error) {
         u,_:=user_load(b,x.user_id,context.temp_allocator) or_return
         for d in u.devices {
             if d.revoked {continue}
-            external,blocked:=resolve(b.accounts,d.key)
-            if blocked || external!={} && external!=u.id {continue}
             if _,e:=append(&result,d.key);e!=nil {return nil,.Out_Of_Memory}
         }
     }

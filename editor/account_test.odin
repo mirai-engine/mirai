@@ -11,6 +11,7 @@ import "core:time"
 import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/hub"
 import "mirai:online/service"
 import "mirai:kai/remote"
@@ -44,7 +45,12 @@ account_test_call :: proc(t:^testing.T,s:^Session,server,name,fields:string,
     sv.wait={}
     failure,ok:=api.method_execute(sv,method,params,&w,true)
     if !ok && sv.running.kept!=0 {
-        account_test_wait(s.kai.team.account.task)
+        a:=&s.kai.team.account
+        if a.task!=nil {account_test_wait(a.task)}
+        else {
+            for from:=time.tick_now();!sync.atomic_load(&a.pairing.shown) && !sync.atomic_load(&a.pairing.done) &&
+                time.tick_since(from)<5*time.Second; {time.sleep(time.Millisecond)}
+        }
         sv.wait.retry=true
         failure,ok=api.method_execute(sv,method,params,&w,true)
     }
@@ -69,6 +75,13 @@ account_web_urls_keep_tokens_on_their_server :: proc(t:^testing.T) {
     }) {
         testing.expect_value(t,account_web_url(c.server,c.origin,c.token),c.want)
     }
+    for c in ([]struct {url:string,ok:bool}{
+        {"https://kai.test/pair/ABCD-EFGH",true},{"http://127.0.0.1:9000/pair/ABCD-EFGH",true},
+        {"",false},{"/pair/ABCD-EFGH",false},{"https:///pair/ABCD-EFGH",false},
+        {"https://kai.test/pair/ZZZZ-EFGH",false},{"https://kai.test/pair/ABCD-EFGH?next=x",false},
+        {"https://kai.test/login?to=/pair/ABCD-EFGH",false},{"https://ana@kai.test/pair/ABCD-EFGH",false},
+        {"file:///pair/ABCD-EFGH",false},
+    }) {testing.expectf(t,account_pair_url_valid(c.url,"ABCD-EFGH")==c.ok,"%s",c.url)}
 }
 
 @(test)
@@ -106,7 +119,7 @@ account_sensitive_methods_require_ui :: proc(t:^testing.T) {
     st:=api_state(s)
     st.poll_temp=context.temp_allocator
     sv:=&st.server
-    names:=[]string{"account.register","account.recover","account.approve","account.revoke"}
+    names:=[]string{"account.register","account.approve","account.revoke"}
     for name in names {
         method:=api.method_find(sv,name)
         if !testing.expect(t,method!=nil) {return}
@@ -139,9 +152,11 @@ account_test_gesture :: proc(t:^testing.T,s:^Session,server,name,fields:string) 
 @(private="file")
 account_test_host :: proc(t:^testing.T,sv:^hub.Server,v:^service.Service,publisher:^remote.Session,
                           owner:vcs.Identity,id:u8) -> (token:string) {
+    account,e:=remote.user_read(publisher)
+    if !testing.expect_value(t,e,vcs.Error.None) {return}
     bytes:=transmute([]u8)string("game")
     digest:=store.address_of_bytes(bytes)
-    m:=online.Release_Manifest{game_id={0=id},release_id={0=2},created_at=1,
+    m:=online.Release_Manifest{game_id={0=id},release_id={0=2},publisher=account.user.id,created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
     m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
     testing.expect_value(t,online.release_manifest_sign(&m,&publisher.identity),vcs.Error.None)
@@ -171,6 +186,29 @@ account_test_push :: proc(t:^testing.T,s:^Session,ready:proc(q:^Account_Task) ->
     return testing.expect(t,false,"the watch updates the launcher without a manual refresh",loc=loc)
 }
 
+// Runs the launcher until its request to sign in ended.
+@(private="file")
+account_test_paired :: proc(t:^testing.T,s:^Session,loc:=#caller_location) -> bool {
+    team:=s.kai.team
+    for start:=time.tick_now();time.tick_since(start)<8*time.Second; {
+        account_poll(s,team)
+        if team.account.pairing==nil {return true}
+        time.sleep(time.Millisecond)
+    }
+    return testing.expect(t,false,"the request to sign in ends",loc=loc)
+}
+
+// The code the launcher shows, once it does.
+@(private="file")
+account_test_code :: proc(t:^testing.T,s:^Session,loc:=#caller_location) -> string {
+    p:=s.kai.team.account.pairing
+    if !testing.expect(t,p!=nil,loc=loc) {return ""}
+    for from:=time.tick_now();!sync.atomic_load(&p.shown) && !sync.atomic_load(&p.done) &&
+        time.tick_since(from)<5*time.Second; {time.sleep(time.Millisecond)}
+    testing.expectf(t,sync.atomic_load(&p.shown),"%s",string(p.why[:p.why_length]),loc=loc)
+    return strings.clone(account_pair_code(p),context.temp_allocator)
+}
+
 @(test)
 account_rpc_devices_and_friends :: proc(t:^testing.T) {
     sv:hub.Server
@@ -183,41 +221,48 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
     s:=&k.s
     if !test_commands_open(t,s,&k.editor.api) {return}
     defer test_commands_close(s)
+    for name in ([]string{"account.recover","kai.login"}) {
+        testing.expectf(t,api.method_find(&api_state(s).server,name)==nil,"%s is another way in",name)
+    }
     for name in ([]string{"account.register","account.me","account.pair","account.approve",
-        "account.profile","account.recover","account.revoke","friends.list","friends.request",
+        "account.profile","account.revoke","friends.list","friends.request",
         "friends.respond","friends.remove","friends.block","friends.invite","friends.invites"}) {
         testing.expectf(t,api.method_find(&api_state(s).server,name)!=nil,"%s",name)
     }
     if !account_test_gesture(t,s,server,"account.register",
         `"handle":"@alice","display_name":"Alice","device":"Desktop"`) {return}
-    a:=&s.kai.team.account
-    if !testing.expect(t,a.codes!=nil && a.codes.registration.confirmation_required) {return}
-    user:=a.codes.registration.user
-    code:=strings.clone(a.codes.registration.recovery_codes[0],context.temp_allocator)
+    team:=s.kai.team
+    user:=team.machine.user_id
+    if !testing.expect(t,user!={} && team.recovery.length==remote.RECOVERY_CODE_LENGTH) {return}
+    code:=strings.clone(string(team.recovery.text[:team.recovery.length]),context.temp_allocator)
     account_test_call(t,s,server,"account.me","",false)
-    account_codes_confirm(a)
+    account_test_call(t,s,server,"account.pair","",false)
+    account_recovery_confirm(team)
+    testing.expect_value(t,team.recovery,Recovery_Code{})
     me:=account_test_call(t,s,server,"account.me","")
-    testing.expect(t,strings.contains(me,"alice") && !strings.contains(me,code))
+    testing.expect(t,strings.contains(me,"alice") && !strings.contains(me,code) && strings.contains(me,ka.hex(user[:])))
     account_test_call(t,s,server,"account.profile",`"presence":"on"`)
     second,bob:remote.Session
     if !testing.expect_value(t,remote.session_open_guest(&second,server),vcs.Error.None) {return}
     defer remote.session_close(&second)
-    pair,pe:=online.account_pair_request(&second,"alice","Laptop")
+    pair,pe:=remote.pair_start(&second,"Laptop")
     if !testing.expect_value(t,pe,vcs.Error.None) {return}
     key:=ka.hex(second.identity.key[:])
-    pending:=account_test_call(t,s,server,"account.me","")
-    testing.expect(t,strings.contains(pending,key) && strings.contains(pending,"Laptop"))
-    account_test_gesture(t,s,server,"account.approve",
-        fmt.tprintf(`"request_id":"%s","public_key":"%s","short_code":"%s"`,
-                    ka.hex(pair.request_id[:]),key,pair.short_code))
-    linked,le:=online.account_me(&second)
-    testing.expect(t,le==.None && linked.presence_opt_in && len(linked.devices)==2)
+    if !account_test_gesture(t,s,server,"account.approve",fmt.tprintf(`"code":"%s"`,pair.code)) {return}
+    linked,le:=remote.user_read(&second)
+    shared,se:=online.account_me(&second)
+    testing.expect(t,le==.None && se==.None && linked.user.id==user && len(linked.user.devices)==2 && shared.presence_opt_in)
+    // One revocation, and the device is out of Kai and of Mirai.
     account_test_gesture(t,s,server,"account.revoke",fmt.tprintf(`"public_key":"%s"`,key))
+    _,le=remote.user_read(&second)
+    _,se=online.account_me(&second)
+    testing.expect(t,le!=.None && se!=.None && authority.user_of(sv.backing,second.identity.key)=={})
     if !testing.expect_value(t,remote.session_open_guest(&bob,server),vcs.Error.None) {return}
     defer remote.session_close(&bob)
-    b,be:=online.account_register(&bob,"bob","Bob","PC")
+    made,be:=remote.user_register(&bob,"bob","Bob","PC")
     if !testing.expect_value(t,be,vcs.Error.None) {return}
-    target:=fmt.tprintf(`"user_id":"%s"`,ka.hex(b.user[:]))
+    b:=made.user
+    target:=fmt.tprintf(`"user_id":"%s"`,ka.hex(b[:]))
     testing.expect_value(t,online.friend_request(&bob,"alice"),vcs.Error.None)
     account_test_call(t,s,server,"friends.respond",fmt.tprintf(`%s,"accept":true`,target))
     friends:=account_test_call(t,s,server,"friends.list","")
@@ -247,21 +292,25 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
     pc:=&other.s
     if !test_commands_open(t,pc,&other.editor.api) {return}
     defer test_commands_close(pc)
-    text:=account_test_call(t,pc,server,"account.pair",`"handle":"alice","device":"New PC"`)
+    text:=account_test_call(t,pc,server,"account.pair",`"device":"New PC"`)
     request:Api_Pair
     if !testing.expect(t,json.unmarshal(transmute([]u8)text,&request,
-        allocator=context.temp_allocator)==nil && len(request.short_code)==8) {return}
-    account_test_gesture(t,s,server,"account.approve",fmt.tprintf(
-        `"request_id":"%s","public_key":"%s","deny":true`,request.request_id,request.public_key))
+        allocator=context.temp_allocator)==nil && len(request.code)==9 && !request.signed_in &&
+        request.approve_url=="" && request.expires_at>time.to_unix_seconds(time.now())) {return}
+    // Asked again, the request that waits answers.
+    testing.expect(t,strings.contains(account_test_call(t,pc,server,"account.pair",""),request.code))
     account_test_call(t,pc,server,"account.me","",false)
-    account_test_gesture(t,pc,server,"account.recover",fmt.tprintf(
-        `"handle":"alice","device":"New PC","recovery_code":"%s"`,code))
-    recovered:=account_test_call(t,pc,server,"account.me","")
-    testing.expect(t,strings.contains(recovered,ka.hex(user[:])))
+    if !account_test_gesture(t,s,server,"account.approve",fmt.tprintf(`"code":"%s"`,request.code)) ||
+       !account_test_paired(t,pc) {return}
+    testing.expect(t,pc.kai.team.machine.user_id==user && pc.kai.team.machine.device=="New PC")
+    joined:=account_test_call(t,pc,server,"account.me","")
+    testing.expect(t,strings.contains(joined,ka.hex(user[:])))
+    text=account_test_call(t,pc,server,"account.pair","")
+    testing.expect(t,strings.contains(text,`"signed_in":true`) || strings.contains(text,`"signed_in": true`),text)
 }
 
 @(test)
-account_registration_codes_and_pending :: proc(t:^testing.T) {
+account_is_created_and_links_devices_in_the_launcher :: proc(t:^testing.T) {
     sv:hub.Server
     v:=service.Service{config={release_open=true,play_port=-1}}
     if !kai_server_open(t,&sv,"account-view-hub",extension=service.extension(&v)) {return}
@@ -287,11 +336,11 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
         f:=ui.frame_end(ctx)
         testing.expect(t,!f.overflow && ctx.stats.layout_errors==0)
     }
-    click :: proc(t:^testing.T,s:^Session,id:ui.Id) {
+    click :: proc(t:^testing.T,s:^Session,id:ui.Id,size:=[2]f32{900,900}) {
         rect,found:=ui.widget_rect(s.gui.ctx,id)
         if !testing.expect(t,found) {return}
         for phase in 0..<3 {
-            input:=ui.Input{size={900,900},pointer=ui.rect_center(rect)}
+            input:=ui.Input{size=size,pointer=ui.rect_center(rect)}
             if phase==1 {input.down,input.pressed,input.clicks={.Left},{.Left},1}
             if phase==2 {input.released={.Left}}
             frame(t,s,input)
@@ -345,31 +394,31 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     if !testing.expect(t,a.task!=nil) {return}
     account_test_wait(a.task)
     account_poll(s,kai_team)
-    if !testing.expect(t,a.codes!=nil && a.codes.registration.confirmation_required) {return}
+    if !testing.expect(t,kai_team.recovery.length>0 && kai_team.machine.handle=="alice") {return}
     frame(t,s,{size={900,900},pointer_absent=true})
     api_state(s).stepping=true
     frame(t,s,{size={900,900},pointer_absent=true})
-    _,exposed:=ui.widget_rect(&ctx,ui.id(&ctx,"account_codes_saved",0))
-    testing.expect(t,!exposed && a.codes!=nil)
+    _,exposed:=ui.widget_rect(&ctx,ui.id(&ctx,"recovery_saved"))
+    testing.expect(t,!exposed && kai_team.recovery.length>0)
     api_state(s).stepping=false
     frame(t,s,{size={900,900},pointer_absent=true})
     frame(t,s,{size={900,900},pointer={2,2},pressed={.Left},down={.Left}})
-    if !testing.expect(t,a.codes!=nil) {return}
-    rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,"account_codes_saved",0))
+    if !testing.expect(t,kai_team.recovery.length>0) {return}
+    rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,"recovery_saved"))
     if !testing.expect(t,found) {return}
     frame(t,s,{size={900,900},pointer=ui.rect_center(rect),released={.Left}})
     frame(t,s,{size={900,900},pointer=ui.rect_center(rect),pressed={.Left},down={.Left}})
     frame(t,s,{size={900,900},pointer=ui.rect_center(rect),released={.Left}})
-    if !testing.expect(t,a.codes==nil) {return}
+    if !testing.expect(t,kai_team.recovery.length==0) {return}
     second:remote.Session
     if !testing.expect_value(t,remote.session_open_guest(&second,server),vcs.Error.None) {return}
     defer remote.session_close(&second)
-    req,pe:=online.account_pair_request(&second,"alice","Laptop")
+    req,pe:=remote.pair_start(&second,"Laptop")
     if !testing.expect_value(t,pe,vcs.Error.None) {return}
     bob:remote.Session
     if !testing.expect_value(t,remote.session_open_guest(&bob,server),vcs.Error.None) {return}
     defer remote.session_close(&bob)
-    _,be:=online.account_register(&bob,"bob","Bob","PC")
+    _,be:=remote.user_register(&bob,"bob","Bob","PC")
     if !testing.expect_value(t,be,vcs.Error.None) {return}
     testing.expect_value(t,online.friend_request(&bob,"alice"),vcs.Error.None)
     projects_view_set(s,.Recent)
@@ -378,34 +427,33 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     if !testing.expect(t,a.task!=nil) {return}
     account_test_wait(a.task)
     account_poll(s,kai_team)
-    if !testing.expect(t,a.view!=nil && len(a.view.me.pending)==1) {return}
+    if !testing.expect(t,a.view!=nil && a.view.me.user_id!="") {return}
     testing.expect_value(t,a.view.me.display_name,"alice")
-    testing.expect_value(t,a.view.me.pending[0].request_id,ka.hex(req.request_id[:]))
     frame(t,s,{size={900,900},pointer_absent=true})
-    for view in ([]Projects_View{.Friends,.Account}) {
-        rect,badge:=ui.widget_rect(&ctx,ui.id(&ctx,"pending",int(view)))
-        testing.expectf(t,badge && rect.w>0 && rect.x+rect.w<PROJECTS_SIDEBAR,
-                        "Projects shows pending %v at %v",view,rect)
-    }
+    badge_rect,badge:=ui.widget_rect(&ctx,ui.id(&ctx,"pending",int(Projects_View.Friends)))
+    testing.expectf(t,badge && badge_rect.w>0 && badge_rect.x+badge_rect.w<PROJECTS_SIDEBAR,"Projects shows pending at %v",badge_rect)
     projects_view_set(s,.Account)
     frame(t,s,{size={900,900},pointer_absent=true})
-    ui.id_push(&ctx,ui.id(&ctx,ka.hex(req.request_id[:])))
-    _,review:=ui.widget_rect(&ctx,ui.id(&ctx,"pair_code"))
-    approve:=ui.id(&ctx,"pair_decide",0)
-    ui.id_pop(&ctx)
-    testing.expect(t,review)
-    a.code_len=copy(a.code[:],req.short_code)
-    click(t,s,approve)
-    if !testing.expect(t,a.task!=nil) {return}
+    click(t,s,ui.id(&ctx,"link_device"))
+    approve:=ui.id(&ctx,"link_approve")
+    // A dialog is centered in the window, here the size of the launcher.
+    window :: [2]f32{880,560}
+    a.code_len=copy(a.code[:],"nope")
+    for _ in 0..<2 {frame(t,s,{size=window,pointer_absent=true})}
+    click(t,s,approve,window)
+    testing.expect(t,a.task==nil && a.link_device,"what is no code is not sent")
+    a.code_len=copy(a.code[:],req.code)
+    for _ in 0..<2 {frame(t,s,{size=window,pointer_absent=true})}
+    click(t,s,approve,window)
+    if !testing.expect(t,a.task!=nil && !a.link_device && a.code_len==0) {return}
     account_test_wait(a.task)
     account_poll(s,kai_team)
-    me,e:=online.account_me(&second)
-    testing.expect(t,e==.None && len(me.pending)==0 && len(me.devices)==2)
+    me,e:=remote.user_read(&second)
+    testing.expect(t,e==.None && len(me.user.devices)==2)
     projects_view_set(s,.Friends)
-    if !account_test_push(t,s,proc(q:^Account_Task) -> bool {return len(q.me.pending)==0}) {return}
+    if !account_test_push(t,s,proc(q:^Account_Task) -> bool {return len(q.me.devices)==2}) {return}
     frame(t,s,{size={900,900},pointer_absent=true})
-    _,device_badge:=ui.widget_rect(&ctx,ui.id(&ctx,"pending",int(Projects_View.Account)))
-    testing.expect(t,!device_badge && a.view.labels.notices.friends==1)
+    testing.expect(t,a.view.labels.notices.friends==1)
     _,paste:=ui.widget_rect(&ctx,ui.id(&ctx,"matches_action",0))
     testing.expect(t,paste)
     if !testing.expect_value(t,len(a.view.friends.friends),1) {return}
@@ -429,7 +477,7 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     if !account_test_push(t,s,proc(q:^Account_Task) -> bool {
         return q.labels.notices.friends==0 && q.friends.friends[0].status==.Accepted
     }) {return}
-    testing.expect_value(t,online.account_profile_set(&bob,"Bob",true),vcs.Error.None)
+    testing.expect_value(t,online.account_presence_set(&bob,true),vcs.Error.None)
     testing.expect_value(t,online.account_watch(&bob),vcs.Error.None)
     if !account_test_push(t,s,proc(q:^Account_Task) -> bool {return q.friends.friends[0].online}) {return}
     ui.id_push(&ctx,ui.id(&ctx,a.view.friends.friends[0].user_id))
@@ -497,10 +545,9 @@ launcher_counts_only_pending_requests_and_live_invitations :: proc(t:^testing.T)
         friends={friends={{status=.Incoming},{status=.Accepted,user_id="friend",handle="alice"},
                           {status=.Outgoing},{status=.Blocked}}},
         invites={invites={{expires_at=20,from_user="friend"},{expires_at=12,from_user="unknown"}}},
-        me={pending={{expires_at=14}}},
     }
     for c in ([]struct{now:i64,n:Account_Notices}{
-        {10,{3,1,12}}, {12,{2,1,14}}, {14,{2,0,20}}, {20,{1,0,0}},
+        {10,{3,12}}, {12,{2,20}}, {20,{1,0}},
     }) {testing.expect_value(t,account_notices(&q,c.now),c.n)}
     account_labels(&q)
     if !testing.expect_value(t,len(q.labels.matches),2) {return}
@@ -586,88 +633,79 @@ account_test_shown :: proc(s:^Session,p:^Projects) {
     s.kai.team.account.visible=true // so that nothing but the test asks for a read
 }
 
+// Signing in waits beside the rest of the launcher until a device of the account
+// approves it, and is then the login of Kai and of Mirai at once.
 @(test)
-a_pending_pairing_outlives_refreshes_and_outages :: proc(t:^testing.T) {
-    root:=strings.concatenate({base.test_folder(t,"account-pairing-hub"),"/server"},context.temp_allocator)
-    start :: proc(t:^testing.T,sv:^hub.Server,v:^service.Service,root:string,port:int) -> bool {
-        why,ok:=hub.server_start(sv,{root=root,host="127.0.0.1",port=port,open=true,extension=service.extension(v)})
-        return testing.expectf(t,ok,"%s",why)
-    }
+signing_in_waits_for_an_approval_or_a_cancel :: proc(t:^testing.T) {
     sv:hub.Server
     v:service.Service
-    if !start(t,&sv,&v,root,-1) {return}
-    running:=true
-    defer if running {hub.server_stop(&sv)}
-    port:=sv.port
-    server:=kai_server_text(&sv)
-    first:remote.Session
-    if !testing.expect_value(t,remote.session_open_guest(&first,server),vcs.Error.None) {return}
-    defer remote.session_close(&first)
-    _,ae:=online.account_register(&first,"alice","Alice","Desktop")
-    if !testing.expect_value(t,ae,vcs.Error.None) {return}
-    k:=kai_fixture(t,"account-pairing")
-    if k==nil {return}
-    s:=&k.s
-    if !test_commands_open(t,s,&k.editor.api) {return}
-    defer test_commands_close(s)
-    p:=new(Projects)
-    defer free(p)
-    account_test_shown(s,p)
-    defer s.projects=nil
-    if !account_test_gesture(t,s,server,"account.pair",`"handle":"alice","device":"Laptop"`) {return}
-    a:=&s.kai.team.account
-    waiting :: proc(a:^Account_View) -> bool {
-        return a.view.watch!=nil && a.view.watch.pairing && a.pair_expires!=0 && a.pair_code!={}
-    }
-    testing.expect(t,waiting(a))
-    code:=a.pair_code
-
-    a.refresh=true
-    if !account_test_read(t,s) {return}
-    testing.expect(t,waiting(a) && a.pair_code==code,"a refresh keeps the request")
-
-    // The watch gives up while the server is away.
-    hub.server_stop(&sv)
-    running=false
-    sync.atomic_store(&a.view.watch.cancel,true)
-    for from:=time.tick_now();!sync.atomic_load(&a.view.watch.ended) && time.tick_since(from)<5*time.Second; {
-        time.sleep(time.Millisecond)
-    }
-    if !account_test_read(t,s) {return}
-    testing.expect_value(t,a.view.error,vcs.Error.Unreachable)
-    testing.expect(t,a.pair_code==code && a.pair_expires!=0 && a.retry!={},"an outage keeps the code")
-    sv,v={},{}
-    if !start(t,&sv,&v,root,port) {return}
-    running=true
-    a.retry=time.tick_now()
-    if !account_test_read(t,s) {return}
-    testing.expect(t,waiting(a) && a.pair_code==code,"the request is watched again")
-
-    owner:remote.Session
-    if !testing.expect_value(t,remote.session_open(&owner,server,first.identity),vcs.Error.None) {return}
-    defer remote.session_close(&owner)
-    me,e:=online.account_me(&owner)
-    if !testing.expect(t,e==.None && len(me.pending)==1) {return}
-    pending:=me.pending[0]
-    testing.expect_value(t,online.account_pair_approve(&owner,pending.request_id,pending.public_key,
-                                                       string(code[:]),true),vcs.Error.None)
-    if !account_test_push(t,s,proc(q:^Account_Task) -> bool {return q.me.handle=="alice"}) {return}
-    testing.expect(t,a.pair_expires==0 && !a.view.watch.pairing)
-}
-
-@(test)
-registering_or_a_denial_ends_a_pending_pairing :: proc(t:^testing.T) {
-    sv:hub.Server
-    v:service.Service
-    if !kai_server_open(t,&sv,"account-pair-end-hub",extension=service.extension(&v)) {return}
+    if !kai_server_open(t,&sv,"account-pairing-hub",extension=service.extension(&v)) {return}
     defer hub.server_stop(&sv)
     server:=kai_server_text(&sv)
     first:remote.Session
     if !testing.expect_value(t,remote.session_open_guest(&first,server),vcs.Error.None) {return}
     defer remote.session_close(&first)
-    _,ae:=online.account_register(&first,"alice","Alice","Desktop")
+    alice,ae:=remote.user_register(&first,"alice","Alice","Desktop")
     if !testing.expect_value(t,ae,vcs.Error.None) {return}
-    k:=kai_fixture(t,"account-pair-end")
+    k:=kai_fixture(t,"account-pairing")
+    if k==nil {return}
+    s:=&k.s
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    k.gui.ctx,k.gui.begun=&ctx,true
+    if !test_commands_open(t,s,&k.editor.api) {return}
+    defer test_commands_close(s)
+    p:=new(Projects)
+    defer free(p)
+    account_test_shown(s,p)
+    defer s.projects=nil
+    team:=s.kai.team
+    a:=&team.account
+    team.fields.server_length=copy(team.fields.server[:],server)
+    drawn :: proc(t:^testing.T,s:^Session,name:string) -> bool {
+        ctx:=s.gui.ctx
+        for _ in 0..<2 {
+            ui.frame_begin(ctx,{size={900,700},pointer_absent=true})
+            if ui.box(ctx,{width=ui.fixed(880),height=ui.fixed(560)}) {projects_body(s,false)}
+            f:=ui.frame_end(ctx)
+            testing.expect(t,!f.overflow && ctx.stats.layout_errors==0)
+        }
+        _,found:=ui.widget_rect(ctx,ui.id(ctx,name))
+        return found
+    }
+    a.mode=.Pair
+    testing.expect(t,!drawn(t,s,"account_username"),"signing in asks for no username")
+
+    command_execute(s,api_state(s),"account.pair",`{"device":"Laptop"}`)
+    if code:=account_test_code(t,s);!testing.expect(t,len(code)==9 && drawn(t,s,"account_code")) {return}
+    testing.expect(t,!drawn(t,s,"account_browser"),"a server with no web opens no browser")
+    sync.atomic_store(&a.pairing.cancel,true)
+    if !account_test_paired(t,s) {return}
+    testing.expect(t,team.machine.user_id=={} && !drawn(t,s,"account_code"))
+
+    command_execute(s,api_state(s),"account.pair",`{"device":"Laptop"}`)
+    code:=account_test_code(t,s)
+    // The launcher goes on meanwhile.
+    a.refresh=true
+    if !account_test_read(t,s) {return}
+    testing.expect(t,a.view.error==.Unauthorized && a.view.watch==nil && a.pairing!=nil)
+    label,e:=remote.pair_approve(&first,code)
+    if !testing.expect(t,e==.None && label=="Laptop") || !account_test_paired(t,s) {return}
+    testing.expect(t,team.machine.user_id==alice.user && team.machine.server==server && team.machine.name=="Alice")
+    if !account_test_push(t,s,proc(q:^Account_Task) -> bool {return q!=nil && q.me.handle=="alice"}) {return}
+    testing.expect(t,account_signed_in(team) && a.view.watch!=nil && team.recovery.length==0)
+}
+
+// A device its account knows, in a store that lost its login, is logged in to
+// Kai as the launcher reads the account.
+@(test)
+the_account_shown_is_the_login_of_the_machine :: proc(t:^testing.T) {
+    sv:hub.Server
+    v:service.Service
+    if !kai_server_open(t,&sv,"account-login-hub",extension=service.extension(&v)) {return}
+    defer hub.server_stop(&sv)
+    k:=kai_fixture(t,"account-login")
     if k==nil {return}
     s:=&k.s
     if !test_commands_open(t,s,&k.editor.api) {return}
@@ -676,24 +714,17 @@ registering_or_a_denial_ends_a_pending_pairing :: proc(t:^testing.T) {
     defer free(p)
     account_test_shown(s,p)
     defer s.projects=nil
-    PAIR :: `"handle":"alice","device":"Laptop"`
-    if !account_test_gesture(t,s,server,"account.pair",PAIR) {return}
-    a:=&s.kai.team.account
-    me,e:=online.account_me(&first)
-    if !testing.expect(t,e==.None && len(me.pending)==1) {return}
-    testing.expect_value(t,online.account_pair_approve(&first,me.pending[0].request_id,
-        me.pending[0].public_key,"",false),vcs.Error.None)
-    if !account_test_push(t,s,proc(q:^Account_Task) -> bool {return q.method=="account.me"}) {return}
-    testing.expect(t,a.view.error==.Unauthorized && a.view.watch==nil && a.pair_expires==0 && a.retry=={})
-
-    if !account_test_gesture(t,s,server,"account.pair",PAIR) {return}
-    testing.expect(t,a.view.watch!=nil && a.view.watch.pairing)
-    if !account_test_gesture(t,s,server,"account.register",
-        `"handle":"bob","display_name":"Bob","device":"Laptop"`) || !testing.expect(t,a.codes!=nil) {return}
-    account_codes_confirm(a)
+    team:=s.kai.team
+    server:=kai_server_text(&sv)
+    l:remote.Session
+    if !testing.expect_value(t,remote.session_open(&l,server,team.machine.identity),vcs.Error.None) {return}
+    defer remote.session_close(&l)
+    made,e:=remote.user_register(&l,"alice","Alice","Desktop")
+    if !testing.expect(t,e==.None && team.machine.user_id=={}) {return}
+    team.fields.server_length=copy(team.fields.server[:],server)
+    team.account.refresh=true
     if !account_test_read(t,s) {return}
-    testing.expect(t,account_signed_in(s.kai.team) && a.view.me.handle=="bob" && a.pair_expires==0 &&
-                     a.view.watch!=nil && !a.view.watch.pairing)
+    testing.expect(t,account_signed_in(team) && team.machine.user_id==made.user && team.machine.server==server)
 }
 
 @(test)
@@ -701,7 +732,7 @@ an_account_without_a_seat_to_watch_stays_signed_in :: proc(t:^testing.T) {
     sv:hub.Server
     v:service.Service
     root:=strings.concatenate({base.test_folder(t,"account-busy-hub"),"/server"},context.temp_allocator)
-    why,ok:=hub.server_start(&sv,{root=root,host="127.0.0.1",port=-1,open=true,accounts=16,
+    why,ok:=hub.server_start(&sv,{root=root,host="127.0.0.1",port=-1,open=true,account_seats=16,
                                   accounts_per_user=8,extension=service.extension(&v)})
     if !testing.expectf(t,ok,"%s",why) {return}
     defer hub.server_stop(&sv)
@@ -715,8 +746,8 @@ an_account_without_a_seat_to_watch_stays_signed_in :: proc(t:^testing.T) {
         `"handle":"alice","display_name":"Alice","device":"Desktop"`) {return}
     team:=s.kai.team
     a:=&team.account
-    if !testing.expect(t,a.codes!=nil) {return}
-    account_codes_confirm(a)
+    if !testing.expect(t,team.recovery.length>0) {return}
+    account_recovery_confirm(team)
     others:[7]remote.Session // all this account may watch with
     defer for &l in others {remote.session_close(&l)}
     for &l in others {
@@ -753,7 +784,7 @@ a_burst_of_account_events_is_read_once :: proc(t:^testing.T) {
     l:remote.Session
     if !testing.expect_value(t,remote.session_open_guest(&l,kai_server_text(&sv)),vcs.Error.None) {return}
     defer remote.session_close(&l)
-    reg,e:=online.account_register(&l,"alice","Alice","Desktop")
+    reg,e:=remote.user_register(&l,"alice","Alice","Desktop")
     if !testing.expect(t,e==.None) ||
        !testing.expect_value(t,online.account_watch(&l),vcs.Error.None) {return}
     q:=new(Account_Task)
@@ -761,7 +792,7 @@ a_burst_of_account_events_is_read_once :: proc(t:^testing.T) {
     defer account_task_free(q)
     {
         context.allocator=runtime.heap_allocator() // as the worker of a request has
-        if !testing.expect_value(t,account_listen(q,&l,false),vcs.Error.None) {return}
+        if !testing.expect_value(t,account_listen(q,&l),vcs.Error.None) {return}
     }
     soonest:=max(time.Duration)
     for _ in 0..<3 {
@@ -818,8 +849,8 @@ a_hidden_launcher_watches_its_account_again_after_an_outage :: proc(t:^testing.T
     testing.expect(t,a.task==nil)
     p.shown,a.visible,a.refresh=true,true,false
     if !account_test_gesture(t,s,server,"account.register",
-        `"handle":"alice","display_name":"Alice","device":"Desktop"`) || !testing.expect(t,a.codes!=nil) {return}
-    account_codes_confirm(a)
+        `"handle":"alice","display_name":"Alice","device":"Desktop"`) || !testing.expect(t,team.recovery.length>0) {return}
+    account_recovery_confirm(team)
     if !account_test_read(t,s) || !testing.expect(t,account_signed_in(team) && a.view.watch!=nil) {return}
 
     p.shown=false

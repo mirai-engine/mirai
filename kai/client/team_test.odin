@@ -2255,7 +2255,7 @@ test_team :: proc(t:^remote.Machine,server,handle:string,operator:[32]u8) -> (id
 
 @(private)
 test_join :: proc(t:^remote.Machine,server,code:string) -> (id:vcs.Team_Id,error:vcs.Error) {
-    x:=remote.machine_invite_redeem(t,server,code,t.name,t.name,t.device) or_return
+    x:=remote.machine_invite_redeem(t,server,code,strings.concatenate({t.name,"-guest"},context.temp_allocator),t.name,t.device) or_return
     return vcs.Team_Id(x.scope.id),.None
 }
 

@@ -28,6 +28,8 @@ Machine :: struct {
     name:string,
     device:string,     // of this machine
     why:string,        // what the last failure was and how to fix it, in the temp allocator
+    recovery_code:string, // of the account a login just made, to be shown once: nothing keeps it but this
+    registered:proc(t:^Machine), // nil, or told of recovery_code as soon as there is one, before anything that may fail or take long
     generation:u64,    // atomic: moves whenever what a server said changes here
     cancel:^bool,      // set by another thread: ends the waits of the sessions the machine opens with no cancel of their own
     allocator:runtime.Allocator,
@@ -87,6 +89,7 @@ machine_close :: proc(t:^Machine) {
     delete(t.handle,t.allocator)
     delete(t.name,t.allocator)
     delete(t.device,t.allocator)
+    machine_recovery_forget(t)
     crypto.zero_explicit(&t.identity,size_of(kai.Identity))
     t^={}
 }
@@ -381,14 +384,28 @@ link_name :: proc(local:kai.Repo_Id,buffer:^[len(LINK_PREFIX)+32]u8) -> string {
     return string(buffer[:])
 }
 
-// Login registers an unbound device or resumes the account bound to this key.
+machine_recovery_forget :: proc(t:^Machine) {
+    if t.recovery_code=="" {return}
+    crypto.zero_explicit(raw_data(t.recovery_code),len(t.recovery_code))
+    delete(t.recovery_code,t.allocator)
+    t.recovery_code=""
+}
+
+// Login resumes the account bound to this key, or registers this device as a
+// new one, whose recovery code is then in t.recovery_code.
 machine_login :: proc(t:^Machine,server,handle,name,device:string,operator:=[32]u8{}) -> kai.Error {
     l:Session
     machine_dial(t,server,&l) or_return
     defer session_close(&l)
     _,e:=user_read(&l)
     if e==.Unauthorized || e==.Missing {
-        if _,re:=user_register(&l,handle,name,device,operator);re!=.None {return machine_said(t,&l,re)}
+        made,re:=user_register(&l,handle,name,device,operator)
+        if re!=.None {return machine_said(t,&l,re)}
+        machine_recovery_forget(t)
+        code,me:=strings.clone(made.recovery_code,t.allocator)
+        if me!=nil {return machine_fail(t,.Out_Of_Memory,"the account was made but its recovery code was lost to memory: generate another in the web app")}
+        t.recovery_code=code
+        if t.registered!=nil {t.registered(t)}
     } else if e!=.None {return machine_said(t,&l,e)}
     return machine_refresh(t,&l)
 }
@@ -400,7 +417,7 @@ machine_refresh :: proc(t:^Machine,l:^Session) -> kai.Error {
     device:string
     for d in u.devices {if d.key==t.identity.key && !d.revoked {device=d.name}}
     if device=="" {return .Unauthorized}
-    doc,de:=authority.user_bytes(&u)
+    doc,de:=authority.user_public_bytes(&u)
     if de!=.None {return .Corrupt}
     // A refresh replaces the active account's membership cache. Local
     // workspaces and their server-qualified links survive an account change.
@@ -429,9 +446,9 @@ machine_refresh :: proc(t:^Machine,l:^Session) -> kai.Error {
     return .None
 }
 
-machine_user :: proc(t:^Machine,allocator:=context.temp_allocator) -> (u:authority.User,error:kai.Error) {
+machine_user :: proc(t:^Machine,allocator:=context.temp_allocator) -> (u:authority.User_Public,error:kai.Error) {
     _,doc:=kai.told_get(t.store,cached_name("user-",t.user_id),allocator) or_return
-    x,e:=authority.user_of_bytes(doc,allocator)
+    x,e:=authority.user_public_of_bytes(doc,allocator)
     return x,e==.None && x.id==t.user_id?.None:.Corrupt
 }
 
@@ -448,22 +465,6 @@ machine_repo_refresh :: proc(t:^Machine,l:^Session,id:kai.Repo_Id) -> (o:authori
     machine_directory_refresh(t,l,{.Repo,([16]u8)(id)}) or_return
     sync.atomic_add(&t.generation,1)
     return x,.None
-}
-
-machine_pair_make :: proc(t:^Machine) -> (code:string,error:kai.Error) {
-    l:Session
-    machine_connect(t,&l) or_return
-    defer session_close(&l)
-    code,error=pair_make(&l)
-    return code,machine_said(t,&l,error)
-}
-
-machine_pair_redeem :: proc(t:^Machine,server,code,device:string) -> kai.Error {
-    l:Session
-    machine_dial(t,server,&l) or_return
-    defer session_close(&l)
-    if _,e:=pair_redeem(&l,code,device);e!=.None {return machine_said(t,&l,e)}
-    return machine_refresh(t,&l)
 }
 
 machine_team_create :: proc(t:^Machine,handle,name:string) -> (id:kai.Team_Id,error:kai.Error) {

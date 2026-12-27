@@ -11,6 +11,7 @@ import ka "mirai:cook/kai"
 import "mirai:cook/textures"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:online"
 import "mirai:platform"
@@ -112,7 +113,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
         }
         row.title=launcher_game_title(row.title)
         explore_installed(row,root)
-        if handle,ok:=online.account_handle(game.handle);ok {row.author=fmt.tprintf("@%s",handle)}
+        if authority.handle_formed(game.handle) {row.author=fmt.tprintf("@%s",game.handle)}
         else {row.author="Unlinked publisher"}
         explore_image(row,game.thumbnail)
         if row.has_copies {explore_cached_cover(row,root)}
@@ -142,7 +143,7 @@ match_cover :: proc(row:^Explore_Game,save:bool) {
     if !ok || len(data)==0 || json.unmarshal(data,&game,allocator=a)!=nil ||
        game.game_id!=p.game_id || game.release_id!=p.release_id ||
        game.publisher!=p.user_id || game.key!=ka.hex(key[:]) {return}
-    if handle,valid:=online.account_handle(game.handle);valid {row.author=fmt.tprintf("@%s",handle)}
+    if authority.handle_formed(game.handle) {row.author=fmt.tprintf("@%s",game.handle)}
     explore_image(row,game.thumbnail)
     if save && row.thumbnail!=0 {explore_cached_cover(row,root)}
 }

@@ -1,5 +1,6 @@
 package editor
 
+import "core:crypto"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
@@ -8,7 +9,7 @@ import sdl "vendor:sdl3"
 import "mirai:cook/build"
 import "mirai:editor/api"
 import vcs "mirai:kai"
-import "mirai:kai/remote"
+import "mirai:kai/authority"
 import "mirai:online"
 import "mirai:platform"
 import "mirai:std/base"
@@ -17,25 +18,27 @@ import "mirai:ui"
 ACCOUNT_RETRY :: 3*time.Second
 ACCOUNT_RETRY_MAX :: 60*time.Second // while the server has no seat for the watch
 
-ACCOUNT_LOSS :: "If you lose every approved device and all recovery codes, you lose access to your account."
+// Of the account this device made, shown until the person says it is saved:
+// the server keeps its hash alone.
+Recovery_Code :: struct {
+    text:[64]u8,
+    length:int,
+    copied:time.Tick, // zero until it is on the clipboard
+}
 
 Account_View :: struct {
-    task,view,reply,codes,match,catalog:^Account_Task,
+    task,view,reply,match,catalog:^Account_Task,
+    pairing:^Account_Pairing,
     catalog_problem:string,
-    visible,refresh,custom,edit_name:bool,
-    mode:enum {Create,Pair,Recover},
+    visible,refresh,edit_name:bool,
+    mode:enum {Create,Pair},
     display:[vcs.NAME_MAX]u8,
     display_len:int,
-    edit_device,link_device,add_friend,show_blocked,show_key:bool,
-    handle,friend:[online.HANDLE_MAX+1]u8,
+    edit_device,link_device,add_friend,show_blocked:bool,
+    handle,friend:[authority.HANDLE_MAX+1]u8,
     handle_len,friend_len:int,
-    recover:[32]u8,
-    recover_len:int,
-    code:[8]u8,
+    code:[16]u8,
     code_len:int,
-    approving:[32]u8,
-    pair_code:[8]u8,
-    pair_expires:i64,
     revoking:[64]u8,
     scroll:f32,
     retry:time.Tick,
@@ -51,8 +54,8 @@ Account_Labels :: struct {
 }
 
 Account_Notices :: struct {
-    friends,devices:int,
-    expires:i64, // earliest pending invitation or approval, Unix seconds
+    friends:int,
+    expires:i64, // earliest pending invitation, Unix seconds
 }
 
 account_notices :: proc(q:^Account_Task,now:i64) -> (n:Account_Notices) {
@@ -61,11 +64,6 @@ account_notices :: proc(q:^Account_Task,now:i64) -> (n:Account_Notices) {
         if x.expires_at<=now {continue}
         n.friends+=1
         if n.expires==0 || x.expires_at<n.expires {n.expires=x.expires_at}
-    }
-    for d in q.me.pending {
-        if d.expires_at<=now {continue}
-        n.devices+=1
-        if n.expires==0 || d.expires_at<n.expires {n.expires=d.expires_at}
     }
     return
 }
@@ -105,12 +103,10 @@ account_server :: proc(t:^Kai_Team) -> string {
     return kai_typed(t.fields.server[:],t.fields.server_length)
 }
 
-account_codes_confirm :: proc(a:^Account_View) {
-    online.account_codes_saved(&a.codes.registration)
-    // Labels still reference the arena until the confirmation frame is painted.
-    account_task_free(a.reply)
-    a.reply,a.codes=a.codes,nil
-    a.refresh=true
+// Only once the person said it is saved.
+account_recovery_confirm :: proc(t:^Kai_Team) {
+    crypto.zero_explicit(&t.recovery,size_of(t.recovery))
+    t.account.refresh=true
 }
 
 @(private)
@@ -151,38 +147,18 @@ account_view_set :: proc(s:^Session,t:^Kai_Team,q:^Account_Task) {
     }
     account_task_free(a.view)
     a.view=q
-    if q.method=="account.pair" {
-        copy(a.pair_code[:],q.pair.short_code)
-        a.pair_expires=q.pair.expires_at
-    }
-    // Unauthorized without a watch: the server has no pending request of this device.
-    if q.me.user_id!="" || q.error==.Unauthorized && q.watch==nil {a.pair_code,a.pair_expires={},0}
     a.retry={}
     if q.watch!=nil {a.backoff=0}
-    else if q.error==.Unreachable || a.pair_expires>time.to_unix_seconds(time.now()) {
-        a.retry=time.tick_add(time.tick_now(),ACCOUNT_RETRY)
-    } else if q.me.user_id!="" {a.retry=account_backoff(a)}
-    if q.me.user_id!="" {
-        if len(q.me.pending)>0 && a.approving=={} {
-            copy(a.approving[:],q.me.pending[0].request_id)
-        }
-    }
-    if q.me.user_id!="" && t.machine.name=="" {
-        for d in q.me.devices {
-            if d.current {
-                if remote.machine_profile_set(&t.machine,q.me.display_name,d.device_name)==.None {
-                    t.reread=true
-                }
-                break
-            }
-        }
-    }
+    else if q.error==.Unreachable {a.retry=time.tick_add(time.tick_now(),ACCOUNT_RETRY)}
+    else if q.me.user_id!="" {a.retry=account_backoff(a)}
+    if q.logged {kai_team_wrote(s)}
     editor_ui_wake(s)
 }
 
 account_poll :: proc(s:^Session,t:^Kai_Team) {
     a:=&t.account
     if a.reply!=nil {account_task_free(a.reply);a.reply=nil}
+    account_pair_poll(s,t)
     shown:=t.status==.Open && s.projects!=nil && s.projects.shown
     if v:=a.view;shown && v!=nil && v.labels.notices.expires!=0 {
         if now:=time.to_unix_seconds(time.now());now>=v.labels.notices.expires {
@@ -204,7 +180,7 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
                 a.view.watch=nil
                 a.refresh=true
             }
-        } else if a.refresh && !w.pairing {
+        } else if a.refresh {
             sync.atomic_store(&w.refresh,true)
             a.refresh=false
         }
@@ -253,26 +229,28 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
                 explore_refresh_game(a.catalog,build.release_default_root(),q.params.game_id)
                 if q.why=="" {notify(s,"Opening game")}
             }
-        case q.registration.confirmation_required:
-            a.codes=q
-            if s.projects!=nil {projects_view_set(s,.Account)}
-        case q.method=="account.me" || q.method=="account.pair" && q.error==.None:
-            account_view_set(s,t,q)
+        case q.method=="account.me": account_view_set(s,t,q)
         case:
+            if q.recovery.length>0 {
+                t.recovery=q.recovery
+                if s.projects!=nil {projects_view_set(s,.Account)}
+            }
+            if q.logged {kai_team_wrote(s)}
             if q.error!=.None {notify(s,q.why)}
             else if q.method=="friends.invite" {notify(s,"Invitation sent")}
+            else if q.method=="account.approve" {notify(s,fmt.tprintf("%s joined your account",q.joined))}
             account_changed_here(t)
             account_task_free(q)
         }
     }
-    if a.codes!=nil {return}
+    if t.recovery.length>0 {return}
     server:=account_server(t)
     if a.view!=nil && a.view.params.server!=server {
         account_task_free(a.view)
         a.view=nil
-        a.pair_code,a.pair_expires={},0
-        a.approving,a.revoking={},{}
-        a.show_key,a.show_blocked=false,false
+        if a.pairing!=nil {sync.atomic_store(&a.pairing.cancel,true)}
+        a.revoking={}
+        a.show_blocked=false
         a.refresh=true
     }
     // Hidden, only the watch of an account already open comes back.
@@ -286,20 +264,27 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
     }
 }
 
-account_codes_build :: proc(s:^Session,a:^Account_View) {
-    ctx:=s.gui.ctx
-    // Never reuse the frame showing the codes for an API capture or simulated input.
+account_recovery_build :: proc(s:^Session,t:^Kai_Team) {
+    ctx,a,r:=s.gui.ctx,&t.account,&t.recovery
+    // Never reuse the frame showing the code for an API capture or simulated input.
     editor_ui_wake(s)
     if st:=api_state(s);st!=nil && (st.stepping || st.in_call>0) {return}
-    if ui.modal(ctx,ui.id(ctx,"account_codes"),{width=430,gap=8,scroll=&a.scroll}) {
-        kai_head(ctx,"SAVE YOUR RECOVERY CODES",-1)
-        kai_line(ctx,ACCOUNT_LOSS,"danger")
-        kai_line(ctx,"Each code works once. Store these privately. You cannot see them again.")
-        for code in a.codes.registration.recovery_codes {
-            ui.label(ctx,code,ui.metric(ctx,"font"),ui.tone(ctx,"text"))
+    if ui.modal(ctx,ui.id(ctx,"account_recovery"),{width=430,padding=20,gap=12,scroll=&a.scroll,fill=LAUNCHER_CARD}) {
+        ui.label(ctx,"Save your recovery code",17,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+        ui.text(ctx,"If you lose every device, this code gives you the account back in Kai Web. You cannot see it again.",
+                ui.prose(ctx,13,ui.tone(ctx,"text_muted")))
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
+            ui.text_field(ctx,ui.id(ctx,"recovery_text"),r.text[:],&r.length,{read_only=true,height=35,width=ui.GROW})
+            left:=KAI_COPIED_SHOW-time.tick_since(r.copied)
+            copied:=r.copied!={} && left>0
+            if copied {ui.redraw_at(ctx,ctx.time+time.duration_seconds(left))}
+            if launcher_icon_button(ctx,ui.id(ctx,"recovery_copy"),copied?.Check:ui.icon_user(u8(User_Icon.Paste)),copied?"Copied":"Copy",size=35).clicked &&
+               s.app!=nil && s.app.platform!=nil && platform.clipboard_set(s.app.platform,string(r.text[:r.length])) {
+                r.copied=time.tick_now()
+            }
         }
-        if kai_action(ctx,"account_codes_saved","I saved these recovery codes","accent","") {
-            account_codes_confirm(a)
+        if ui.button(ctx,ui.id(ctx,"recovery_saved"),{label="I saved this code",variant="accent",width=-1,height=36,center=true}).clicked {
+            account_recovery_confirm(t)
         }
     }
 }
@@ -311,17 +296,23 @@ account_web_url :: proc(server,origin,token:string) -> string {
     if token=="" {return ""}
     site:=strings.trim_suffix(origin,"/")
     if origin=="" && server==vcs.OFFICIAL_SERVER {site=official}
-    // Only hand the OS a web origin, never an arbitrary URI from a custom server.
+    if !account_web_origin(site) {return ""}
+    return fmt.tprintf("%s/#token=%s",site,token)
+}
+
+// Only hand the OS a web origin, never an arbitrary URI from a custom server.
+@(private)
+account_web_origin :: proc(site:string) -> bool {
     host:=strings.trim_prefix(site,"https://")
     if host==site {host=strings.trim_prefix(site,"http://")}
-    if host==site || host=="" || len(site)>2048 {return ""}
+    if host==site || host=="" || len(site)>2048 {return false}
     for c in host {
         switch c {
         case 'a'..='z','0'..='9','-','.',':','[',']':
-        case: return ""
+        case: return false
         }
     }
-    return fmt.tprintf("%s/#token=%s",site,token)
+    return true
 }
 
 @(private)
@@ -333,7 +324,8 @@ account_web_open :: proc(s:^Session,url:string) {
 @(private)
 account_web_button :: proc(s:^Session,t:^Kai_Team) {
     ctx:=s.gui.ctx
-    signed:=t.machine.user_id!={}
+    // Offline, the machine still knows its login.
+    signed:=t.machine.user_id!={} && !(t.account.view!=nil && t.account.view.error==.Unauthorized)
     if !launcher_button(ctx,ui.id(ctx,"account_web"),{label="Open Kai Web",icon=.Link,
        variant="field",height=34,disabled=signed && t.account.task!=nil}).clicked {return}
     if st:=api_state(s);st!=nil && (st.stepping || st.in_call>0) {return}
@@ -388,55 +380,71 @@ account_page :: proc(s:^Session) {
 @(private)
 account_form :: proc(s:^Session,t:^Kai_Team) {
     ctx,a,f:=s.gui.ctx,&t.account,&t.fields
-    if a.codes!=nil {return}
+    if t.recovery.length>0 {return}
+    if p:=a.pairing;p!=nil && !sync.atomic_load(&p.cancel) {account_pairing_build(s,p);return}
     if a.task!=nil && a.task.method=="account.me" && a.view==nil {kai_line(ctx,"Connecting..."); return}
     if v:=a.view;v!=nil && v.error!=.None && v.error!=.Unauthorized {kai_line(ctx,v.why,"danger")}
-    if left:=a.pair_expires-time.to_unix_seconds(time.now());left>0 {
-        kai_line(ctx,fmt.tprintf("Enter %s on an approved device · expires in %ds",string(a.pair_code[:]),left),"text")
-    }
-    title,action:="Create account","Create account"
-    if a.mode==.Pair {title,action="Sign in","Pair this device"}
-    if a.mode==.Recover {title,action="Recover account","Recover account"}
-    ui.label(ctx,title,25,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+    create:=a.mode==.Create
+    ui.label(ctx,create?"Create account":"Sign in",25,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),align_y=.Center}) {
-        create:=a.mode==.Create
-        if a.mode!=.Recover {ui.label(ctx,create?"Already have an account?":"New to Mirai?",ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))}
-        link:=a.mode==.Recover?"Back to sign in":create?"Sign in":"Create account"
-        if ui.button(ctx,ui.id(ctx,"account_mode"),{label=link,variant="ghost",height=26}).clicked {
-            a.mode=a.mode==.Pair?.Create:.Pair
-            a.recover,a.recover_len={},0
+        ui.label(ctx,create?"Already have an account?":"New to Mirai?",ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))
+        if ui.button(ctx,ui.id(ctx,"account_mode"),{label=create?"Sign in":"Create account",variant="ghost",height=26}).clicked {
+            a.mode=create?.Pair:.Create
             return
         }
     }
-    launcher_field(ctx,"account_username",a.handle[:],&a.handle_len,"Username")
-    username:=kai_typed(a.handle[:],a.handle_len)
-    if strings.has_prefix(username,"@") {username=username[1:]}
-    if a.mode==.Create {launcher_field(ctx,"account_name",a.display[:],&a.display_len,"Display name (optional)",hint=username)}
-    else if a.mode==.Recover {launcher_field(ctx,"account_recover",a.recover[:],&a.recover_len,"Recovery code",password=true)}
+    username:=strings.trim_prefix(kai_typed(a.handle[:],a.handle_len),"@")
+    server:=account_server(t)
+    if create {
+        launcher_field(ctx,"account_username",a.handle[:],&a.handle_len,"Username")
+        launcher_field(ctx,"account_name",a.display[:],&a.display_len,"Display name (optional)",hint=username)
+        if server!=vcs.OFFICIAL_SERVER {
+            launcher_field(ctx,"account_operator",f.operator[:],&f.operator_length,"Operator secret (closed servers)",password=true)
+        }
+    }
     if f.device_length==0 {a.edit_device=true}
     if a.edit_device {launcher_field(ctx,"account_device",f.device[:],&f.device_length,"Device name")}
     else if ui.button(ctx,ui.id(ctx,"device_edit"),{label="Customize device name",icon=.Edit,variant="ghost",height=26,padding=1,size=ui.metric(ctx,"font_small")}).clicked {a.edit_device=true}
     device:=kai_typed(f.device[:],f.device_length)
-    if _,_,ok:=vcs.server_parse(account_server(t));!ok {
+    if _,_,ok:=vcs.server_parse(server);!ok {
         if kai_action(ctx,"account_setup","Set up Kai server in Settings","field","") {
             projects_view_set(s,.Settings)
             s.projects.advanced=true
         }
-    } else if ui.button(ctx,ui.id(ctx,"account_submit",0),{label=action,variant="accent",width=-1,height=40,center=true,disabled=a.task!=nil || username=="" || device=="" || a.mode==.Recover && a.recover_len!=32}).clicked {
-        handle,valid:=online.account_handle(kai_typed(a.handle[:],a.handle_len),true)
-        if !valid {notify(s,"Choose an available username of 3-24 letters, digits, _ or -. Start with a letter."); return}
-        common:=fmt.tprintf(`"handle":%s,"device":%s`,kai_quote(handle),kai_quote(device))
-        switch a.mode {
-        case .Create:
+    } else if ui.button(ctx,ui.id(ctx,"account_submit",0),{label=create?"Create account":"Sign in",variant="accent",width=-1,height=40,center=true,
+        disabled=a.task!=nil || a.pairing!=nil || device=="" || create && username==""}).clicked {
+        if create {
+            if !authority.handle_valid(username) {notify(s,"Choose another username of 3-24 letters, digits, _ or -. Start with a letter."); return}
             name:=kai_typed(a.display[:],a.display_len)
-            kai_ask(s,"account.register",`{{%s,"display_name":%s}}`,common,kai_quote(name!=""?name:username))
-        case .Pair: kai_ask(s,"account.pair",`{{%s}}`,common)
-        case .Recover:
-            kai_ask(s,"account.recover",`{{%s,"recovery_code":%s}}`,common,kai_quote(string(a.recover[:a.recover_len])))
-            a.recover,a.recover_len={},0
-        }
+            kai_ask(s,"account.register",`{{"handle":%s,"display_name":%s,"device":%s,"operator":%s}}`,kai_quote(username),
+                    kai_quote(name!=""?name:username),kai_quote(device),kai_quote(kai_typed(f.operator[:],f.operator_length)))
+            f.operator,f.operator_length={},0
+        } else {kai_ask(s,"account.pair",`{{"device":%s}}`,kai_quote(device))}
     }
-    if a.mode==.Pair && kai_action(ctx,"account_recovery","Use a recovery code","ghost","") {a.mode=.Recover}
+    if !create && server==vcs.OFFICIAL_SERVER && kai_action(ctx,"account_lost","Lost every device? Recover in Kai Web","ghost","") {
+        account_web_open(s,account_web_url("","",""))
+    }
+}
+
+// What this device shows while it waits to be let into an account.
+@(private)
+account_pairing_build :: proc(s:^Session,p:^Account_Pairing) {
+    ctx:=s.gui.ctx
+    if !sync.atomic_load(&p.shown) {kai_line(ctx,"Connecting...");return}
+    ui.label(ctx,"Approve this device",25,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+    link:=p.url_length>0
+    ui.text(ctx,link?"Approve it in your browser, or enter this code on a device that is signed in, in Account > Link device.":
+                     "Enter this code on a device that is signed in, in Account > Link device.",
+            ui.prose(ctx,13,ui.tone(ctx,"text_muted")))
+    if ui.box(ctx,{id=ui.id(ctx,"account_code"),track=true,width=ui.GROW,height=ui.fixed(64),align_x=.Center,align_y=.Center,fill=LAUNCHER_WELL,radius=6}) {
+        ui.label(ctx,account_pair_code(p),28,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD,spacing=0.06)
+    }
+    left:=max(p.expires_at-time.to_unix_seconds(time.now()),0)
+    kai_line(ctx,fmt.tprintf("Expires in %d:%02d",left/60,left%60))
+    if link && ui.button(ctx,ui.id(ctx,"account_browser"),{label="Open browser",icon=.Link,variant="accent",width=-1,height=40,center=true}).clicked {
+        account_web_open(s,string(p.url[:p.url_length]))
+    }
+    if kai_action(ctx,"account_pair_cancel","Cancel","ghost","") {sync.atomic_store(&p.cancel,true)}
 }
 
 @(private)
@@ -473,63 +481,33 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),align_y=.Center}) {
         ui.label(ctx,"Devices",15,ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
         if launcher_button(ctx,ui.id(ctx,"link_device"),{label="Link device",icon=.Plus,variant="field"}).clicked {
-            a.link_device,a.refresh=true,true
+            a.link_device=true
         }
     }
     if a.link_device {
         closed:=false
-        if ui.modal(ctx,ui.id(ctx,"device_instructions"),{width=378,padding=20,gap=15,
-           close=&closed,own_cross=true,fill=LAUNCHER_CARD}) {
+        if ui.modal(ctx,ui.id(ctx,"device_link"),{width=378,padding=20,gap=15,close=&closed,fill=LAUNCHER_CARD}) {
             ui.label(ctx,"Link device",17,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-            ui.text(ctx,fmt.tprintf("On the new device, open Account, sign in as %s and choose Pair this device. Approve the request here using the code shown there.",v.labels.handle),
+            ui.text(ctx,"On the new device, open Account and choose Sign in. Enter the code it shows. It joins your account with full access.",
                     ui.prose(ctx,13,ui.tone(ctx,"text_muted")))
-            if launcher_button(ctx,ui.id(ctx,"check_devices"),{label="Check for requests",variant="accent"}).clicked {
-                closed,a.refresh=true,true
+            launcher_field(ctx,"link_code",a.code[:],&a.code_len,"Code",hint="XXXX-XXXX",width=160)
+            _,ok:=authority.code_hash(kai_typed(a.code[:],a.code_len),2)
+            if launcher_button(ctx,ui.id(ctx,"link_approve"),{label="Approve",variant="accent",disabled=!ok || a.task!=nil}).clicked {
+                kai_ask(s,"account.approve",`{{"code":%s}}`,kai_quote(kai_typed(a.code[:],a.code_len)))
+                closed=true
             }
         }
-        if closed || len(m.pending)>0 {a.link_device=false}
+        if closed {a.link_device,a.code,a.code_len=false,{},0}
     }
-    now:=time.to_unix_seconds(time.now())
-    for d in m.pending {
-        if d.expires_at<=now {continue}
-        ui.id_push(ctx,ui.id(ctx,d.request_id))
-        defer ui.id_pop(ctx)
-        if launcher_form(ctx,LAUNCHER_FIELD_SHORT,6) {
-            kai_line(ctx,fmt.tprintf("Pair %s · expires in %ds",d.device_name,d.expires_at-now),"text")
-            if string(a.approving[:])!=d.request_id {
-                if kai_action(ctx,"review_pair","Review device","field","") {
-                    copy(a.approving[:],d.request_id)
-                    a.code,a.code_len={},0
-                    a.show_key=false
-                }
-                continue
-            }
-            if ui.button(ctx,ui.id(ctx,"pair_key"),{label="Device key",variant="ghost",
-               icon=a.show_key?.Chevron_Down:.Chevron_Right,height=28}).clicked {a.show_key=!a.show_key}
-            if a.show_key {kai_line(ctx,d.public_key)}
-            launcher_field(ctx,"pair_code",a.code[:],&a.code_len,"Pairing code",width=140)
-            if i:=kai_buttons(s,"pair_decide",{"Approve","Deny"},disabled=a.task!=nil);i>=0 {
-                if i==0 && a.code_len!=8 {notify(s,"Enter the eight-digit code");continue}
-                kai_ask(s,"account.approve",
-                    `{{"request_id":%s,"public_key":%s,"short_code":%s,"deny":%t}}`,
-                    kai_quote(d.request_id),kai_quote(d.public_key),
-                    kai_quote(string(a.code[:a.code_len])),i==1)
-                a.approving,a.code,a.code_len={},{},0
-                a.show_key=false
-            }
-        }
-    }
-    active:=0
-    for d in m.devices {if d.revoked_at==0 {active+=1}}
     for d,i in m.devices {
         if i>0 {launcher_divider(ctx)}
         ui.id_push(ctx,ui.id(ctx,d.public_key))
         defer ui.id_pop(ctx)
-        what:=d.current?"This device":d.revoked_at!=0?"Revoked":"Approved"
+        what:=d.current?"This device":d.revoked?"Revoked":"Approved"
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(58),gap=12,align_y=.Center}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Laptop)),LAUNCHER_DIM,21)
             launcher_identity(ctx,d.device_name,what)
-            if d.revoked_at==0 {
+            if !d.revoked {
                 popup:=ui.id(ctx,"device_menu")
                 launcher_overflow_button(ctx,ui.id(ctx,"device_options"),popup,"Device options",disabled=a.task!=nil)
                 if ui.popup(ctx,popup,{min_width=156,align_right=true}) {
@@ -540,13 +518,13 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
                 }
             }
         }
-        if d.revoked_at!=0 || string(a.revoking[:])!=d.public_key {continue}
+        if d.revoked || string(a.revoking[:])!=d.public_key {continue}
         if launcher_form(ctx,LAUNCHER_FIELD_SHORT,6) {
-            if active==1 {kai_line(ctx,"Last active device. "+ACCOUNT_LOSS,"danger")}
+            kai_line(ctx,d.current?"You sign out here, and this device cannot join an account again.":
+                                   "It signs out everywhere and cannot join an account again.","danger")
             if i:=kai_buttons(s,"revoke_confirm",{"Confirm revoke","Cancel"});i>=0 {
                 if i==0 {
-                    kai_ask(s,"account.revoke",`{{"public_key":%s,"force":%t}}`,
-                            kai_quote(d.public_key),active==1)
+                    kai_ask(s,"account.revoke",`{{"public_key":%s}}`,kai_quote(d.public_key))
                 }
                 a.revoking={}
             }
@@ -651,7 +629,7 @@ account_invitations :: proc(s:^Session,v:^Account_Task,now:i64) {
         if x.expires_at<=now {continue}
         ui.id_push(ctx,ui.id(ctx,x.invite_id))
         defer ui.id_pop(ctx)
-        if first && a.match==nil && a.task==nil && a.codes==nil && x.invite_id!="" &&
+        if first && a.match==nil && a.task==nil && s.kai.team.recovery.length==0 && x.invite_id!="" &&
            base.text_get(a.inspected[:])!=x.invite_id {
             // Resolve the pinned release only. Downloading and launching require a click.
             base.text_set(a.inspected[:],x.invite_id)

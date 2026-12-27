@@ -158,7 +158,7 @@ outbox_open :: proc(se:^Caller) -> bool {
 // watch, watch from the one it has: watches never take the last of them.
 @(private)
 account_seat_free :: proc(sv:^Server,user:kai.Principal_Id,watch:=false) -> bool {
-    all,own:=sv.options.accounts,sv.options.accounts_per_user
+    all,own:=sv.options.account_seats,sv.options.accounts_per_user
     if watch {
         all-=all/ACCOUNT_RESERVE
         own-=own/ACCOUNT_RESERVE
@@ -182,8 +182,8 @@ team_watch_seat :: proc(sv:^Server,x:^Slot) -> bool {
     return true
 }
 
-// Under sv.lock. The extension authenticates the principal, or a pending
-// device (zero principal) which may only hear about its own pairing.
+// Under sv.lock. Who calls it authenticated the principal, or a device with no
+// account (zero principal), which may only hear about its own pairing.
 account_watch :: proc(se:^Caller,id:u32,user:kai.Principal_Id) -> authority.Error {
     sv:=se.sv
     x:=&sv.slots[se.slot]

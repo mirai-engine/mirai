@@ -103,12 +103,10 @@ a_match_is_announced_found_and_joined_by_its_code :: proc(t:^testing.T) {
         return
     }
     defer remote.session_close(&member)
-    _,ae:=online.account_register(&owner,"alice","Alice","Desktop")
-    bob,be:=online.account_register(&member,"bob","Bob","Laptop")
-    if !testing.expect(t,ae==.None && be==.None) {return}
+    alice,bob:=rig_join(t,&sv,&owner,"alice"),rig_join(t,&sv,&member,"bob")
     bytes:=transmute([]u8)string("game")
     digest:=store.address_of_bytes(bytes)
-    m:=online.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
+    m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=alice,created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
     m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
     testing.expect_value(t,online.release_manifest_sign(&m,&owner.identity),kai.Error.None)
@@ -213,7 +211,7 @@ a_match_is_announced_found_and_joined_by_its_code :: proc(t:^testing.T) {
     missing.status=.Ok
     join.join.guest_dh=transport.key_pair_from({1=8}).public
     admitted:=play_call(t,joined,join).admission.ticket
-    testing.expect(t,admitted.is_guest==0 && admitted.account_id==([16]u8)(bob.user) &&
+    testing.expect(t,admitted.is_guest==0 && admitted.account_id==([16]u8)(bob) &&
         wire.ticket_verify(admitted,server_key,l.host_key,l.game_id,l.release_id,1,now))
     testing.expect_value(t,pending(&sv),1)
     testing.expect_value(t,online.friend_block(&owner,"@bob",true),kai.Error.None)

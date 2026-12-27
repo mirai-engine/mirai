@@ -124,12 +124,12 @@ For the toolchain `00..1f`, the namespace `cache-native-tools` and the name `n`,
 The standalone backing lives under `<root>/state/`. A backing implements get, prefix
 list and compare-and-swap put. A zero expected version creates a document. An empty
 write deletes it. The version is an opaque 32-byte value. Complete a pending catalog
-write before serving a read. The optional `Accounts` resolver and `hub.Extension`
-are host hooks. Extension document kinds start at 16.
+write before serving a read. Every device key resolves through the catalog alone.
+`hub.Extension` is the host's hook. Its document kinds start at 16.
 
-Documents start with `KAU2 | kind:u8 | 0:u8 | version:u16le`. User and catalog
-writers use version 2 and accept version 1 on read. Other kinds use version 1.
-Fields follow in order, packed, little endian. IDs are 16 bytes, keys
+Documents start with `KAU2 | kind:u8 | 0:u8 | version:u16le`. User and catalog are
+version 2, the other kinds version 1. Refuse any other version. Fields follow in order,
+packed, little endian. IDs are 16 bytes, keys
 (Ed25519), hashes and revisions are 32 bytes. Paths use lowercase hex IDs. Times
 are signed Unix nanoseconds (`i64`), strings are UTF-8 prefixed by their byte count
 (`u16`), lists have a `u16` count unless marked otherwise, flags and enums are bytes.
@@ -137,10 +137,10 @@ Owner is `kind (user=0, team=1), id`. Roles in order are none, reader, writer, a
 
 | Kind and key | Body |
 | --- | --- |
-| 1 · `user/<id>` | id, handle, name, devices[(key, name, added, revoked)], recovery_hash, passkeys[(credential_id, public_key, sign_count:u32, name, added_at)] |
+| 1 · `user/<id>` | id, handle, name, devices[(key, name, added, revoked)], recovery_hash, optional Google binding, passkeys[(credential_id, public_key, sign_count:u32, name, added_at)] |
 | 2 · `team/<id>` | id, handle, name, maker ID, cache policy, members[(user ID, role)], departed[(user ID, left)], invites[], tokens[(hash, scopes, issuer ID, expiry, label)] |
 | 3 · `repo/<id>` | id, owner, name, visibility (private=0, public=1), team access (inherit=0, explicit only=1), members[(user ID, role)], invites[] |
-| 4 · `catalog` | generation:u64, five u32-counted indexes, pending kind and optional redo data |
+| 4 · `catalog` | generation:u64, five u32-counted indexes, optional Google index, pending kind and optional redo data |
 | 5 · `refs/<repo_id>` | Five u16 counts followed by branches, device backups, locks, moves and obliterated objects in [encoder order](../kai/authority/refs.odin). A nonzero private overlay revision, when present, occupies the last 32 bytes. |
 | 6, 7 · `uploads/<repo_id>`, `artifacts/<repo_id>` | [Upload leases](../kai/authority/uploads.odin) and [artifact records](../kai/authority/artifacts.odin) |
 | 8 · `proposal/<repo_id>/<num>` | repo ID, number:u32, status, author ID, title, body, target branch, winner:u16, created, updated, solutions[], comments[] |
@@ -161,23 +161,41 @@ the message with `user <principal_id_hex>`. Start the next segment when a line w
 segment past 256 KiB.
 
 The catalog indexes are (lowercase handle, owner), (owner, lowercase repo name, repo ID),
-(device key, user ID), (code hash, scope kind, scope ID) and (credential ID, user ID).
-The fifth index is absent in version 1. A pending kind of zero
+(device key, user ID), (code hash, scope kind, scope ID), (credential ID, user ID)
+and optionally (Google digest, user ID). When nonempty, the Google index
+starts with `0xff` followed by its u32 count and entries. Otherwise the pending
+kind follows the passkey index immediately. Each Google digest has one owner. Update this
+index and the user together through the catalog redo record.
+A pending kind of zero
 ends the record. Otherwise read the target ID, expected version and remaining document
 bytes, apply the conditional write idempotently, then clear the pending kind by CAS.
 Handle and per-owner name lookups are case-insensitive. Read the canonical handle
-from the owner document. Transfers require admin rights on both the current
-and destination owners. Revocation retains the device binding and must leave
-at least one active credential across both devices and passkeys.
+from the owner document. Users and teams share one space of handles. A handle has
+3 to 24 ASCII letters, digits, `-` or `_` and starts with a letter. Nobody registers,
+in any case: `admin`, `root`, `system`, `mirai`, `kai`, `guest`, `support`, `staff`,
+`official`, `help`, `api`, `www`, `play`, `games`, `mod`, `moderator` or `security`.
+Reserved words bind registration. A document is valid by the form of its handle alone. Transfers
+require admin rights on both the current and destination owners. Revocation retains the device
+binding and must leave at least one active credential across devices, passkeys and Google. An
+unlinked user has an all-zero `google` field in memory and no binding on disk. A linked user has
+`0xffff:u16le` before the passkey count, followed by the 32-byte digest and then the normal passkey
+count. The digest is `SHA256("google\0" + sub)` with one NUL byte before the UTF-8 subject. The
+digest stays out of `User_Public` and web responses.
 
 A user has up to 256 devices and 32 passkeys. Each credential ID (1–256 bytes)
 and raw COSE public key (up to 2,048 bytes) has a u16 byte length. Credential IDs
-are globally unique. The 32-byte recovery hash is zero when unset. Version 1
-ends after devices. UDP `kai/29` `User_Read` still emits that device-only layout
-and excludes recovery and WebAuthn data. An HTTP principal can own repositories
-without an Ed25519 key. Browser merges use the server key in the legacy refs
-journal when there is no source device. Device-specific locks still check the
-actual device key.
+are globally unique. The 32-byte recovery hash is zero when unset. An HTTP principal can own
+repositories without an Ed25519 key. Browser merges use the server key in the legacy refs journal
+when there is no source device. Device-specific locks still check the actual device key.
+
+The user document stays on the server. What leaves it is `User_Public`, with no header:
+
+```text
+id, handle, name, devices[(key, name, added, revoked)], passkeys[(credential_id, name, added_at)]
+```
+
+It has no recovery hash, public key or signature counter, and a secret added to
+the user document later stays out of it.
 
 A persistent invite is (invite ID, hash, role, issuer ID, expiry, max uses:u16,
 uses:u16, label). Scope kind is repo=0 or team=1. Issue 12 random symbols from
@@ -237,7 +255,7 @@ Workspace state lives under `.kai/`, outside every tree. The local store default
 to `~/.kai/store`. Set `KAI_HOME` to relocate the parent directory. A Told record tracks overlay
 synchronization, rules and conflicts. The tracked `.kaiprivate` patterns themselves are public.
 
-## Wire · kai/29
+## Wire · kai/30
 
 The [UDP transport](../transport/README.md) authenticates the device with an
 Ed25519 identity claim bound to its transport key and the exact protocol string.
@@ -252,11 +270,18 @@ Use the same little-endian integers, IDs and keys as above. `sized(s)` means a
 `u16le` byte length followed by the UTF-8 bytes of `s`. Reply layouts below
 exclude the kind and request ID.
 
-- User registration and pairing bind device keys to principals. Pair codes expire
-  after ten minutes. Repository RPCs name a repo ID. Resolve the current owner
-  and grants on the server. Watch_Repo scopes events to a repository.
-- `Pair_Make` returns 9 raw ASCII bytes (`XXXX-XXXX`). `Invite_Make` returns
-  14 raw ASCII bytes (`XXXX-XXXX-XXXX`). Neither code has a length prefix.
+- User registration and pairing bind device keys to principals. Repository RPCs
+  name a repo ID. Resolve the current owner and grants on the server. Watch_Repo
+  scopes events to a repository.
+- `User_Register` takes `sized(handle), sized(name), sized(device), operator:[32]u8`
+  and returns `id:[16]u8, sized(recovery_code)`. The code is 32 ASCII bytes, 128 bits
+  as described under [recovery](#webauthn-and-pairing). The server keeps its hash,
+  so show it once. An account made by `Invite_Redeem` has none until it is
+  generated from the web app.
+- `User_Read` returns `u32le size, User_Public, u16 × team ID, u16 × repo ID`.
+- `Pair_Start`, `Pair_Poll` and `Pair_Approve` join a device to an account that
+  exists. See [Pairing](#pairing).
+- `Invite_Make` returns 14 raw ASCII bytes (`XXXX-XXXX-XXXX`) without a length prefix.
 - `Repo_Read`, `Team_Read` and `Refs_Read` each return one raw `KAU2` document
   including its header, with no outer length prefix.
 - `Directory` returns `sized(owner_handle)` followed by uncounted member records
@@ -289,31 +314,145 @@ exclude the kind and request ID.
   `u16le` length. An unset origin still contributes a zero length.
   The server derives both user ID and device key from the authenticated connection.
 
+### Pairing
+
+One request per device key waits in the memory of the server, for ten minutes. The
+connection already proved the key. A device or a browser of the account approves it.
+
+| RPC | Caller | Body | Reply |
+| --- | --- | --- | --- |
+| `Pair_Start` | A device of no account | `sized(label)` | `sized(code), sized(approve_url), expires_ms:i64le` |
+| `Pair_Poll` | The device that started it | `sized(code)` | `state:u8, id:[16]u8, sized(handle), sized(name)` |
+| `Pair_Approve` | A device of the account | `sized(code)` | `sized(label)` of the device that joined |
+
+- `label` names the device in the account (1 to 64 bytes). The code is `XXXX-XXXX`,
+  of the alphabet of invitations. Requests accept it in any case and without the hyphen.
+  `approve_url` is `<http_public>/pair/<code>`, empty without `--http` or `--http-public`.
+  `expires_ms` is Unix milliseconds.
+- States are pending=0, approved=1, expired=2. ID, handle and name are zero and empty
+  until approved. Approved is read from the catalog, so any connection of that key
+  gets it, any number of times, after the code expires or the server restarts too.
+  An unknown code and one of another device are both expired.
+- When it is approved, the connection that sent `Pair_Start` receives an `Event` with
+  that request ID, kind `Account` and a zero team. It can arrive between a later
+  request and its reply. The push is a hint: poll to learn the result. The server
+  closes that connection ten minutes after the start, and it accepts no `Watch`.
+  Open another one to go on.
+- Starting again replaces the request of the key and its code. A device that is of an
+  account gets `Exists`. The user who approved a code can approve it again without
+  effect. Another user gets `Exists`.
+- Limits per address (IPv6 /64) and 60 seconds: 30 starts, 180 polls, and 30 between
+  `Pair_Approve` and `Invite_Redeem`. Five requests wait per address and 500 in all.
+  Past a limit the refusal is `Busy`.
+
 ## HTTP API v1
 
 `--http IP:port` enables a separate plain HTTP listener. Terminate TLS at a proxy.
 One request per connection, 16 KiB header limit, 1 MiB JSON body limit, Content-Length
 framing. API responses use `Cache-Control: no-store`. JSON IDs are lowercase hex,
-times are Unix milliseconds and enum values lowercase. Errors are `{"error":"…"}`.
-Use 400 for malformed input, 401 for invalid sessions or missing login, 403 for
-forbidden actions, 404 for missing or invisible resources and 409 for conflicts.
-Every mutating API request, including token redemption, requires `X-Kai-Requested: 1`.
+times are Unix milliseconds and enum values lowercase. Errors are `{"error":"…"}` except for the
+Google callback redirects below. Use 400 for malformed input, 401 for invalid sessions or missing
+login, 403 for forbidden actions, 404 for missing or invisible resources and 409 for conflicts.
+Every POST, PATCH or DELETE, including token redemption, requires `X-Kai-Requested: 1`.
 
 A `Web_Token` is 32 random bytes in lowercase hex, single-use and valid for
 60 seconds. The CLI prints `<origin>/#token=<token>`. The app immediately clears
-the fragment with `history.replaceState` and posts the token to `/api/v1/auth/redeem`.
-The app asks before replacing a signed-in session. Query-string login is removed.
+the fragment with `history.replaceState`, asks `/api/v1/auth/redeem/preview` whose
+token it is and shows that handle. It posts the token to `/api/v1/auth/redeem` only
+once the person confirms, signed in or not: a link from somebody else would
+otherwise open their account in this browser. A pasted token goes the same way.
 
 The server holds at most 4,096 tokens and 8,192 seven-day sessions in RAM.
 Each user can have 32 sessions. Creating another evicts that user's oldest session.
 Each session has an independent 32-byte secret, principal ID, creation time,
-expiry and source (device, passkey or approved browser). Approved browsers
-retain the approving device key or passkey ID. Verify the user and credential
-on each authenticated request and SSE tick. Revocation invalidates matching
-sessions, including those approved by the revoked credential. Recovery invalidates every session
-for the user. Restart discards all ephemeral state. Set `kai_session` with
-`HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`, adding `Secure` for an HTTPS
-external origin or forwarded HTTPS.
+expiry and approver. The approver records the source and the SHA-256 of the device
+key or credential ID, or the Google digest for a Google session. Verify the user and that credential
+on each authenticated request and SSE tick. Revoking the credential invalidates its
+sessions. Recovery invalidates every session for the user. Restart discards all ephemeral state.
+
+An HTTPS `--http-public` origin sets and accepts only `__Host-kai_session`
+and `__Host-kai_oauth`. Ignore unprefixed cookies even if no prefixed cookie
+is present. Both use `Path=/; HttpOnly; Secure; SameSite=Lax` without a
+`Domain` attribute. Other origins use `kai_session` and `kai_oauth` with
+`Path=/; HttpOnly; SameSite=Lax`. Forwarded HTTPS adds `Secure` without
+changing names. Set `Max-Age=604800` for sessions and `Max-Age=600` for
+OAuth. To clear either cookie, keep its name and attributes, set an empty
+value and use `Max-Age=0`.
+
+### Google sign-in
+
+Enable Google with `KAI_GOOGLE_CLIENT_ID`, `KAI_GOOGLE_CLIENT_SECRET` and
+`--http-public`. A missing setting disables all four routes (404). The redirect
+URI is the configured origin followed by `/api/v1/auth/google/callback`.
+Host and forwarding headers never select it. The Google authorization request
+uses `response_type=code`, `scope=openid`, `prompt=select_account`, and the
+client ID, redirect URI, random state, nonce and PKCE S256 challenge. The
+challenge is unpadded base64url of SHA-256 over the ASCII verifier.
+
+A random OAuth cookie binds the browser to a single-use flow. The callback
+requires that cookie and matching state. A Settings link
+requires the exact same recent Kai session and user after the exchange.
+For a new subject, rotate the cookie into a finish ticket without creating
+an account. Failed signup validation permits a retry. Success consumes the
+ticket and clears the cookie. Flows and tickets each last ten minutes and
+share a limit of 16 per client IP and 1,024 in total. Before checking those
+limits, a new start removes the entry identified by the browser's previous
+OAuth cookie. Starting again in another tab supersedes the previous attempt.
+
+Only accept ID tokens obtained by the server from Google's HTTPS token endpoint.
+The direct TLS exchange authenticates the issuer under
+[OIDC Core §3.1.3.7](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation).
+Check `iss` against `https://accounts.google.com` or `accounts.google.com`,
+`aud` and any `azp` against the client ID, future `exp` in Unix seconds,
+matching `nonce` and nonempty `sub`. Discard tokens and profile claims.
+The dedicated curl POST reads the form from stdin, follows no redirects
+and has an eight-second timeout and 16 KiB response limit. At most four
+exchanges run concurrently, at most two per callback IP (IPv6 /64), outside
+the membership lock. Reserve capacity before consuming the flow. If capacity
+is unavailable the entry stays in memory until expiry, but the error redirect
+clears the cookie, so the browser must start again.
+
+`GET /api/v1/me` reports the stored binding in `google_linked` independently
+of `google_enabled`. Only a linked **and** enabled Google account counts as
+an active credential when removing a passkey or revoking a device over HTTP
+or UDP. Disabling Google preserves the stored binding.
+
+#### Google errors
+
+With Google enabled, every failed `GET /api/v1/auth/google/callback` clears
+the OAuth cookie and returns **302 Found** to `/#google-error=<code>` with
+an empty body. Use only the fixed codes below. The SPA clears the fragment
+and pending return destination, then shows a local message. It never displays
+provider text or an unknown fragment value.
+
+| Code | Cause |
+| --- | --- |
+| `cancelled` | Consent denied (`access_denied`) or no authorization code on a valid flow without another provider error. |
+| `invalid_state` | Missing, malformed, expired or consumed flow cookie, a finish ticket used as a flow, or missing or mismatched state. |
+| `reauth_required` | The original linking session ended, changed user, was replaced or no longer qualifies as recent. |
+| `already_linked` | A Google subject or Kai account already has a different binding. |
+| `busy` | Exchange slots, session or ticket capacity exhausted, or concurrent changes prevented linking. |
+| `failed` | Other provider error, oversized code, token exchange or validation failure, or another server error. |
+
+`POST /api/v1/auth/google/finish` and `DELETE /api/v1/auth/google` return
+JSON errors. Match the status and the specific `error` values shown below.
+Other error text is descriptive and may change.
+
+| Status | POST finish | DELETE Google |
+| --- | --- | --- |
+| 400 | Malformed body, unknown field, invalid mode or name, or `invalid_handle` for an invalid handle. | Malformed HTTP request. |
+| 401 | Missing, invalid, used or expired ticket, or no authenticated user for link mode. | Missing or invalid session. |
+| 403 | `reauth_required` for link mode, closed signup without admission, or invalid invite or operator key. | `reauth_required` when the session is too old or a Google session needs a passkey login. |
+| 404 | Google disabled or account missing. | Google disabled or no Google binding on the account. |
+| 409 | Handle taken, account or Google subject already linked, or concurrent update conflict. | Last active credential or concurrent update conflict. |
+| 429 | Auth rate limit or rolling open signup budget exhausted. | Auth rate limit exhausted. |
+| 503 | No room for a new session or session creation failed. | — |
+
+Start, finish and unlink share the auth limit of 60 requests per client IP
+per 60 seconds. Each requires `X-Kai-Requested: 1` (403 otherwise). Wrong
+methods return 405, auth bodies over 64 KiB return 413 and storage or memory
+failures can return 500. The SPA remembers the local destination, including a
+pairing request, in per-tab session storage until success or cancellation.
 
 ### WebAuthn and pairing
 
@@ -329,39 +468,41 @@ Challenges are 32 random bytes, single-use, bound to the requested operation
 and valid for five minutes. At most 1,024 challenges can be pending, with 16
 per IP. Auth requests have a 64 KiB limit.
 
-Rate limits, pending entries and open signup use the TCP peer address (IPv6 /64).
+Rate limits, pending entries, the origin of a pairing approval and open signup use
+the TCP peer address (IPv6 /64).
 With `--http-public` and a peer of `127.0.0.1` or `::1`, use the single bare
 address in `X-Real-IP` instead. The proxy must overwrite this header. Missing,
 duplicate or malformed headers fall back to the peer.
-A 60-second window allows 60 auth requests, 180 polls in a separate budget
-and up to eight recovery starts. Rate limits return 429.
+A 60-second window allows 60 auth requests and up to eight recovery starts. Rate limits return 429.
 
 For signup, send `handle` and optional `name`. Closed servers require a valid
 `invite_code` or hex `operator` secret. Invite signup also redeems the invitation.
 Open signup shares UDP's three-account daily IP budget. Adding a passkey
 requires the same session for start and finish. Both steps, device approval,
-credential deletion and recovery code rotation require a direct passkey or
-device login at most ten minutes old. Stale and QR-approved sessions receive
+credential deletion, Google linking and recovery code rotation require a login
+at most ten minutes old. A Google session qualifies only while the account
+has zero passkeys. Otherwise use a passkey or device login. Ineligible sessions receive
 403 `{"error":"reauth_required"}`. Sign in directly and restart the action.
 
 Recovery requires `handle` and `recovery_code`. Generate 16 random bytes and
 encode as unpadded Base32 in groups of four (last group of two). Store only
 SHA-256 of uppercase ASCII without spaces or hyphens. Recovery rechecks this
-digest inside the catalog CAS, rotates it and replaces all passkeys while
-retaining native keys.
-The code is disclosed once in the successful signup, recovery or rotation response.
+digest inside the catalog CAS, rotates it, replaces all passkeys and removes
+the Google binding and its catalog entry. Native keys remain paired.
+The code is disclosed once in the successful passkey signup, recovery or rotation response,
+and in the reply of `User_Register` over UDP. Recovery works the same for both.
+A handle outside the rules above returns 400 `{"error":"invalid_handle"}`.
 Signup and invitation redemption write separate documents. If membership
 cannot be written after signup, the response includes `invite_error`. Save
 the recovery code and retry redemption with the authenticated account.
 
-Start pairing without a username. Keep the 256-bit hex poll secret private.
-Share only the approval URL (`/pair/:code`) or code (`XXXX-XXXX`). Up to 500
-requests live for ten minutes, with five per IP. For native clients, sign the UTF-8 text
-`kai-device-pair:<code>:<proof_challenge>` using the device's Ed25519 key,
-including the hyphen and lowercase hex challenge exactly as returned. Send
-the hex signature on the first poll. Approval and verified possession may
-arrive in either order. The second step attaches the key. Successful polling
-consumes the request once. Unknown, expired or consumed requests return 404.
+`/pair/:code` approves the request a device started [over UDP](#pairing). Compare the
+address of the browser with the one the device asked from. When they differ, the
+request may be a stranger's who sent the link, so approval requires `confirm_code`,
+typed by the person from the device's screen. The preview never returns the code, and
+the page does not show it in that case. Without a match the answer is 403
+`{"error":"code_confirmation_required"}`. An unknown or expired code returns 404 and a
+malformed one 400. Approving again as the same user returns ok.
 
 ### Routes
 
@@ -371,18 +512,22 @@ Routes below are relative to `/api/v1`. `R` denotes `/repos/:owner/:name` and
 | Method and path | Contract |
 | --- | --- |
 | GET /health | ok, protocol |
+| POST /auth/redeem/preview | {token} → {handle, name} of its account. The token stays valid and no session starts. 401 when unknown, expired or used. |
 | POST /auth/redeem · POST /auth/logout | {token} → {user} and cookie · delete session, clear cookie with Max-Age=0 → {ok} |
 | POST /auth/recovery/rotate | {} → {recovery_code}. Generate the first code or replace the previous one. |
 | POST /auth/sessions/revoke-others | {} → {revoked}. Any authenticated session can close the same user's other sessions. |
+| POST /auth/google/start | {intent?} → {url} and flow cookie. Default `login` or `link` with recent authentication. |
+| GET /auth/google/callback?state=&code= | 302 to `/` with session for a known subject, `/signup/google` with a ticket for a new one, or `/#settings` after linking. Failures redirect to `/#google-error=<code>` and clear the OAuth cookie. See [Google errors](#google-errors). |
+| POST /auth/google/finish | {mode: "create", handle, name?, invite?, operator?} → 201 {user, invite_error?} and session, no recovery code. Same admission and daily budget as passkey signup. {mode: "link"} requires recent authentication → {ok}. |
+| DELETE /auth/google | Recent login → {ok}. Purges Google sessions. Last credential returns 409. |
 | POST /auth/register/start | {intent: signup, add_passkey or recover, passkey_name?, …} → {challenge_id, publicKey} |
 | POST /auth/register/finish | {challenge_id, response: {clientDataJSON, attestationObject}, passkey_name?} → signup 201 or recovery 200 {user, recovery_code} with cookie, or addition 201 {passkey} |
 | POST /auth/login/start | {} → {challenge_id, publicKey} for discoverable credentials |
 | POST /auth/login/finish | {challenge_id, credential_id, response: {clientDataJSON, authenticatorData, signature, userHandle?}} → {user} with cookie |
 | DELETE /auth/passkeys/:id · DELETE /auth/devices/:key | Base64url credential ID or hex device key → {ok}. Removing the last credential returns 409. |
-| POST /auth/device/start | {kind: web or native, label?, device_key?} → {code, poll_secret, approve_url, expires_ms, proof_challenge?}. Native requires a 32-byte hex key. |
-| GET /auth/device/:code · POST /auth/device/approve | Signed-in preview → {kind, label, code, expires_ms}. Approve {code} → {ok}. |
-| POST /auth/device/poll | {poll_secret, signature?} → {status: pending}, {status: approved, user} with cookie, or {status: approved, user_id, handle, name, server} for native |
-| GET /me · GET /repos | authenticated, has_recovery_code, sessions_count, optional user (id, handle, name, devices[{key, name, revoked}], passkeys[{id, name, added_at}]), teams[], repos[] · {repos[]} only. Guests see public repos and no teams. |
+| GET /auth/device/pending?code= | Signed in → {label, expires_ms, same_ip, require_code_confirm}. 409 when that device already belongs to an account. |
+| POST /auth/device/approve | {code, confirm_code?} → {ok}. Requires a recent login, and `confirm_code` when `require_code_confirm` is true. |
+| GET /me · GET /repos | authenticated, google_enabled, google_linked, has_recovery_code, sessions_count, optional user (id, handle, name, devices[{key, name, revoked}], passkeys[{id, name, added_at}]), teams[], repos[] · {repos[]} only. Guests see public repos and no teams. |
 | POST /repos | Authenticated {name, owner?, visibility?} → 201 {repo_id, owner, name, visibility, personal, clone_cmd}. Owner defaults to personal. Team creation requires team admin. Visibility defaults to private or can be public. |
 | GET R | repo_id, owner, name, visibility, personal, role, default_branch, branches[{name, head}], locks_count, open_proposals_count, private_files_count, readme. List rows use numeric branches and open_proposals. |
 | GET R/tree?ref=&path= | ref, rev, path, entries[{name, path, kind, size, private}]. Ref defaults to main. Accept branch or reachable full revision. Only members on named main see merged overlay entries. |

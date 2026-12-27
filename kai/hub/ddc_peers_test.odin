@@ -1,5 +1,6 @@
 package hub
 
+import "core:fmt"
 import "core:net"
 import "core:sync"
 import "core:testing"
@@ -17,13 +18,17 @@ ddc_introductions_prefer_local_addresses :: proc(t:^testing.T) {
     team:=authority.Team{id={0=1},members=make([dynamic]authority.Team_Member,context.temp_allocator)}
     sv:=Server{slots=make([]Slot,3,context.temp_allocator),
                ddc_peers=make(map[int]DDC_Peer,context.temp_allocator)}
-    sv.backing.accounts.lookup=proc(data:rawptr,key:kai.Key) -> (kai.Principal_Id,bool) {return {0=key[0]},false}
+    if !testing.expect(t,folder_init(&sv.folder,rig_root(base.test_folder(t,"ddc-lan")),context.allocator)) {return}
+    defer folder_destroy(&sv.folder)
+    sv.backing=folder_backing(&sv.folder)
     se:=Caller{sv=&sv,c=&kai.Conn{remote={public,7000},node={0=9}},key={0=3}}
     ask:=DDC_Peer{toolchain={0=1}}
     sv.link.meets=make(map[[2]transport.Key]transport.Introduction_Right,context.temp_allocator)
     for &x,i in sv.slots {
         key:=kai.Key{0=u8(i+1)}
-        append(&team.members,authority.Team_Member{user={0=key[0]},role=.Writer})
+        user:=kai.Principal_Id{0=key[0]}
+        testing.expect_value(t,authority.user_create(sv.backing,user,fmt.tprintf("user%d",i),"Name",{key=key,name="pc"}),authority.Error.None)
+        append(&team.members,authority.Team_Member{user=user,role=.Writer})
         x={open=true,watching=true,watch_team=team.id,outbox=new(Outbox,context.temp_allocator),
            c=new(kai.Conn,context.temp_allocator)}
         x.c.peer,x.c.node=key,{0=u8(11+i)}

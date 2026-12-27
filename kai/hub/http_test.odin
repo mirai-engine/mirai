@@ -13,7 +13,7 @@ import "mirai:kai/remote"
 import "mirai:std/base"
 
 HTTP_GAME :: "/api/v1/repos/studio/game"
-HTTP_Test :: struct {t:^testing.T,sv:Server,a:Machine,repo:kai.Repo_Id,cookie:string,folder:string,real_ip:string}
+HTTP_Test :: struct {t:^testing.T,sv:Server,a:Machine,repo:kai.Repo_Id,cookie,oauth,headers:string,folder:string,real_ip:string}
 
 @(private)
 web_test_connect :: proc(h:^HTTP_Test) -> net.TCP_Socket {
@@ -27,8 +27,12 @@ web_test_connect :: proc(h:^HTTP_Test) -> net.TCP_Socket {
 web_test_call :: proc(h:^HTTP_Test,path:string,method:="GET",data:="",status:=200,guest:=false,csrf:=true,loc:=#caller_location) -> string {
     s:=web_test_connect(h)
     defer net.close(s)
+    cookies:=h.cookie
+    if h.oauth!="" {
+        cookies=cookies==""?h.oauth:fmt.tprintf("%s; %s",cookies,h.oauth)
+    }
     req:=fmt.tprintf("%s %s HTTP/1.1\r\nHost: localhost\r\n%s%s%sContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
-        method,path,h.real_ip==""?"":fmt.tprintf("X-Real-IP: %s\r\n",h.real_ip),csrf?"X-Kai-Requested: 1\r\n":"",guest || h.cookie==""?"":fmt.tprintf("Cookie: %s\r\n",h.cookie),len(data),data)
+        method,path,h.real_ip==""?"":fmt.tprintf("X-Real-IP: %s\r\n",h.real_ip),csrf?"X-Kai-Requested: 1\r\n":"",guest || cookies==""?"":fmt.tprintf("Cookie: %s\r\n",cookies),len(data),data)
     if !testing.expect(h.t,http_send(s,transmute([]u8)req),loc=loc) {return ""}
     out:=make([dynamic]u8,context.temp_allocator)
     buf:[8192]u8
@@ -39,26 +43,43 @@ web_test_call :: proc(h:^HTTP_Test,path:string,method:="GET",data:="",status:=20
     }
     text:=string(out[:])
     testing.expectf(h.t,strings.has_prefix(text,fmt.tprintf("HTTP/1.1 %d ",status)),"%s %s expected %d, received %s",method,path,status,text[:min(600,len(text))],loc=loc)
-    if at:=strings.index(text,"Set-Cookie: ");at>=0 && status<400 {
-        cookie,_:=http_split(text[at+len("Set-Cookie: "):],';')
-        h.cookie=cookie
-        testing.expect(h.t,strings.contains(text,"HttpOnly; SameSite=Lax; Path=/") && strings.contains(text,"; Secure"))
-    }
     i:=strings.index(text,"\r\n\r\n")
     if i<0 {return ""}
+    h.headers=text[:i]
+    for line in strings.split(h.headers,"\r\n",context.temp_allocator) {
+        if !strings.has_prefix(line,"Set-Cookie: ") || status>=400 {continue}
+        cookie,_:=http_split(line[len("Set-Cookie: "):],';')
+        name,token:=http_split(cookie,'=')
+        https:=strings.has_prefix(h.sv.options.http_public,"https://")
+        if https {
+            testing.expect(h.t,strings.has_prefix(name,"__Host-"),line)
+            name=strings.trim_prefix(name,"__Host-")
+        }
+        testing.expect(h.t,strings.contains(line,https?"; Path=/; HttpOnly; Secure; SameSite=Lax;":"; Path=/; HttpOnly; SameSite=Lax;") &&
+                       !strings.contains(line,"Domain="),line)
+        if token=="" {testing.expect(h.t,strings.contains(line,"Max-Age=0"));cookie=""}
+        switch name {
+        case "kai_oauth": h.oauth=cookie
+        case "kai_session": h.cookie=cookie
+        case: testing.expect(h.t,false,line)
+        }
+    }
     return text[i+4:]
 }
 
 @(private)
-web_test_start :: proc(t:^testing.T,h:^HTTP_Test) -> bool {
+web_test_start :: proc(t:^testing.T,h:^HTTP_Test,options:=Server_Options{}) -> bool {
     h.t=t
     h.folder=base.test_folder(t,"kai-http")
-    if !rig_start(t,&h.sv,h.folder,{http="127.0.0.1:0",http_public="https://kai.test"}) {return false}
+    o:=options
+    o.http="127.0.0.1:0"
+    if o.http_public=="" {o.http_public="https://kai.test"}
+    if !rig_start(t,&h.sv,h.folder,o) {return false}
     if !machine_open(t,&h.a,rig_name(&h.sv),h.folder,"owner") {server_stop(&h.sv);return false}
     _,repo,ok:=rig_team(t,&h.a)
     h.repo=repo
     token,url,e:=remote.web_token(&h.a.l)
-    testing.expect(t,ok && e==.None && url=="https://kai.test" && len(token)==64)
+    testing.expect(t,ok && e==.None && url==o.http_public && len(token)==64)
     login:=fmt.tprintf(`{{"token":"%s"}}`,token)
     web_test_call(h,"/api/v1/auth/redeem","POST",login)
     web_test_call(h,"/api/v1/auth/redeem","POST",login,401)
@@ -344,13 +365,15 @@ http_visibility_transfer_and_backups :: proc(t:^testing.T) {
     web_test_call(&h,HTTP_GAME+"/access","PATCH",`{"visibility":"private"}`)
     team:=web_test_call(&h,"/api/v1/repos/@STudIo/game/access")
     testing.expect(t,strings.contains(team,`"owner":"studio"`),team)
-    testing.expect_value(t,authority.user_rename(h.sv.backing,test_user(&a.l),"Ana","Ana"),authority.Error.None)
     web_test_call(&h,HTTP_GAME+"/access","PATCH",`{"transfer":"personal"}`)
     web_test_call(&h,HTTP_GAME,status=404)
-    path:="/api/v1/repos/@aNA/game"
+    // Any case finds the owner, said as it was registered.
+    owner:=test_handle(&a.l)
+    said:=fmt.tprintf(`"owner":"%s"`,owner)
+    path:=fmt.tprintf("/api/v1/repos/@%s/game",strings.to_lower(owner,context.temp_allocator))
     personal:=web_test_call(&h,path)
-    testing.expect(t,strings.contains(personal,id_text(main)) && strings.contains(personal,`"owner":"Ana"`),personal)
-    testing.expect(t,strings.contains(web_test_call(&h,"/api/v1/repos"),`"owner":"Ana"`))
+    testing.expect(t,strings.contains(personal,id_text(main)) && strings.contains(personal,said),personal)
+    testing.expect(t,strings.contains(web_test_call(&h,"/api/v1/repos"),said))
     web_test_call(&h,fmt.tprintf("%s/access",path),"PATCH",`{"transfer":"studio"}`)
     testing.expect(t,strings.contains(web_test_call(&h,HTTP_GAME),id_text(main)))
 }

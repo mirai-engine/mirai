@@ -48,6 +48,16 @@ release_local_game :: proc(t:^testing.T) {
     exe:="Pilot"+project.EXECUTABLE_SUFFIX
     bin:=project.path(ship,exe,allocator=a)
     testing.expect(t,os.write_entire_file(bin,"one",os.perm(0o755))==nil)
+    other_machine:=project.path(folder,"other-machine",allocator=a)
+    for folder,i in ([2]string{machine,other_machine}) {
+        s,se:=store.open(folder)
+        if !testing.expect_value(t,se,store.Error.None) {return}
+        defer store.close(&s)
+        m:remote.Machine
+        testing.expect_value(t,remote.machine_open(&m,&s),kai.Error.None)
+        defer remote.machine_close(&m)
+        testing.expect_value(t,remote.machine_login(&m,server,i==0?"pilot":"rival","Pilot","Desktop"),kai.Error.None)
+    }
     run :: proc(t:^testing.T,owner,machine:string,args:..string) -> Release_Result {
         options:=make([dynamic]string,context.temp_allocator)
         append(&options,..args)
@@ -77,7 +87,6 @@ release_local_game :: proc(t:^testing.T) {
     copy_root:=project.path(folder,"copy",allocator=a)
     if !testing.expect(t,os.make_directory_all(copy_root)==nil) {return}
     copy_file:=project.path(copy_root,project.PROJECT_FILE,allocator=a)
-    other_machine:=project.path(folder,"other-machine",allocator=a)
     copy_ship:=project.path(folder,"other-ship",allocator=a)
     if !testing.expect(t,os.make_directory_all(copy_ship)==nil) {return}
     alternate:=project.manifest_default("PILOT")
@@ -301,11 +310,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
-    first:=project.path(root,"desktop",allocator=a)
-    _,reg,problem:=account_run(first,{verb="register",args={"@pilot","Pilot"},server=server})
-    if !testing.expectf(t,problem=="","%s",problem) {return}
-    recovery:=reg.recovery_codes[0]
-    online.account_codes_saved(&reg)
+    publisher:kai.Principal_Id
     desktop:remote.Session
     defer remote.session_close(&desktop)
     game:online.Game_Id
@@ -313,7 +318,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
     targets:=[3]online.Release_Target{.Linux_X86_64,.Darwin_Arm64,.Windows_X86_64}
     expected:[online.Release_Target]online.Release_Artifact
     bytes:=make([]u8,2*online.RELEASE_CHUNK+1,a)
-    for name,i in ([]string{"desktop","laptop","recovered"}) {
+    for name,i in ([]string{"desktop","laptop","studio"}) {
         machine:=project.path(root,name,allocator=a)
         s,se:=store.open(machine)
         if !testing.expect_value(t,se,store.Error.None) {return}
@@ -324,17 +329,10 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         l:=i==0?&desktop:&device
         if !testing.expect_value(t,remote.session_open(l,server,identity),kai.Error.None) {return}
         defer if i!=0 {remote.session_close(l)}
-        switch i {
-        case 0:
-            _,me:=online.account_me(l)
-            if !testing.expect_value(t,me,kai.Error.None) {return}
-        case 1:
-            q,e:=online.account_pair_request(l,"pilot",name)
+        if i>0 {
+            q,e:=remote.pair_start(l,name)
             if !testing.expect_value(t,e,kai.Error.None) {return}
-            err:=online.account_pair_approve(&desktop,q.request_id,identity.key,q.short_code,true)
-            if !testing.expect_value(t,err,kai.Error.None) {return}
-        case 2:
-            err:=online.account_recover(l,"pilot",recovery,name)
+            _,err:=remote.pair_approve(&desktop,q.code)
             if !testing.expect_value(t,err,kai.Error.None) {return}
         }
         target:=targets[i]
@@ -365,12 +363,20 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
             if !testing.expect(t,online.release_upload_chunk(l,at,prefix)==.None) {return}
         }
         scratch:=project.path(owner,".mirai",allocator=a)
+        if i==0 {
+            alone:=state
+            why:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&alone,target)
+            testing.expectf(t,strings.contains(why,"mirai kai pair"),"a device with no account hears how to get one: %s",why)
+            made,e:=remote.user_register(l,"pilot","Pilot",name)
+            if !testing.expect_value(t,e,kai.Error.None) {return}
+            publisher=made.user
+        }
         error:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&state,target)
         if !testing.expectf(t,error=="","%s: %s",name,error) {return}
         if !testing.expect(t,os.remove(bin)==nil) {return}
         m,e:=online.release_get(&desktop,game)
         if !testing.expectf(t,e==.None && release_hex(m.release_id[:])==state.last_release_id &&
-            m.publisher==reg.user && m.signing_key==identity.key && int(m.artifact_count)==i+1 &&
+            m.publisher==publisher && m.signing_key==identity.key && int(m.artifact_count)==i+1 &&
             m.net_version==RELEASE_NET_VERSION,"%s: e=%v artifacts=%d/%d net=%d/%d",
             name,e,m.artifact_count,i+1,m.net_version,RELEASE_NET_VERSION) {return}
         for &item in m.artifacts[:m.artifact_count] {

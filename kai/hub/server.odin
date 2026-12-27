@@ -54,7 +54,8 @@ Server_Options :: struct {
     extension:Extension, // what the program that runs it adds (extension.odin)
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
-    udp_public:string, // --public host:port for approved native clients
+    google_client_id,google_client_secret:string,
+    google_token_url,google_auth_url:string, // test overrides, never read from the network
     http,http_public:string, // optional TCP address and external browser origin
     host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
     port:int,     // UDP; 0: kai.KAI_PORT; -1: one the system chooses
@@ -70,7 +71,8 @@ Server_Options :: struct {
     stop:time.Duration, // 0: STOP_SECONDS
     sweeps:bool,        // a thread of the server sweeps every SWEEP_SECONDS (server_sweep)
     connections:int,    // 0: SERVER_CONNECTIONS
-    accounts:int,       // 0: ACCOUNT_SEATS when the extension resolves accounts
+    accounts:bool,      // devices of an account have seats of their own, besides connections: for an extension whose clients watch theirs (account_watch)
+    account_seats:int,  // 0: ACCOUNT_SEATS; none without accounts
     accounts_per_user:int, // 0: ACCOUNT_SEATS_PER_USER
     guests:int,         // 0: GUEST_SEATS
     guests_per_address:int, // 0: GUESTS_PER_ADDRESS
@@ -147,12 +149,13 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if why:=folder_documents_why(&sv.folder);why!="" {return fail(sv,why)}
     sv.teams=make(map[kai.Team_Id]^Team_Stores,allocator)
     sv.senders=make(map[Sender]int,allocator)
-    if sv.backing.accounts.lookup!=nil && sv.options.accounts==0 {sv.options.accounts=ACCOUNT_SEATS}
-    if sv.options.accounts<0 ||
-       sv.options.connections>((1<<16)-kai.LINK_UNUSED_MAX)/2-sv.options.accounts {
+    if !sv.options.accounts {sv.options.account_seats=0}
+    else if sv.options.account_seats==0 {sv.options.account_seats=ACCOUNT_SEATS}
+    if sv.options.account_seats<0 ||
+       sv.options.connections>((1<<16)-kai.LINK_UNUSED_MAX)/2-sv.options.account_seats {
         return fail(sv,"invalid connection limits")
     }
-    capacity:=sv.options.connections+sv.options.accounts
+    capacity:=sv.options.connections+sv.options.account_seats
     if sv.slots,me=make([]Slot,capacity,allocator);me!=nil {return fail(sv,"memory ran out")}
     if sv.threads,me=make([]^thread.Thread,capacity,allocator);me!=nil {return fail(sv,"memory ran out")}
     address:net.Address=net.IP4_Any
@@ -303,7 +306,7 @@ server_free :: proc(sv:^Server) {
     delete(sv.pairs.entries)
     delete(sv.web.tokens)
     delete(sv.web.sessions)
-    if sv.http!=nil {delete(sv.http.challenges);delete(sv.http.pairs)}
+    if sv.http!=nil {delete(sv.http.challenges);delete(sv.http.google_flows)}
     free(sv.http,sv.allocator)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
@@ -421,7 +424,6 @@ server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     defer slot_end(sv,slot,c)
     // Account seats add capacity without relaxing per-key or anonymous address limits.
     sync.rw_mutex_shared_lock(&sv.fence)
-    member:=server_member(sv,c.peer)
     sync.mutex_lock(&sv.lock)
     // Check and install under the same lock as revoke's slot scan.
     user,revoked:=authority.device_lookup(sv.backing,c.peer)
@@ -437,8 +439,8 @@ server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
         }
     }
     account:=user!={} && account_seat_free(sv,user)
-    guest:=user=={} && !member
-    general:=member || guest && guests<sv.options.guests && near<sv.options.guests_per_address
+    guest:=user=={}
+    general:=!guest || guests<sv.options.guests && near<sv.options.guests_per_address
     admitted:=!revoked && same<CONNECTIONS_PER_KEY &&
               (account || general && regular<sv.options.connections)
     if admitted {
@@ -449,7 +451,7 @@ server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     sync.rw_mutex_shared_unlock(&sv.fence)
     if !admitted {return}
     kai.conn_patience(c,RECEIVE_SLICE)
-    se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,guest=!member}
+    se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,guest=guest}
     defer crypto.zero_explicit(&se.tokens,size_of(se.tokens))
     defer watch_end(&se)
     defer upload_leave(&se)
@@ -485,16 +487,6 @@ server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
         r:=kai.Reader{data=body[4:]}
         if !request(&se,kind,id,&r) {return}
     }
-}
-
-// A native user may use a regular seat. External account-only connections
-// remain subject to the host's account capacity.
-@(private)
-server_member :: proc(sv:^Server,key:kai.Key) -> bool {
-    c,e:=authority.catalog_read(sv.backing)
-    if e!=.None {return false}
-    for x in c.devices {if x.key==key {return true}}
-    return false
 }
 
 // A registered device or token bearer no longer occupies a guest slot.
@@ -589,7 +581,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     }
     se.standing={}
     #partial switch kind {
-    case .User_Profile,.User_Find,.Directory,.Token_Repos,.User_Register,.User_Read,.User_Device_Revoke,.Web_Token,.Pair_Make,.Pair_Redeem,
+    case .User_Profile,.User_Find,.Directory,.Token_Repos,.User_Register,.User_Read,.User_Device_Revoke,.Web_Token,.Pair_Start,.Pair_Poll,.Pair_Approve,
          .Team_Create,.Team_Read,.Team_Member_Set,.Team_Member_Remove,
          .Repo_Create,.Repo_Read,.Repo_Update,.Repo_Transfer,.Repo_Delete,.Repo_List,.Repo_Member_Set,.Repo_Member_Remove,
          .Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,.Audit_Read:

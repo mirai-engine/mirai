@@ -6,7 +6,9 @@ import "core:os"
 import "core:strconv"
 import "core:sync"
 import "core:testing"
+import "core:time"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 
@@ -72,22 +74,17 @@ account_seats_are_shared_and_never_all_watch :: proc(t:^testing.T) {
     ASK :: kai.Msg(kai.MSG_EXTENSION+1)
     owners:[3]kai.Identity
     for &x in owners {x=kai.identity_make()}
-    who :: proc(data:rawptr,key:kai.Key) -> (kai.Principal_Id,bool) {
-        for x,i in (^[3]kai.Identity)(data) {if x.key==key {return {0=u8(i+1)},false}}
-        return {},false
-    }
     sv:Server
     // Of 16 seats 14 watch, and of the 8 of an account 7.
-    if !rig_start(t,&sv,base.test_folder(t,"account-seats"),{connections=1,guests=1,accounts=16,
+    if !rig_start(t,&sv,base.test_folder(t,"account-seats"),{connections=1,guests=1,account_seats=16,
         accounts_per_user=8,extension={
-        data=&owners,
         open=proc(data:rawptr,sv:^Server) -> string {
-            sv.backing.accounts={data,who}
+            sv.options.accounts=true
             return ""
         },
         request=proc(data:rawptr,se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
             if kind!=WATCH {return answer(se,id)}
-            user,_:=who(data,se.key)
+            user:=authority.user_of(se.sv.backing,se.key)
             sync.mutex_lock(&se.sv.lock)
             e:=account_watch(se,id,user)
             sync.mutex_unlock(&se.sv.lock)
@@ -95,7 +92,10 @@ account_seats_are_shared_and_never_all_watch :: proc(t:^testing.T) {
         },
     }}) {return}
     defer server_stop(&sv)
-    sessions:[17]remote.Session
+    for x,i in owners {
+        testing.expect_value(t,authority.user_create(sv.backing,{0=u8(i+1)},fmt.tprintf("owner%d",i),"Name",{key=x.key,name="pc"}),authority.Error.None)
+    }
+    sessions:[18]remote.Session
     defer for &l in sessions {remote.session_close(&l)}
     open :: proc(t:^testing.T,sv:^Server,l:^remote.Session,owner:kai.Identity,seated:=true,loc:=#caller_location) {
         testing.expect_value(t,remote.session_open(l,rig_name(sv),owner),kai.Error.None,loc=loc)
@@ -114,7 +114,17 @@ account_seats_are_shared_and_never_all_watch :: proc(t:^testing.T) {
         open(t,&sv,&sessions[i],owners[0])
         watch(t,&sessions[i],i<7)
     }
-    open(t,&sv,&sessions[8],owners[0],false)
+    // Past its share an account takes the one ordinary seat, as any member, and no more.
+    open(t,&sv,&sessions[8],owners[0])
+    open(t,&sv,&sessions[17],owners[0],false)
+    remote.session_close(&sessions[8])
+    for left:=true;left; {
+        time.sleep(time.Millisecond)
+        left=false
+        sync.mutex_lock(&sv.lock)
+        for x in sv.slots {left||=x.c!=nil && x.account=={}}
+        sync.mutex_unlock(&sv.lock)
+    }
     for i in 9..<16 {
         open(t,&sv,&sessions[i],owners[1])
         watch(t,&sessions[i],true)
@@ -126,8 +136,18 @@ account_seats_are_shared_and_never_all_watch :: proc(t:^testing.T) {
     team:=kai.random_id(kai.Team_Id)
     testing.expect_value(t,test_team(last,team,"studio","ana","desk",{}),kai.Error.None)
     testing.expect_value(t,remote.watch(last,team),kai.Error.None)
-    remote.session_close(&sessions[8])
     open(t,&sv,&sessions[8],owners[2])
     testing.expect_value(t,remote.watch(&sessions[8],team),kai.Error.Unreachable)
     testing.expect_value(t,sessions[8].refusal,kai.Refusal.Busy)
+}
+
+// A server of its own has no account seats: they are for who asks for them.
+@(test)
+account_seats_are_asked_for :: proc(t:^testing.T) {
+    for accounts in ([2]bool{false,true}) {
+        sv:Server
+        if !rig_start(t,&sv,base.test_folder(t,accounts?"seats-on":"seats-off"),{accounts=accounts,account_seats=accounts?0:9}) {return}
+        testing.expect_value(t,len(sv.slots),accounts?SERVER_CONNECTIONS+ACCOUNT_SEATS:SERVER_CONNECTIONS)
+        server_stop(&sv)
+    }
 }

@@ -31,14 +31,14 @@ open_server_bounds_accounts_and_personal_storage :: proc(t:^testing.T) {
     for &d,i in devices[:3] {
         user,e:=remote.user_register(&d.l,fmt.tprintf("person%d",i),"Name","pc")
         testing.expect_value(t,e,kai.Error.None)
-        d.user=user
+        d.user=user.user
     }
     _,denied:=remote.user_register(&devices[3].l,"four","Four","pc")
     testing.expect_value(t,denied,kai.Error.No_Space)
     testing.expect(t,strings.contains(devices[3].l.why,"today"))
     user,registered:=remote.user_register(&devices[3].l,"four","Four","pc",sv.operator)
     testing.expect_value(t,registered,kai.Error.None)
-    devices[3].user=user
+    devices[3].user=user.user
 
     s,se:=store.open(strings.concatenate({folder,"/machine"},context.temp_allocator))
     if !testing.expect_value(t,se,store.Error.None) {return}

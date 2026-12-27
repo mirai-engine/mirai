@@ -6,7 +6,7 @@ services](server.md#extensions), with endpoints of their own.
 
 ## The connection
 
-- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/29`
+- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/30`
   (`PROTOCOL`): a mismatch fails at once with `Error.Version` ("update Mirai").
 - A `Link` is one socket with its thread, and each `Conn` a stream of it. The connections between
   two machines share one handshake and one rate, none waits for another's losses, and they go on
@@ -40,7 +40,7 @@ on receipt.
 Subscribe with `online.account_watch` before reading the account, friends and invitations on
 one session. Read them again when `remote.event_wait` returns an `Account` event or `lost`.
 The first and last watch of an account change its presence for accepted friends when enabled.
-A pending device can watch only its own pairing decision until the request expires.
+A device of no account watches nothing: `remote.pair_start` hears of its own approval by itself.
 A watch refused as `Busy` leaves the session usable: read without it and subscribe again later.
 
 `account.me` includes the newest joinable hosted match, or the newest active one when full or

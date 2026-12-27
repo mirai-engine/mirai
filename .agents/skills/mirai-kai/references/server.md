@@ -45,10 +45,10 @@ the opening and closing of its state, the requests from `kai.MSG_EXTENSION` on, 
 sweep, owner quotas, `--verify` and checkpoints, each called at its point of the server's life. All
 are optional. Its documents go through the same `Backing` (`authority.doc_open`).
 
-`online/service` is Mirai's: accounts, friends, releases, matches, Play and the HTTP API. What this
+`online/service` is Mirai's: friends, releases, matches, Play and the HTTP API. What this
 page says of `accounts.db`, `releases/`, `--play-*`, `--http-*`, `--web-root` and `--release-*` is
 of that extension. Without it the server refuses those requests and flags, and `--verify` skips
-accounts and releases. Use `mirai kai` or `mirai-hub` on a folder that has them.
+friends and releases. Use `mirai kai` or `mirai-hub` on a folder that has them.
 
 ## State on disk
 
@@ -59,8 +59,10 @@ Under `--root`, with one server process per root because the
 - `state/`: authority documents, replaced atomically and only if nobody wrote them meanwhile: one
   per user, team and repository, a catalog, plus refs, uploads and [build
   records](#builds-by-commit) of each repository.
-- `accounts.db`: embedded SQLite with accounts, device bindings, pairing, recovery code hashes and
-  friends. Team membership is never copied into it.
+- `accounts.db`: embedded SQLite with what users are to each other in Mirai, by `Principal_Id`:
+  friendships, blocks, match invitations and who shows presence. Handles, names and devices are in
+  `state/` alone. The server opens only the version it writes: to start with no friends, move the
+  file and `accounts.required` away.
 - `releases/uploads` stages resumable uploads and `releases/objects` (or R2) holds sealed artifacts.
   `state/release_objects/` records the signing keys of artifacts shared across releases.
 - `repos/<repo>` and `cache/<owner>`: isolated stores.
@@ -113,7 +115,7 @@ its stores.
 
 - **Before identity:** a machine that proves no key costs nothing. One without a connection is let
   go after `LINK_IDLE` (10 s), with bounds in all and per address. Then limits are per key.
-  When accounts are enabled, authenticated connections have 512 additional seats alongside
+  With Mirai's services (`Server_Options.accounts`), devices of an account have 512 seats alongside
   the 256 ordinary connections. One account holds at most 32 of them. An eighth of the seats,
   in all and per account, takes no watch, so requests are still answered; a watch past that
   gets `Busy`. Anonymous guests share at most 32 ordinary seats, four per address. Measure
@@ -173,10 +175,11 @@ them.
 
 ## Deployment
 
-Upgrade the hub, launcher and publishing clients together: wire `kai/29`, manifest v3 and MREL v2
+Upgrade the hub, launcher and publishing clients together: wire `kai/30`, manifest v3 and MREL v2
 archives, `mirai-play/3`. Back up first. Install a signed release from Explore before reopening
 publishing. Older manifests lack a signed tree and cannot be reused, installed or rolled back to:
-republish all three targets with the same game ID and publisher account.
+republish all three targets with the same game ID and publisher account. A game is published by a
+device of an account, and its `publisher` is that user.
 
 - `mirai build hub` builds `bin/mirai-hub`, the server with Mirai's services; `mirai build kai`
   builds `bin/mirai-kai`, the [standalone `kai`](model.md#the-standalone-kai). With
@@ -219,5 +222,5 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-The first start logs the `server:` and `operator:` that `mirai kai team new` needs; later devices
-join by [invite](team.md#invites-and-joins).
+The first start logs the `server:` and `operator:` that `mirai kai login --handle` needs; later
+devices join by [invite](team.md#invites-and-joins).

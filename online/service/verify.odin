@@ -11,29 +11,10 @@ service_verify :: proc(data:rawptr,v:^hub.Verify) {
     sv:=(^Service)(data)
     sv.server=&v.sv
     why:=accounts_open(&sv.accounts,sv.root,true)
-    missing:=sv.accounts.db==nil
     accounts_close(&sv.accounts)
-    if why!="" {
-        hub.problem(v,"%s",why)
-    } else if missing {
-        verify_linked(v)
-    }
+    if why!="" {hub.problem(v,"%s",why)}
     if sv.blobs.list!=nil {verify_releases(v,sv)}
     verify_matches(v)
-}
-
-// The first team with a member of an account, which no accounts.db holds.
-@(private)
-verify_linked :: proc(v:^hub.Verify) {
-    teams,_:=authority.teams_list(v.sv.backing)
-    for team in teams {
-        o,_:=authority.team_read(v.sv.backing,team)
-        for m in o.members {
-            if _,e:=authority.user_read(v.sv.backing,m.user);e==.None {continue}
-            hub.problem(v,"accounts.db missing for account-linked team %s",hub.id_text(team))
-            return
-        }
-    }
 }
 
 @(private)

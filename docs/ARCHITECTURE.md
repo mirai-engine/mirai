@@ -439,7 +439,7 @@ Numbered layers; a package only imports lower layers.
   `place`, the only way to teleport) and world queries (`World_Queries`).
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
-  local project links and the wire to the server (`kai/29`, where each connection
+  local project links and the wire to the server (`kai/30`, where each connection
   is a stream of `transport`). Its formats and what later versions owe to them
   are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready for a repository of its own: `store`,
   `std/diff`, `transport`, `kai`, `kai/*` and `tools/kai` import only each other, `std/base`,
@@ -449,9 +449,9 @@ Numbered layers; a package only imports lower layers.
   `online`, `cook/*`, `editor` and the tools import Kai. Game code never reaches it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
   while nobody else wrote them (users, teams, repositories, catalog, grants, invites, branches moved
-  by compare and swap, device heads, file locks and the builds of commits), over a `Backing` with a
-  device-to-principal lookup. It
-  has no I/O, clock or randomness of its own and imports `kai` and `core:` alone.
+  by compare and swap, device heads, file locks and the builds of commits), over a `Backing`.
+  Its catalog alone says whose a device is. It has no I/O, clock or randomness of its own and
+  imports `kai` and `core:` alone.
 - **6** `kai/remote`: the client of a Kai server: a session of requests and answers, push,
   pull and fetch of history and files (with members that hold them as more sources, introduced
   by the server), branch moves, locks, watch and notes, and the teams and links a machine
@@ -467,11 +467,11 @@ Numbered layers; a package only imports lower layers.
   `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
 - **8** `kai/cli`: the command line of Kai over `kai/client` and `kai/hub`, for `tools/kai` and
   `mirai kai`.
-- **7** `online`: Mirai's game platform as a client of a Kai server: accounts, friends, releases and
-  match leases. It imports `kai/*`, `net`, `transport`, `store` and `core:`.
+- **7** `online`: Mirai's game platform as a client of a Kai server: friends, releases and match
+  leases of the users of Kai. It imports `kai/*`, `net`, `transport`, `store` and `core:`.
 - **8** `online/service`: its services, as an extension of `kai/hub`. Embedded SQLite
-  (`third_party/sqlite`) stores accounts, device bindings, friends and blocks in `accounts.db`,
-  and resolves the signing device to a principal for authority checks. Its
+  (`third_party/sqlite`) stores friends, blocks, match invitations and presence in
+  `accounts.db` by the principal of Kai, whose documents say who a user or a device is. Its
   [Play service](../online/service/play.odin) is an endpoint of `transport` with a port of its own,
   which introduces the host of a match to the guests it admitted and never relays. The read-only
   Play HTTP API returns the same join code as the host. The

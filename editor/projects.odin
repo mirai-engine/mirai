@@ -1029,12 +1029,11 @@ projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon)
         ui.label(ctx,label,14,disabled?ui.color_faded(color):color,
                  font=active?ui.FONT_MEDIUM:ui.FONT_REGULAR)
     }
-    if view in ACCOUNT_VIEWS && s.kai!=nil && s.kai.team!=nil && account_signed_in(s.kai.team) {
-        notices:=&s.kai.team.account.view.labels.notices
-        if count:=notices.friends if view==.Friends else notices.devices;count>0 {
+    if view==.Friends && s.kai!=nil && s.kai.team!=nil && account_signed_in(s.kai.team) {
+        if count:=s.kai.team.account.view.labels.notices.friends;count>0 {
             if !compact {ui.spacer(ctx)}
             badge:=ui.id(ctx,"pending",int(view))
-            if ai_pointer_on(ctx,badge) {ui.tooltip(ctx,view==.Friends?"Friend requests and match invitations":"Device approvals")}
+            if ai_pointer_on(ctx,badge) {ui.tooltip(ctx,"Friend requests and match invitations")}
             corner:=ui.Float{to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={5,-5}} if compact else {}
             if ui.box(ctx,{id=badge,track=true,width=ui.FIT,height=ui.fixed(17),float=corner,padding={5,0,5,0},align_y=.Center,fill=ui.tone(ctx,"accent"),radius=9}) {
                 ui.label(ctx,count>99?"99+":launcher_count_text(count),11,ui.tone(ctx,"on_accent"),font=ui.FONT_SEMIBOLD)
@@ -1081,8 +1080,7 @@ projects_body :: proc(s:^Session,popup:bool) {
     }
     if ui.box(ctx,{width=ui.fixed(1),height=ui.GROW,fill=LAUNCHER_LINE}) {}
     if s.kai!=nil && s.kai.team!=nil {
-        a:=&s.kai.team.account
-        if a.codes!=nil && a.codes.ticket==0 {account_codes_build(s,a)}
+        if s.kai.team.recovery.length>0 {account_recovery_build(s,s.kai.team)}
     }
     // Buttons can start above the bottom of the native drag region.
     page:=ui.id(ctx,"launcher_page")

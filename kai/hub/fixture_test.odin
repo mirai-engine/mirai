@@ -1,5 +1,6 @@
 package hub
 
+import "core:fmt"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
@@ -8,7 +9,7 @@ test_owner :: proc(team:kai.Team_Id) -> authority.Owner {return authority.team_o
 test_scope :: proc(team:kai.Team_Id) -> authority.Invite_Scope {return {.Team,([16]u8)(team)}}
 
 test_handle :: proc(l:^remote.Session) -> string {
-    return id_text(l.identity.key)
+    return fmt.tprintf("U%s",id_text(l.identity.key)[:20])
 }
 
 test_user :: proc(l:^remote.Session) -> kai.Principal_Id {
@@ -20,7 +21,7 @@ test_team :: proc(l:^remote.Session,team:kai.Team_Id,name,person,device:string,o
     if test_user(l)=={} {
         _=remote.user_register(l,test_handle(l),person,device,operator) or_return
     }
-    return remote.team_create(l,team,name=="studio"?name:id_text(team),name)
+    return remote.team_create(l,team,name=="studio"?name:fmt.tprintf("t%s",id_text(team)[:20]),name)
 }
 
 test_grant :: proc(l:^remote.Session,team:kai.Team_Id,guest:^remote.Session,role:kai.Role) -> kai.Error {

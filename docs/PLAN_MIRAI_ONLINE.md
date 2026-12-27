@@ -42,13 +42,13 @@ authorizes no purchase or outage.
 
 ### Architecture
 
-- Identity lives in SQLite, because claiming a unique handle, binding a key and consuming an
-  approval are one transaction. Membership, releases and channel heads stay in authority documents,
-  each written by one conditional write. Never assume a commit across both stores or keep a live
-  SQLite file in a bucket.
-- Handles are fixed, unique ASCII; display names are editable. No password or email: losing every
-  approved device and recovery code loses the account, so warn before registering and before
-  removing the last device.
+- **One identity.** A Mirai account is a user of Kai. Its handle, name, devices, passkeys, Google
+  binding and recovery code live in the authority documents, each written by one conditional write.
+  SQLite keeps only what Mirai adds, by principal: friends, blocks, match invitations and presence.
+  Never assume a commit across both stores or keep a live SQLite file in a bucket.
+- Handles are fixed, unique ASCII; display names are editable. No password or email. Losing every
+  device, passkey and the recovery code loses the account, so its creation shows the code until the
+  person confirms it is saved.
 - A shipped game has no HTTP client and imports neither `kai` nor `cook`: match coordination is
   Noise over TCP in `net`. It never gets account credentials or a device signing key.
 - Releases, repository packs and hosted DDC are separate in R2, with their own access, accounting
@@ -75,7 +75,7 @@ authorizes no purchase or outage.
 - Do not delete the Oracle instance, boot backup or billing card until an independent encrypted
   application backup is stored off Oracle and verified on OVH.
 - **Before migrating or republishing.** Team documents of the deployed node (v3) have no upgrade to
-  Authority v2 (`kai/29`). While the old node answers, use its v3
+  Authority v2 (`kai/30`). While the old node answers, use its v3
   client: `mirai kai team list` on every machine, `mirai kai team show <team>` for each team,
   and compare with the server's inventory. Run `mirai kai clone <team> <repository> <folder>` for
   every repository without a local copy. Verify complete copies and published heads with their

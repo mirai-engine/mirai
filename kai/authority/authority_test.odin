@@ -16,7 +16,7 @@ Memory :: struct {
     docs:map[string][]u8,
     versions:map[string]u64,
     writes:u64,
-    conflicts:int,
+    reads,conflicts:int,
     before_put:proc(m:^Memory),
     t:^testing.T,
 }
@@ -24,6 +24,7 @@ Memory :: struct {
 memory_backing :: proc(m:^Memory) -> Backing {
     get :: proc(data:rawptr,name:string,allocator:runtime.Allocator) -> (out:[]u8,version:Version,error:Error) {
         m:=(^Memory)(data)
+        m.reads+=1
         held,found:=m.docs[name]
         if !found {return nil,{},.Missing}
         return slice.clone(held,allocator),memory_version(m.versions[name]),.None
@@ -1262,37 +1263,21 @@ passkey_catalog_recovery_and_last_credential :: proc(t:^testing.T) {
     testing.expect_value(t,repo_create_as(b,u.id,{id=repo(9),owner=team_owner(TEAM),name="test"},14),Error.None)
 }
 
+// Only the version written is read: an older or a newer document is refused.
 @(test)
-passkey_upgrade_legacy_user_and_catalog :: proc(t:^testing.T) {
-    m:Memory
-    defer memory_destroy(&m)
-    b:=memory_backing(&m)
-    id:=principal(15)
-    u:=User{id=id,handle="guest",name="Guest",devices=make([dynamic]Device,context.temp_allocator)}
+documents_of_other_versions_are_refused :: proc(t:^testing.T) {
+    u:=User{id=principal(15),handle="ivy",name="Ivy",devices=make([dynamic]Device,context.temp_allocator)}
     append(&u.devices,Device{key=key(15),name="PC"})
-    wire,_:=user_wire_bytes(&u)
-    testing.expect(t,wire[6]==1 && wire[7]==0)
-    _,e:=b.put(b.data,doc_name("user",id),wire,{})
-    testing.expect_value(t,e,Error.None)
-    w:=doc_begin(.Catalog,1,context.temp_allocator)
-    kai.write_value(&w,u64le(1))
-    kai.write_value(&w,u32le(1))
-    kai.write_sized(&w,u.handle)
-    kai.write_value(&w,user_owner(id))
-    kai.write_value(&w,u32le(0))
-    kai.write_value(&w,u32le(1))
-    kai.write_value(&w,key(15))
-    kai.write_value(&w,id)
-    kai.write_value(&w,u32le(0))
-    kai.write_value(&w,Doc_Kind.None)
-    testing.expect_value(t,save(b,"catalog",&w,{}),Error.None)
-    testing.expect_value(t,user_of(b,key(15)),id)
-    p:=Passkey{id={1},public_key={1},name="Phone"}
-    testing.expect_value(t,user_passkey_add(b,id,p,1),Error.None)
-    upgraded,ue:=user_read(b,id)
-    testing.expect(t,ue==.None && len(upgraded.passkeys)==1 && len(upgraded.devices)==1)
-    after,_:=user_wire_bytes(&upgraded)
-    testing.expect(t,bytes.equal(wire,after))
+    doc,_:=user_bytes(&u)
+    c:=Catalog{passkey_owner=make(map[string]kai.Principal_Id,context.temp_allocator)}
+    w:=catalog_encode(&c)
+    for version in ([]u8{1,2,3}) {
+        doc[6],w.data[6]=version,version
+        _,ue:=user_of_bytes(doc)
+        _,ce:=body_of(w.data[:],.Catalog)
+        expected:=version==2?Error.None:Error.Corrupt
+        testing.expect(t,ue==expected && ce==expected)
+    }
 }
 
 @(test)
@@ -1302,12 +1287,12 @@ passkey_recovery_rechecks_hash_after_cas_conflict :: proc(t:^testing.T) {
     b:=memory_backing(&m)
     id:=principal(1)
     first:=Passkey{id={1},public_key={1},name="Phone"}
-    testing.expect_value(t,user_create_passkey(b,{id=id,handle="a",name="A"},first,secret(1),1),Error.None)
+    testing.expect_value(t,user_create_passkey(b,{id=id,handle="ana",name="A"},first,secret(1),1),Error.None)
     m.before_put=proc(m:^Memory) {
         winner:=Passkey{id={2},public_key={2},name="PC"}
-        testing.expect_value(m.t,user_recover_passkey(memory_backing(m),"a",secret(1),winner,secret(2),2),Error.None)
+        testing.expect_value(m.t,user_recover_passkey(memory_backing(m),"ana",secret(1),winner,secret(2),2),Error.None)
     }
-    testing.expect_value(t,user_recover_passkey(b,"a",secret(1),first,secret(3),3),Error.Unauthorized)
+    testing.expect_value(t,user_recover_passkey(b,"ana",secret(1),first,secret(3),3),Error.Unauthorized)
     c,e:=catalog_read(b)
     testing.expect(t,e==.None && m.conflicts==1 && len(c.passkey_owner)==1 && c.passkey_owner["\x02"]==id)
 }
@@ -1327,6 +1312,6 @@ passkey_index_allocation_failure :: proc(t:^testing.T) {
     w:=catalog_encode(&c)
     body,e:=body_of(w.data[:],.Catalog)
     if !testing.expect_value(t,e,Error.None) {return}
-    _,e=catalog_decode(body,a,2)
+    _,e=catalog_decode(body,a)
     testing.expect_value(t,e,Error.Out_Of_Memory)
 }

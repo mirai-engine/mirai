@@ -400,13 +400,10 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
     l:remote.Session
     if err:=remote.session_open(&l,state.server,identity);err!=.None {return kai.error_text(err)}
     defer remote.session_close(&l)
-    account,err:=online.account_me(&l)
-    if err==.None {
-        m.publisher=account.user
-    } else if err!=.Unauthorized {
-        return fmt.tprintf("Cannot identify publisher: %s %s",kai.error_text(err),l.why)
-    }
-    if m.publisher=={} {m.publisher=online.release_principal(l.identity.key)}
+    account,err:=remote.user_read(&l)
+    if err==.Unauthorized {return fmt.tprintf("Publishing a game takes an account. %s",ACCOUNT_NONE)}
+    if err!=.None {return fmt.tprintf("Cannot identify publisher: %s %s",kai.error_text(err),l.why)}
+    m.publisher=account.user.id
     if why:=release_publish_prepare(&l,state.server,&m,p,&archives);why!="" {return why}
     state.published={}
     for &item in m.artifacts[:m.artifact_count] {

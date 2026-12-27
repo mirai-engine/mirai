@@ -72,6 +72,44 @@ web_invite_live :: proc(b:authority.Backing,c:^authority.Catalog,hash:[32]u8,now
     return {},false
 }
 
+Web_Signup :: struct {open:bool,invite:[32]u8,scope:authority.Invite_Scope}
+
+// All browser signups use the same admission rules and rolling UDP/HTTP budget.
+@(private)
+web_signup :: proc(q:^HTTP_Request,handle,invite,operator:string,now:i64) -> (x:Web_Signup,err:HTTP_Response) {
+    sv:=q.sv
+    c,e:=authority.catalog_read(sv.backing)
+    if e!=.None {return {},web_result(e)}
+    secret:[32]u8
+    if operator!="" {
+        if !kai.hex_parse(operator,secret[:]) || !is_operator(sv,secret) {return {},http_error(403)}
+    } else if invite!="" {
+        x.invite,_=authority.code_hash(invite)
+        ok:bool
+        x.scope,ok=web_invite_live(sv.backing,&c,x.invite,now)
+        if !ok {return {},http_error(403)}
+    } else {
+        if !sv.options.open {return {},http_error(403,"Se necesita una invitación o la clave del operador.")}
+        if why:=open_check_ip(sv,q.ip,now);why!="" {return {},http_error(429,why)}
+        x.open=true
+    }
+    if _,used:=authority.catalog_owner(&c,handle);used {return {},http_error(409)}
+    return
+}
+
+@(private)
+web_signup_done :: proc(sv:^Server,user:kai.Principal_Id,ip:kai.Ip,x:Web_Signup,now:i64) -> string {
+    if x.open {
+        if sv.open.made==nil {sv.open.made=make([dynamic]Open_Made,sv.allocator)}
+        append(&sv.open.made,Open_Made{ip,now})
+    }
+    // The account committed. Deliver its session even if membership needs a retry.
+    if x.invite!={} {
+        if _,e:=web_redeem_invite(sv,user,x.scope,x.invite,now);e!=.None {return authority.error_text(e)}
+    }
+    return ""
+}
+
 @(private)
 web_start :: proc(q:^HTTP_Request,login:bool,now:i64) -> HTTP_Response {
     sv,b,h:=q.sv,q.sv.backing,q.sv.http
@@ -103,21 +141,11 @@ web_start :: proc(q:^HTTP_Request,login:bool,now:i64) -> HTTP_Response {
     switch input.intent {
     case "signup":
         if input.name=="" {input.name=input.handle}
-        if !authority.handle_valid(input.handle) || !kai.name_valid(input.name) {return http_error(400)}
-        c,e:=authority.catalog_read(b)
-        if e!=.None {return web_result(e)}
-        secret:[32]u8
-        if input.operator!="" {
-            if !kai.hex_parse(input.operator,secret[:]) || !is_operator(sv,secret) {return http_error(403)}
-        } else if input.invite_code!="" {
-            x.invite,_=authority.code_hash(input.invite_code)
-            if _,ok:=web_invite_live(b,&c,x.invite,now);!ok {return http_error(403)}
-        } else {
-            if !sv.options.open {return http_error(403,"Se necesita una invitación o la clave del operador.")}
-            if why:=open_check_ip(sv,x.ip,now);why!="" {return http_error(429,why)}
-            x.open=true
-        }
-        if _,used:=authority.catalog_owner(&c,input.handle);used {return http_error(409)}
+        if !authority.handle_valid(input.handle) {return http_error(400,"invalid_handle")}
+        if !kai.name_valid(input.name) {return http_error(400)}
+        signup,err:=web_signup(q,input.handle,input.invite_code,input.operator,now)
+        if err.status!=0 {return err}
+        x.open,x.invite=signup.open,signup.invite
         x.intent=.Signup
         u={id=kai.random_id(kai.Principal_Id),handle=input.handle,name=input.name}
     case "recover":
@@ -212,15 +240,7 @@ web_register_finish :: proc(q:^HTTP_Request,now:i64) -> HTTP_Response {
         }
         u:=authority.User{id=x.user,handle=handle,name=web_name_text(x.name)}
         if e:=authority.user_create_passkey(b,u,p,digest,now,&q.user);e!=.None {return web_result(e)}
-        if x.open {
-            if sv.open.made==nil {sv.open.made=make([dynamic]Open_Made,sv.allocator)}
-            append(&sv.open.made,Open_Made{x.ip,now})
-        }
-        if x.invite!={} {
-            // Account creation has committed. Always deliver the recovery code
-            // even if the separate membership write needs a retry.
-            if _,e:=web_redeem_invite(sv,x.user,scope,x.invite,now);e!=.None {invite_error=authority.error_text(e)}
-        }
+        invite_error=web_signup_done(sv,x.user,x.ip,{x.open,x.invite,scope},now)
     } else {
         e:=authority.user_recover_passkey(b,handle,x.recovery,p,digest,now,&q.user,x.user)
         if e!=.None {return web_result(e)}
@@ -229,7 +249,7 @@ web_register_finish :: proc(q:^HTTP_Request,now:i64) -> HTTP_Response {
     }
     res:=http_json(struct {user:Web_User,recovery_code:string,invite_error:string `json:",omitempty"`}{
         web_user(&q.user),code,invite_error},status)
-    res.headers=web_cookie(q,web_session(q,.Passkey,p.id,now))
+    res.headers=web_cookie(q,web_session(q,web_approver(.Passkey,p.id),now))
     return res
 }
 
@@ -253,7 +273,7 @@ web_login_finish :: proc(q:^HTTP_Request,now:i64) -> HTTP_Response {
         _,verified:=web_assertion(q,x.challenge,p,input.response)
         if !verified {return http_error(401)}
         q.user=u
-        session:=web_session(q,.Passkey,id,now)
+        session:=web_session(q,web_approver(.Passkey,id),now)
         if session=="" {return http_error(503)}
         res:=http_json(struct {user:Web_User}{web_user(&u)})
         res.headers=web_cookie(q,session)

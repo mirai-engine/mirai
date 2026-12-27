@@ -31,14 +31,21 @@ personal_copy :: proc(t:^testing.T,a,b:^Solo,device:string) -> bool {
     if !testing.expect_value(t,e,store.Error.None) {return false}
     b.s=s
     if !testing.expect_value(t,remote.machine_open(&b.m,&b.s),vcs.Error.None) {return false}
-    code,ce:=remote.machine_pair_make(&a.m)
-    if !testing.expect_value(t,ce,vcs.Error.None) {return false}
-    if !testing.expect_value(t,login(&b.m,a.m.server,device=device,code=code),vcs.Error.None) {return false}
+    approve :: proc(user:rawptr,x:remote.Pair_Request) {_,_=remote.machine_pair_approve(&(^Solo)(user).m,x.code)}
+    if !testing.expect_value(t,pair(&b.m,a.m.server,device,approve,a),vcs.Error.None) {return false}
     x,re:=repo_find(&b.m,"","game")
     if !testing.expect_value(t,re,vcs.Error.None) {return false}
     _,pe:=project_clone_folder(&b.s,&b.m,b.root,x.id)
     if !testing.expect_value(t,pe,vcs.Error.None) {return false}
     return testing.expect_value(t,project_open(&b.p,b.root,&b.s),vcs.Error.None)
+}
+
+@(test)
+the_default_handle_is_one_a_server_takes :: proc(t:^testing.T) {
+    key:=vcs.Key{0=0x0a,1=0xff,2=1,3=2}
+    for name in ([]string{"ana","Ana-2"}) {testing.expect_value(t,handle_default(name,key),name)}
+    for name in ([]string{"","root","Admin","ana.torres","jo","1st"}) {testing.expect_value(t,handle_default(name,key),"user-0aff0102")}
+    testing.expect(t,authority.handle_valid(handle_default("root",key)))
 }
 
 @(test)
@@ -103,7 +110,7 @@ repository_invites_isolate_accounts_and_transfer_preserves_identity :: proc(t:^t
     scope:=repo_scope(l.repo)
     code,ie:=remote.machine_invite_make(&a.m,scope,.Writer,86400,2,"review")
     if !testing.expect(t,ie==.None && len(code)==14) {return}
-    x,je:=remote.machine_invite_redeem(&guest.m,a.m.server,code,"guest","Ana","macpro")
+    x,je:=remote.machine_invite_redeem(&guest.m,a.m.server,code,"gus","Ana","macpro")
     if !testing.expect(t,je==.None && x.scope==scope) {return}
     testing.expect_value(t,len(remote.machine_repo_ids(&guest.m)),1)
     se:remote.Session
@@ -113,10 +120,10 @@ repository_invites_isolate_accounts_and_transfer_preserves_identity :: proc(t:^t
     testing.expect(t,e!=.None)
     _,_,e=remote.refs_read(&se,other)
     testing.expect(t,e!=.None)
-    testing.expect_value(t,repo_member_remove(&a.m,l.repo,"@guest"),vcs.Error.None)
+    testing.expect_value(t,repo_member_remove(&a.m,l.repo,"@gus"),vcs.Error.None)
     _,_,e=remote.repo_read(&se,l.repo)
     testing.expect(t,e!=.None)
-    testing.expect_value(t,repo_member_set(&a.m,l.repo,"@guest",.Writer),vcs.Error.None)
+    testing.expect_value(t,repo_member_set(&a.m,l.repo,"@gus",.Writer),vcs.Error.None)
     repo,_:=remote.machine_repo(&a.m,l.repo)
     testing.expect_value(t,len(repo_members(&a.m,&repo)),2)
     if !testing.expect_value(t,len(repo.invites),1) {return}

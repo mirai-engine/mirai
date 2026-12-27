@@ -29,9 +29,10 @@ HTTP_Server :: struct {
     streams:int,
     script_hash:[44]u8,
     // All ceremony state and rates are protected by sv.membership_lock.
+    google_flows:map[[32]u8]Google_Flow,
+    google_exchanges:[4]struct {busy:bool,ip:kai.Ip},
     challenges:map[[32]u8]Web_Challenge,
-    pairs:[dynamic]Web_Pair,
-    auth_rate,poll_rate,recovery_rate:Rate_Table,
+    auth_rate,recovery_rate:Rate_Table,
 }
 HTTP_Worker :: struct {
     sv:^Server,
@@ -45,7 +46,7 @@ HTTP_Worker :: struct {
 HTTP_Request :: struct {
     worker:^HTTP_Worker,
     sv:^Server,
-    method,path,cookie,host:string,
+    method,path,cookie,oauth,host:string,
     query:map[string]string,
     csrf,secure:bool,
     body:[]u8,
@@ -185,7 +186,7 @@ http_worker :: proc(w:^HTTP_Worker) {
     defer sync.atomic_store(&w.busy,false)
     defer kai.thread_end()
     defer net.close(w.socket)
-    q:=HTTP_Request{worker=w,sv=w.sv,secure=strings.has_prefix(w.sv.options.http_public,"https://")}
+    q:=HTTP_Request{worker=w,sv=w.sv}
     res:HTTP_Response
     if status:=http_read(&q);status!=0 {res=http_error(status)}
     else {res=http_route(&q)}
@@ -223,6 +224,7 @@ http_reason :: proc(n:int) -> string {
     switch n {
     case 200: return "OK"
     case 201: return "Created"
+    case 302: return "Found"
     case 400: return "Bad Request"
     case 401: return "Unauthorized"
     case 403: return "Forbidden"
@@ -333,6 +335,7 @@ http_read :: proc(q:^HTTP_Request) -> int {
         q.query[key]=value
         query=tail
     }
+    session_name,oauth_name:=web_cookie_names(q)
     real:string
     seen_real:=false
     length:=-1
@@ -355,7 +358,8 @@ http_read :: proc(q:^HTTP_Request) -> int {
         case "cookie":
             for part in strings.split(value,";",context.temp_allocator) {
                 k,v:=http_split(strings.trim_space(part),'=')
-                if k=="kai_session" {q.cookie=v}
+                if k==session_name {q.cookie=v}
+                if k==oauth_name {q.oauth=v}
             }
         }
     }

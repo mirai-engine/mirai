@@ -476,18 +476,28 @@ kai_test_profile :: proc(t:^testing.T,s:^Session,name,device:string,loc:=#caller
     return kai_ok(t,call,name,loc) && testing.expect_value(t,r.device,device,loc=loc)
 }
 
-// Makes the team "studio" on the server, with its operator's secret: its id.
+// Creates the account of the machine of s, as its person does in Account.
+@(private="file")
+kai_test_account :: proc(t:^testing.T,s:^Session,sv:^hub.Server,loc:=#caller_location) -> bool {
+    kai_team_open(s)
+    m:=&s.kai.team.machine
+    e:=remote.machine_login(m,kai_server_text(sv),strings.to_lower(m.name,context.temp_allocator),m.name,m.device,sv.operator)
+    return testing.expectf(t,e==.None,"%s signs in: %s",m.name,m.why,loc=loc)
+}
+
+// Makes the team "studio" on the server, with an account for its admin: its id.
 @(private="file")
 kai_test_team :: proc(t:^testing.T,s:^Session,sv:^hub.Server,loc:=#caller_location) -> (team:string,ok:bool) {
-    o:=Api_Kai_Team_Params{new="studio",server=kai_server_text(sv),operator=ka.hex(sv.operator[:])}
+    if !kai_test_account(t,s,sv,loc) {return}
+    o:=Api_Kai_Team_Params{new="studio"}
     call,r:=kai_call(s,api_kai_team,&o,Api_Kai_Teams)
     if !kai_ok(t,call,"new team",loc) || !testing.expectf(t,len(r.teams)==1 && r.teams[0].role=="admin" && r.teams[0].name=="studio","%v",r.teams,loc=loc) {return}
     return strings.clone(r.teams[0].id,context.temp_allocator),true
 }
 
 // Two editors, each with its store, and a team server on 127.0.0.1, without
-// a terminal. The first names itself, makes a team on the server (with the
-// operator's secret a closed server asks for) and pushes the project to
+// a terminal. The first names itself, makes a team on the server (signed in with
+// the operator's secret a closed server asks for) and pushes the project to
 // main into it through kai.push, a job on a thread; a push that fails
 // keeps the typed description. It invites the second, a launcher with no
 // project, which joins and pulls the repository into a folder through
@@ -510,10 +520,10 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
     b.has_project=false
     testing.expect_value(t,kai_enable(a),"")
     if !testing.expectf(t,kai_workspace(a)!=nil,"the workspace opens: %v",a.kai.error) {return}
-    if !kai_test_profile(t,a,"ana","studio-pc") || !kai_test_profile(t,b,"bo","laptop") {return}
-    closed:=Api_Kai_Team_Params{new="studio",server=kai_server_text(&sv)}
-    call,_:=kai_call(a,api_kai_team,&closed,Api_Kai_Teams)
-    testing.expectf(t,call.failed && strings.contains(call.error.message,"operator"),"a closed server makes a team only with its operator's secret: %s",call.error.message)
+    if !kai_test_profile(t,a,"ana","studio-pc") || !kai_test_profile(t,b,"bob","laptop") {return}
+    alone:=Api_Kai_Team_Params{new="studio"}
+    call,_:=kai_call(a,api_kai_team,&alone,Api_Kai_Teams)
+    testing.expectf(t,call.failed && strings.contains(call.error.message,"sign this device in") && a.kai.team.machine.user_id=={},"a team is of an account, which it makes none of: %s",call.error.message)
     team,made:=kai_test_team(t,a,&sv)
     if !made {return}
 
@@ -564,10 +574,10 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
     call,status=kai_call(a,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,!call.failed && (status.sync=="synced" || status.sync=="ahead") && status.shared=="here" && status.branch=="main" && status.job.kind=="push" && status.job.state=="done" && status.server.host==host,"kai.status says where the copy is against main, the job and the server: %v",status^)
 
-    invite:=Api_Kai_Invite_Params{team="studio",role="writer",person="bo"}
+    invite:=Api_Kai_Invite_Params{team="studio",role="writer",person="bob"}
     invited:^Api_Kai_Invite
     call,invited=kai_call(a,api_kai_invite,&invite,Api_Kai_Invite)
-    if !kai_ok(t,call,"invite") || !testing.expectf(t,invited.invite!="" && len(invited.invites)==1 && invited.invites[0].name=="bo" && invited.invites[0].role=="writer","%v",invited^) {return}
+    if !kai_ok(t,call,"invite") || !testing.expectf(t,invited.invite!="" && len(invited.invites)==1 && invited.invites[0].name=="bob" && invited.invites[0].role=="writer","%v",invited^) {return}
     join:=Api_Kai_Join_Params{server=kai_server_text(&sv),invite=strings.clone(invited.invite,context.temp_allocator)}
     joined:^Api_Kai_Joined
     call,joined=kai_call(b,api_kai_join,&join,Api_Kai_Joined)
@@ -579,16 +589,16 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
     // whatever its role in the team; each call gives the team as it is then.
     steps:=[]struct {p:Api_Kai_Repo_Params,access:string,roles:int} {
         {{team="studio",repository=repository,access="private"},"private",0},
-        {{team="studio",repository=repository,member="bo",role="reader"},"private",1},
-        {{team="studio",repository=repository,member="bo",remove=true},"private",0},
+        {{team="studio",repository=repository,member="bob",role="reader"},"private",1},
+        {{team="studio",repository=repository,member="bob",remove=true},"private",0},
     }
     for &x in steps {
         call,teams=kai_call(a,api_kai_repo,&x.p,Api_Kai_Teams)
         if !kai_ok(t,call,"a repository's access") {return}
         r:=teams.teams[0].repositories[0]
-        testing.expectf(t,r.access==x.access && r.role=="admin" && len(r.roles)==x.roles && (x.roles==0 || (r.roles[0].name=="bo" && r.roles[0].role=="reader")),"%v: %v",x.p,r)
+        testing.expectf(t,r.access==x.access && r.role=="admin" && len(r.roles)==x.roles && (x.roles==0 || (r.roles[0].name=="bob" && r.roles[0].role=="reader")),"%v: %v",x.p,r)
     }
-    for &x in ([]Api_Kai_Repo_Params{{team="studio",repository=repository,access="everyone"},{team="studio",repository=repository,member="bo"},{team="studio",repository=repository,member="bo",role="reader",remove=true},{team="studio",repository=repository,member="bo",access="private"},{team="studio",repository=repository,least="writer"},{team="studio",repository=repository,access="private",remove=true}}) {
+    for &x in ([]Api_Kai_Repo_Params{{team="studio",repository=repository,access="everyone"},{team="studio",repository=repository,member="bob"},{team="studio",repository=repository,member="bob",role="reader",remove=true},{team="studio",repository=repository,member="bob",access="private"},{team="studio",repository=repository,least="writer"},{team="studio",repository=repository,access="private",remove=true}}) {
         call,_=kai_call(a,api_kai_repo,&x,Api_Kai_Teams)
         testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS,"%v",x)
     }
@@ -597,7 +607,7 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
     testing.expectf(t,call.failed,"only an admin says who a repository is for")
     // An admin protects a path, and ends it; nobody else does.
     protects:=[]struct {p:Api_Kai_Repo_Params,by:^Session,ok:bool} {
-        {{team="studio",repository=repository,protect="art",least="admin",members={"bo"}},a,true},
+        {{team="studio",repository=repository,protect="art",least="admin",members={"bob"}},a,true},
         {{team="studio",repository=repository,protect="art",least="writer"},b,false},
         {{team="studio",repository=repository,protect="art",remove=true},a,true},
         {{team="studio",repository=repository,protect="art",remove=true},a,false},
@@ -606,7 +616,7 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
         call,_=kai_call(x.by,api_kai_repo,&x.p,Api_Kai_Teams)
         testing.expectf(t,call.failed!=x.ok,"%v: %s",x.p,call.error.message)
     }
-    for &x in ([]Api_Kai_Repo_Params{{team="studio",repository=repository,protect="../x"},{team="studio",repository=repository,protect="art",remove=true,least="admin"},{team="studio",repository=repository,members={"bo"}},{team="studio",repository=repository,protect="art",member="bo"},{team="studio",repository=repository,protect="art",least="boss"}}) {
+    for &x in ([]Api_Kai_Repo_Params{{team="studio",repository=repository,protect="../x"},{team="studio",repository=repository,protect="art",remove=true,least="admin"},{team="studio",repository=repository,members={"bob"}},{team="studio",repository=repository,protect="art",member="bob"},{team="studio",repository=repository,protect="art",least="boss"}}) {
         call,_=kai_call(a,api_kai_repo,&x,Api_Kai_Teams)
         testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS,"%v",x)
     }
@@ -679,12 +689,12 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
     testing.expectf(t,le==.None,"the launcher's machine locks a file: %s",b.kai.team.machine.why)
     other:=Api_Kai_Lock_Params{files={"b.txt"}}
     call,_=kai_call(a,api_kai_lock,&other,Api_Kai_Locks)
-    testing.expectf(t,call.failed && strings.contains(call.error.message,"bo@laptop"),"a lock another device holds says who: %s",call.error.message)
+    testing.expectf(t,call.failed && strings.contains(call.error.message,"bob@laptop"),"a lock another device holds says who: %s",call.error.message)
     kai_write(t,a,fmt.tprintf("%s/b.txt",ka_.root),transmute([]u8)string("b, edited here\n"))
     _,status=kai_call(a,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     held_by:=""
     for f in status.files {if f.path=="b.txt" {held_by=f.locked_by}}
-    testing.expectf(t,held_by=="bo@laptop" && len(status.locks)==2,"a changed file another device locked shows who holds it: %v",status^)
+    testing.expectf(t,held_by=="bob@laptop" && len(status.locks)==2,"a changed file another device locked shows who holds it: %v",status^)
     call,locks=kai_call(a,api_kai_lock,&Api_Kai_Lock_Params{release=true},Api_Kai_Locks)
     testing.expectf(t,!call.failed && locks.released==1 && len(locks.locks)==1 && !locks.locks[0].mine,"kai.lock with release releases this device's locks: %v %s",locks^,call.error.message)
     // A file no driver merges is locked as soon as the editor sees it edited; one a driver merges is not.
@@ -766,7 +776,7 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
         if status.server.state=="offline" && status.locks_stale && status.backup=="waiting" && status.backup_why!="" {break}
         if !testing.expectf(t,kai_tick(a,nil,started),"the server shows offline: %v",status.server) {return}
     }
-    testing.expectf(t,len(status.locks)==1 && status.locks[0].holder=="bo@laptop" && status.server.why!="","the locks stay as the server said last: %v",status^)
+    testing.expectf(t,len(status.locks)==1 && status.locks[0].holder=="bob@laptop" && status.server.why!="","the locks stay as the server said last: %v",status^)
     presence:[KAI_PRESENCE]remote.Presence
     n_presence:=kai_watch_presence(&a.kai.team.watch,link,presence[:])
     testing.expect(t,n_presence>0,"the members stay listed with the server away")
@@ -1400,12 +1410,10 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
         call,_:=kai_call(s,api_kai_team,&p,Api_Kai_Teams)
         testing.expectf(t,call.failed,"%q %q",p.name,p.device)
     }
-    o:=Api_Kai_Team_Params{new="studio",server=kai_server_text(&sv)}
-    call,_:=kai_call(s,api_kai_team,&o,Api_Kai_Teams)
-    testing.expectf(t,call.failed && strings.contains(call.error.message,"name yourself"),"a team needs the profile first: %s",call.error.message)
     if !kai_test_profile(t,s,"ana","mac") {return}
     if _,made:=kai_test_team(t,s,&sv);!made {return}
-    teams:=[]Api_Kai_Team_Params{{new="x",team="studio"},{server="127.0.0.1:1"},{new="x",server="127.0.0.1:1#k",operator="zz"},{new="x",device="foo"}}
+    call:api.Call
+    teams:=[]Api_Kai_Team_Params{{new="x",team="studio"},{new="x",device="foo"}}
     for &x in teams {
         call,_=kai_call(s,api_kai_team,&x,Api_Kai_Teams)
         testing.expectf(t,call.failed,"%v",x)
@@ -1420,7 +1428,7 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
         call,_=kai_call(s,api_kai_repo,&x,Api_Kai_Teams)
         testing.expectf(t,call.failed,"%v",x)
     }
-    invites:=[]Api_Kai_Invite_Params{{team="nowhere"},{team="studio",role="boss"},{team="studio",person="bo"},{team="studio",role="writer",hours=10000},{team="studio",remove="zzzz"},{team="studio",role="writer",remove="abcd"}}
+    invites:=[]Api_Kai_Invite_Params{{team="nowhere"},{team="studio",role="boss"},{team="studio",person="bob"},{team="studio",role="writer",hours=10000},{team="studio",remove="zzzz"},{team="studio",role="writer",remove="abcd"}}
     for &x in invites {
         call,_=kai_call(s,api_kai_invite,&x,Api_Kai_Invite)
         testing.expectf(t,call.failed,"%v",x)
@@ -1838,11 +1846,9 @@ editor_kai_login_push_and_pull_a_personal_project :: proc(t:^testing.T) {
     s:=&k.s
     testing.expect_value(t,kai_enable(s),"")
     if !kai_test_profile(t,s,"Ana","Mac") {return}
-    login:=Api_Kai_Login_Params{server=kai_server_text(&sv),handle="ana"}
-    call,_:=kai_call(s,api_kai_login,&login,Api_Kai_Teams)
-    if !kai_ok(t,call,"login") {return}
+    if !kai_test_account(t,s,&sv) {return}
     kai_write(t,s,fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("personal"))
-    call,_=kai_call(s,api_kai_push,&Api_Kai_Push_Params{description="first push"},Api_Kai_Job)
+    call,_:=kai_call(s,api_kai_push,&Api_Kai_Push_Params{description="first push"},Api_Kai_Job)
     if !kai_ok(t,call,"push") {return}
     job:=kai_job_wait(s)
     if !testing.expectf(t,job.state=="done","personal push: %v",job^) {return}

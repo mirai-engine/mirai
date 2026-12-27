@@ -8,15 +8,29 @@ Code: `kai/{machine,told,team}.odin`, `kai/authority`, `kai/remote/machine.odin`
 - Each machine has one Ed25519 device key whose seed lives in the owner-only `kai-identity` at the
   machine root (`store.machine_root`), created exclusively on first use and shared by every store
   layout. An unreadable file is preserved and refused, never replaced.
-- `mirai kai login --server host:port#key --handle ana` registers this device or signs it in.
-  Closed servers require `--operator` on registration. Use `mirai kai login --link` to pair
-  another device and `mirai kai whoami` to inspect the current login.
 - `remote.Machine` caches the active account, its teams, accessible repositories, directories
   and refs. Local workspace links include the server and repository ID.
 
+## Accounts
+
+- **Create.** `mirai kai login --handle ana [--name N] [--server host:port#key]` creates an account,
+  with `--operator` on a closed server, and prints its recovery code once. In the editor, Projects >
+  Account shows the code until the person confirms it is saved. The code gives the account back in
+  the web app. Whatever calls `client.login` must show `Machine.recovery_code`.
+- **Sign in.** On another device, `mirai kai pair` (or `mirai kai login` with no handle) shows a
+  code and, when the server has a web, a link. Approve it with `mirai kai approve CODE`, in the
+  browser, or in Account > Link device. In the editor, Sign in opens the link by itself.
+- **Inspect and revoke.** `mirai kai whoami` shows the login, `mirai account me` the devices, and
+  `mirai account revoke KEY` ends one in Kai and Mirai at once. Its key never joins an account
+  again.
+- **From the API.** `account.pair` gives `code` and `approve_url`, or `signed_in`, and `account.me`
+  says when it was approved. `account.register`, `account.approve` and `account.revoke` need a local
+  gesture in Projects > Account. No reply carries a recovery code.
+
 ## The team
 
-- `mirai kai team new <handle> [name]` creates an optional team with your user as admin.
+- `mirai kai team new <handle> [name]` creates an optional team with your user as admin. It needs
+  an [account](#accounts), as `kai.team` with `new` does.
 - Authority v2 stores users, teams and repositories separately. The catalog indexes handles,
   devices and owner-scoped names. A team must retain at least one admin.
 - A user can have multiple devices. Revoking one device leaves the user's grants in place.

@@ -36,6 +36,9 @@ release_pilot :: proc(t:^testing.T) {
     }
     if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
     if !testing.expect_value(t,remote.session_open_guest(&g,rig_name(&sv)),kai.Error.None) {return}
+    _,_,alone:=online.release_upload_begin(&p,digest,size)
+    testing.expect(t,alone==.Unauthorized && strings.contains(p.why,"account"),"a device with no account publishes nothing")
+    user:=rig_join(t,&sv,&p,"alice")
     _,_,denied:=online.release_upload_begin(&g,digest,size)
     testing.expect_value(t,denied,kai.Error.Unauthorized)
     _,_,large:=online.release_upload_begin(&p,digest,size+1)
@@ -48,7 +51,7 @@ release_pilot :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
     at,done,e=online.release_upload_begin(&p,digest,size)
     testing.expectf(t,e==.None && at==13 && !done,"resume %v %d",e,at)
-    m:=online.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+    m:=online.Release_Manifest{game_id={0=1},release_id={0=1},publisher=user,created_at=1,
                             net_version=1,visibility=.Public,artifact_count=1}
     base.text_set(m.engine_version[:],"0.2.0")
     a:=&m.artifacts[0]
@@ -149,6 +152,7 @@ release_stage_limits_and_sweep :: proc(t:^testing.T) {
     defer rig_stop(&sv)
     if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
     defer remote.session_close(&p)
+    rig_join(t,&sv,&p,"alice")
     _,_,started:=online.release_upload_begin(&p,{0=1},2)
     testing.expect_value(t,started,kai.Error.None)
     testing.expect_value(t,online.release_upload_chunk(&p,0,{1}),kai.Error.None)
@@ -178,11 +182,7 @@ release_add_windows :: proc(t:^testing.T,sv:^Rig,owner:^remote.Session,
         return false
     }
     defer remote.session_close(&other)
-    pair,e:=online.account_pair_request(&other,"alice","Windows")
-    if !testing.expect_value(t,e,kai.Error.None) {return false}
-    approved:=online.account_pair_approve(owner,pair.request_id,other.identity.key,
-                                          pair.short_code,true)
-    if !testing.expect_value(t,approved,kai.Error.None) {return false}
+    if !rig_pair(t,owner,&other,"Windows") {return false}
     first:=m^
     windows:=transmute([]u8)string("windows")
     digest:=store.address_of_bytes(windows)
@@ -222,7 +222,7 @@ release_reuse_requires_exact_current_game_artifact :: proc(t:^testing.T) {
     defer remote.session_close(&p)
     bytes:=[]u8{1,2,3}
     digest:=store.address_of_bytes(bytes)
-    m:=online.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
+    m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=rig_join(t,&sv,&p,"alice"),created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
     m.artifacts[0]={entry={0='a'},digest=digest,revision=digest,tree=digest,size=3}
     testing.expect_value(t,online.release_manifest_sign(&m,&p.identity),kai.Error.None)
@@ -295,7 +295,8 @@ an_update_sends_only_what_changed :: proc(t:^testing.T) {
     defer remote.session_close(&g)
     part:[6]string
     for &x,i in part {x=hub.rig_noise(200_000+i*1000)}
-    m:=online.Release_Manifest{game_id={0=1},created_at=1,engine_version={0='1'},net_version=1,
+    rig_join(t,&sv,&g,"bob")
+    m:=online.Release_Manifest{game_id={0=1},publisher=rig_join(t,&sv,&p,"alice"),created_at=1,engine_version={0='1'},net_version=1,
                             visibility=.Public,artifact_count=1}
     Case :: struct {name:string,parts:[]string,cut:int,fresh:i64} // cut: bytes there from a try before
     whole:=i64(0)
@@ -360,6 +361,7 @@ a_disk_at_its_reserve_takes_no_release :: proc(t:^testing.T) {
         testing.expectf(t,e==.No_Space && l.refusal==.Full && strings.contains(l.why,"disk"),
                         "%v %v %s",e,l.refusal,l.why,loc=loc)
     }
+    rig_join(t,&sv,&p,"alice")
     _,_,e:=online.release_upload_begin(&p,{0=9},5)
     testing.expect_value(t,e,kai.Error.None)
     sv.own.options.disk_reserve=max(i64)

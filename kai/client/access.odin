@@ -6,17 +6,19 @@ import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
 
+// The system's name for whoever uses this machine, or one of its key where a
+// server takes no such handle (authority.handle_valid): root, ana.torres.
+handle_default :: proc(account:string,key:vcs.Key) -> string {
+    if authority.handle_valid(account) {return account}
+    k:=key
+    return strings.concatenate({"user-",hex(k[:4])},context.temp_allocator)
+}
+
 account_defaults :: proc(t:^remote.Machine,handle,name,device:string) -> (h,n,d:string) {
     h,n,d=strings.trim_prefix(handle,"@"),name,device
     account,_:=os.lookup_env("USER",context.temp_allocator)
     if account=="" {account,_=os.lookup_env("USERNAME",context.temp_allocator)}
-    if h=="" {
-        h=account
-        if !authority.handle_valid(h) {
-            key:=t.identity.key
-            h=strings.concatenate({"user-",hex(key[:4])},context.temp_allocator)
-        }
-    }
+    if h=="" {h=handle_default(account,t.identity.key)}
     if n=="" {n=t.name!=""?t.name:vcs.name_valid(account)?account:h}
     if d=="" {
         buf:[256]u8
@@ -26,11 +28,22 @@ account_defaults :: proc(t:^remote.Machine,handle,name,device:string) -> (h,n,d:
     return
 }
 
-login :: proc(t:^remote.Machine,server:="",handle:="",name:="",device:="",operator:=[32]u8{},code:="") -> vcs.Error {
+@(private)
+login_server :: proc(t:^remote.Machine,server:string) -> string {
+    return server!=""?server:t.server!=""?t.server:vcs.default_server()
+}
+
+// Resumes this machine's account on server, or makes one (remote.machine_login).
+login :: proc(t:^remote.Machine,server:="",handle:="",name:="",device:="",operator:=[32]u8{}) -> vcs.Error {
     h,n,d:=account_defaults(t,handle,name,device)
-    at:=server!=""?server:t.server!=""?t.server:vcs.default_server()
-    if code!="" {return remote.machine_pair_redeem(t,at,code,d)}
-    return remote.machine_login(t,at,h,n,d,operator)
+    return remote.machine_login(t,login_server(t,server),h,n,d,operator)
+}
+
+// Resumes this machine's account on server, or joins one that exists once a
+// device or a browser of it approves (remote.machine_pair).
+pair :: proc(t:^remote.Machine,server,device:string,show:proc(user:rawptr,x:remote.Pair_Request),user:rawptr=nil,cancel:^bool=nil) -> vcs.Error {
+    _,_,d:=account_defaults(t,"","",device)
+    return remote.machine_pair(t,login_server(t,server),d,show,user,cancel)
 }
 
 push_link :: proc(p:^Project,t:^remote.Machine,options:Push_Options) -> (l:remote.Link,error:vcs.Error) {

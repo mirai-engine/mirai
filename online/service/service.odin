@@ -1,4 +1,4 @@
-// Mirai's own services inside a Kai server: accounts and friends, the releases
+// Mirai's own services inside a Kai server: friends of its users, the releases
 // games are published and installed as, and the matches of those games over
 // UDP and HTTP. It is the extension (hub.Extension) that `mirai kai serve`
 // gives the server; the requests are those of package online.
@@ -108,7 +108,7 @@ service_open :: proc(data:rawptr,sv:^hub.Server) -> (why:string) {
     if c.release_quota==0 {c.release_quota=RELEASE_QUOTA}
     v.server,v.release_used=sv,-1
     if why=accounts_open(&v.accounts,sv.root);why!="" {return}
-    sv.backing.accounts={&v.accounts,account_resolve}
+    sv.options.accounts=true // the launcher of each user watches its account
     v.sealing=make(map[Object_Key]bool,sv.allocator)
     v.staged=make(map[kai.Key]Stage_Usage,sv.allocator)
     live,e:=make([]Match_Live,1024,sv.allocator)

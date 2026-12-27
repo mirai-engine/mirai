@@ -1,6 +1,7 @@
 package editor
 
 import "base:runtime"
+import "core:crypto"
 import "core:fmt"
 import vmem "core:mem/virtual"
 import "core:os"
@@ -87,7 +88,7 @@ Kai_Team_Lines :: struct {
 Kai_Team_View :: struct {
     lines:[]Kai_Team_Lines,  // of teams
     machine:string,         // "name (device)" of this machine
-    default_server:string,  // what a new team's server field starts with (kai.default_server), "" when none
+    default_server:string,  // kai.default_server, "" when none
     push:string,         // the Changes view's line over Push
     teams:[]ka.Team_View,
     team_names:[]string,     // of teams, for the push team dropdown
@@ -111,9 +112,9 @@ Kai_Fields :: struct {
     team_length:int,
     invite:[1024]u8,     // to join with
     invite_length:int,
-    server:[256]u8,      // a new team's server, host:port#key; starts as kai.default_server
+    server:[256]u8,      // of the account, host:port#key; starts as that of the login, or kai.default_server
     server_length:int,
-    operator:[128]u8,    // the secret of who runs that server, in hex; none on a server open to anyone
+    operator:[128]u8,    // to create an account on a closed server: the secret of who runs it, in hex
     operator_length:int,
     role:vcs.Role,       // of the next invite
     public:bool,         // the first push makes the repository public
@@ -136,6 +137,7 @@ Kai_Team_Status :: enum u8 {
 
 Kai_Team :: struct {
     account:Account_View,
+    recovery:Recovery_Code,
     machine:remote.Machine,
     status:Kai_Team_Status,
     why:[KAI_TEXT]u8,      // why the state does not open
@@ -194,6 +196,7 @@ kai_team_open :: proc(s:^Session,retry:=false) {
         return
     }
     t.status,t.why_length=.Open,0
+    if t.machine.server!="" {t.fields.server_length=copy(t.fields.server[:],t.machine.server)}
     t.fields.role=.Writer
     t.fields.token_scopes[0],t.fields.token_days=true,1
     if t.machine.name=="" {
@@ -220,7 +223,8 @@ kai_team_close :: proc(s:^Session) {
     account_task_free(t.account.task)
     account_task_free(t.account.view)
     account_task_free(t.account.reply)
-    account_task_free(t.account.codes)
+    account_pair_free(t.account.pairing)
+    crypto.zero_explicit(&t.recovery,size_of(t.recovery))
     sync.atomic_store(&t.job.cancel,true)
     kai_job_end(&t.job)
     kai_job_clear(&t.job)

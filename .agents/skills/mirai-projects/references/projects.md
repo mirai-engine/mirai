@@ -194,9 +194,9 @@ working across several. Builds are [dev](../../../../AGENTS.md#common-commands) 
 | Generate / Content | `mirai generate [project]` / `mirai content [project] [-- args]` |
 | Migrate older assets | [`mirai migrate <project>`](../../mirai-assets/references/formats.md#versions) with the editor closed |
 | Import | `mirai import <file>... [--project P] [--folder F] [--rebuild]` |
-| Kai VCS & sync | `mirai kai init\|status\|diff\|log\|commit\|switch\|restore\|undo\|redo\|resolve\|branch\|only\|publish\|clone\|pull\|lock\|join\|team\|serve ...` |
+| Kai VCS & sync | `mirai kai init\|status\|diff\|log\|commit\|switch\|restore\|undo\|redo\|resolve\|branch\|only\|publish\|clone\|pull\|lock\|login\|pair\|approve\|join\|team\|serve ...` |
 | Signed game builds | `mirai release status\|publish\|play\|rollback\|list ... [--project P] [--server host:port#key]` |
-| Account and devices | `mirai account register\|me\|profile\|pair\|approve\|revoke\|recover ... [--server host:port#key]` |
+| Account and devices | `mirai kai login --handle H\|pair\|approve CODE\|whoami`, `mirai account me\|profile\|revoke ... [--server host:port#key]` |
 | Friends and match invitations | `mirai friends list\|add\|accept\|decline\|remove\|block\|invite\|invites ... [--server host:port#key]` |
 | Docs without editor | `mirai ui\|scene read\|write\|patch\|check ... [--project P]`, `mirai records create\|read\|write\|patch\|check ...`, `mirai texts ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |

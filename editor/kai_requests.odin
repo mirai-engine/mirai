@@ -26,8 +26,7 @@ import "mirai:store"
 
 Kai_Request_Kind :: enum u8 {
     None,
-    Team_New,       // a team on a server, this device its first admin
-    Login,          // register or refresh the current user
+    Team_New,       // a team of the account on its server, which is its first admin
     Repo_Remove,
     Branch_Remove, // a branch from the team
     Branch_Protect, // a branch of the team stays when main takes it in and nobody removes it, an admin's; or no longer
@@ -66,8 +65,7 @@ Kai_Request_Params :: struct {
     hash:[32]u8,             // Invite_Drop, Token_Drop: which
     scopes:authority.Scopes, // Token
     seconds:u32,             // Invite, Token: how long it holds
-    operator:[32]u8,         // Team_New: the secret of who runs the server; zero on one open to anyone
-    server:string,           // Team_New: host:port#key
+    server:string,           // Join: host:port#key
     text:string,             // Team_New: its name; Invite: who it is for; Token: its label; Join: the invite; Protect: its path; Branch_Remove, Branch_Protect: its name
     paths:[]string,          // Lock, Unlock
     flag:bool,               // Lock, Unlock, Branch_Remove: force; Protect: ends it; Branch_Protect: on
@@ -192,14 +190,8 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
     switch a.kind {
     case .None:
     case .Team_New:
-        if t.name=="" {t.why="name yourself and this device first";return .Invalid_Argument}
-        if e:=client.login(t,a.server,kai_handle(t),t.name,t.device,a.operator);e!=.None {
-            if e==.Unauthorized {t.why="Login refused. Check the server and operator secret."}
-            return e
-        }
+        if t.user_id=={} {t.why="sign this device in first, in Projects > Account or with "+vcs.PROGRAM+" pair";return .Unauthorized}
         q.team=remote.machine_team_create(t,a.text,a.text) or_return
-    case .Login:
-        return client.login(t,a.server,a.text,t.name,t.device,a.operator)
     case .Repo_Access:
         if a.text!="" {
             if a.flag {return client.repo_member_remove(t,a.repo,a.text)}

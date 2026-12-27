@@ -208,7 +208,8 @@ and close a connection on demand (no daemon). A failure leaves cause and fix in 
 Use `mirai kai` for the CLI forms and `mirai rpc describe kai` for the editor schemas.
 The CLI supports personal projects, optional teams, private overlays and proposals.
 
-- `login` connects a device. `whoami` shows its account. `push` creates a private personal project
+- `login --handle` creates an account, `pair` and `approve` [link a device](team.md#accounts) and
+  `whoami` shows the account. `push` creates a private personal project
   by default. Use `--team <team>` or `--public` on the first push to change these defaults.
 - `access` manages visibility and transfers. `members` manages project grants and invitations.
 - `status` shows the branch, the commits (`A`/`M`/`D`/`R`/`C`), where the project is against the

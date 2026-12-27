@@ -161,12 +161,10 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
 ) {
     id:=online.Match_Id(l.match_id)
     if id=={} {return {},.Invalid_Argument}
-    account,revoked:=authority.resolve(sv.backing.accounts,device)
+    account,revoked:=authority.device_lookup(sv.backing,device)
     if revoked {return {},.Unauthorized}
     if host:=kai.Key(l.host_key);device!=host {
-        if _,inactive:=authority.resolve(sv.backing.accounts,host);inactive {
-            return {},.Unauthorized
-        }
+        if _,inactive:=authority.device_lookup(sv.backing,host);inactive {return {},.Unauthorized}
     }
     s:=&sv.matches
     sync.mutex_lock(&s.lock)
@@ -255,21 +253,15 @@ match_play :: proc(sv:^Service,q:wire.Play_Join,ip:kai.Ip,admit:^wire.Play_Admis
         status={m,entry}
         if admit==nil {return}
         if q.guest_dh=={} {return {},.Invalid_Argument}
-        user:kai.Principal_Id
-        {
+        user:=authority.user_of(sv.backing,device)
+        match_admit_check(&m,now,user=={}) or_return
+        for host in ([2]kai.Key{m.host_key,x.host_device}) {
+            owner,inactive:=authority.device_lookup(sv.backing,host)
+            if inactive {return {},.Unauthorized}
+            if owner=={} || user=={} {continue}
             a:=&sv.accounts
-            sync.mutex_lock(&a.lock)
-            defer sync.mutex_unlock(&a.lock)
-            bound,revoked:=device_binding(a.db,device) or_return
-            if !revoked {user=bound}
-            match_admit_check(&m,now,user=={}) or_return
-            for host in ([2]kai.Key{m.host_key,x.host_device}) {
-                if host=={} {continue}
-                owner,inactive:=device_binding(a.db,host) or_return
-                if inactive || owner!={} && user!={} && (blocked(a.db,owner,user) or_return) {
-                    return {},.Unauthorized
-                }
-            }
+            sync.mutex_guard(&a.lock)
+            if blocked(a.db,owner,user) or_return {return {},.Unauthorized}
         }
         slot:=-1
         for p,i in x.pending {

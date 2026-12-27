@@ -26,7 +26,7 @@ COMMANDS :: [?]Command{
     {"play",PLAY_TEST_USAGE,"Plays the scenarios of a project (gameplay tests in tests/scenarios) in a headless editor and says which pass",cmd_play},
     {"play",PLAY_AUDIT_USAGE,"Plays a project in a headless editor and audits it (problems, materials, animations, a cursor hidden over a menu, frame time): one line per red flag with its fix, PASS or FAIL",cmd_play},
     {"new",NEW_USAGE,"Creates a project from a template of templates/, a Kai workspace of its own unless --no-kai",cmd_new},
-    {"account",ACCOUNT_USAGE,"Manages your account, devices and recovery codes",cmd_account},
+    {"account",ACCOUNT_USAGE,"Shows your account and its devices, and sets its profile",cmd_account},
     {"friends",FRIENDS_USAGE,"Manages friendships and match invitations",cmd_friends},
     {"release",RELEASE_USAGE,"Publishes, installs and rolls back signed games independently of Kai source history",cmd_release},
     {"kai",cli.USAGE,"The version control of a project, day to day: your changes, commits and the log, branches, going back, conflicts, and shared projects",cmd_kai},

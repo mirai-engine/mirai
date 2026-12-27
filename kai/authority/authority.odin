@@ -101,7 +101,6 @@ Version :: distinct [32]u8
 // which repositories have documents is asked of the backing, wherever it
 // keeps them.
 Backing :: struct {
-    accounts:Accounts,
     data:rawptr,
     get:proc(data:rawptr,name:string,allocator:runtime.Allocator) -> (bytes:[]u8,version:Version,error:Error),
     put:proc(data:rawptr,name:string,bytes:[]u8,expect:Version) -> (version:Version,error:Error),
@@ -119,7 +118,6 @@ doc_version :: proc(kind:Doc_Kind,head:[]u8) -> (held,reads:u16) {
     if len(head)<DOC_HEAD_BYTES {return}
     h:=(^Doc_Head)(raw_data(head))^
     if h.magic==DOC_MAGIC && h.kind==kind {held=h.version}
-    if held==1 && (kind==.User || kind==.Catalog) {reads=1}
     return
 }
 
@@ -349,17 +347,6 @@ doc_begin :: proc(kind:Doc_Kind,version:u16,allocator:runtime.Allocator) -> (w:k
     w=kai.writer_make(allocator)
     kai.write_value(&w,Doc_Head{magic=DOC_MAGIC,kind=kind,version=version})
     return
-}
-
-// A host resolves a proved key. Revoked keys retain the historical binding.
-Accounts :: struct {
-    data:rawptr,
-    lookup:proc(data:rawptr,key:kai.Key) -> (user:kai.Principal_Id,revoked:bool),
-}
-
-resolve :: proc(a:Accounts,key:kai.Key) -> (user:kai.Principal_Id,revoked:bool) {
-    if a.lookup==nil || key=={} {return}
-    return a.lookup(a.data,key)
 }
 
 // Device callers resolve their binding on every CAS retry. HTTP callers

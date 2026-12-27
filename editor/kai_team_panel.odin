@@ -368,7 +368,7 @@ kai_progress_build :: proc(ctx:^ui.Context,j:^Kai_Job,width:ui.Size) {
     }
 }
 
-// A new machine supplies its names as part of the first create or join.
+// A new machine supplies its names as part of the first join.
 @(private)
 kai_onboard :: proc(s:^Session) -> bool {
     t:=s.kai.team
@@ -396,6 +396,12 @@ kai_team_launcher_actions :: proc(s:^Session) {
         if s.projects!=nil {s.projects.scroll={}}
     }
     if launcher_button(ctx,ui.id(ctx,"kai_team_new_open"),{label="New team",icon=.Plus,variant=cards.open==.New_Team?"toggle":"accent",active=cards.open==.New_Team,height=34,padding=13}).clicked {
+        if s.kai.team.machine.user_id=={} {
+            // A team is of an account.
+            s.kai.team.account.mode=.Pair
+            if s.projects!=nil {projects_view_set(s,.Account)}
+            return
+        }
         cards.open=cards.open==.New_Team?.None:.New_Team
         if s.projects!=nil {s.projects.scroll={}}
     }
@@ -422,30 +428,18 @@ kai_team_launcher_build :: proc(s:^Session) {
     }
     cards:=&t.screen.(Kai_Team_Cards)
     kai_job_build(s,false)
-    if cards.open!=.None && t.machine.name=="" {
+    if cards.open==.Join_Team && t.machine.name=="" {
         launcher_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
         launcher_field(ctx,"kai_device",f.device[:],&f.device_length,"Device name")
     }
     if cards.open==.New_Team {
         if launcher_form(ctx,LAUNCHER_FIELD_PATH) {
             launcher_field(ctx,"kai_team_name",f.team[:],&f.team_length,"Team handle")
-            if v.default_server!="" && kai_action(ctx,"custom_server","Server options","ghost","") {
-                t.account.custom=!t.account.custom
-                if !t.account.custom {
-                    f.server_length=copy(f.server[:],v.default_server)
-                    f.operator,f.operator_length,t.account.refresh={},0,true
-                }
-            }
-            if t.account.custom || v.default_server=="" {
-                launcher_field(ctx,"kai_team_server",f.server[:],&f.server_length,"Kai server",hint="host:port#key",width=LAUNCHER_FIELD_PATH)
-                launcher_field(ctx,"kai_team_operator",f.operator[:],&f.operator_length,"Operator secret (optional)",password=true,width=LAUNCHER_FIELD_PATH)
-            }
-            team,server,operator:=kai_typed(f.team[:],f.team_length),kai_typed(f.server[:],f.server_length),kai_typed(f.operator[:],f.operator_length)
+            team:=kai_typed(f.team[:],f.team_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                if ui.button(ctx,ui.id(ctx,"kai_team_new",0),{label="Create team",variant="accent",height=32,center=true,disabled=team=="" || server=="",tip=team==""?"Enter a team name":server==""?"Choose a server":""}).clicked {
-                    if !kai_onboard(s) {return}
-                    kai_ask(s,"kai.team",`{{"new":%s,"server":%s,"operator":%s}}`,kai_quote(team),kai_quote(server),kai_quote(operator))
-                    f.operator,f.operator_length,f.team_length,cards.open={},0,0,.None
+                if ui.button(ctx,ui.id(ctx,"kai_team_new",0),{label="Create team",variant="accent",height=32,center=true,disabled=team=="",tip=team==""?"Enter a team name":""}).clicked {
+                    kai_ask(s,"kai.team",`{{"new":%s}}`,kai_quote(team))
+                    f.team_length,cards.open=0,.None
                 }
                 if ui.button(ctx,ui.id(ctx,"kai_team_new_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {f.team_length,cards.open=0,.None}
             }

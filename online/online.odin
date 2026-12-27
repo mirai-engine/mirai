@@ -1,6 +1,6 @@
 // Mirai's own services on a Kai server, as whoever asks for them sees them:
-// accounts and friends, the releases of games, and the leases and tickets of
-// their matches. The records both ends read are here with what a machine asks
+// friends, the releases of games, and the leases and tickets of their matches,
+// all of the users of that server. The records both ends read are here with what a machine asks
 // over its connection to the server (kai/remote); the server's side is
 // online/service, which plugs into kai/hub.
 // Kai itself knows none of it.
@@ -22,11 +22,11 @@ Msg :: enum u8 {
     Release_Download_Chunk,// game, release, target, offset i64, size u32 (<= FRAME_FILL) -> bytes
     Release_Rollback,      // game, release
     Release_List,          // game -> head, count u16 x release
-    Account_Register, Account_Me, Account_Profile_Set,
-    Account_Pair_Request, Account_Pair_Approve, Account_Device_Revoke, Account_Recover,
+    Account_Me,            // -> presence u8, match (zero: none), game, release, joinable u8
+    Account_Presence_Set,  // presence u8
     Friend_Request, Friend_Respond, Friend_Remove, Friend_Block, Friend_List,
     Friend_Match_Invite, Friend_Invites_Poll,
-    Account_Watch, Account_Pair_Watch,
+    Account_Watch,
 }
 
 @(private)

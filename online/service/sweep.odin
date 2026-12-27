@@ -19,10 +19,7 @@ service_sweep :: proc(data:rawptr,server:^hub.Server,now:i64) {
         a:=&sv.accounts
         sync.mutex_lock(&a.lock)
         defer sync.mutex_unlock(&a.lock)
-        if a.db!=nil {
-            sql_run(a.db,"DELETE FROM friend_invites WHERE expires_at<=?",now)
-            sql_run(a.db,"DELETE FROM device_requests WHERE expires_at<=?",now)
-        }
+        if a.db!=nil {sql_run(a.db,"DELETE FROM friend_invites WHERE expires_at<=?",now)}
     }
     match_expire(sv,now)
     b:=sv.backing

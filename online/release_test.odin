@@ -8,9 +8,12 @@ import "mirai:std/base"
 @(test)
 release_signed_payload :: proc(t:^testing.T) {
     signer:=kai.identity_make()
-    m:=Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
+    m:=Release_Manifest{game_id={0=1},publisher={0=9},release_id={0=2},created_at=1,
                         engine_version={0='1'},net_version=1,artifact_count=1}
     m.artifacts[0]={size=1,digest={0=1},revision={0=2},tree={0=3},entry={0='x'}}
+    m.publisher={}
+    testing.expect_value(t,release_manifest_sign(&m,&signer),kai.Error.Corrupt)
+    m.publisher={0=9}
     testing.expect_value(t,release_manifest_sign(&m,&signer),kai.Error.None)
     bytes,e:=release_manifest_encode(&m)
     if !testing.expect_value(t,e,kai.Error.None) {return}
@@ -51,7 +54,7 @@ release_signed_payload :: proc(t:^testing.T) {
 @(test)
 release_history_cannot_supply_an_active_build :: proc(t:^testing.T) {
     signer:=kai.identity_make()
-    m:=Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
+    m:=Release_Manifest{game_id={0=1},publisher={0=9},release_id={0=2},created_at=1,
                         engine_version={0='1'},net_version=1,artifact_count=1}
     m.artifacts[0]={size=1,digest={0=1},revision={0=1},tree={0=3},entry={0='x'}}
     if !testing.expect_value(t,release_manifest_sign(&m,&signer),kai.Error.None) {return}

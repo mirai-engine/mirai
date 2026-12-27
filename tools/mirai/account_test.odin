@@ -1,11 +1,12 @@
 package main
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:kai/cli"
+import "mirai:kai/client"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 import wire "mirai:net"
@@ -29,7 +30,7 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     third:=base.test_folder(t,"cli-account-third")
     other:=base.test_folder(t,"cli-account-friend")
     run :: proc(t:^testing.T,server,machine:string,friends,success:bool,args:..string) -> (
-        out:string,reg:online.Registration,
+        out:string,
     ) {
         argv:=make([dynamic]string,context.temp_allocator)
         append(&argv,..args)
@@ -37,55 +38,67 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
         p,valid:=account_parse(argv[:],friends)
         if !testing.expect(t,valid) {return}
         why:string
-        out,reg,why=account_run(machine,p)
+        out,why=account_run(machine,p)
         testing.expectf(t,(why=="")==success,"%s: %s",p.verb,why)
         if !success {out=why}
         return
     }
-    _,reg:=run(t,server,first,false,true,"register","@Alice","Alice","--confirm-saved-codes")
-    if !testing.expect(t,reg.confirmation_required) {return}
-    for code,i in reg.recovery_codes {
-        testing.expect(t,len(code)==32)
-        for earlier in reg.recovery_codes[:i] {testing.expect(t,earlier!=code)}
+    // The account is made and joined with the commands of Kai.
+    login :: proc(t:^testing.T,server,machine:string,args:..string) -> (user:kai.Principal_Id) {
+        argv:=make([dynamic]string,context.temp_allocator)
+        append(&argv,..args)
+        append(&argv,"--server",server,"--store",machine)
+        testing.expect_value(t,cli.run(argv[:]),0)
+        s,se:=store.open(machine)
+        if !testing.expect_value(t,se,store.Error.None) {return}
+        defer store.close(&s)
+        m:remote.Machine
+        testing.expect_value(t,remote.machine_open(&m,&s),kai.Error.None)
+        defer remote.machine_close(&m)
+        return m.user_id
     }
-    saved:=reg.recovery_codes[0]
-    file:=fmt.tprintf("%s/codes",first)
-    out,err:=os.open(file,{.Write,.Create,.Excl},{.Read_User,.Write_User})
-    if !testing.expect(t,err==nil) {return}
-    testing.expect(t,account_show_codes(&reg,out,true))
-    testing.expect(t,account_show_codes(&reg,out,true))
-    os.close(out)
-    data,read:=os.read_entire_file(file,context.temp_allocator)
-    testing.expect(t,read==nil && strings.count(string(data),"\n")==online.RECOVERY_COUNT &&
-                   strings.count(string(data),saved)==1)
-    testing.expect(t,!reg.confirmation_required && reg.recovery_codes=={})
-    alice:=release_hex(reg.user[:])
+    alone:=run(t,server,first,false,false,"me")
+    testing.expect(t,strings.contains(alone,"mirai kai login") && strings.contains(alone,"mirai kai pair"),alone)
+    alice_id:=login(t,server,first,"login","--handle","alice","--name","Alice","--device","Desktop")
+    bob_id:=login(t,server,other,"login","--handle","bob","--name","Bob","--device","PC")
+    alice,target:=release_hex(alice_id[:]),release_hex(bob_id[:])
+    // Two more devices ask to join, and the first lets them in.
+    for machine,k in ([2]string{second,third}) {
+        s,se:=store.open(machine)
+        if !testing.expect_value(t,se,store.Error.None) {return}
+        defer store.close(&s)
+        m,owner:remote.Machine
+        testing.expect_value(t,remote.machine_open(&m,&s),kai.Error.None)
+        defer remote.machine_close(&m)
+        fs,fe:=store.open(first)
+        if !testing.expect_value(t,fe,store.Error.None) {return}
+        defer store.close(&fs)
+        testing.expect_value(t,remote.machine_open(&owner,&fs),kai.Error.None)
+        defer remote.machine_close(&owner)
+        e:=client.pair(&m,server,k==0?"Laptop":"Studio",proc(user:rawptr,x:remote.Pair_Request) {
+            _,_=remote.machine_pair_approve((^remote.Machine)(user),x.code)
+        },&owner)
+        if !testing.expect_value(t,e,kai.Error.None) {return}
+    }
     field :: proc(text,key:string) -> string {
         i:=strings.index(text,key)
         if i<0 {return ""}
         rest:=text[i+len(key):]
-        if end:=strings.index_byte(rest,32);end>=0 {return rest[:end]}
+        if end:=strings.index_any(rest," \n");end>=0 {return rest[:end]}
         return rest
     }
-    paired,_:=run(t,server,second,false,true,"pair","alice","--device","Laptop")
-    me,_:=run(t,server,first,false,true,"me")
-    request,key:=field(paired,"request_id="),field(paired,"public_key=")
-    testing.expect(t,!strings.contains(me,saved) && strings.contains(me,"Pending Laptop") &&
-                   strings.contains(me,request) && strings.contains(me,key))
-    run(t,server,first,false,true,"approve",request,key,field(paired,"short_code="))
-    linked,_:=run(t,server,second,false,true,"me")
-    testing.expect(t,strings.contains(linked,"Approved Laptop"))
+    linked:=run(t,server,second,false,true,"me")
+    testing.expect(t,strings.contains(linked,"@alice Alice") && strings.contains(linked,"Approved Laptop"),linked)
+    key:=field(linked[strings.index(linked,"Laptop"):],"public_key=")
     run(t,server,first,false,true,"revoke",key)
-    primary:=field(me,"public_key=")
-    message,_:=run(t,server,first,false,false,"revoke",primary)
-    testing.expect(t,strings.contains(message,"--force"))
-    run(t,server,first,false,true,"revoke",primary,"--force")
-    run(t,server,third,false,true,"recover","alice",saved)
-    run(t,server,other,false,false,"recover","alice",saved)
-    _,bob:=run(t,server,other,false,true,"register","bob","Bob","--confirm-saved-codes")
-    target:=release_hex(bob.user[:])
+    run(t,server,second,false,false,"me")
+    run(t,server,first,false,true,"profile","--display-name","Alicia")
+    testing.expect(t,strings.contains(run(t,server,third,false,true,"me"),"@alice Alicia"))
+    // With no --server it is that of the login.
+    out,why_not:=account_run(third,{verb="me"})
+    testing.expect(t,why_not=="" && strings.contains(out,"@alice"),why_not)
     run(t,server,third,true,true,"add","@bob")
-    incoming,_:=run(t,server,other,true,true,"list")
+    incoming:=run(t,server,other,true,true,"list")
     testing.expect(t,strings.contains(incoming,"Incoming @alice"))
     run(t,server,other,true,true,"accept",alice)
     run(t,server,third,false,true,"profile","--presence","on")
@@ -103,8 +116,8 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     defer remote.session_close(&a)
     if !connect(t,server,other,&b) {return}
     defer remote.session_close(&b)
-    accepted,_:=run(t,server,other,true,true,"list")
-    testing.expect(t,strings.contains(accepted,"Accepted @alice Alice") &&
+    accepted:=run(t,server,other,true,true,"list")
+    testing.expect(t,strings.contains(accepted,"Accepted @alice Alicia") &&
                    strings.contains(accepted,"Online"))
     team:=kai.random_id(kai.Team_Id)
     testing.expect_value(t,remote.team_create(&a,team,"studio","Studio"),
@@ -112,7 +125,7 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     testing.expect_value(t,remote.repo_create(&a,{owner=authority.team_owner(team),id={0=1},name="game"}),kai.Error.None)
     bytes:=transmute([]u8)string("game")
     digest:=store.address_of_bytes(bytes)
-    manifest:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=reg.user,created_at=1,
+    manifest:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=alice_id,created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
     manifest.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
     testing.expect_value(t,online.release_manifest_sign(&manifest,&a.identity),kai.Error.None)
@@ -130,16 +143,16 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     if !testing.expect(t,wire.play_ask(play_client,&frame) && frame.status==.Ok) {return}
     token:=release_hex(frame.leased.invite_token[:])
     run(t,server,third,true,true,"invite",target,"--match",release_hex(match_id[:]),"--expires","120")
-    invites,_:=run(t,server,other,true,true,"invites")
+    invites:=run(t,server,other,true,true,"invites")
     testing.expect(t,strings.contains(invites,fmt.tprintf("token=%s",token)))
     _,_,oe:=remote.team_read(&b,team)
     _,_,re:=remote.refs_read(&b,{0=1})
     testing.expect_value(t,oe,kai.Error.Missing)
     testing.expect_value(t,re,kai.Error.Unauthorized)
     run(t,server,other,true,true,"block","@alice")
-    blocked,_:=run(t,server,other,true,true,"list")
+    blocked:=run(t,server,other,true,true,"list")
     testing.expect(t,strings.contains(blocked,"Blocked @alice"))
-    empty,_:=run(t,server,other,true,true,"invites")
+    empty:=run(t,server,other,true,true,"invites")
     testing.expect(t,!strings.contains(empty,token))
     run(t,server,other,true,true,"block",alice,"--unblock")
     run(t,server,third,true,true,"add","bob")

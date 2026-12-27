@@ -34,7 +34,7 @@ public_proposals_compete_without_branch_or_private_access :: proc(t:^testing.T) 
     user,ue:=remote.user_register(&b.l,"outsider","Guest","pc")
     if !testing.expect_value(t,ue,kai.Error.None) {return}
     p,pe:=remote.proposal_create(&b.l,repo,"Task","Details")
-    if !testing.expectf(t,pe==.None && p.number==1 && p.author==user && len(p.solutions)==0,"%v %s",pe,b.l.why) {return}
+    if !testing.expectf(t,pe==.None && p.number==1 && p.author==user.user && len(p.solutions)==0,"%v %s",pe,b.l.why) {return}
     testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,main,nil),kai.Error.None)
     one:=rig_commit(t,&b.s,&b.identity,{{"readme","from guest"}},{main})
     two:=rig_commit(t,&a.s,&a.identity,{{"readme","from owner"}},{main})

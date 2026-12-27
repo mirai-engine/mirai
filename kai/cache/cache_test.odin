@@ -160,7 +160,7 @@ direct_ddc_hits_before_hosted_and_rebuild :: proc(t:^testing.T) {
         if !testing.expect_value(t,remote.machine_open(&x,&stores[i]),kai.Error.None) {return}
         testing.expect_value(t,remote.machine_profile_set(&x,name,"desk"),kai.Error.None)
     }
-    testing.expect_value(t,remote.machine_login(&machines[0],server,"admin","Admin","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.machine_login(&machines[0],server,"ana","Admin","desk",sv.operator),kai.Error.None)
     team,oe:=remote.machine_team_create(&machines[0],"studio","Studio")
     if !testing.expect_value(t,oe,kai.Error.None) {return}
     for &x in machines[1:] {

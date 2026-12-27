@@ -76,11 +76,18 @@ http_route :: proc(q:^HTTP_Request) -> HTTP_Response {
         return {status=200,mime="text/html; charset=utf-8",body=WEB_APP,headers=fmt.tprintf("Content-Security-Policy: default-src 'self'; script-src 'sha256-%s'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n",string(sv.http.script_hash[:]))}
     }
     if !strings.has_prefix(q.path,"/api/v1/") {return http_error(404)}
-    if q.method!="GET" && !q.csrf {return http_error(403)}
     route:=q.path[len("/api/v1/"):]
+    // The token exchange owns its lock boundaries, including the transfer fence.
+    if route=="auth/google" || strings.has_prefix(route,"auth/google/") {
+        if !google_enabled(sv) {return http_error(404)}
+        if route=="auth/google/callback" {return google_callback(q)}
+    }
+    if q.method!="GET" && !q.csrf {return http_error(403)}
     if route=="auth/logout" {
         if q.method!="POST" {return http_error(405)}
+        sync.mutex_lock(&sv.membership_lock)
         web_forget(q)
+        sync.mutex_unlock(&sv.membership_lock)
         res:=web_result(.None)
         res.headers=web_cookie(q,"")
         return res
@@ -235,9 +242,11 @@ web_index :: proc(q:^HTTP_Request,c:^authority.Catalog,me:bool) -> HTTP_Response
             x.owner.kind==.User,WEB_ROLES[role],kai.BRANCH_DEFAULT,len(refs.branches),web_open_count(b,doc.id)})
     }
     if !me {return http_json(struct {repos:[]Web_Repo_Row}{repos[:]})}
-    out:struct {authenticated,has_recovery_code:bool,sessions_count:int,user:Maybe(Web_User) `json:",omitempty"`,teams:[]Web_Team,repos:[]Web_Repo_Row}
+    out:struct {authenticated,has_recovery_code,google_enabled,google_linked:bool,sessions_count:int,user:Maybe(Web_User) `json:",omitempty"`,teams:[]Web_Team,repos:[]Web_Repo_Row}
     u:=web_user(&q.user)
     out.authenticated=q.user.id!={}
+    out.google_enabled=google_enabled(q.sv)
+    out.google_linked=q.user.google!={}
     if out.authenticated {
         out.user=u
         out.has_recovery_code=q.user.recovery_hash!={}
@@ -304,13 +313,16 @@ web_members :: proc(r:^HTTP_Repo) -> HTTP_Response {
         for m in t.members {inherited[m.user]=m.role}
     }
     for m in r.doc.members {if m.user not_in inherited {inherited[m.user]=.None}}
-    for id,base in inherited {
-        role:=authority.repo_grant(&r.doc,id,base)
-        if role==.None {continue}
-        u,e:=authority.user_read(b,id)
-        if e!=.None {return web_result(e)}
+    ids:=make([dynamic]kai.Principal_Id,a)
+    for id,base in inherited {if authority.repo_grant(&r.doc,id,base)!=.None {append(&ids,id)}}
+    users,ue:=authority.users_read(b,ids[:])
+    if ue!=.None {return web_result(ue)}
+    for u in users {
+        if u.id=={} {return web_result(.Missing)}
+        base:=inherited[u.id]
+        role:=authority.repo_grant(&r.doc,u.id,base)
         source:=out.personal?"owner":"team"
-        for m in r.doc.members {if m.user==id && base!=.Admin {source="member"}}
+        for m in r.doc.members {if m.user==u.id && base!=.Admin {source="member"}}
         append(&out.members,Web_Member{u.handle,u.name,WEB_ROLES[role],source})
     }
     invites:[]Web_Invite

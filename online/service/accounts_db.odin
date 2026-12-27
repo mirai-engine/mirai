@@ -8,57 +8,42 @@ import "core:strings"
 import "core:sync"
 import "mirai:kai"
 import "mirai:kai/authority"
-import "mirai:kai/hub"
 import "mirai:online"
 import "mirai:third_party/sqlite"
 
 @(private)
 Accounts :: struct {
-    lock:sync.Mutex,
+    lock:sync.Mutex, // no document of the authority is read with it held
     db:^sqlite.Db,
-    registrations,pair_ips,pair_users:hub.Rate_Table,
 }
 
 @(private)
-ACCOUNT_VERSION :: 3 // of the schema below, which sets it
+ACCOUNT_VERSION :: 4 // of the schema below, which sets it
 
+// What users of Kai are to each other in Mirai, by their principal. Who they
+// are is in the documents of the server alone.
 @(private)
-ACCOUNT_SCHEMA :: `CREATE TABLE users(
- id BLOB PRIMARY KEY NOT NULL CHECK(length(id)=16), handle TEXT UNIQUE NOT NULL,
- display_name TEXT NOT NULL, presence_opt_in INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
-CREATE TABLE devices(
- public_key BLOB PRIMARY KEY NOT NULL CHECK(length(public_key)=32),
- user_id BLOB NOT NULL REFERENCES users(id), device_name TEXT NOT NULL,
- created_at INTEGER NOT NULL, revoked_at INTEGER);
-CREATE INDEX devices_user ON devices(user_id);
-CREATE TABLE device_requests(
- request_id BLOB PRIMARY KEY NOT NULL, user_id BLOB NOT NULL REFERENCES users(id),
- public_key BLOB NOT NULL, device_name TEXT NOT NULL, code_hash BLOB NOT NULL,
- attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
- created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX requests_user ON device_requests(user_id,status);
-CREATE TABLE recovery_codes(
- code_hash BLOB PRIMARY KEY NOT NULL, user_id BLOB NOT NULL REFERENCES users(id), used_at INTEGER);
+ACCOUNT_SCHEMA :: `CREATE TABLE social_settings(
+ user_id BLOB PRIMARY KEY NOT NULL CHECK(length(user_id)=16), presence_opt_in INTEGER NOT NULL);
 CREATE TABLE friendships(
- user_low BLOB NOT NULL REFERENCES users(id), user_high BLOB NOT NULL REFERENCES users(id),
+ user_low BLOB NOT NULL, user_high BLOB NOT NULL,
  requester BLOB NOT NULL, status INTEGER NOT NULL, created_at INTEGER NOT NULL,
  updated_at INTEGER NOT NULL, PRIMARY KEY(user_low,user_high), CHECK(user_low<user_high));
 CREATE INDEX friends_high ON friendships(user_high);
 CREATE TABLE blocks(
- blocker BLOB NOT NULL REFERENCES users(id), blocked BLOB NOT NULL REFERENCES users(id),
+ blocker BLOB NOT NULL, blocked BLOB NOT NULL,
  created_at INTEGER NOT NULL, PRIMARY KEY(blocker,blocked), CHECK(blocker!=blocked));
 CREATE TABLE friend_invites(
- invite_id BLOB PRIMARY KEY NOT NULL, from_user BLOB NOT NULL REFERENCES users(id),
- to_user BLOB NOT NULL REFERENCES users(id), game_id BLOB NOT NULL, release_id BLOB NOT NULL,
+ invite_id BLOB PRIMARY KEY NOT NULL, from_user BLOB NOT NULL, to_user BLOB NOT NULL,
+ game_id BLOB NOT NULL, release_id BLOB NOT NULL,
  match_id BLOB NOT NULL, invite_token TEXT NOT NULL, created_at INTEGER NOT NULL,
  expires_at INTEGER NOT NULL);
 CREATE INDEX incoming ON friend_invites(to_user,expires_at);
-PRAGMA user_version=3;`
+PRAGMA user_version=4;`
 
 @(private)
 Sql_Value :: union {
-    string,i64,kai.Principal_Id,kai.Key,online.Pair_Request_Id,online.Match_Id,online.Release_Id,
-    online.Game_Id,[16]u8,[32]u8,
+    string,i64,kai.Principal_Id,online.Match_Id,online.Release_Id,online.Game_Id,[16]u8,
 }
 
 @(private)
@@ -75,9 +60,8 @@ sql_prepare :: proc(db:^sqlite.Db,sql:string,args:..Sql_Value) -> (s:^sqlite.Stm
             if text==nil {text=raw_data(string(" "))}
             rc=sqlite.bind_text(s,at,text,c.int(len(v)),sqlite.TRANSIENT)
         case i64: rc=sqlite.bind_int64(s,at,v)
-        case kai.Principal_Id,online.Pair_Request_Id,online.Match_Id,online.Game_Id,online.Release_Id,[16]u8:
+        case kai.Principal_Id,online.Match_Id,online.Game_Id,online.Release_Id,[16]u8:
             rc=sqlite.bind_blob(s,at,&arg,16,sqlite.TRANSIENT)
-        case kai.Key,[32]u8: rc=sqlite.bind_blob(s,at,&arg,32,sqlite.TRANSIENT)
         }
         if rc!=sqlite.OK {sqlite.finalize(s);return nil,.Io}
     }
@@ -130,14 +114,14 @@ sql_scalar :: proc(db:^sqlite.Db,sql:string,args:..Sql_Value) -> (value:i64,e:au
 
 // Opens accounts.db of the server's folder root, made when there is none, or,
 // to verify it, reads it alone. why: "", or what is wrong with it and what to
-// do: an older version needs a matching backup.
+// do: no other version is read.
 @(private)
 accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> (why:string) {
     path:=strings.concatenate({root,"/accounts.db"},context.temp_allocator)
     marker:=strings.concatenate({root,"/accounts.required"},context.temp_allocator)
     if !os.exists(path) {
         if os.exists(marker) {
-            return fmt.tprintf("%s is gone, and with it the accounts: restore it from a backup of the server",path)
+            return fmt.tprintf("%s is gone, and with it the friends of its users: restore it from a backup of the server",path)
         }
         if verify {return ""}
     }
@@ -163,7 +147,7 @@ accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> (why:string) {
     if version!=ACCOUNT_VERSION && (version!=0 || verify) {
         said:=fmt.tprintf("%s is of version %d and this server reads %d: ",path,version,ACCOUNT_VERSION)
         if version>ACCOUNT_VERSION {return strings.concatenate({said,"a newer server wrote it, so run that one"},context.temp_allocator)}
-        return strings.concatenate({said,"restore a backup matching this server version"},context.temp_allocator)
+        return strings.concatenate({said,"restore a backup matching this server version, or move it and accounts.required away to start with no friends"},context.temp_allocator)
     }
     if verify {
         s,se:=sql_prepare(db,"PRAGMA integrity_check")
@@ -172,7 +156,7 @@ accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> (why:string) {
         if sqlite.step(s)==sqlite.ROW && sql_text(s,0)=="ok" && sqlite.step(s)==sqlite.DONE {return ""}
         return fmt.tprintf("%s is damaged: restore it from a backup of the server",path)
     }
-    if sqlite.exec(db,"PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE",
+    if sqlite.exec(db,"PRAGMA journal_mode=WAL; BEGIN IMMEDIATE",
                    nil,nil,nil)!=sqlite.OK {return failed(a,path)}
     // Another process may have made the schema since.
     if version,e=sql_scalar(db,"PRAGMA user_version");e!=.None {return failed(a,path)}
@@ -188,23 +172,3 @@ accounts_close :: proc(a:^Accounts) {
     sqlite.close_v2(a.db)
     a.db=nil
 }
-
-// Missing means an unlinked key. A revoked binding stays reserved permanently.
-@(private)
-device_binding :: proc(db:^sqlite.Db,key:kai.Key) -> (user:kai.Principal_Id,revoked:bool,e:authority.Error) {
-    s:=sql_prepare(db,"SELECT user_id,revoked_at IS NOT NULL FROM devices WHERE public_key=?",key) or_return
-    defer sqlite.finalize(s)
-    if !(sql_row(s) or_return) {return}
-    user=sql_blob(s,0,kai.Principal_Id) or_return
-    return user,sqlite.column_int64(s,1)!=0,.None
-}
-
-@(private)
-account_resolve :: proc(data:rawptr,key:kai.Key) -> (kai.Principal_Id,bool) {
-    a:=(^Accounts)(data)
-    sync.mutex_lock(&a.lock)
-    defer sync.mutex_unlock(&a.lock)
-    user,revoked,e:=device_binding(a.db,key)
-    return user,revoked || e!=.None
-}
-

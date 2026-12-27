@@ -41,10 +41,12 @@ the editor's part: the Kai tab, the launcher's repositories and the `kai.*` meth
   off-frame; an API handler waits for them as in [handlers that
   wait](../../mirai-agent-api/references/api.md#fields-and-waits) and fails inside a batch.
 - A stale push offers Pull and push again, Pull or Dismiss.
-- **Sharing.** `kai.login` signs in. `kai.push` creates a private personal project by default.
-  The launcher lists personal, invited and team projects.
+- **Sharing.** Account signs in ([accounts](../../mirai-kai/references/team.md#accounts)).
+  `kai.push` creates a private personal project by default. The launcher lists personal, invited and
+  team projects.
 - **Where things are.** The launcher's Teams shows every team of the machine; the project's Team,
-  only the linked one. Account registers, approves and recovers devices. Friends joins matches by
+  only the linked one. Account creates an account, signs in, links and revokes devices, and is the
+  login of the machine in Kai. Friends joins matches by
   code and always shows the network privacy warning first. One-time secrets show once with a copy
   button.
 - **Projects** can pull, push, download, clean caches (keeping `.kai`) or move a project to

@@ -15,9 +15,9 @@ roles_and_names_follow_the_current_owner :: proc(t:^testing.T) {
     id:=kai.Repo_Id{0=1}
     team:=team_owner({0=7})
     personal:=user_owner(principal(1))
-    testing.expect_value(t,user_rename(b,principal(1),"STUDIO","Me"),Error.Exists)
+    testing.expect_value(t,user_create(b,principal(90),"STUDIO","Me",{key={0=90},name="pc"}),Error.Exists)
     testing.expect_value(t,team_create(b,{0=90},"User1","Another",admin,1),Error.Exists)
-    testing.expect_value(t,user_rename(b,principal(1),"Ana","Me"),Error.None)
+    testing.expect_value(t,team_create(b,{0=1},"another","Another",admin,1),Error.Exists)
     testing.expect_value(t,repo_member_set(b,id,admin,{principal(2),.Reader},1),Error.None)
     testing.expect_value(t,repo_member_set(b,id,admin,{principal(1),.Reader},1),Error.None)
     r,_:=repo_read(b,id)
@@ -42,12 +42,11 @@ roles_and_names_follow_the_current_owner :: proc(t:^testing.T) {
     testing.expect_value(t,r.owner,personal)
     testing.expect_value(t,repo_role(b,&r,principal(1)),kai.Role.Admin)
     c,_:=catalog_read(b)
-    who,found:=catalog_owner(&c,"@aNA")
+    who,found:=catalog_owner(&c,"@uSER1")
     testing.expect(t,found && who==personal)
-    _,old:=catalog_owner(&c,"user1")
     _,stale:=catalog_repo(&c,team,"game")
     current,there:=catalog_repo(&c,personal,"Game")
-    testing.expect(t,!old && !stale && there && current==id)
+    testing.expect(t,!stale && there && current==id)
 }
 
 @(test)
@@ -127,5 +126,56 @@ catalog_read_completes_an_interrupted_cas :: proc(t:^testing.T) {
     for i in 0..<len(doc) {
         _,err:=user_of_bytes(doc[:i])
         testing.expect_value(t,err,Error.Corrupt)
+    }
+}
+
+@(test)
+handles_follow_one_rule :: proc(t:^testing.T) {
+    long:=strings.repeat("a",HANDLE_MAX,context.temp_allocator)
+    for ok in ([]string{"ana","Ana","a1-","x_y","user-0a1b2c3d","rooted","kai-studio",long}) {testing.expect(t,handle_valid(ok),ok)}
+    for bad in ([]string{"","ab","1ana","-ana","_ana","a.b","a b","añá","ana/","@ana",
+                         strings.concatenate({long,"a"},context.temp_allocator)}) {
+        testing.expect(t,!handle_formed(bad) && !handle_valid(bad),bad)
+    }
+    // Reserved in any case, and readable where one is held already.
+    for word in ([]string{"admin","root","system","mirai","kai","guest","support","staff","official","help",
+                          "api","www","play","games","mod","moderator","security","Root","KAI"}) {
+        testing.expect(t,!handle_valid(word) && handle_formed(word),word)
+    }
+    state:Memory
+    defer memory_destroy(&state)
+    b,ok:=studio(t,&state)
+    if !ok {return}
+    testing.expect_value(t,user_create(b,principal(90),"Root","Me",{key={0=90},name="pc"}),Error.Invalid_Argument)
+    testing.expect_value(t,team_create(b,{0=90},"Kai","Kai",{0=1},1),Error.Invalid_Argument)
+}
+
+// What User_Read sends holds no verifier: nothing of it is in the bytes.
+@(test)
+public_users_carry_no_secret :: proc(t:^testing.T) {
+    state:Memory
+    defer memory_destroy(&state)
+    b,ok:=studio(t,&state)
+    if !ok {return}
+    recovery,cose:=[32]u8{},[]u8{0xc0,0x5e,0xc0,0x5e,0xc0,0x5e}
+    for &x in recovery {x=0xab}
+    testing.expect_value(t,user_create(b,principal(90),"ivy","Ivy",{key={0=90},name="pc",added_at=5},recovery),Error.None)
+    testing.expect_value(t,user_passkey_add(b,principal(90),{id={7,8},public_key=cose,name="Phone",sign_count=3},9),Error.None)
+    held,_:=user_read(b,principal(90))
+    testing.expect_value(t,held.recovery_hash,recovery)
+    before:=state.reads
+    users,e:=users_read(b,{principal(2),principal(99),principal(90),principal(2)})
+    if !testing.expect(t,e==.None && len(users)==4) {return}
+    testing.expect_value(t,state.reads-before,5) // the catalog once, then each user
+    testing.expect(t,users[0].handle=="user2" && users[1].id=={} && users[2].handle=="ivy" && users[3].id==principal(2))
+    bytes_,be:=user_public_bytes(&users[2])
+    testing.expect(t,be==.None && !bytes.contains(bytes_,recovery[:8]) && !bytes.contains(bytes_,cose))
+    o,oe:=user_public_of_bytes(bytes_)
+    testing.expect(t,oe==.None && o.id==principal(90) && o.handle=="ivy" && o.name=="Ivy" &&
+                   len(o.devices)==1 && o.devices[0]==users[2].devices[0] &&
+                   len(o.passkeys)==1 && string(o.passkeys[0].id)=="\x07\x08" && o.passkeys[0].name=="Phone" && o.passkeys[0].added_at==9)
+    for i in 0..<len(bytes_) {
+        _,cut:=user_public_of_bytes(bytes_[:i])
+        testing.expect_value(t,cut,Error.Corrupt)
     }
 }

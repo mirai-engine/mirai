@@ -328,12 +328,17 @@ http_catalog :: proc(j:^Http_Job,after:string) -> int {
     n:=min(len(heads),online.CATALOG_PAGE_SIZE)
     games,err:=make([]online.Public_Game,n,a)
     if err!=nil {return 500}
+    publishers,pe:=make([]kai.Principal_Id,n,a)
+    if pe!=nil {return 500}
+    for &head,i in heads[:n] {publishers[i]=head.entry.publisher}
+    handles:=publisher_handles(j.sv,publishers)
+    if handles==nil && n>0 {return 500}
     for &head,i in heads[:n] {
         x:=&head.entry
         items:=http_artifacts(x)
         if items==nil {return 500}
         games[i]={hub.id_text(x.game_id),hub.id_text(x.release_id),hub.id_text(x.publisher),
-                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,x),catalog_description(j.sv,x),items}
+                  handles[i],catalog_thumbnail(j.sv,x),catalog_description(j.sv,x),items}
     }
     next:=""
     if n<len(heads) {next=heads[n-1].cursor}

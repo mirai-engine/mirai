@@ -1,7 +1,7 @@
 package online
 
-import "core:crypto"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 
 // Account replies, including their strings, live in the caller's temp allocator.
@@ -12,7 +12,6 @@ account_read :: proc(l:^remote.Session,kind:Msg,w:=kai.Writer{}) -> (r:kai.Reade
     data,me:=make([]u8,len(body),context.temp_allocator)
     if me!=nil {return {},.Out_Of_Memory}
     copy(data,body)
-    if kind==.Account_Register {crypto.zero_explicit(raw_data(body),len(body))}
     return {data=data},.None
 }
 
@@ -38,109 +37,18 @@ account_watch :: proc(l:^remote.Session) -> kai.Error {
     return remote.watch_extension(l,kai.Msg(Msg.Account_Watch))
 }
 
-// An unlinked device may only wait for its own pending request to resolve.
-account_pair_watch :: proc(l:^remote.Session) -> kai.Error {
-    return remote.watch_extension(l,kai.Msg(Msg.Account_Pair_Watch))
-}
-
-// The caller must show the codes once and get confirmation that they were saved.
-account_register :: proc(l:^remote.Session,handle,display_name,device_name:string) -> (
-    result:Registration,e:kai.Error,
-) {
-    r:=account_read(l,.Account_Register,account_text(handle,display_name,device_name)) or_return
-    result.user=kai.read_value(&r,kai.Principal_Id)
-    result.confirmation_required=true
-    for &code in result.recovery_codes {
-        code=kai.read_sized(&r)
-        bytes:[16]u8
-        if !kai.hex_parse(code,bytes[:]) {return {},remote.session_fail(l,.Corrupt)}
-    }
-    if !account_done(&r) || result.user=={} {return {},remote.session_fail(l,.Corrupt)}
-    return
-}
-
-// Call only after the user confirms saving the one-time display.
-account_codes_saved :: proc(reg:^Registration) {
-    if reg==nil || !reg.confirmation_required {return}
-    reg.recovery_codes={}
-    reg.confirmation_required=false
-}
-
-account_profile_set :: proc(l:^remote.Session,display_name:string,presence_opt_in:bool) -> kai.Error {
-    w:=account_text(display_name)
-    kai.write_value(&w,u8(presence_opt_in))
-    return account_write(l,.Account_Profile_Set,&w)
-}
-
-account_pair_request :: proc(l:^remote.Session,handle,device_name:string) -> (
-    result:Pair_Request,e:kai.Error,
-) {
-    r:=account_read(l,.Account_Pair_Request,account_text(handle,device_name)) or_return
-    result.request_id=kai.read_value(&r,Pair_Request_Id)
-    result.short_code=kai.read_sized(&r)
-    result.expires_at=i64(kai.read_value(&r,i64le))
-    bytes:[4]u8
-    if !account_done(&r) || result.request_id=={} || result.expires_at<=0 ||
-       !kai.hex_parse(result.short_code,bytes[:]) {return {},remote.session_fail(l,.Corrupt)}
-    return
-}
-
-account_pair_approve :: proc(l:^remote.Session,request_id:Pair_Request_Id,public_key:kai.Key,
-                             short_code:string,approve:bool) -> kai.Error {
+// Friends read the user again after it, also when the choice is the one it was.
+account_presence_set :: proc(l:^remote.Session,opt_in:bool) -> kai.Error {
     w:=kai.writer_make(context.temp_allocator)
-    kai.write_value(&w,request_id)
-    kai.write_value(&w,public_key)
-    kai.write_sized(&w,short_code)
-    kai.write_value(&w,u8(approve))
-    return account_write(l,.Account_Pair_Approve,&w)
-}
-
-account_device_revoke :: proc(l:^remote.Session,public_key:kai.Key,force:=false) -> kai.Error {
-    w:=kai.writer_make(context.temp_allocator)
-    kai.write_value(&w,public_key)
-    kai.write_value(&w,u8(force))
-    return account_write(l,.Account_Device_Revoke,&w)
-}
-
-account_recover :: proc(l:^remote.Session,handle,recovery_code,device_name:string) -> kai.Error {
-    w:=account_text(handle,recovery_code,device_name)
-    return account_write(l,.Account_Recover,&w)
+    kai.write_value(&w,u8(opt_in))
+    return account_write(l,.Account_Presence_Set,&w)
 }
 
 @(private)
 read_account :: proc(r:^kai.Reader) -> (a:Account,e:kai.Error) {
-    a.user=kai.read_value(r,kai.Principal_Id)
-    a.handle=kai.read_sized(r)
-    a.display_name=kai.read_sized(r)
     flag:=kai.read_value(r,u8)
-    canonical,valid:=account_handle(a.handle)
-    if !valid || canonical!=a.handle || !kai.name_valid(a.display_name) ||
-        a.user=={} || flag>1 {return {},.Corrupt}
+    if flag>1 {return {},.Corrupt}
     a.presence_opt_in=flag!=0
-    n:=int(kai.read_value(r,u16le))
-    if n==0 || !kai.count_fits(r,u64(n),50) {return {},.Corrupt}
-    devices,me:=make([]Account_Device,n,context.temp_allocator)
-    if me!=nil {return {},.Out_Of_Memory}
-    for &d in devices {
-        d.public_key=kai.read_value(r,kai.Key)
-        d.device_name=kai.read_sized(r)
-        d.created_at=i64(kai.read_value(r,i64le))
-        d.revoked_at=i64(kai.read_value(r,i64le))
-        if !kai.name_valid(d.device_name) || d.public_key=={} || d.created_at<=0 ||
-           d.revoked_at<0 {return {},.Corrupt}
-    }
-    count:=int(kai.read_value(r,u16le))
-    if !kai.count_fits(r,u64(count),58) {return {},.Corrupt}
-    pending,pe:=make([]Pending_Device,count,context.temp_allocator)
-    if pe!=nil {return {},.Out_Of_Memory}
-    for &d in pending {
-        d.public_key=kai.read_value(r,kai.Key)
-        d.device_name=kai.read_sized(r)
-        d.expires_at=i64(kai.read_value(r,i64le))
-        d.request_id=kai.read_value(r,Pair_Request_Id)
-        if !kai.name_valid(d.device_name) || d.public_key=={} ||
-           d.request_id=={} || d.expires_at<=0 {return {},.Corrupt}
-    }
     m:=&a.active_match
     m.match_id=kai.read_value(r,Match_Id)
     if m.match_id!={} {
@@ -151,7 +59,6 @@ read_account :: proc(r:^kai.Reader) -> (a:Account,e:kai.Error) {
         m.joinable=joinable!=0
     }
     if !account_done(r) {return {},.Corrupt}
-    a.devices,a.pending=devices,pending
     return
 }
 
@@ -202,8 +109,7 @@ friend_list :: proc(l:^remote.Session) -> (friends:[]Friend,e:kai.Error) {
         f.display_name=kai.read_sized(&r)
         f.status=kai.read_value(&r,Friend_Status)
         online:=kai.read_value(&r,u8)
-        canonical,valid:=account_handle(f.handle)
-        if r.short || f.user=={} || !valid || canonical!=f.handle ||
+        if r.short || f.user=={} || !authority.handle_formed(f.handle) ||
            !kai.name_valid(f.display_name) || f.status>max(Friend_Status) ||
            online>1 || online!=0 && f.status!=.Accepted {return nil,remote.session_fail(l,.Corrupt)}
         f.online=online!=0

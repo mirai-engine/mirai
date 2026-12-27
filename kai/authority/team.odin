@@ -67,7 +67,7 @@ team_decode :: proc(body:[]u8,a:runtime.Allocator) -> (o:Team,error:Error) {
     o.maker=kai.read_value(&r,kai.Principal_Id)
     o.cache_policy=kai.read_value(&r,Cache_Policy)
     n:=int(kai.read_value(&r,u16le))
-    if o.id=={} || o.maker=={} || !handle_valid(o.handle) || !kai.name_valid(o.name) || o.cache_policy>max(Cache_Policy) || n>MEMBERS_MAX {return {},.Corrupt}
+    if o.id=={} || o.maker=={} || !handle_formed(o.handle) || !kai.name_valid(o.name) || o.cache_policy>max(Cache_Policy) || n>MEMBERS_MAX {return {},.Corrupt}
     o.members=make([dynamic]Team_Member,a)
     o.departed=make([dynamic]Departed,a)
     o.tokens=make([dynamic]Token,a)
