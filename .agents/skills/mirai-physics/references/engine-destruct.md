@@ -27,8 +27,9 @@ ready, its pieces replace its `Collider` and the entity stands for the body that
 - Changing the source, the body, the surface or the scale builds it again intact; the filter changes
   in place.
 - A `.fracture` made for another mesh is refused.
-- Capacities are of `Physics_Settings`. What failed (`destruct.*`) is not tried again until an input
-  changes.
+- Capacities are of `Physics_Settings`. Those at zero count the pieces and bonds of each
+  `.fracture`, or those `Destructible.pieces` may be cut into (`destruct_demand`). What failed
+  (`destruct.*`) is not tried again until an input changes.
 
 ## Requests and movement
 

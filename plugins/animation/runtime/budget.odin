@@ -26,13 +26,25 @@ BUDGET_LONGEST :: .25
 // crowd_phases rigs that loop one clip alone, they share the poses of its phases (Pose_Crowd).
 @(storage,life="setting")
 Animation_Budget_Config :: struct {
-    max_palette_updates:u32 `mirai:"advanced"`,job_grain:u16 `mirai:"advanced"`,parallel:bool `mirai:"advanced"`,
+    max_palette_updates:u32 `mirai:"advanced"`,
+    job_grain:u16 `mirai:"advanced"`, // rigs a job poses at a time; fewer rigs than that take no job. 0: automatic, by their bones and the workers
     cosmetic_distance:f32 `mirai:"min=0,unit=m"`, // past it from every source, a rig leaves out its grounding, bone dynamics and twists
     cadence_near:f32 `mirai:"min=0,unit=m"`,      // per this from a source, a tick less often a rig is posed and searches its matching
     cadence_slowest:f32 `mirai:"min=0,unit=s"`,   // between two poses of a rig at most
     crowd_phases:u16 `mirai:"max=128"`,           // poses a clip is shared in by more rigs than that; 0: none
 }
-ANIMATION_BUDGET_CONFIG_DEFAULT :: Animation_Budget_Config{job_grain=4,parallel=true,cosmetic_distance=25,cadence_near=20,cadence_slowest=.25,crowd_phases=32}
+ANIMATION_BUDGET_CONFIG_DEFAULT :: Animation_Budget_Config{cosmetic_distance=25,cadence_near=20,cadence_slowest=.25,crowd_phases=32}
+JOB_BONES :: 192  // bones to pose that pay for handing a range to another worker
+JOB_RANGES :: 4   // ranges per worker, at most, so uneven rigs still share out
+
+// How many of count rigs, of bones in all, a job takes: those asked for or, at 0, enough bones to pay
+// for the job and no more ranges than the workers share out. The poses never depend on it.
+job_grain :: proc "contextless" (asked,count,bones,workers:int) -> int {
+    if asked>0 {return asked}
+    if bones<=0 {return max(count,1)}
+    return max((JOB_BONES*count+bones-1)/bones,(count+JOB_RANGES*max(workers,1)-1)/(JOB_RANGES*max(workers,1)),1)
+}
+
 Budget_State :: struct {entity:core.Entity,last_update:u64,last_clock:f64}
 // pixels: the height its bounds cover on screen (budget_pixels), which sets an automatic period.
 Budget_Candidate :: struct {entity:core.Entity,slot:u32,policy:Animation_Budget,pixels:f32,force:bool}
@@ -61,10 +73,6 @@ budget_prepare :: proc(runtime:^Budget_Runtime,count:int,problems:^core.Problems
 // a candidate whose policy is out of range or that comes twice.
 budget_select :: proc(runtime:^Budget_Runtime,candidates:[]Budget_Candidate,frame:u64,dt:f32,config:Animation_Budget_Config,problems:^core.Problems) -> bool {
     if runtime==nil || len(candidates)>len(runtime.selected) || len(candidates)>len(runtime.keys) || len(candidates)>len(runtime.scratch) {return false}
-    if config.job_grain==0 {
-        core.report(problems,core.NONE,"animation.budget_config","Animation_Budget_Config.job_grain is 0, so the budget is off and every skinned mesh is posed each frame; give it 1 or more")
-        return false
-    }
     for candidate in candidates {
         if candidate.entity==core.NONE || int(candidate.slot)>=len(runtime.states) || int(candidate.slot)>=len(runtime.keys) {budget_inconsistent(problems);return false}
         if candidate.policy.period>120 || !finite(candidate.policy.significance) || candidate.policy.significance<0 || candidate.policy.significance>1000 {
@@ -291,15 +299,16 @@ palette_same_pose :: proc "contextless" (a,b:^Pose_Palette_Work) -> bool {
         a.alpha==b.alpha && a.bone_offset==b.bone_offset && a.basis==b.basis
 }
 
-pose_palette_batch :: proc(system:^jobs.Job_System,works:[]Pose_Palette_Work,workspace:^Palette_Workspace,grain:int=4) -> bool {
-    if grain<=0 {for &work in works {work.ok=false};if workspace!=nil {workspace.checked_count=-1};return false}
+// grain: as job_grain asks for it, 0 automatic.
+pose_palette_batch :: proc(system:^jobs.Job_System,works:[]Pose_Palette_Work,workspace:^Palette_Workspace,grain:int=0) -> bool {
+    if grain<0 {for &work in works {work.ok=false};if workspace!=nil {workspace.checked_count=-1};return false}
     active,ready:=palette_work_validate(works,workspace)
     if !ready {return false}
     if active==0 {for &work in works {work.ok=true};return true}
     // The sort scratch is free after validating every read and write range.
     heads:=workspace.scratch[:2*active]
     for &head in heads {head.index=0}
-    count:=0
+    count,bones:=0,0
     for &work,i in works {
         work.next=0
         if !work.enabled {work.ok=true;continue}
@@ -316,9 +325,12 @@ pose_palette_batch :: proc(system:^jobs.Job_System,works:[]Pose_Palette_Work,wor
         heads[slot].index=u32(i+1)
         workspace.keys[count].index=u32(i)
         count+=1
+        bones+=len(work.current)
     }
     batch:=Palette_Batch{works,workspace.keys[:count]}
-    if count>grain && system!=nil && jobs.worker_count(system)>1 {
+    workers:=jobs.worker_count(system) if system!=nil else 1
+    grain:=job_grain(grain,count,bones,workers)
+    if count>grain && workers>1 {
         jobs.parallel_for(system,jobs.OWNER,count,grain,palette_range_evaluate,&batch)
     } else {palette_range_evaluate(&batch,0,count,jobs.OWNER)}
     for work in works {if !work.ok {workspace.checked_count=-1;return false}}

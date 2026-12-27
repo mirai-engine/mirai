@@ -1477,3 +1477,30 @@ prepared_geometry_follows_only_its_files :: proc(t:^testing.T) {
     destruct_test_step(f);destruct_test_step(f)
     testing.expect(t,entry_find(&f.cache,e).prepared!=old && host.content_reloaded_after(&f.app,gen))
 }
+
+// The simulation of a world is asked for the pieces and the bonds its .fracture assets were baked with, and
+// for those a mesh may be cut into; counted again only when they change, and not once the game plays.
+@(test)
+destructibles_ask_the_simulation_for_their_pieces :: proc(t:^testing.T) {
+    f:=new(Destruct_Test)
+    defer free(f)
+    if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-demand"),pieces=5)) {return}
+    defer destruct_test_destroy(f)
+    demand:phys.Physics_Demand
+    counted:Destruct_Counted
+    count :: proc(f:^Destruct_Test,demand:^phys.Physics_Demand,counted:^Destruct_Counted,time:core.Time) {
+        test_world_settle(&f.w)
+        destruct_demand(demand,counted,core.ref(&f.physics),core.read(&f.configs),&f.app,time)
+    }
+    destruct_test_entity(f,authored());destruct_test_entity(f,authored())
+    count(f,&demand,&counted,{})
+    testing.expect_value(t,demand,phys.Physics_Demand{2,10,8})
+    loads:=f.assets.stats.loads
+    count(f,&demand,&counted,{})
+    testing.expect_value(t,f.assets.stats.loads,loads)
+    destruct_test_entity(f,destructible(pieces=16))
+    count(f,&demand,&counted,{playing=true,dt=1.0/60})
+    testing.expect_value(t,demand.breakables,i32(2))
+    count(f,&demand,&counted,{})
+    testing.expect_value(t,demand,phys.Physics_Demand{3,26,8+16*CUT_BONDS})
+}

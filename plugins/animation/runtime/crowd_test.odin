@@ -260,7 +260,7 @@ bench_crowd_of_one_clip :: proc(t:^testing.T) {
     if !crowd_init(t,c,"crowd-bench",FISH) {return}
     for phases in ([3]u16{0,16,32}) {
         c.f.budget=ANIMATION_BUDGET_CONFIG_DEFAULT
-        c.f.budget.parallel,c.f.budget.crowd_phases=false,phases
+        c.f.budget.job_grain,c.f.budget.crowd_phases=max(u16),phases
         for _ in 0..<4 {crowd_tick(c);crowd_draw(c,.5)}
         saved:=context
         context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()

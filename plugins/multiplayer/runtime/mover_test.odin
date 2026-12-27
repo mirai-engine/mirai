@@ -58,7 +58,9 @@ platform_fixed :: proc(world,shared,editor,application:rawptr) {
     scene.mover_step(tables,&w.targets,placer,remotes,core.read(&w.replicas),w.time)
     core.settle(sh.info,w,nil)
     queries:core.World_Queries
-    phys.physics_prepare(&w.state,core.ref(&w.settings),&queries,&app.jobs,problems)
+    phys.physics_prepare(&w.state,core.ref(&w.settings),&queries,&app.jobs,problems,{},w.time,
+                         core.read(&w.rigids),core.read(&w.colliders),core.read(&w.characters),
+                         core.read(&w.joints),core.read(&w.fluids))
     phys.physics_movers(&w.state,core.read(&w.targets),core.read(&w.anchors),
                         core.read(&w.colliders),core.read(&w.rigids),&w.transforms,
                         core.read(&w.parents),problems)

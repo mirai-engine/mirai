@@ -6,6 +6,10 @@ Navmesh, volumes of air and water, links and agents, built from the static colli
 ## Meshes
 
 - One mesh per class of `Navigation_Settings` (size, climb, slope, jumps, collision preset).
+- **Sizes left at zero.** The voxels follow each class (half its radius, a third of its climb), and
+  the room for tiles and links starts small and doubles (`mark_insert`, `class_tile_publish`,
+  `class_link_add`) up to `NAV_TILES_MOST` tiles of the bounds. What does not fit an explicit
+  `max_tiles` is reported (`navigation.tiles`).
 - **Nothing to place:** it is built from `phys.static_triangles`, only where and while someone needs
   it (agents, authored links or areas, a query, a view of the editor) and near the simulation
   sources. Bodies that move are not part of it. `nav.status` says who asks for each class. While
@@ -32,7 +36,9 @@ drop limits.
 ## Agents
 
 - **With a `Character`** it writes its `Move_Input` and locomotion moves it. It takes the smallest
-  class where the capsule fits.
+  class where the capsule fits. When none does, it asks for one of its size (`class_ask`), which the
+  next build makes for the run: no bake keeps it, and it generates no jumps. An agent that names its
+  class fails instead.
 - **Without a body** it walks on the mesh by itself, for crowds: far cheaper, walking only. Teleport
   it with `core.place`.
 - Ask with `Nav_Requests` (`nav_move_to`, `nav_wander`, `nav_follow`, `nav_stop`) and read

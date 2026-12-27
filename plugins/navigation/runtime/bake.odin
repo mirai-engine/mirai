@@ -92,7 +92,7 @@ Bake_Link :: struct {
 
 Bake_Counts :: struct {tiles,zones:int}
 
-// The meshes as a .navmesh with that id, what the filter takes of them.
+// The meshes of the classes of the settings as a .navmesh with that id, what the filter takes of them.
 bake_bytes :: proc(n:^Navigation,id:base.Asset_Id,types:^asset.Types,filter:=BAKE_ALL,allocator:=context.allocator,counts:^Bake_Counts=nil) -> (data:[]u8,error:asset.Error) {
     classes:=make([dynamic]Bake_Class,context.temp_allocator)
     tiles:=make([dynamic]Bake_Tile,context.temp_allocator)
@@ -112,6 +112,7 @@ bake_bytes :: proc(n:^Navigation,id:base.Asset_Id,types:^asset.Types,filter:=BAK
     corners:=make([dynamic][3]f32,context.temp_allocator)
     for i in 0..<n.count {
         c:=&n.classes[i]
+        if c.generated {continue}
         class:=Bake_Class{
             name=c.class.name,space=c.class.space,config=c.config,volume_config=c.volume_config,collision_layers=u32(c.filter.filter.layers),collision_block=u32(c.filter.filter.block),tile_first=u32(len(tiles)),link_first=u32(len(links)),zone_first=u32(len(zones)),
             region_first=u32(len(regions)),portal_first=u32(len(portals)),way_first=u32(len(ways)),corner_first=u32(len(corners)),
@@ -270,8 +271,8 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
                 data.coord,data.hash,data.first,data.layers=zone.coord,zone.hash,zone.first,u8(c.volume_config.layers)
                 copy(data.nodes,nodes[zone.node_first:][:zone.node_count])
                 copy(data.voxels,voxels[zone.voxel_first:][:zone.voxel_count])
-                if !ai.nav_volume_add_zone(&c.volume,data) {ai.nav_volume_data_free(&data);continue}
-                if mark,_:=base.hash_map_insert(&c.marks,zone_key(zone.coord));mark!=nil {mark.hash=zone.hash}
+                if !class_zone_publish(c,data) {ai.nav_volume_data_free(&data);continue}
+                if mark:=mark_insert(c,zone_key(zone.coord));mark!=nil {mark.hash=zone.hash}
                 count+=1
             }
             continue
@@ -288,15 +289,15 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
             for v,k in detail_vertices[tile.detail_vertex_first:][:tile.detail_vertex_count] {data.detail_vertices[k]=v}
             copy(data.detail_triangles,triangles[tile.detail_triangle_first:][:tile.detail_triangle_count])
             copy(data.bv,bv[tile.bv_first:][:tile.bv_count])
-            if !tile_publish(&c.mesh,data) {ai.nav_tile_data_free(&data);continue}
-            if mark,_:=base.hash_map_insert(&c.marks,coord_key(tile.coord));mark!=nil {mark.hash=tile.hash}
+            if !class_tile_publish(c,data) {ai.nav_tile_data_free(&data);continue}
+            if mark:=mark_insert(c,coord_key(tile.coord));mark!=nil {mark.hash=tile.hash}
             added[generated_owner(tile.coord)]=true
             count+=1
         }
         for link in links[class.link_first:][:class.link_count] {
             owner:=link.owner|LINK_OWNER_GENERATED
             if !added[owner] {continue}
-            ai.nav_mesh_add_link(&c.mesh,{start=link.start,end=link.end,radius=link.radius,kind=link.kind,two_way=link.two_way,area=link.area,cost=link.cost,need=link.need,owner=owner})
+            class_link_add(c,{start=link.start,end=link.end,radius=link.radius,kind=link.kind,two_way=link.two_way,area=link.area,cost=link.cost,need=link.need,owner=owner})
         }
         if only==nil && class.region_count>0 {
             graph:ai.Nav_Coarse

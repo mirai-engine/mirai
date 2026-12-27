@@ -134,7 +134,7 @@ links_update :: proc(n:^Navigation,b:^Navigation_Builds,links:^core.Table(Nav_Li
             shown:=link
             shown.two_way=two_way
             desc:=ai.Nav_Link_Desc{start=from,end=to,radius=max(class.radius*2,0.5),kind=u8(link.kind),two_way=two_way,area=u8(link.area),cost=link.cost,need=link_need(shown,from,to),owner=u64(e)}
-            ref:=ai.nav_mesh_add_link(mesh,desc,link.enabled)
+            ref:=class_link_add(&n.classes[i],desc,link.enabled)
             b.links.values[at].refs[i]=ref
             if ref==0 {
                 core.report(problems,e,"navigation.links","The mesh of class %q has no room for this link: raise max_links in Navigation_Settings",base.text_get(class.name[:]))
@@ -261,7 +261,7 @@ links_generate :: proc(n:^Navigation,physics:core.Ref(phys.Physics_State),proble
             for link in found[:count] {
                 kind:=LINK_JUMP if link.kind==.Jump else LINK_DROP
                 desc:=ai.Nav_Link_Desc{start=link.start,end=link.end,radius=jump.step,kind=u8(kind),area=u8(AREA_WALKABLE),cost=1+link.need.up+link.need.down*0.25,need=link.need,owner=owner}
-                if ai.nav_mesh_add_link(&c.mesh,desc)==0 {
+                if class_link_add(c,desc)==0 {
                     core.report(problems,core.NONE,"navigation.links","The mesh of class %q has no room for its generated links: raise max_links in Navigation_Settings",base.text_get(class.name[:]))
                     break
                 }

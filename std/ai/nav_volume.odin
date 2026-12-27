@@ -152,6 +152,14 @@ nav_volume_init :: proc(volume:^Nav_Volume,desc:Nav_Volume_Desc) -> bool {
     for &zone,i in volume.zones {zone.next_free=i32(i+1) if i+1<len(volume.zones) else -1;zone.salt=1}
     return true
 }
+// Gives a volume room for at least that many zones. What it holds, and every reference to it, stays. False
+// without memory or past NAV_VOLUME_SLOT_MAX: it then has the zones it had.
+nav_volume_reserve :: proc(volume:^Nav_Volume,max_zones:int) -> bool {
+    if len(volume.zones)==0 || max_zones>NAV_VOLUME_SLOT_MAX {return false}
+    if max_zones<=len(volume.zones) {return true}
+    volume.revision+=1
+    return base.hash_map_grow(&volume.lookup,max_zones) && nav_slots_grow(&volume.zones,&volume.free_zone,max_zones,volume.allocator)
+}
 nav_volume_destroy :: proc(volume:^Nav_Volume) {
     if volume.allocator.procedure!=nil {
         for &zone in volume.zones {if zone.used {nav_volume_data_free(&zone.data)}}
@@ -255,7 +263,7 @@ nav_volume_copy :: proc(dst,src:^Nav_Volume,allocator:=context.allocator) -> boo
     if len(src.zones)==0 {nav_volume_destroy(dst);return true}
     if len(dst.zones)!=len(src.zones) || len(dst.lookup.keys)!=len(src.lookup.keys) {
         nav_volume_destroy(dst)
-        if !nav_volume_init(dst,{origin=src.origin,voxel=src.voxel,layers=int(src.layers),max_zones=len(src.zones),allocator=allocator}) {return false}
+        if !nav_volume_init(dst,{origin=src.origin,voxel=src.voxel,layers=int(src.layers),max_zones=len(src.zones),allocator=allocator}) || !base.hash_map_grow(&dst.lookup,src.lookup.capacity) {return false}
     }
     dst.origin,dst.voxel,dst.layers,dst.zone_size=src.origin,src.voxel,src.layers,src.zone_size
     dst.free_zone,dst.revision=src.free_zone,src.revision

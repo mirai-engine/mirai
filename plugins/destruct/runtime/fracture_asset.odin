@@ -1,6 +1,7 @@
 package destruct
 
 import "mirai:asset"
+import "mirai:host"
 import physics "plugins:physics/runtime"
 import "mirai:std/base"
 import "core:math/linalg"
@@ -132,6 +133,17 @@ fracture_save :: proc(path:string,types:^asset.Types,desc:Fracture_Desc,allocato
     fracture_document(&doc,types,desc,allocator) or_return
     defer asset.document_destroy(&doc)
     return asset.document_save(&doc,path)
+}
+
+// How many pieces and connections a .fracture has, without looking at its geometry; none when it does not open.
+fracture_size :: proc(assets:^host.Assets,types:^asset.Types,id:base.Asset_Id) -> (pieces,connections:int) {
+    file:asset.Asset
+    if host.assets_file(assets,id,FRACTURE_KIND,&file)!=.None {return}
+    defer asset.asset_close(&file)
+    if asset.kind_check(&file,FRACTURE_KIND,FRACTURE_VERSION)!=.None {return}
+    piece_rows,_:=asset.asset_rows(&file,types,"pieces","",Fracture_Piece)
+    connection_rows,_:=asset.asset_rows(&file,types,"connections","",Fracture_Connection)
+    return len(piece_rows),len(connection_rows)
 }
 
 fracture_view :: proc(a:^asset.Asset,types:^asset.Types) -> (view:Fracture_View,error:asset.Error) {

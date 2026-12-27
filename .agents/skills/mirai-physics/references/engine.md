@@ -52,8 +52,15 @@ without blocking.
 
 ## Binding and world step
 
-- `Physics_Settings` fixes the capacities when the world is made. What does not fit is a problem
-  that names the setting. `hulls` left at zero are 256 plus one per piece.
+- `Physics_Settings` fixes the capacities when the world is made. One left at zero is the default
+  or, for a world whose rows ask for more, room for them and half again (`world_demand`). A plugin
+  that makes breakables counts them in `Physics_Demand` before `physics_prepare`. Edit makes an
+  outgrown simulation again; Play keeps its own. What does not fit is a problem that names the
+  setting. `hulls` left at zero are 256 plus one per piece.
+- **Bodies faster than their size already sweep static ones.** `bullet` adds other moving bodies and
+  thin triggers, which costs a sweep a tick: it stays a choice of the author. So does
+  `Collider.group`: a joint already lets its two bodies overlap, and a chain needs the rest to
+  collide.
 - **A tick of the clock never waits for a file or for a tree:** they are made in jobs and the body
   appears later, some per tick, statics first. A replay does wait, to be the same. An explicit step
   makes them at once. A mesh generated only to collide is built where it is asked, or ahead with

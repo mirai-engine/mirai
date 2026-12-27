@@ -680,7 +680,7 @@ animation_tick :: proc(
     }
     base.profile_end(zone)
     zone=host.profile_part(app,"animation.poses")
-    pose_rows_run(playback,transforms,&app.jobs if budget.parallel else nil,int(budget.job_grain),zone.profile)
+    pose_rows_run(playback,transforms,&app.jobs,int(budget.job_grain),zone.profile)
     base.profile_end(zone)
     zone=host.profile_part(app,"animation.root")
     for &row in playback.work.rows {
@@ -1608,10 +1608,23 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
 
 @(storage,life="setting")
 Animation_Settings :: struct {
-    requests:u32 `mirai:"advanced"`,    // of each kind a tick can ask for: timeline commands, plays, parameters, goals and targets; past it they are dropped and reported
-    match_goals:u32 `mirai:"advanced"`, // rigs whose motion matching a tick is told of; as many
+    requests:u32 `mirai:"advanced"`,    // of each kind a tick can ask for: timeline commands, plays, parameters, goals and targets; past it they are dropped and reported. 0: automatic, by the Animations of the world
+    match_goals:u32 `mirai:"advanced"`, // rigs whose motion matching a tick is told of; as many. 0: automatic
 }
-ANIMATION_SETTINGS_DEFAULT :: Animation_Settings{requests=256,match_goals=4096}
+ANIMATION_SETTINGS_DEFAULT :: Animation_Settings{}
+
+REQUESTS_LEAST :: 256 // of the automatic room of a queue
+REQUESTS_VALUES :: 4  // parameters a rig is given in a tick, of the automatic room
+
+// The room of a queue of requests: the one asked for or, at 0, for each of the animated entities and
+// those that may come in the tick. By powers of two, so a world of a stable size never reserves again.
+@(private)
+requests_room :: proc "contextless" (asked:u32,animated:int,each:=1) -> int {
+    if asked>0 {return int(asked)}
+    room:=REQUESTS_LEAST
+    for room<(animated+animated/4)*each {room*=2}
+    return room
+}
 
 // Keep the bindings (including the rest of animated entities) and the room for sampling.
 // A preview pose is neither a starting pose for inertia nor a query for the first search.
@@ -1647,7 +1660,7 @@ playing_start :: proc(state:^Playing) {
 animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation_Settings,
     problems:^core.Problems,playback:^Playback,actions:^Action_Runtime,time:core.Time,
     events:^Animation_Events,modifiers:^Modifier_Runtime,characters:core.Ref(Character_Assets),
-    motion:^Motion_Runtime) {
+    motion:^Motion_Runtime,animations:^core.Table(Animation,.Read)) {
     if time.playing && playback.previewed {
         // A copy already dropped Edit's queues and may have accepted game requests.
         // Only an in-place start still owns the preview queues.
@@ -1668,14 +1681,16 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
     }
     requests.play_serial=max(requests.play_serial,actions.serial)
     playback.previewed,requests.preview=!time.playing,!time.playing
-    code,capacity,setting:="animation.requests",int(settings.requests),"Animation_Settings.requests"
-    if !program_array_reserve(&playback.work.request_order,max(capacity,int(settings.match_goals))) {
+    animated:=len(animations.entities)
+    code,capacity,setting:="animation.requests",requests_room(settings.requests,animated),"Animation_Settings.requests"
+    goals,values:=requests_room(settings.match_goals,animated),requests_room(settings.requests,animated,REQUESTS_VALUES)
+    if !program_array_reserve(&playback.work.request_order,max(goals,values)) {
         memory_problem(problems,core.NONE,"the ordering of animation requests")
     }
     core.queue_serve(&requests.timeline,capacity,problems,code,"timeline commands",setting,"it names an entity, a command, a finite time and a finite speed")
-    core.queue_serve(&requests.match_goals,int(settings.match_goals),problems,code,"motion matching goals","Animation_Settings.match_goals","it names a rig and a mode up to 31, with finite values and rates of 0 or more")
+    core.queue_serve(&requests.match_goals,goals,problems,code,"motion matching goals","Animation_Settings.match_goals","it names a rig and a mode up to 31, with finite values and rates of 0 or more")
     core.queue_serve(&requests.plays,capacity,problems,code,"plays and stops of actions",setting,"it names an entity, an action of under 64 bytes and a section of under 64 bytes or none")
-    core.queue_serve(&requests.values,capacity,problems,code,"animation parameters",setting,"it names an entity and a parameter of under 64 bytes, with a finite value")
+    core.queue_serve(&requests.values,values,problems,code,"animation parameters",setting,"it names an entity and a parameter of under 64 bytes, with a finite value")
     core.queue_serve(&requests.modifiers,capacity,problems,code,"pose modifiers",setting,"it names a rig and an operation, with a valid spatial target, weight and fade")
     core.queue_serve(&requests.warps,capacity,problems,code,"motion warp targets",setting,"it names a rig, a target of under 32 bytes and a valid spatial target")
     core.queue_serve(&requests.locomotion,capacity,problems,code,"motion locomotion inputs",setting,"it names a rig, with finite velocities and a weight from 0 to 1")

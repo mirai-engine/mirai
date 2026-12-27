@@ -448,7 +448,12 @@ pose_rows_run :: proc(playback:^Playback,transforms:^core.Table(core.Transform,$
     // A copy of the world brings its states bound and leaves its work to it: the scratch of the
     // owner is sized here for them, once; a job without room reports it as a fault of memory.
     pose_scratch_prepare(playback,1,0)
-    if system!=nil && grain>0 && count>grain && jobs.worker_count(system)>1 && pose_scratch_prepare(playback,jobs.worker_count(system),0) {
+    bones:=0
+    for row in playback.work.rows {
+        if state:=&playback.states[row.state];!state.lod.skip {bones+=state.pose_count}
+    }
+    grain:=job_grain(grain,count,bones,jobs.worker_count(system) if system!=nil else 1)
+    if system!=nil && count>grain && jobs.worker_count(system)>1 && pose_scratch_prepare(playback,jobs.worker_count(system),0) {
         jobs.parallel_for(system,jobs.OWNER,count,grain,pose_rows,&batch)
     } else {pose_rows(&batch,0,count,jobs.OWNER)}
 }

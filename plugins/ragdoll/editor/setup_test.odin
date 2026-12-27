@@ -32,6 +32,7 @@ Setup_Test_World :: struct {
     rigids:core.Table(phys.Rigid_Body),
     colliders:core.Table(phys.Collider),
     joints:core.Table(phys.Joint),
+    characters:core.Table(phys.Character),
     configs:core.Table(rag.Ragdoll),
     bones:core.Table(rag.Ragdoll_Bone),
     hierarchy:core.Hierarchy, // a body goes with its collision filter joints
@@ -311,4 +312,33 @@ ragdoll_setup_selective_rest_overlap_and_inertia_floor :: proc(t:^testing.T) {
     min_raw:=min(raw.x,raw.y,raw.z)
     min_floored:=min(pr.inertia.x,pr.inertia.y,pr.inertia.z)
     testing.expectf(t,min_floored>min_raw*1.2,"pelvis min inertia %v should be floored above raw %v",min_floored,min_raw)
+}
+
+// Without a mass, the ragdoll of a rig weighs what the Character that carries it does, and a mass that is
+// given stays; without a Character each body weighs as water.
+@(test)
+ragdoll_setup_takes_the_mass_of_the_character_that_carries_the_rig :: proc(t:^testing.T) {
+    f:=new(Setup_Test);defer free(f)
+    if !setup_test_init(f,t,"mass") {return};defer setup_test_destroy(f)
+    w:=&f.world
+    total :: proc(t:^testing.T,f:^Setup_Test,request:string) -> (mass:f32) {
+        result,_:=setup_test_call(f,request)
+        if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
+        for _,body in setup_test_bodies(f,f.figure) {
+            rigid,_:=core.get(&f.world.rigids,body)
+            mass+=rigid.mass
+        }
+        return
+    }
+    water:=total(t,f,`{"entity":"0000000000000011"}`)
+    carrier:=core.create(&w.entities)
+    character:=phys.character_default();character.mass=95
+    core.add(&w.transforms,carrier,core.TRANSFORM_IDENTITY);core.add(&w.characters,carrier,character)
+    history.edits_rebase(&f.edits,test_world_ref(w))
+    core.add(&w.parents,f.figure,core.Parent{entity=carrier})
+    test_world_settle(w)
+    for c in ([2]struct{request:string,mass:f32}{{`{"entity":"0000000000000011"}`,95},{`{"entity":"0000000000000011","mass":70}`,70}}) {
+        mass:=total(t,f,c.request)
+        testing.expectf(t,abs(mass-c.mass)<.01 && abs(water-c.mass)>1,"%s weighs %v kg, and as water %v",c.request,mass,water)
+    }
 }

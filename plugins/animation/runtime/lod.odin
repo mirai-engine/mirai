@@ -29,7 +29,8 @@ Lod_Rig :: struct {
 
 // A rig whose pose gameplay reads in every tick it is on: it is posed with all its modifiers in
 // every tick, at any distance, as are those with Bone_Attachments, Hit_Zone_Sets or a
-// Camera_Bone_Driver or Viewmodel_Eye. The libraries that read a pose add it to their rig while they do (the
+// Camera_Bone_Driver or Viewmodel_Eye, and those a motion target of another rig is a bone or a
+// socket of; one a modifier of another rig aims at runs with that rig. The libraries that read a pose add it to their rig while they do (the
 // ragdoll, before the tick samples); a game adds it to a rig whose bones it reads or edits.
 @(component,shared,life="runtime",description="Poses this rig with all its modifiers in every tick, at any distance: gameplay reads its pose (a ragdoll, a step that reads or edits its bones).")
 Pose_Read :: struct {}
@@ -46,11 +47,11 @@ lod_presented :: proc "contextless" (app:^host.App) -> bool {
 
 // Decides, before the clocks of the tick, how much of each rig runs: Playback.work.lods by rig.
 // A rig gameplay reads (Pose_Read, a Bone_Attachment, a camera or eye bone, a field its curves
-// write, its hit zones) runs everything, and so does the chain it is in; without sources, out of Play or with
+// write, its hit zones, the motion target of another rig) runs everything, and so does the chain it is in; without sources, out of Play or with
 // cadence_near, cosmetic_distance and crowd_phases 0, everything runs where it is drawn. Where nothing is drawn,
 // only what gameplay reads is posed.
 @(private)
-lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,inputs:Animation_Sample_Lod,
+lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,motion:core.Ref(Motion_Runtime),inputs:Animation_Sample_Lod,
     transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),time:core.Time,
     presented:bool,problems:^core.Problems) {
     config,sources:=inputs.budget,inputs.sources.ptr
@@ -80,6 +81,12 @@ lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,inputs:Animation
     if eyes!=nil {for row in 0..<core.count(eyes) {if eye:=core.at(eyes,row);eye.enabled {mark(playback,eye.rig)}}}
     if fields!=nil {for bound in fields.fields {mark(playback,bound.player)}}
     if zone_sets!=nil {for row in 0..<core.count(zone_sets) {mark(playback,core.entity_at(zone_sets,row))}}
+    // Root motion runs in every tick, and goes where the pose of the rig it aims at is.
+    if motion.ptr!=nil {
+        for &entry in motion.targets {
+            if entry.target.enabled && spatial_reads_rig(entry.target.target,entry.entity) {mark(playback,entry.target.target.entity)}
+        }
+    }
     // The first rig of each chain: what a rig follows (Pose_Source), else what it is attached to.
     for &lod,i in lods {
         at:=i
@@ -105,6 +112,15 @@ lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,inputs:Animation
         lod.wait=!ai.cadence_due(time.tick,u64(core.entity_index(e)),period)
         lod.skip=lod.wait || !presented
         lod.plain=!presented || cosmetic && !(distance<=config.cosmetic_distance)
+    }
+    // What a rig posed in this tick aims a modifier at is posed with it.
+    for lod,i in lods {
+        if !lod.modified || lods[lod.root].skip {continue}
+        rig:=modifier_rig(core.ref(runtime),playback.rigs[i].entity)
+        for &goal in rig.overrides {
+            if goal.name==0 || !goal.enabled || !spatial_reads_rig(goal.target,goal.rig) {continue}
+            if at:=rig_find(playback,goal.target.entity);at>=0 {lods[lods[at].root].lod={}}
+        }
     }
     for &lod in lods {if lod.root>=0 {lod.lod=lods[lod.root].lod}}
 }

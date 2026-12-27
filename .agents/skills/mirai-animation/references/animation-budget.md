@@ -10,7 +10,8 @@ view, so every end and every replay decide the same
   correctives. Clocks, markers, events, root motion and warping run every tick.
 - Rigs joined by `Pose_Source` or attachments decide together.
 - Always whole: rigs whose pose gameplay reads (`Bone_Attachment`, `Hit_Zone_Set`, `Pose_Read`,
-  fields, cameras). A dedicated server poses only those.
+  fields, cameras, the bone or socket of another rig's motion target). A dedicated server poses
+  only those. The rig a modifier aims at is posed on the ticks of the rig that aims.
 
 ## Crowds
 
@@ -37,8 +38,9 @@ starves.
 
 The main thread advances clocks and events; independent poses go to
 [jobs](../../mirai-std/references/jobs.md), which write only their entity. The result does not
-depend on the number of workers. The palettes of the skin do the same, and a job never touches the
-world or the GPU.
+depend on the number of workers. `Animation_Budget_Config.job_grain` at 0 sizes each range by the
+bones to pose and the workers (`job_grain`). The palettes of the skin do the same, and a job never
+touches the world or the GPU.
 
 ## Profiling
 

@@ -30,6 +30,7 @@ returns ready verbs ([metrics](../../mirai-std/references/anim-body.md#metrics-m
 
 ## Character
 
+Without `library` and with nothing playing, setup takes the only `.anim` that moves the skeleton.
 `animation.character.setup` sorts the clips by the words in their names (`walk`, `run`, `jump`,
 `land`, `fall`, `swim`...), leaves the rest as gestures, and measures their speed from the feet:
 pass `speeds` for walks that slide.

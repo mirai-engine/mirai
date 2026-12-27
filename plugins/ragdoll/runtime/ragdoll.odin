@@ -9,7 +9,7 @@ import mm "mirai:std/math"
 import anim "plugins:animation/runtime"
 
 Ragdoll_Mode :: enum u8 {Animated,Simulated,Driven,Disabled}
-Ragdoll_Error :: enum u8 {None,Invalid_Settings,Missing_Rig,Missing_Bone,Missing_Body,Pose_Capacity}
+Ragdoll_Error :: enum u8 {None,Invalid_Settings,Missing_Rig,Missing_Bone,Missing_Body,Out_Of_Memory}
 
 @(component,replicated,description="Controls skeletal rigid bodies: animated kinematics, free simulation or physical animation through joint motors.")
 Ragdoll :: struct {
@@ -47,7 +47,7 @@ Ragdoll_State :: struct {
 
 @(storage)
 Ragdoll_Runtime :: struct {
-    pose:[dynamic]mm.Transform,                // the sampled pose of a rig in the world
+    pose:[dynamic]mm.Transform,                // the sampled pose of a rig in the world, as long as the largest one with bodies
     targets:[dynamic]anim.Bone_World_Target,   // the bones the bodies of a rig set
     read:[dynamic]core.Entity,                 // the rigs this plugin gave Pose_Read
 }
@@ -83,10 +83,6 @@ ragdoll_index :: proc(index:^Ragdoll_Index,configs:^core.Table(Ragdoll,.Read),
     index.configs,index.bones=shape,seen
     return true
 }
-
-@(storage,life="setting")
-Ragdoll_Settings :: struct {max_bones:int `mirai:"advanced"`}
-RAGDOLL_SETTINGS_DEFAULT :: Ragdoll_Settings{max_bones=512}
 
 ragdoll_valid :: proc(config:Ragdoll) -> bool {
     return config.mode<=.Disabled && config.weight>=0 && config.weight<=1 &&
@@ -167,7 +163,7 @@ ragdoll_prepare :: proc(
     states:^core.Table(Ragdoll_State),rigids:^core.Table(phys.Rigid_Body,.Read),
     joint_rows:^core.Table(phys.Joint,.Read),transforms:^core.Table(core.Transform,.Read),
     parents:^core.Table(core.Parent,.Read),playback:core.Ref(anim.Playback),
-    runtime:^Ragdoll_Runtime,index:^Ragdoll_Index,settings:core.Ref(Ragdoll_Settings),
+    runtime:^Ragdoll_Runtime,index:^Ragdoll_Index,
     bodies:^phys.Body_Requests,joints:^phys.Joint_Requests,time:core.Time,
     reads:^core.Table(anim.Pose_Read),problems:^core.Problems,
 ) {
@@ -183,26 +179,15 @@ ragdoll_prepare :: proc(
     if reserve(&runtime.targets,core.count(bones))!=nil {
         core.report(problems,core.NONE,"ragdoll.memory","out of memory for the poses ragdolls give animation, for %d bones: some bodies may not move their bones; free memory",core.count(bones))
     }
-    // .ptr spelled out: a field reached through using in a ternary is loaded before its nil check (see ODIN_WORKAROUNDS).
-    capacity:=settings.ptr.max_bones if settings.ptr!=nil else 512
-    if capacity<=0 || capacity>65536 || len(runtime.pose)<capacity && resize(&runtime.pose,capacity)!=nil {
-        if capacity<=0 || capacity>65536 {
-            core.report(problems,core.NONE,"ragdoll.max_bones","Ragdoll_Settings.max_bones is %d, so no ragdoll works; give it 1 to 65536",capacity)
-        } else {
-            core.report(problems,core.NONE,"ragdoll.memory","out of memory for the pose of %d bones (Ragdoll_Settings.max_bones), so no ragdoll works; free memory, or lower max_bones",capacity)
-        }
-        for row in 0..<core.count(states) {
-            entity:=core.entity_at(states,row);state:=core.edit_at(states,row)
-            ragdoll_release(state,entity,bodies,joints,joint_rows);state.error=.Pose_Capacity
-        }
-        return
-    }
     for root_row in 0..<core.count(configs) {
         rig:=core.entity_at(configs,root_row)
         config:=core.at(configs,root_row)
         parent_world:=mm.TRANSFORM_IDENTITY
         if parent,ok:=core.get(parents,rig);ok && parent.entity!=core.NONE {parent_world,_=core.world_of(transforms,parents,parent.entity)}
-        count,revision,sampled:=anim.animation_sample_pose(playback,rig,runtime.pose[:capacity],parent_world)
+        count,revision,sampled:=anim.animation_sample_pose(playback,rig,runtime.pose[:],parent_world)
+        if !sampled && count>len(runtime.pose) && resize(&runtime.pose,count)==nil {
+            count,revision,sampled=anim.animation_sample_pose(playback,rig,runtime.pose[:],parent_world)
+        }
         // Its bodies wait, as they are, for the first pose of the rig.
         if !sampled && anim.animation_rig_waits(playback,rig) {continue}
         for link:=index.rigs[root_row].first;link>=0;link=index.next[link] {
@@ -219,14 +204,14 @@ ragdoll_prepare :: proc(
             if !ragdoll_valid(config) || !ragdoll_bone_valid(bone) {state.error=.Invalid_Settings}
             body,present:=core.get(rigids,entity)
             if !present || body.type!=.Dynamic {state.error=.Missing_Body}
-            if !sampled {state.error=.Pose_Capacity if count>0 else .Missing_Rig}
+            if !sampled {state.error=.Out_Of_Memory if count>len(runtime.pose) else .Missing_Rig}
             reference,_:=anim.bone_ref_hash(bone.bone)
             if state.error==.None && (state.binding.rig!=rig || state.binding.revision!=revision || state.reference!=reference) {
                 binding,ok:=anim.animation_bone_bind(playback,rig,bone.bone)
                 if ok {state.binding=binding;state.reference=reference} else {state.error=.Missing_Bone}
             }
             if state.error==.None && (state.binding.index<0 || int(state.binding.index)>=count) {state.error=.Missing_Bone}
-            if state.error!=.None {bone_problem(problems,entity,bone,state.error,capacity)}
+            if state.error!=.None {bone_problem(problems,entity,bone,state.error)}
             if state.error!=.None || config.mode==.Disabled {ragdoll_release(state,entity,bodies,joints,joint_rows);continue}
             // A held body follows the clip whatever moves the rest of its rig: the bodies joined to it hang from it.
             mode:=config.mode
@@ -265,7 +250,7 @@ ragdoll_prepare :: proc(
                         }
                         if !ragdoll_bone_valid(parent_bone) {
                             state.error=.Invalid_Settings
-                            bone_problem(problems,joint.b,parent_bone,.Invalid_Settings,capacity)
+                            bone_problem(problems,joint.b,parent_bone,.Invalid_Settings)
                             ragdoll_release(state,entity,bodies,joints,joint_rows);continue
                         }
                         parent_state,present_parent:=core.get(states,joint.b)
@@ -277,7 +262,7 @@ ragdoll_prepare :: proc(
                         }
                         if !resolved || parent_binding.index<0 || int(parent_binding.index)>=count {
                             state.error=.Missing_Bone
-                            bone_problem(problems,joint.b,parent_bone,.Missing_Bone,capacity)
+                            bone_problem(problems,joint.b,parent_bone,.Missing_Bone)
                             ragdoll_release(state,entity,bodies,joints,joint_rows);continue
                         }
                         frame_b=mm.transform_compose(runtime.pose[parent_binding.index],parent_bone.offset)
@@ -365,7 +350,7 @@ ragdoll_reads :: proc(
 
 // Why a body of a ragdoll does not follow or drive its bone.
 @(private)
-bone_problem :: proc(problems:^core.Problems,e:core.Entity,bone:Ragdoll_Bone,error:Ragdoll_Error,capacity:int) {
+bone_problem :: proc(problems:^core.Problems,e:core.Entity,bone:Ragdoll_Bone,error:Ragdoll_Error) {
     bone:=bone
     path:=base.text_get(bone.bone.path[:])
     switch error {
@@ -378,7 +363,7 @@ bone_problem :: proc(problems:^core.Problems,e:core.Entity,bone:Ragdoll_Bone,err
         core.report(problems,e,"ragdoll.rig","rig 0x%016x of this Ragdoll_Bone has no animated pose: it has no Animation, or its skeleton is not bound; give the rig an Animation with a skeleton",u64(bone.rig))
     case .Missing_Bone:
         core.report(problems,e,"ragdoll.bone","bone '%s' of this Ragdoll_Bone is not in the skeleton of rig 0x%016x; name a bone of that skeleton (skeleton.inspect lists them)",path,u64(bone.rig))
-    case .Pose_Capacity:
-        core.report(problems,e,"ragdoll.max_bones","rig 0x%016x has more bones than Ragdoll_Settings.max_bones (%d), so this body does not follow it; raise max_bones",u64(bone.rig),capacity)
+    case .Out_Of_Memory:
+        core.report(problems,e,"ragdoll.memory","out of memory for the pose of rig 0x%016x, so this body does not follow it; free memory",u64(bone.rig))
     }
 }

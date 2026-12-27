@@ -8,8 +8,9 @@ once every `distance / cadence_near` ticks, at most every `cadence_slowest` (0.2
 markers, events and root motion run in every tick, and between two poses it holds the last one. A
 rig that follows another (`Pose_Source`, an attached rig) is posed on the ticks of that one.
 Gameplay that reads a pose gets it in full at any distance: a rig with a `Bone_Attachment`, a
-field its curves write, or a rig with `Pose_Read` (a `Ragdoll` adds it). A dedicated server poses
-only those. `cadence_near` and `cosmetic_distance` at 0 pose every rig in full.
+field its curves write, one another rig warps to or aims at, or a rig with `Pose_Read` (a `Ragdoll`
+adds it). Add it yourself only where your own step reads or edits bones. A dedicated server poses
+only what gameplay reads. `cadence_near` and `cosmetic_distance` at 0 pose every rig in full.
 
 ## Schools and herds
 

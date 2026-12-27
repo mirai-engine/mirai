@@ -27,7 +27,7 @@ Interaction_World :: struct {
 interaction_world_run :: proc(w:^Interaction_World,h:^Test_Physics_Host) -> i64 {
     test_world_settle(w)
     input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
-    physics_prepare(&w.state,core.ref(&w.settings),&w.queries,&h.app.jobs,&h.problems)
+    physics_prepare(&w.state,core.ref(&w.settings),&w.queries,&h.app.jobs,&h.problems,{},{playing=true,dt=1.0/60},core.read(&w.rigids),core.read(&w.colliders),core.read(&w.characters),core.read(&w.joints),core.read(&w.fluids))
     test_step(&w.physics,h,0)
     test_world_settle(w)
     test_world_info(w).world_query_open=world_query_open

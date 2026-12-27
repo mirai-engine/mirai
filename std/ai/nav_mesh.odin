@@ -163,6 +163,44 @@ nav_mesh_init :: proc(mesh:^Nav_Mesh,desc:Nav_Mesh_Desc) -> bool {
     mesh.free_connection=1 if len(mesh.connections)>0 else 0
     return true
 }
+// The slots of a mesh or a volume in more memory: those it had stay where they are, and the new ones come
+// before the free ones it had left (free is the first of the list).
+@(private)
+nav_slots_grow :: proc(slots:^[]$T,free:^i32,count:int,allocator:runtime.Allocator) -> bool {
+    had:=len(slots)
+    if count<=had {return true}
+    grown,error:=make([]T,count,allocator)
+    if error!=nil {return false}
+    copy(grown,slots^)
+    for &slot,i in grown[had:] {slot.salt,slot.next_free=1,i32(had+i+1) if had+i+1<count else free^}
+    delete(slots^,allocator)
+    slots^,free^=grown,i32(had)
+    return true
+}
+
+// Gives a mesh room for at least that many tiles and links, with the connections they take by default. What it
+// holds, and every reference to it, stays. A mesh made without links gets none. False without memory or past
+// NAV_SLOT_MAX: it then has the room it had, or part of the new one.
+nav_mesh_reserve :: proc(mesh:^Nav_Mesh,max_tiles,max_links:int) -> bool {
+    if len(mesh.tiles)==0 || max_tiles>NAV_SLOT_MAX || max_links>NAV_SLOT_MAX {return false}
+    tiles,links:=max(max_tiles,len(mesh.tiles)),max(max_links,len(mesh.links)) if len(mesh.links)>0 else 0
+    if tiles==len(mesh.tiles) && links==len(mesh.links) {return true}
+    had:=len(mesh.connections)
+    count:=had+(tiles-len(mesh.tiles))*64+(links-len(mesh.links))*2
+    if count>int(max(u32))-1 {return false}
+    mesh.revision+=1
+    connections,error:=make([]Nav_Connection,count,mesh.allocator)
+    if error!=nil {return false}
+    copy(connections,mesh.connections)
+    for &c,i in connections[had:] {c.next=u32(had+i+2) if had+i+1<count else mesh.free_connection}
+    delete(mesh.connections,mesh.allocator)
+    mesh.connections,mesh.free_connection=connections,u32(had+1)
+    // What finds the slots grows before them: with more room than slots, it is only larger.
+    if !base.hash_map_grow(&mesh.lookup,tiles) {return false}
+    if links>len(mesh.links) && (!base.hash_map_grow(&mesh.link_owners,links) || !spatial.dynamic_tree_reserve(&mesh.link_reaches,links*2)) {return false}
+    return nav_slots_grow(&mesh.tiles,&mesh.free_tile,tiles,mesh.allocator) && nav_slots_grow(&mesh.links,&mesh.free_link,links,mesh.allocator)
+}
+
 // Lets go of the data of a tile, with the links a copy keeps apart from it.
 @(private)
 nav_tile_free :: proc(mesh:^Nav_Mesh,tile:^Nav_Tile) {
@@ -999,9 +1037,16 @@ nav_tile_data_clone :: proc(data:^Nav_Tile_Data,allocator:=context.allocator) ->
 nav_mesh_copy :: proc(dst,src:^Nav_Mesh,allocator:=context.allocator) -> bool {
     if dst==src {return true}
     if len(src.tiles)==0 {nav_mesh_destroy(dst);return true}
-    if len(dst.tiles)!=len(src.tiles) || len(dst.links)!=len(src.links) || len(dst.connections)!=len(src.connections) || len(dst.lookup.keys)!=len(src.lookup.keys) {
+    if len(dst.tiles)!=len(src.tiles) || len(dst.links)!=len(src.links) || len(dst.connections)!=len(src.connections) || len(dst.lookup.keys)!=len(src.lookup.keys) ||
+        len(dst.link_owners.keys)!=len(src.link_owners.keys) || len(dst.link_reaches.nodes)!=len(src.link_reaches.nodes) {
         nav_mesh_destroy(dst)
         if !nav_mesh_init(dst,{origin=src.origin,tile_width=src.tile_width,climb=src.climb,max_tiles=len(src.tiles),max_links=len(src.links),max_connections=len(src.connections),allocator=allocator}) {return false}
+        // A mesh left with part of the room of a nav_mesh_reserve that ran out of memory.
+        if !base.hash_map_grow(&dst.lookup,src.lookup.capacity) ||
+            len(src.links)>0 && (!base.hash_map_grow(&dst.link_owners,src.link_owners.capacity) || !spatial.dynamic_tree_reserve(&dst.link_reaches,(len(src.link_reaches.nodes)+1)/2)) {
+            nav_mesh_destroy(dst)
+            return false
+        }
     }
     dst.origin,dst.tile_width,dst.climb=src.origin,src.tile_width,src.climb
     if len(src.links)>0 {

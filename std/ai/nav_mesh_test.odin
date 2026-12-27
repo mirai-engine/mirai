@@ -519,6 +519,39 @@ a_copied_mesh_answers_with_the_same_references :: proc(t:^testing.T) {
     testing.expect(t,nav_link_of(&other,link)==nil && nav_link_of(&mesh,link)!=nil)
 }
 
+// More room moves no tile, link or reference, and a copy of the mesh that grew is made as large.
+@(test)
+a_mesh_given_more_room_keeps_what_it_has :: proc(t:^testing.T) {
+    mesh:Nav_Mesh
+    test_mesh(t,&mesh,2,1)
+    defer nav_mesh_destroy(&mesh)
+    for x in 0..<2 {testing.expect(t,nav_mesh_add_tile(&mesh,cell_tile(t,{i32(x),0},4,4)))}
+    link:=nav_mesh_add_link(&mesh,{start={1,0,1},end={6,0,1},radius=0.3,area=NAV_AREA_WALKABLE,owner=7})
+    from,to:=nearest(t,&mesh,{0.5,0,1}),nearest(t,&mesh,{7.5,0,1})
+    third:=cell_tile(t,{2,0},4,4)
+    testing.expect(t,!nav_mesh_add_tile(&mesh,third) && nav_mesh_add_link(&mesh,{})==0,"both are full")
+    copied:Nav_Mesh
+    defer nav_mesh_destroy(&copied)
+    testing.expect(t,nav_mesh_copy(&copied,&mesh))
+    free,revision:=free_connections(&mesh),mesh.revision
+    testing.expect(t,nav_mesh_reserve(&mesh,5,4) && mesh.revision!=revision)
+    testing.expect(t,len(mesh.tiles)==5 && len(mesh.links)==4 && free_connections(&mesh)==free+3*64+3*2)
+    testing.expect(t,nav_ref_valid(&mesh,from) && nav_ref_valid(&mesh,to) && nav_link_of(&mesh,link)!=nil)
+    testing.expect(t,nav_mesh_add_tile(&mesh,third) && nav_mesh_add_link(&mesh,{start={5,0,1},end={10,0,1},radius=0.3,area=NAV_AREA_WALKABLE,owner=8})!=0)
+    testing.expect(t,nav_mesh_copy(&copied,&mesh))
+    q:Nav_Query
+    test_query(t,&q,256)
+    filter:=test_filter()
+    path:[64]Nav_Ref
+    for m in ([2]^Nav_Mesh{&mesh,&copied}) {
+        end:=math.Vec3{11.5,0,1}
+        _,status,partial:=nav_find_path(&q,m,from,nearest(t,m,end),{0.5,0,1},end,&filter,path[:])
+        testing.expect(t,status==.Found && !partial)
+    }
+    testing.expect(t,nav_mesh_remove_links_of(&mesh,7)==1 && nav_mesh_remove_tile(&mesh,{0,0}))
+    testing.expect(t,!nav_mesh_reserve(&mesh,NAV_SLOT_MAX+1,4) && len(mesh.tiles)==5)
+}
+
 // What walking a path costs once it is straightened and pulled, as an agent follows it.
 walked_cost :: proc(mesh:^Nav_Mesh,filter:^Nav_Filter,start,end:math.Vec3,path:[]Nav_Ref) -> (cost:f32,ok:bool) {
     refs:[NAV_STRAIGHTEN_POLYS]Nav_Ref

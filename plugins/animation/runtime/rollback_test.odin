@@ -224,7 +224,7 @@ a_restored_world_replays_the_ticks_a_far_rig_skips :: proc(t:^testing.T) {
     defer played_fixture_free(f)
     if !played_fixture(t,f,"played_far") {return}
     w:=&f.w
-    w.budget={parallel=true,job_grain=4,cadence_near=20,cadence_slowest=.25}
+    w.budget={job_grain=4,cadence_near=20,cadence_slowest=.25}
     w.simulation.items[0],w.simulation.count={position={500,0,0}},1
     info:=test_world_info(w)
     stage:Played_World

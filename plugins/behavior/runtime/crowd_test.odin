@@ -94,7 +94,7 @@ crowd_tick :: proc(world,shared,_,app:rawptr) {
     before:=c.tracker.total_allocation_count
     perception_update(core.read(&w.observers),&w.memories,core.read(&w.targets),
         core.read(&w.worlds),core.ref(&c.settings),&w.turns,&c.sight,&w.noises,&w.events,
-        core.ref(&c.physics),core.read(&w.fars),core.ref(&w.entities),w.time,&c.problems)
+        core.ref(&c.physics),core.read(&w.fars),core.ref(&w.entities),w.time,&c.problems,{})
     core.settle((^host.App)(app).info,w,nil)
     view:=w.events
     core.events_read(&view.queue,&c.cursor)
@@ -283,7 +283,7 @@ far_sight_keeps_the_same_subjects_as_a_full_scan :: proc(t:^testing.T) {
         now:=core.Time{tick=tick,dt=1.0/60,playing=true}
         perception_update(core.read(&w.observers),&w.memories,core.read(&w.targets),
             core.read(&w.worlds),{},&w.turns,&sight,&w.noises,&w.events,{},core.read(&w.fars),
-            core.ref(&w.entities),now,&problems)
+            core.ref(&w.entities),now,&problems,{})
         test_world_settle(w)
         for e,i in w.memories.entities {
             for subject,j in w.targets.entities {

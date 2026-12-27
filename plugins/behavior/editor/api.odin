@@ -507,7 +507,7 @@ perception_read :: proc(
     empty_fars:core.Table(nav.Nav_Far)
     worlds:=core.world_table_of(world,core.World_Transform)
     empty_worlds:core.Table(core.World_Transform)
-    why:=behavior.sight_why(perceivers,perceptions,perceivables if perceivables!=nil else &empty_perceivables,worlds if worlds!=nil else &empty_worlds,fars if fars!=nil else &empty_fars,core.world_storage_read_of(core.world_read(world),behavior.Behavior_Settings),core.world_storage_read_of(core.world_read(world),phys.Physics_State),e,subject)
+    why:=behavior.sight_why(perceivers,perceptions,perceivables if perceivables!=nil else &empty_perceivables,worlds if worlds!=nil else &empty_worlds,fars if fars!=nil else &empty_fars,core.world_storage_read_of(core.world_read(world),behavior.Behavior_Settings),core.world_storage_read_of(core.world_read(world),phys.Physics_State),e,subject,sight_bodies(world))
     r.subject={sight=fmt.tprintf("%v",why.reason),distance=why.distance,angle=why.angle}
     if why.blocker!=core.NONE {r.subject.blocker=id_of(world,why.blocker)}
     if mine==nil {return}
@@ -543,7 +543,7 @@ influence :: proc(s:^editor.Session,call:^api.Call) {
     maps:=core.world_storage_read_of(core.world_read(world),behavior.Influence).ptr
     r:=api.call_result(call,Influence_Result)
     if maps==nil || !ai.influence_ready(&maps.grid) {
-        r.note="no influence maps: they are made in Play or Simulate, when Behavior_Settings.influence_enabled is on and influence_cell is above 0"
+        r.note="no influence maps: they are made in Play or Simulate, from the first place query that measures Influence or Cover, or always with Behavior_Settings.influence_maps On, and influence_cell above 0"
         return
     }
     if _,inside:=ai.influence_cell(&maps.grid,p.point);!inside {
@@ -654,7 +654,7 @@ query :: proc(s:^editor.Session,call:^api.Call) {
         perceptions if perceptions!=nil else &empty_perceptions,
         perceivables if perceivables!=nil else &empty_perceivables,
         paths_read,core.ref(navigation),core.ref(physics),&filter,smart,agents_read,
-        core.world_storage_read_of(core.world_read(world),behavior.Influence).ptr,explain,core.ref(builds),&pending,
+        core.world_storage_read_of(core.world_read(world),behavior.Influence).ptr,explain,core.ref(builds),&pending,sight_bodies(world),
     )
     // Nothing that lasts asks for the meshes it read: as a tool that reads them, it does.
     if pending.want!={} {nav.builds_want(builds)}

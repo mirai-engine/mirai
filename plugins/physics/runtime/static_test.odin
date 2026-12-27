@@ -211,3 +211,48 @@ a_static_collider_refused_for_shapes_is_made_when_one_frees :: proc(t:^testing.T
     testing.expect(t,found && hit.entity==floors[2])
     testing.expect_value(t,f.state.world.shape_count,2)
 }
+
+// A capacity left at zero holds what the rows of the world ask for, never less than the default, and one
+// that is given stays as it is. In Edit a world that outgrew its simulation makes it again with its bodies;
+// in Play the one it has stays.
+@(test)
+automatic_capacities_hold_what_the_world_asks_for :: proc(t:^testing.T) {
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    default:=settings_capacities({})
+    f.settings={joints=8,meshes=4,heightfields=4,contacts=64}
+    demand:Physics_Demand
+    queries:core.World_Queries
+    prepare :: proc(f:^Physics_Test,demand:^Physics_Demand,queries:^core.World_Queries,time:core.Time) {
+        physics_test_settle(f)
+        physics_prepare(&f.state,core.ref(&f.settings),queries,&f.app.jobs,&f.problems,core.ref(demand),time,
+            core.read(&f.rigids),core.read(&f.colliders),core.read(&f.characters),core.read(&f.joints),core.read(&f.fluids))
+    }
+    floor:=physics_test_box(f,{0,0,0},{1,0.1,1})
+    prepare(f,&demand,&queries,{})
+    desc:=f.state.world.desc
+    testing.expect(t,queries.ready && desc.body_capacity==int(default.bodies) && desc.character_capacity==int(default.characters) && desc.joint_capacity==8)
+    physics_test_step(f,0)
+    epoch:=f.state.epoch
+    prepare(f,&demand,&queries,{})
+    testing.expect_value(t,f.state.epoch,epoch)
+
+    for _ in 0..<int(default.characters) {core.add(&f.characters,core.create(&f.entities),character_default())}
+    demand={breakables=100,pieces=3000,bonds=24000}
+    prepare(f,&demand,&queries,{playing=true,dt=1.0/60})
+    testing.expect(t,f.state.epoch==epoch && f.state.world.desc.character_capacity==int(default.characters),"Play keeps its simulation")
+    prepare(f,&demand,&queries,{})
+    desc=f.state.world.desc
+    testing.expect(t,queries.ready && f.state.epoch!=epoch)
+    testing.expect_value(t,desc.character_capacity,2*int(default.characters))
+    testing.expect_value(t,[3]int{desc.breakable_capacity,desc.piece_capacity,desc.bond_capacity},[3]int{256,8192,65536})
+    testing.expect(t,desc.body_capacity==8192 && desc.hull_capacity>8192 && desc.joint_capacity==8 && desc.contact_capacity==64)
+    physics_test_step(f,0)
+    hit,found:=raycast(core.ref(&f.state),{0,5,0},{0,-1,0})
+    testing.expect(t,found && hit.entity==floor,"the simulation made again has its bodies")
+    epoch=f.state.epoch
+    prepare(f,&demand,&queries,{})
+    testing.expect_value(t,f.state.epoch,epoch)
+}

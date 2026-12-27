@@ -104,6 +104,12 @@ spatial_target_valid :: proc(target:Spatial_Target,instance:bool=true) -> bool {
     return true
 }
 
+// Whether a target of rig is in the pose of another one.
+@(private)
+spatial_reads_rig :: proc "contextless" (target:Spatial_Target,rig:core.Entity) -> bool {
+    return (target.kind==.Bone || target.kind==.Socket) && target.entity!=core.NONE && target.entity!=rig
+}
+
 @(private)
 spatial_same_reference :: proc(a,b:Spatial_Target) -> bool {
     a,b:=a,b

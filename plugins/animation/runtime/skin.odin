@@ -552,8 +552,7 @@ animation_skin :: proc(
     }
     base.profile_end(zone)
     zone=host.profile_part(app,"animation.mesh.palettes")
-    system:=job_system if config.parallel else nil
-    if !pose_palette_batch(system,state.work[:],&state.workspace,max(int(config.job_grain),1)) {
+    if !pose_palette_batch(job_system,state.work[:],&state.workspace,int(config.job_grain)) {
         for work,i in state.work {
             if work.enabled && !work.ok {core.report(problems,state.instances.entities[state.updates[i].slot],"animation.skin_pose","the skinned mesh of this entity is not drawn in this frame: its pose has a value that is not finite or its joints do not match its skeleton; check the pose (animation.analyze) and import the mesh again")}
         }

@@ -43,8 +43,11 @@ are in [std/ai](../../mirai-std/references/ai.md#decisions-minds-mindodin). Guid
 
 ## Influence maps
 
-Off until `Behavior_Settings.influence_enabled`. They spread teams and measure cover over a fixed
-area, a part each tick, and roll back with the world. Without physics cover is unknown.
+Made from the first place query that measures `Influence` or `Cover` (`Place_Pending.maps`, which
+rolls back), over the bounds of the navigation, in steps of `INFLUENCE_LEAST` cells up to
+`INFLUENCE_MOST` a side. `Behavior_Settings.influence_maps` `On` makes them for a game that only
+calls `influence_at` or `cover_at`, and `Off` never. They spread teams and measure cover a part each
+tick, and roll back with the world. Without physics cover is unknown.
 
 A pass over a map of zeros with nothing stamped is skipped, so with no `Perceivable` the spread
 costs nothing once the map fades. With sources, a pass of 128x128 cells and 4 teams (65,536 cells)
@@ -56,6 +59,10 @@ before the skip.
 `Perceiver` sees and hears `Perceivable`s and remembers them for a while. A budget of rays per tick
 is shared in turns, so many observers see later, never at the cost of the tick. Sight has hysteresis
 at its edges. Memory starts empty after a load.
+
+`Perceiver.eyes` and `Perceivable.point` at 0 follow the body (`sight_height`): the height of its
+`Character_State`, so a crouched one hides, else its collider, else a person of 1.8 m. They never
+read the pose of a rig, which its level of detail may leave out.
 
 A `Noise` with a `listener` reaches only that entity, at any distance. Other noises reach observers
 within `loudness * hearing` in three dimensions. Both kinds respect team masks and enter each

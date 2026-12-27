@@ -360,7 +360,7 @@ first_input_keeps_game_requests_events_and_controls_through_rollback :: proc(t:^
     defer character_assets_free(&cache)
     begin :: proc(w:^Rig_World,cache:^Character_Assets,time:core.Time) {
         animation_requests_serve(&w.requests,{},nil,&w.playback,&w.actions,time,
-            &w.events,&w.modifiers,core.ref(cache),&w.motion)
+            &w.events,&w.modifiers,core.ref(cache),&w.motion,core.read(&w.animations))
     }
     rig:=core.create(&edit.entities)
     head:=LOOK_CONSTRAINT_DEFAULT
@@ -440,14 +440,14 @@ a_play_matches_from_its_first_tick_independently_of_preview :: proc(t:^testing.T
         rig_test_settle(&edit)
         for _ in 0..<frames {
             animation_requests_serve(&edit.requests,{},nil,&edit.playback,&edit.actions,{},
-                &edit.events,&edit.modifiers,core.ref(&edit.characters),&edit.motion)
+                &edit.events,&edit.modifiers,core.ref(&edit.characters),&edit.motion,core.read(&edit.animations))
             rig_test_advance(&edit,&app,{},{dt=dt})
         }
         if !testing.expect(t,test_world_copy(&game.w,&edit.w)) {return}
         for &want,i in expected {
             time:=core.Time{playing=true,tick=u64(i),dt=dt}
             animation_requests_serve(&game.requests,{},nil,&game.playback,&game.actions,time,
-                &game.events,&game.modifiers,core.ref(&game.characters),&game.motion)
+                &game.events,&game.modifiers,core.ref(&game.characters),&game.motion,core.read(&game.animations))
             wish:=mm.Vec3{0,0,-2} if i>=8 else mm.Vec3{}
             match_goal(&game.requests,{rig=rig,mode=1 if i>=8 else 0,velocity=wish,desired=wish})
             rig_test_advance(&game,&app,time)
@@ -497,7 +497,7 @@ preview_plays_the_clip_in_the_editor_and_returns_to_its_start_when_it_stops :: p
     rig_test_advance(&w,&app,editor,preview)
     testing.expect(t,time(&w,rig)==0 && mm.quat_angle(playing_pose(&w.playback.states[0],.Local)[1].rotation,upper)<0.0001)
     animation_requests_serve(&w.requests,{},nil,&w.playback,&w.actions,editor,
-        &w.events,&w.modifiers,core.ref(&w.characters),&w.motion)
+        &w.events,&w.modifiers,core.ref(&w.characters),&w.motion,core.read(&w.animations))
     for saved in ([2]bool{false,true}) {
         game:Rig_Test
         if !rig_test_init(t,&game) {return}
@@ -510,7 +510,7 @@ preview_plays_the_clip_in_the_editor_and_returns_to_its_start_when_it_stops :: p
         for i in 1..=2 {
             playing:=core.Time{dt=.25,playing=true}
             animation_requests_serve(&game.requests,{},nil,&game.playback,&game.actions,playing,
-                &game.events,&game.modifiers,core.ref(&game.characters),&game.motion)
+                &game.events,&game.modifiers,core.ref(&game.characters),&game.motion,core.read(&game.animations))
             rig_test_advance(&game,&app,playing)
             testing.expect_value(t,time(&game,rig),f32(.75) if saved else f32(i)*.25)
             testing.expect_value(t,animation_playing(core.ref(&game.playback),rig),!saved)
@@ -956,7 +956,7 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
     if !testing.expect(t,host.content_animation_wait(&app,moves)!=nil) {return}
 
     names:=[3]string{"lift","kick","sway"}
-    budgets:=[3]Animation_Budget_Config{{job_grain=4},{job_grain=1,parallel=true},{job_grain=5,parallel=true}}
+    budgets:=[3]Animation_Budget_Config{{job_grain=max(u16)},{job_grain=1},{job_grain=5}}
     worlds:[3]Clip_Test
     defer for &w in worlds {if w.app!=nil {clip_test_destroy(&w)}}
     rigs:[RIGS]core.Entity

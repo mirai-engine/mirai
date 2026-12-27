@@ -395,16 +395,26 @@ clip_edit :: proc(s:^editor.Session,call:^api.Call) {
     authoring_publish(s,call,target,&doc,&r.written)
 }
 
-// Whether every bone track of an .anim names a bone of the skeleton: the clips of a library move
-// one skeleton.
+// The bone tracks of an .anim, and the target of the first one that names no bone of the skeleton
+// (empty: they move it).
 @(private)
-clip_same_skeleton :: proc(call:^api.Call,view:aa.Animation_View,skeleton:aa.Skeleton_View) -> bool {
+clip_strange_track :: proc(view:aa.Animation_View,skeleton:aa.Skeleton_View) -> (tracks:int,target:string) {
     bones:=make(map[u64]struct{},len(skeleton.bones),context.temp_allocator)
     for &bone in skeleton.bones {bones[base.name_hash(base.text_get(bone.path[:]))]={}}
     for &track in view.tracks {
         if track.property==.Float || track.property==.Vector {continue}
-        target:=base.text_get(track.target[:])
-        if base.name_hash(target) in bones {continue}
+        tracks+=1
+        named:=base.text_get(track.target[:])
+        if base.name_hash(named) not_in bones {return tracks,named}
+    }
+    return
+}
+
+// Whether every bone track of an .anim names a bone of the skeleton: the clips of a library move
+// one skeleton.
+@(private)
+clip_same_skeleton :: proc(call:^api.Call,view:aa.Animation_View,skeleton:aa.Skeleton_View) -> bool {
+    if _,target:=clip_strange_track(view,skeleton);target!="" {
         authoring_failure(call,"path","Other_Skeleton","an .anim whose clips move the bones of the skeleton",target,"The .anim at path animates another skeleton",fix="Pass the path of an .anim made for this skeleton, or a new path")
         return false
     }

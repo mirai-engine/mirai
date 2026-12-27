@@ -81,12 +81,12 @@ and reads the answer from `^core.Table(behavior.Place_Result,.Read)`. Try layout
 `behavior.query`. `Remembered` uses last known positions of enemies of the chosen teams and
 anonymous noises. `arc` limits `Rings` to a span in radians around the center's facing direction.
 Order tests freely. Rays and path searches run only where they can change the answer. Set
-`Place_Test.sight_layers` to choose the blockers for a visibility test. For influence or cover
-scores, set `Behavior_Settings.influence_enabled` in project settings. Place `influence_center`
-between the groups you want to sample. The grid spans `influence_size * influence_cell` meters on
-each side. It also serves queries without NPCs. Cover needs room for nine rays per cell. Disabling
-the map clears both influence and cover. World snapshots keep the current spread and cover
-progress so replay continues from the same cell.
+`Place_Test.sight_layers` to choose the blockers for a visibility test. The first test of
+`Influence` or `Cover` starts the influence maps, over where the navmesh is made and up to 512 m a
+side; they fill over the next ticks. A game that calls `influence_at` or `cover_at` without queries
+sets `Behavior_Settings.influence_maps` to `On` in project settings, and `Off` makes none. In a
+larger world, give `influence_center` and `influence_size` (cells of `influence_cell` meters).
+Cover needs room for nine rays per cell. World snapshots keep the spread and cover progress.
 
 ```odin
 cover :: proc(w:^Agent_World, a:^ai.Act(Act)) -> ai.Status {

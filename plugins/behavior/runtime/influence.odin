@@ -1,10 +1,12 @@
 package behavior
 
+import "core:math"
 import "core:math/linalg"
 import "mirai:core"
 import "mirai:engine/scene"
 import "mirai:std/ai"
 import mm "mirai:std/math"
+import nav "plugins:navigation/runtime"
 import phys "plugins:physics/runtime"
 
 // Influence maps over the ground: a layer for each team of the first
@@ -19,6 +21,8 @@ import phys "plugins:physics/runtime"
 INFLUENCE_TEAMS :: 4
 INFLUENCE_HEIGHT :: f32(40)   // m above influence_center a ray looks down for the ground of a cell from
 INFLUENCE_BODY :: f32(1.1)    // m above the ground where cover is measured
+INFLUENCE_LEAST :: 32         // cells on a side of an automatic map, and what it grows by
+INFLUENCE_MOST :: 256         // cells on a side of an automatic map
 INFLUENCE_AROUND :: 2         // cells on each side of a Perceivable whose cover is measured first
 
 @(storage)
@@ -61,20 +65,39 @@ influence_copy :: proc(dst,src:^Influence) -> bool {
 
 influence_copy_kept :: proc(dst,src:^Influence) -> bool {return influence_copy(dst,src)}
 
-@(step="fixed",stage="input",server,stale="World_Transform")
+// Where the maps are and their cells on a side: as the settings say or, with a size of 0, over the bounds
+// where the navigation makes its meshes, by whole steps of INFLUENCE_LEAST cells so that bounds that settle
+// do not start the maps over. Without bounds yet, a map of a middle size at the center.
+@(private)
+influence_place :: proc "contextless" (s:Behavior_Settings,bounds:mm.Aabb) -> (center:[3]f32,size:int) {
+    if s.influence_size!=0 || !(s.influence_cell>0) {return s.influence_center,int(s.influence_size)}
+    if mm.aabb_is_empty(bounds) {return s.influence_center,INFLUENCE_MOST/2}
+    step:=s.influence_cell*INFLUENCE_LEAST/2
+    center=s.influence_center
+    if center=={} {
+        for middle,axis in (bounds.min+bounds.max)/2 {center[axis]=math.round(middle/step)*step}
+    }
+    half:=max(bounds.max.x-center.x,center.x-bounds.min.x,bounds.max.z-center.z,center.z-bounds.min.z)
+    return center,clamp(int(min(math.ceil(half/step),INFLUENCE_MOST)),1,INFLUENCE_MOST/INFLUENCE_LEAST)*INFLUENCE_LEAST
+}
+
+@(step="fixed",stage="input",server,stale="World_Transform Navigation_Builds")
 influence_update :: proc(
     influence:^Influence,settings:core.Ref(Behavior_Settings),perceivables:^core.Table(Perceivable,.Read),
     worlds:^core.Table(core.World_Transform,.Read),physics:core.Ref(phys.Physics_State),time:core.Time,root:scene.Scene_Root,
+    pending:core.Ref(Place_Pending),builds:core.Ref(nav.Navigation_Builds),
 ) {
     // An enabled map can have readers even in a scene with no minds or perceivers.
     if influence.grid.width>0 && influence.scene_changes!=root.changes {influence_free(influence)}
-    if settings.ptr==nil || !settings.influence_enabled {
+    asked:=pending.ptr!=nil && pending.maps
+    if settings.ptr==nil || settings.influence_maps==.Off || settings.influence_maps==.Automatic && !asked {
         if influence.grid.width>0 {influence_free(influence)}
         return
     }
     if !time.playing || time.dt<=0 {return}
     s:=settings.ptr^
-    size:=int(s.influence_size)
+    size:int
+    s.influence_center,size=influence_place(s,nav.nav_bounds(builds))
     if !(s.influence_cell>0 && s.influence_cell<=max(f32)) ||
         size<=0 || size>1024 || s.influence_center-s.influence_center!={} {
         if influence.grid.width>0 {influence_free(influence)}

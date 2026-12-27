@@ -93,7 +93,7 @@ palette_jobs_reject_shared_writes_read_write_aliases_invalid_joints_and_nonfinit
     works[0].alpha=f32(0h7fc00000);testing.expect(t,!pose_palette_batch(nil,works[:],&workspace));works[0].alpha=1
     works[0].basis.rotation=0;testing.expect(t,!pose_palette_batch(nil,works[:],&workspace));works[0].basis=mm.TRANSFORM_IDENTITY
     testing.expect(t,pose_palette_batch(nil,works[:],&workspace))
-    testing.expect(t,!pose_palette_batch(nil,works[:],&workspace,0) && !works[0].ok && !works[1].ok && workspace.checked_count==-1)
+    testing.expect(t,!pose_palette_batch(nil,works[:],&workspace,-1) && !works[0].ok && !works[1].ok && workspace.checked_count==-1)
     testing.expect(t,pose_palette_batch(nil,works[:],&workspace))
     previous_count:=workspace.checked_count
     testing.expect(t,!palette_workspace_prepare(&workspace,4,runtime.nil_allocator()) && workspace.checked_count==previous_count)
@@ -199,4 +199,23 @@ shared_fk_matches_independent_palettes_parts_and_world_anchors :: proc(t:^testin
         for bone,i in work.world {testing.expect_value(t,bone,bones[i])}
         for joint,i in work.palette {testing.expect_value(t,joint,matrices[i])}
     }
+}
+
+// Room and grain left at 0 follow the world: a stable size asks for one room, more bones or workers
+// give a job fewer rigs, and what the author gives is taken as it is.
+@(test)
+automatic_rooms_and_grains_follow_the_world :: proc(t:^testing.T) {
+    Room :: struct {asked:u32,animated,each,want:int}
+    for c in ([?]Room{{0,0,1,256},{0,200,1,256},{0,206,1,512},{0,5000,1,8192},{0,100,REQUESTS_VALUES,512},{32,5000,1,32}}) {
+        testing.expect_value(t,requests_room(c.asked,c.animated,c.each),c.want)
+    }
+    Grain :: struct {asked,count,bones,workers,want:int}
+    for c in ([?]Grain{
+        {0,100,100*60,16,4},   // the bones of a person pay for a job of four
+        {0,100,100*192,16,2},  // the workers share out 100 rigs by twos
+        {0,4000,4000*60,16,63},
+        {0,10,10*4,16,48},     // ten props are not worth a job
+        {0,3,0,16,3},          // nothing to pose
+        {7,4000,4000*60,16,7},
+    }) {testing.expect_value(t,job_grain(c.asked,c.count,c.bones,c.workers),c.want)}
 }

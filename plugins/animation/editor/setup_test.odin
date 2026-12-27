@@ -86,6 +86,9 @@ character_setup_builds_locomotion_look_feet_hands_and_gestures_from_the_body :: 
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     testing.expect(t,!authoring_test_exists(a,"characters/figure.character"))
     text:=api.json_compact(string(serial_bytes(a)))
+    // Without a library, the only .anim that moves the skeleton is it.
+    result=authoring_test_execute(a,"setup",`{"entity":"0000000000000011","folder":"characters","dry_run":true}`)
+    testing.expectf(t,result.code==0 && strings.contains(api.json_compact(string(serial_bytes(a))),fmt.tprintf(`"library":"%s"`,authoring_test_id_text(library))),"%s %s",result.message,result.data)
     testing.expectf(t,strings.contains(text,`"clip":"Idle","mode":"WALKING","entry":false,"loop":true`) && strings.contains(text,`"clip":"Walk","mode":"WALKING"`) && strings.contains(text,`"gestures":["Wave"]`),"clips in %s",text)
 
     result=authoring_test_execute(a,"setup",request)
@@ -231,5 +234,5 @@ character_setup_classifies_the_clips_it_is_given_at_their_speeds_and_fails_past_
     result=authoring_test_execute(a,"setup",fmt.tprintf(`{{%s,"entity":"0000000000000011"}}`,solo))
     testing.expect(t,result.code==api.INVALID_PARAMS && strings.contains(result.data,"Exclusive_Reference"))
     result=authoring_test_execute(a,"setup",fmt.tprintf(`{{"skeleton":"%s"}}`,authoring_test_id_text(base.Asset_Id{840,2})))
-    testing.expect(t,result.code==api.INVALID_PARAMS && strings.contains(result.data,`"path":"library"`))
+    testing.expect(t,result.code==api.INVALID_PARAMS && strings.contains(result.data,`"path":"library"`) && strings.contains(result.data,`"code":"Ambiguous"`))
 }

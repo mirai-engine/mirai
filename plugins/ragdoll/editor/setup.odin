@@ -31,7 +31,7 @@ Ragdoll_Joint_Kind :: enum u8 {None,Hinge,Swing_Twist}
 
 Ragdoll_Setup_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity,label=The rig: the entity with the Animation and the Mesh_Renderer of a skinned mesh"`,
-    mass:f32 `mirai:"optional,min=0,max=100000,unit=kg,label=Total mass, split by volume; 0 weighs each body as water"`,
+    mass:f32 `mirai:"optional,min=0,max=100000,unit=kg,label=Total mass, split by volume; 0 takes that of the Character that carries the rig or, without one, weighs each body as water"`,
     mode:rag.Ragdoll_Mode `mirai:"optional"`,
 }
 Ragdoll_Setup_Body :: struct {
@@ -161,7 +161,13 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
             at=parent.entity if placed else core.NONE
         }
     }
-    bodies,fail:=plan(view.bones,body_map,editor.entity_world(w,rig),p.mass,call.allocator)
+    mass:=p.mass
+    for at,depth:=rig,0;mass==0 && at!=core.NONE && depth<1024;depth+=1 {
+        if character,has:=editor.entity_get(w,at,phys.Character);has {mass=character.mass;break}
+        parent,placed:=core.get(parents,at)
+        at=parent.entity if placed else core.NONE
+    }
+    bodies,fail:=plan(view.bones,body_map,editor.entity_world(w,rig),mass,call.allocator)
     if fail.code!="" {failure(call,fail);return}
     config:=rag.RAGDOLL_DEFAULT;config.mode=p.mode
     stem:=editor.entity_name(w,rig)

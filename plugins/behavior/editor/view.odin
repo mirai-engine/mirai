@@ -9,6 +9,7 @@ import "mirai:host"
 import "mirai:std/ai"
 import mm "mirai:std/math"
 import behavior "plugins:behavior/runtime"
+import phys "plugins:physics/runtime"
 
 Overlay :: enum {Perception,Objects,Targets}
 OVERLAYS :: [Overlay]string{
@@ -93,6 +94,12 @@ behavior_view_lines :: proc(s:^editor.Session,view:^Behavior_View,extras:^host.F
 }
 
 @(private)
+sight_bodies :: proc(w:core.World_Ref) -> behavior.Sight_Bodies {
+    // Without a table each height is that of a person (sight_height).
+    return {core.read(core.world_table_of(w,phys.Collider)),core.read(core.world_table_of(w,phys.Character_State))}
+}
+
+@(private)
 draw_perception :: proc(
     lines:^erender.Debug_Lines,w:core.World_Ref,worlds:^core.Table(core.World_Transform),
     selected:[]core.Entity,
@@ -100,6 +107,7 @@ draw_perception :: proc(
     perceivers:=core.world_table_of(w,behavior.Perceiver)
     perceptions:=core.world_table_of(w,behavior.Perception)
     if perceivers==nil {return}
+    bodies:=sight_bodies(w)
     show:=perceivers.entities[:core.count(perceivers)]
     for e in selected {
         if core.has(perceivers,e) {show=selected;break}
@@ -108,7 +116,7 @@ draw_perception :: proc(
         p,found:=core.get(perceivers,e)
         pose,placed:=core.get(worlds,e)
         if !found || !placed {continue}
-        eye:=pose.position+mm.Vec3{0,p.eyes,0}
+        eye:=pose.position+mm.Vec3{0,behavior.sight_height(p.eyes,behavior.SIGHT_EYES,bodies,e,pose.scale.y),0}
         forward:=mm.quat_forward(pose.rotation)
         forward.y=0
         if !(linalg.length(forward)>1e-4) {forward={0,0,-1}}

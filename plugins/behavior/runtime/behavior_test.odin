@@ -65,6 +65,8 @@ Behavior_World :: struct {
     fars:core.Table(nav.Nav_Far),
     agents:core.Table(nav.Nav_Agent),
     characters:core.Table(phys.Character),
+    colliders:core.Table(phys.Collider),
+    character_states:core.Table(phys.Character_State),
     patrols:core.Table(Patrol),
     splines:core.Table(volume.Spline),
     walks:core.Table(locomotion.Walk),
@@ -738,7 +740,7 @@ clock_at :: proc(hz,seconds:f64) -> core.Time {return {tick=u64(seconds*hz+0.5),
 @(private="file")
 sight_tick :: proc(f:^Sight_World,seconds:f64) {
     test_world_settle(f)
-    perception_update(core.read(&f.perceivers),&f.perceptions,core.read(&f.perceivables),core.read(&f.worlds),core.ref(&f.settings),&f.turns,&f.sight,&f.noises,&f.events,core.ref(&f.physics),core.read(&f.fars),core.ref(&f.entities),clock_at(60,seconds),&f.problems)
+    perception_update(core.read(&f.perceivers),&f.perceptions,core.read(&f.perceivables),core.read(&f.worlds),core.ref(&f.settings),&f.turns,&f.sight,&f.noises,&f.events,core.ref(&f.physics),core.read(&f.fars),core.ref(&f.entities),clock_at(60,seconds),&f.problems,{})
     test_world_settle(f)
 }
 
@@ -1694,22 +1696,22 @@ influence_maps_follow_the_teams :: proc(t:^testing.T) {
     {
         context.allocator=refusing_allocator(&calls)
         influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),
-            core.read(&world.worlds),core.ref(&world.physics),{dt=1.0/60,playing=true},{})
+            core.read(&world.worlds),core.ref(&world.physics),{dt=1.0/60,playing=true},{},{},{})
     }
     testing.expect_value(t,calls,0)
     testing.expect(t,!ai.influence_ready(&influence.grid) && influence.sweep==0)
-    world.settings.influence_enabled=true
+    world.settings.influence_maps=.On
     world.settings.influence_size,world.settings.influence_cells=32,32*32*INFLUENCE_TEAMS
     influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),
-        core.read(&world.worlds),core.ref(&world.physics),{tick=1,dt=1.0/60,playing=true},{})
+        core.read(&world.worlds),core.ref(&world.physics),{tick=1,dt=1.0/60,playing=true},{},{},{})
     testing.expect(t,ai.influence_ready(&influence.grid) && influence.sweep>0)
     testing.expect(t,influence.grid.known[0]==1,"the enabled cover pass measured the grid")
-    world.settings.influence_enabled=false
+    world.settings.influence_maps=.Off
     influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),
         core.read(&world.worlds),core.ref(&world.physics),
-        {tick=2,dt=1.0/60,playing=true,resimulating=true},{})
+        {tick=2,dt=1.0/60,playing=true,resimulating=true},{},{},{})
     testing.expect(t,!ai.influence_ready(&influence.grid) && influence.sweep==0)
-    world.settings.influence_enabled=true
+    world.settings.influence_maps=.On
     world.settings.influence_rays=0
     red,blue:=core.create(&world.entities),core.create(&world.entities)
     core.add(&world.perceivables,red,Perceivable{team=1})
@@ -1721,7 +1723,7 @@ influence_maps_follow_the_teams :: proc(t:^testing.T) {
         // Made on the first tick; the others do not allocate.
         saved:=context.allocator
         if tick>0 {context.allocator=refusing_allocator(&calls)}
-        influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),core.read(&world.worlds),core.ref(&world.physics),{tick=u64(tick),dt=1.0/60,playing=true},{})
+        influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),core.read(&world.worlds),core.ref(&world.physics),{tick=u64(tick),dt=1.0/60,playing=true},{},{},{})
         context.allocator=saved
     }
     testing.expect_value(t,calls,0)
@@ -1731,8 +1733,8 @@ influence_maps_follow_the_teams :: proc(t:^testing.T) {
     testing.expect(t,influence_at(&influence,{10,0,0},reds)<0.05 && influence_at(&influence,{10,0,0},Teams(1<<2))>0.5)
     testing.expect(t,influence_at(&influence,{-10,0,0},reds|Teams(1<<2))>=influence_at(&influence,{-10,0,0},reds))
     testing.expect_value(t,cover_at(&influence,{-10,0,0},{10,0,0}),0)
-    world.settings.influence_enabled=false
-    influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),core.read(&world.worlds),core.ref(&world.physics),{tick=20,dt=1.0/60,playing=true},{})
+    world.settings.influence_maps=.Off
+    influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),core.read(&world.worlds),core.ref(&world.physics),{tick=20,dt=1.0/60,playing=true},{},{},{})
     testing.expect_value(t,influence_at(&influence,{-10,0,0},reds),0)
 }
 
@@ -1771,7 +1773,7 @@ perceivers_find_by_the_grid_whom_they_would_among_every_perceivable :: proc(t:^t
             e:=core.entity_at(&f.perceivers,row)
             p:=f.perceivers.values[row]
             pose:=core.edit(&f.worlds,e)
-            eye:=pose.position+mm.Vec3{0,p.eyes,0}
+            eye:=pose.position+mm.Vec3{0,sight_height(p.eyes,SIGHT_EYES,{},e,1),0}
             expected:[ai.PERCEPTION_CAPACITY]core.Entity
             count,total:=0,0
             for target in 0..<core.count(&f.perceivables) {
@@ -1779,7 +1781,7 @@ perceivers_find_by_the_grid_whom_they_would_among_every_perceivable :: proc(t:^t
                 subject:=core.entity_at(&f.perceivables,target)
                 other:=f.perceivables.values[target]
                 at:=core.edit(&f.worlds,subject)
-                if subject==e || u32(p.notices)&(1<<u32(other.team))==0 || !ai.sight_in_cone(eye,mm.quat_forward(pose.rotation),at.position+mm.Vec3{0,other.point,0},p.sight,p.angle) {continue}
+                if subject==e || u32(p.notices)&(1<<u32(other.team))==0 || !ai.sight_in_cone(eye,mm.quat_forward(pose.rotation),at.position+mm.Vec3{0,sight_height(other.point,SIGHT_TORSO,{},subject,1),0},p.sight,p.angle) {continue}
                 left-=1
                 total+=1
                 if count<len(expected) {expected[count]=subject;count+=1}
@@ -2075,10 +2077,10 @@ sight_uses_the_aim_point_and_the_table_order_across_floors :: proc(t:^testing.T)
     p:=PERCEIVER_DEFAULT
     p.sight,p.angle,p.eyes,p.notices=16,mm.PI,40,2
     core.add(&f.perceivers,e,p)
-    a,b,out:=placed(f,{-16,40,-32}),placed(f,{-16,-110,-32}),placed(f,{-16,-48.01,-32})
+    a,b,out:=placed(f,{-16,40,-32}),placed(f,{-16,-110,-32}),placed(f,{-16,-49.01,-32})
     core.add(&f.perceivables,a,Perceivable{team=1,point=-56})
     core.add(&f.perceivables,b,Perceivable{team=1,point=62})
-    core.add(&f.perceivables,out,Perceivable{team=1})
+    core.add(&f.perceivables,out,Perceivable{team=1,point=1})
     sight_tick(f,0)
     for tick in 1..=2 {
         sight_tick(f,f64(tick)/60)
@@ -2096,7 +2098,7 @@ sight_uses_the_aim_point_and_the_table_order_across_floors :: proc(t:^testing.T)
     testing.expect_value(t,perceived(&f.perceptions,e)[1].last,u64(3))
     testing.expect_value(t,perceived(&f.perceptions,e)[0].last,u64(1))
     core.edit(&f.perceivers,e).notices=4
-    core.edit(&f.worlds,out).position.y=-47
+    core.edit(&f.worlds,out).position.y=-48
     sight_tick(f,4.0/60)
     seen:=perceived(&f.perceptions,e)
     if !testing.expect_value(t,len(seen),3) {return}
@@ -2112,7 +2114,7 @@ two_distant_groups_and_a_step_without_minds_read_fresh_cover :: proc(t:^testing.
     maps:Influence
     defer influence_free(&maps)
     center:=mm.Vec3{3000,120,-4000}
-    w.settings.influence_enabled=true
+    w.settings.influence_maps=.On
     w.settings.influence_center=center
     w.settings.influence_size,w.settings.influence_cells,w.settings.influence_rays=64,64*64*INFLUENCE_TEAMS,450
     spots:=[2]mm.Vec3{center+{-39,0,1},center+{39,0,1}}
@@ -2132,7 +2134,7 @@ two_distant_groups_and_a_step_without_minds_read_fresh_cover :: proc(t:^testing.
     test_world_settle(w)
     run :: proc(w:^Behavior_World,maps:^Influence,generation:u32=1) {
         influence_update(maps,core.ref(&w.settings),core.read(&w.perceivables),core.read(&w.worlds),
-            core.ref(&w.physics),{dt=1.0/60,playing=true},{changes=generation})
+            core.ref(&w.physics),{dt=1.0/60,playing=true},{changes=generation},{},{})
     }
     run(w,&maps)
     for at,i in spots {
@@ -2158,10 +2160,10 @@ two_distant_groups_and_a_step_without_minds_read_fresh_cover :: proc(t:^testing.
         testing.expect_value(t,influence_at(&maps,at,6),0)
         testing.expect_value(t,cover_at(&maps,at,at+{5,0,0}),0)
     }
-    w.settings.influence_enabled=false
+    w.settings.influence_maps=.Off
     run(w,&maps,2)
     testing.expect(t,!ai.influence_ready(&maps.grid))
-    w.settings.influence_enabled=true
+    w.settings.influence_maps=.On
     w.settings.influence_center=spots[0]-{1,0,1}
     w.settings.influence_size=4
     run(w,&maps,2)
@@ -2194,7 +2196,7 @@ far_sight_reads_disabled_rows_only_when_the_agent_is_roaming :: proc(t:^testing.
     for tick in ([3]u64{1,2,31}) {
         perception_update(core.read(&w.observers),&w.memories,core.read(&w.targets),
             core.read(&w.worlds),{},&w.turns,&s,&w.noises,&w.events,{},core.read(&w.fars),
-            core.ref(&w.entities),{tick=tick,dt=1.0/60,playing=true},&problems)
+            core.ref(&w.entities),{tick=tick,dt=1.0/60,playing=true},&problems,{})
         test_world_settle(w)
         seen:=perceived(&w.memories,remote)
         if !testing.expect_value(t,len(seen),1) {return}
@@ -2442,14 +2444,14 @@ influence_resumes_a_partial_pass_from_a_world_snapshot :: proc(t:^testing.T) {
     w,snapshot:Behavior_World
     behavior_fixture(t,&w)
     behavior_fixture(t,&snapshot)
-    w.settings.influence_enabled=true
+    w.settings.influence_maps=.On
     w.settings.influence_size,w.settings.influence_cells,w.settings.influence_rays=8,64,0
     e:=placed(&w,{})
     core.add(&w.perceivables,e,{team=1})
     test_world_settle(&w)
     tick :: proc(w:^Behavior_World,i:u64,replay:bool) {
         influence_update(&w.influence,core.ref(&w.settings),core.read(&w.perceivables),
-            core.read(&w.worlds),{},{tick=i,dt=1.0/60,playing=true,resimulating=replay},{})
+            core.read(&w.worlds),{},{tick=i,dt=1.0/60,playing=true,resimulating=replay},{},{},{})
     }
     tick(&w,1,false)
     ai.influence_cover_set(&w.influence.grid,{0,0},3)
@@ -2656,4 +2658,84 @@ indexed_hearing_matches_queue_order_and_reuses_storage :: proc(t:^testing.T) {
     }
     testing.expect_value(t,tracker.total_allocation_count,allocations)
     testing.expect_value(t,f.problems.count,0)
+}
+
+// The eyes and the torso left automatic follow the body as it stands: its capsule, lower while it crouches,
+// or the shape of its collider, by its scale; those that are given stay, and without a body they are those of
+// a person.
+@(test)
+automatic_eyes_and_points_follow_the_body :: proc(t:^testing.T) {
+    f:Behavior_World
+    behavior_fixture(t,&f)
+    crouched,standing,box,bare:=core.create(&f.entities),core.create(&f.entities),core.create(&f.entities),core.create(&f.entities)
+    core.add(&f.colliders,standing,phys.collider_character(0.3,1.8))
+    core.add(&f.colliders,crouched,phys.collider_character(0.3,1.8))
+    core.add(&f.character_states,crouched,phys.Character_State{height=0.9})
+    core.add(&f.colliders,box,phys.collider_box({0.5,1,0.5}))
+    test_world_settle(&f)
+    bodies:=Sight_Bodies{core.read(&f.colliders),core.read(&f.character_states)}
+    Case :: struct {e:core.Entity,given,scale,eyes,torso:f32}
+    for c in ([?]Case{{standing,0,1,1.6,1},{standing,0,2,3.2,2},{crouched,0,1,0.8,0.5},{box,0,1,7.0/9,1.0/9},{bare,0,1,1.6,1},{standing,0.4,2,0.4,0.4},{box,-3,1,-3,-3}}) {
+        eyes,torso:=sight_height(c.given,SIGHT_EYES,bodies,c.e,c.scale),sight_height(c.given,SIGHT_TORSO,bodies,c.e,c.scale)
+        testing.expectf(t,abs(eyes-c.eyes)<1e-5 && abs(torso-c.torso)<1e-5,"%v: %v and %v",c,eyes,torso)
+    }
+    testing.expect_value(t,sight_height(0,SIGHT_EYES,{},standing,1),f32(1.6))
+}
+
+// The influence maps left automatic are made from the first place query that measures them, over where the
+// navigation makes meshes, and stay where they are while those bounds only settle.
+@(test)
+automatic_influence_maps_come_with_their_first_query_over_the_navigable_bounds :: proc(t:^testing.T) {
+    f:Behavior_World
+    behavior_fixture(t,&f)
+    f.settings=BEHAVIOR_SETTINGS_DEFAULT
+    asker:=core.create(&f.entities)
+    core.add(&f.worlds,asker,core.World_Transform{transform={position={180,0,0},rotation=1,scale=1}})
+    core.add(&f.perceivables,asker,PERCEIVABLE_DEFAULT)
+    test_world_settle(&f)
+    maps:Influence
+    defer influence_free(&maps)
+    places:Places
+    defer places_free(&places)
+    pending:Place_Pending
+    builds:nav.Navigation_Builds
+    defer delete(builds.bounds)
+    append(&builds.bounds,mm.Aabb{{100,-2,-40},{260,10,20}})
+    tick :: proc(f:^Behavior_World,maps:^Influence,pending:^Place_Pending,builds:^nav.Navigation_Builds) {
+        influence_update(maps,core.ref(&f.settings),core.read(&f.perceivables),core.read(&f.worlds),
+            core.ref(&f.physics),{dt=1.0/60,playing=true},{},core.ref(pending),core.ref(builds))
+    }
+    ask :: proc(f:^Behavior_World,places:^Places,pending:^Place_Pending,e:core.Entity,measure:Place_Measure) {
+        query:=Place_Query{querier=e,test_count=1}
+        query.tests[0].measure=measure
+        result:Place_Result
+        filter:ai.Nav_Filter
+        place_run(places,query,&result,core.read(&f.worlds),core.read(&f.perceivers),core.read(&f.perceptions),core.read(&f.perceivables),
+            core.read(&f.paths),{},{},&filter,{},core.read(&f.agents),nil,pending=pending)
+    }
+    ask(&f,&places,&pending,asker,.Distance)
+    tick(&f,&maps,&pending,&builds)
+    testing.expect_value(t,maps.grid.width,0)
+    ask(&f,&places,&pending,asker,.Cover)
+    tick(&f,&maps,&pending,&builds)
+    testing.expect_value(t,maps.grid.width,96)
+    for corner in ([2]mm.Vec3{{101,0,-39},{259,0,19}}) {
+        _,inside:=ai.influence_cell(&maps.grid,corner)
+        testing.expectf(t,inside,"%v is on the map",corner)
+    }
+    center,passes:=maps.center,maps.grid.passes
+    builds.bounds[0].max.x+=1
+    for _ in 0..<8 {tick(&f,&maps,&pending,&builds)}
+    testing.expect(t,maps.center==center && maps.grid.passes>passes)
+    f.settings.influence_maps=.Off
+    tick(&f,&maps,&pending,&builds)
+    testing.expect_value(t,maps.grid.width,0)
+    // What the settings give is taken as it is; a world larger than an automatic map gets the largest.
+    given:=BEHAVIOR_SETTINGS_DEFAULT
+    given.influence_size,given.influence_center=20,{1,2,3}
+    at,size:=influence_place(given,builds.bounds[0])
+    testing.expect(t,at==[3]f32{1,2,3} && size==20)
+    given.influence_size=0
+    at,size=influence_place(given,{{-1e6,0,-1e6},{1e6,0,1e6}})
+    testing.expect(t,at==[3]f32{1,2,3} && size==INFLUENCE_MOST)
 }

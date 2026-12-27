@@ -1,6 +1,7 @@
 package navigation
 
 import "base:intrinsics"
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "mirai:core"
@@ -340,6 +341,26 @@ class_bodyless :: proc "contextless" (n:^Navigation,selected:int=-1) -> (class:i
     return
 }
 
+// Asks for a class that holds an agent none does: the size of its capsule, rounded up so that agents about
+// as big share it, what it climbs and how steep it walks, and the collision its own classes would have. It is
+// made by the next navigation_build, for this run. False when there is no place for another class or no mesh
+// of such an agent.
+@(private)
+class_ask :: proc(n:^Navigation,wants:^Nav_Build_Requests,character:phys.Character,collider:phys.Collider,radius,height:f32,space:Nav_Space) -> bool {
+    if n.count>=len(n.classes) || !(radius>0 && radius<=100) || !(height>0 && height<=1000) {return false}
+    if space==.Surface && !(character.step_height>=0 && character.max_slope>0 && character.max_slope<0.5*mm.PI) {return false}
+    class:=Nav_Class{space=space,radius=math.ceil(radius*20-1e-3)/20,height=math.ceil(height*10-1e-3)/10}
+    if space==.Surface {class.climb,class.max_slope=character.step_height,character.max_slope}
+    for i in 0..<n.count {
+        own:=n.classes[i].class
+        if own.space==space && own.collision==collider.preset {class.collision=collider.preset}
+    }
+    buf:[32]u8
+    base.text_set(class.name[:],fmt.bprintf(buf[:],"%v %.2fx%.1f",space,class.radius,class.height))
+    core.push(&wants.queue,Nav_Build_Request{want=true,spaces={space},class=class})
+    return true
+}
+
 // The smallest class of a space, by radius then height, that holds a radius
 // and a height; on the surface, one which climbs no higher than climb and walks
 // no steeper than slope. -1: none.
@@ -408,7 +429,7 @@ agent_filter :: proc "contextless" (n:^Navigation,class:int,agent:Nav_Agent,walk
 @(step="fixed",stage="apply",server,stale="Character_State Locomotion_State Navigation Navigation_Builds World_Transform")
 navigation_agents :: proc(
     n:core.Ref(Navigation),a:^Navigation_Agents,agents:^core.Table(Nav_Agent,.Read),paths:^core.Table(Nav_Path),
-    requests:^Nav_Requests,events:^Nav_Events,moves:^core.Table(input.Move_Input),
+    requests:^Nav_Requests,wants:^Nav_Build_Requests,events:^Nav_Events,moves:^core.Table(input.Move_Input),
     links:^core.Table(Nav_Link,.Read),seats:^core.Table(input.Seat,.Read),seat_state:core.Ref(input.Seats),
     characters:^core.Table(phys.Character,.Read),loco_states:^core.Table(locomotion.Locomotion_State,.Read),colliders:^core.Table(phys.Collider,.Read),walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
     grounds:^core.Table(phys.Character_State,.Read),motions:^core.Table(core.Motion),worlds:^core.Table(core.World_Transform,.Read),
@@ -581,6 +602,11 @@ navigation_agents :: proc(
         r.partner=i8(partner)
         if class<0 {
             agent_stop_crossing(a,p,r)
+            // It waits for its class; one of a class it names is told that it does not fit.
+            if has_character && selected<0 && class_ask(n.ptr,wants,character,collider,radius,height,space) {
+                if p.state!=.Idle && p.state!=.Failed {p.state=.Waiting}
+                continue
+            }
             if !has_character {
                 core.report(problems,e,"navigation.agent_class","No class of Navigation_Settings walks the surface with the default collision: add one, or name a class of the surface in Nav_Agent.class")
             } else if flies || swims {

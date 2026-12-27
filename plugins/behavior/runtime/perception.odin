@@ -39,7 +39,7 @@ Teams :: distinct u32
 Perceiver :: struct {
     sight:f32 `mirai:"min=0,unit=m"`,          // how far it sees
     angle:f32 `mirai:"angle,min=0"`,           // half of the cone it sees, from where its body faces
-    eyes:f32 `mirai:"unit=m"`,                 // above its origin
+    eyes:f32 `mirai:"unit=m"`,                 // above its origin; 0: automatic, those of its capsule or collider as it stands now
     hearing:f32 `mirai:"min=0"`,               // times the loudness of a noise, in metres, that it hears
     forget:f32 `mirai:"min=0,unit=s"`,         // after it stops perceiving something
     aware:f32 `mirai:"min=0,unit=m"`,          // of its eyes, within which it sees all around; 0: only its cone
@@ -48,16 +48,51 @@ Perceiver :: struct {
 }
 SIGHT_LAYERS_DEFAULT :: phys.COLLISION_LAYERS_ALL
 PERCEIVER_DEFAULT :: Perceiver{
-    sight=20,angle=1.0472,eyes=1.6,hearing=1,forget=8,
+    sight=20,angle=1.0472,hearing=1,forget=8,
     notices=Teams(0xffffffff),sight_layers=SIGHT_LAYERS_DEFAULT,
 }
 
 @(component,description="Can be seen by Perceivers that notice its team, at the height of its point above its origin.")
 Perceivable :: struct {
     team:Team,
-    point:f32 `mirai:"unit=m"`, // above its origin, where it is looked at
+    point:f32 `mirai:"unit=m"`, // above its origin, where it is looked at; 0: automatic, the torso of its capsule or collider as it stands now
 }
-PERCEIVABLE_DEFAULT :: Perceivable{point=1}
+PERCEIVABLE_DEFAULT :: Perceivable{}
+
+// Where the eyes and the torso of a body are, in its height from the feet: those of a person of 1.8 m, whose
+// heights an entity without a body takes.
+SIGHT_EYES :: f32(1.6/1.8)
+SIGHT_TORSO :: f32(1/1.8)
+SIGHT_PERSON :: f32(1.8) // m
+
+// The bodies whose height gives the eyes and the points left automatic. Without tables, all are of SIGHT_PERSON.
+@(params)
+Sight_Bodies :: struct {
+    colliders:^core.Table(phys.Collider,.Read),
+    character_states:^core.Table(phys.Character_State,.Read),
+}
+
+// How high above its origin a perceiver looks from (share SIGHT_EYES) or a subject is looked at (SIGHT_TORSO):
+// what its component gives or, at 0, that share of the height of its body now, lower while it crouches.
+sight_height :: proc "contextless" (given,share:f32,bodies:Sight_Bodies,e:core.Entity,scale:f32) -> f32 {
+    if given!=0 {return given}
+    if bodies.character_states!=nil {
+        if state,ok:=core.get(bodies.character_states,e);ok && state.height>0 {return state.height*share}
+    }
+    if bodies.colliders!=nil {
+        if collider,ok:=core.get(bodies.colliders,e);ok {
+            half:=f32(0)
+            #partial switch collider.kind {
+            case .Box: half=collider.size.y
+            case .Sphere: half=collider.size.x
+            case .Capsule: half=collider.size.x+collider.size.y
+            case .Cylinder: half=collider.size.y
+            }
+            if half>0 {return (collider.center.y+half*(2*share-1))*scale}
+        }
+    }
+    return SIGHT_PERSON*share
+}
 
 // What a perceiver remembers. Behavior adds it to every Perceiver and is its only writer.
 @(component,life="runtime",description="What the perceiver remembers of what it saw and heard, and how sure it still is.")
@@ -86,17 +121,20 @@ perception_best :: proc "contextless" (
     return {},false
 }
 
+// Whether the influence maps are made. On is for a game that reads them by itself (influence_at, cover_at).
+Influence_Use :: enum u8 {Automatic,On,Off}
+
 // The work of perception, of the queries of places, of the influence maps and
 // of the minds in a tick, for all the agents, and where the maps are.
 @(storage,life="setting")
 Behavior_Settings :: struct {
     rays:i32 `mirai:"min=0,advanced"`,    // of sight
     queries:i32 `mirai:"min=0,advanced"`, // of places
-    influence_enabled:bool,
+    influence_maps:Influence_Use, // Automatic: from the first place query that measures Influence or Cover
     sight_layers:phys.Collision_Layers, // for influence cover; zero uses SIGHT_LAYERS_DEFAULT
     influence_cell:f32 `mirai:"min=0,unit=m"`,     // across a cell of the influence maps; 0: no maps
-    influence_size:i32 `mirai:"min=0,max=1024"`,   // cells on a side
-    influence_center:[3]f32 `mirai:"unit=m"`,      // of the maps; its height is where the ground of a cell is looked for from above
+    influence_size:i32 `mirai:"min=0,max=1024"`,   // cells on a side; 0: automatic, those that cover where the navigation makes meshes, at most INFLUENCE_MOST
+    influence_center:[3]f32 `mirai:"unit=m"`,      // of the maps; its height is where the ground of a cell is looked for from above. Zero with an automatic size: the middle of what they cover
     influence_cells:i32 `mirai:"min=1,advanced"`,  // spread in a tick
     influence_rays:i32 `mirai:"min=0,advanced"`,   // of cover in a tick
     influence_falloff:f32 `mirai:"min=0,max=1"`,   // of an influence, per metre
@@ -106,7 +144,7 @@ Behavior_Settings :: struct {
 }
 BEHAVIOR_SETTINGS_DEFAULT :: Behavior_Settings{
     rays=256,queries=4,sight_layers=SIGHT_LAYERS_DEFAULT,
-    influence_cell=2,influence_size=128,influence_cells=8192,influence_rays=90,influence_falloff=0.15,influence_blend=0.6,
+    influence_cell=2,influence_cells=8192,influence_rays=90,influence_falloff=0.15,influence_blend=0.6,
     think_near=80,think_slowest=0.5,
 }
 
@@ -204,11 +242,12 @@ sense_prepare :: proc(s:^Sense_Index,capacity:int) -> bool {
     return true
 }
 
-@(step="fixed",stage="input",server,stale="Nav_Far World_Transform")
+@(step="fixed",stage="input",server,stale="Character_State Nav_Far World_Transform")
 perception_update :: proc(
     perceivers:^core.Table(Perceiver,.Read),perceptions:^core.Table(Perception),perceivables:^core.Table(Perceivable,.Read),
     worlds:^core.Table(core.World_Transform,.Read),settings:core.Ref(Behavior_Settings),turns:^Perceiving,sight:^Sight,
     noises:^Noises,events:^Perception_Events,physics:core.Ref(phys.Physics_State),fars:^core.Table(nav.Nav_Far,.Read),entities:core.Ref(core.Entities),time:core.Time,problems:^core.Problems,
+    bodies:Sight_Bodies,
 ) {
     if core.reshaped(perceivers,&turns.shapes[0]) | core.reshaped(perceptions,&turns.shapes[1]) {
         for row in 0..<core.count(perceivers) {
@@ -258,7 +297,7 @@ perception_update :: proc(
             core.report(problems,core.NONE,"behavior.memory","No memory to look for the %d Perceivables around each perceiver: nobody sees in this tick; free memory",targets)
             looking=false
         } else {
-            sight_gather(sight,perceivables,worlds,fars,targets,teams)
+            sight_gather(sight,perceivables,worlds,fars,targets,teams,bodies)
             looking=sight.grid.item_count>0
         }
     }
@@ -289,7 +328,7 @@ perception_update :: proc(
             mine=core.staged(perceptions,e)
         } else {continue}
         remembered:=mine.memory.count>0
-        eye:=pose.position+mm.Vec3{0,p.eyes,0}
+        eye:=pose.position+mm.Vec3{0,sight_height(p.eyes,SIGHT_EYES,bodies,e,pose.scale.y),0}
         around:[]u32
         known:[ai.PERCEPTION_CAPACITY]u32
         if looking && (far || rays>0) && p.notices!=0 {
@@ -327,7 +366,7 @@ perception_update :: proc(
                 if !noticed(p,seen.team) {continue}
                 at,ok:=core.get(worlds,subject)
                 if !ok {continue}
-                point:=at.position+mm.Vec3{0,seen.point,0}
+                point:=at.position+mm.Vec3{0,sight_height(seen.point,SIGHT_TORSO,bodies,subject,at.scale.y),0}
                 if !sees(&mine.memory,subject,p,eye,forward,point) {continue}
                 if !far && rays<=0 {next=target;break}
                 if !far {
@@ -408,7 +447,7 @@ remembering_count :: #force_inline proc "contextless" (turns:^Perceiving,before,
 // Only the subjects of a team some observer can see, including those far
 // away on a far decision tick. Index the point at its actual sight height.
 @(private)
-sight_gather :: proc(s:^Sight,perceivables:^core.Table(Perceivable,$A),worlds:^core.Table(core.World_Transform,$B),fars:^core.Table(nav.Nav_Far,$C),rows:int,teams:Teams) {
+sight_gather :: proc(s:^Sight,perceivables:^core.Table(Perceivable,$A),worlds:^core.Table(core.World_Transform,$B),fars:^core.Table(nav.Nav_Far,$C),rows:int,teams:Teams,bodies:Sight_Bodies) {
     spatial.grid_clear(&s.grid)
     s.bounds,s.whole=mm.AABB_EMPTY,true
     for row in 0..<rows {
@@ -418,7 +457,7 @@ sight_gather :: proc(s:^Sight,perceivables:^core.Table(Perceivable,$A),worlds:^c
         if row>=core.count(perceivables) && (perceivables.off[row] || !far_of(fars,e)) {continue}
         at,ok:=core.get(worlds,e)
         if !ok {continue}
-        point:=at.position+mm.Vec3{0,subject.point,0}
+        point:=at.position+mm.Vec3{0,sight_height(subject.point,SIGHT_TORSO,bodies,e,at.scale.y),0}
         if _,ok:=spatial.grid_insert(&s.grid,{point,point},u64(row));ok {
             s.rows[s.grid.item_count-1]=u32(row)
             s.bounds=mm.aabb_add_point(s.bounds,point)
@@ -501,7 +540,7 @@ Sight_Why :: struct {
 // Why a perceiver sees a subject or not at this tick: what its next turn
 // finds, a ray included (none for a far perceiver, as for its turns). On
 // request, never from the tick.
-sight_why :: proc(perceivers:^core.Table(Perceiver,$A),perceptions:^core.Table(Perception,$B),perceivables:^core.Table(Perceivable,$C),worlds:^core.Table(core.World_Transform,$D),fars:^core.Table(nav.Nav_Far,$E),settings:core.Ref(Behavior_Settings),physics:core.Ref(phys.Physics_State),perceiver,subject:core.Entity) -> (why:Sight_Why) {
+sight_why :: proc(perceivers:^core.Table(Perceiver,$A),perceptions:^core.Table(Perception,$B),perceivables:^core.Table(Perceivable,$C),worlds:^core.Table(core.World_Transform,$D),fars:^core.Table(nav.Nav_Far,$E),settings:core.Ref(Behavior_Settings),physics:core.Ref(phys.Physics_State),perceiver,subject:core.Entity,bodies:Sight_Bodies={}) -> (why:Sight_Why) {
     why.reason=.Unseeable
     far:=far_of(fars,perceiver)
     p,is_perceiver:=sight_row(perceivers,perceiver,far)
@@ -509,9 +548,9 @@ sight_why :: proc(perceivers:^core.Table(Perceiver,$A),perceptions:^core.Table(P
     seen,perceivable:=sight_row(perceivables,subject,far && far_of(fars,subject))
     at,there:=core.get(worlds,subject)
     if !is_perceiver || !placed || !perceivable || !there || subject==perceiver {return}
-    eye:=pose.position+mm.Vec3{0,p.eyes,0}
+    eye:=pose.position+mm.Vec3{0,sight_height(p.eyes,SIGHT_EYES,bodies,perceiver,pose.scale.y),0}
     forward:=mm.quat_forward(pose.rotation)
-    point:=at.position+mm.Vec3{0,seen.point,0}
+    point:=at.position+mm.Vec3{0,sight_height(seen.point,SIGHT_TORSO,bodies,subject,at.scale.y),0}
     to:=point-eye
     why.distance=linalg.length(to)
     if why.distance>1e-4 && linalg.length(forward)>1e-6 {

@@ -31,6 +31,7 @@ memory if nobody authored it; without a pelvis it asks for `skeleton.body.set`.
   step. An existing ragdoll needs `replace`.
 - One body per main part; neck, clavicles and fingers stay animated. Elbows and knees are hinges;
   the rest, swing and twist cones.
+- Without `mass` it weighs what the `Character` that carries the rig does or, without one, as water.
 - Bones are kept by name, so retargeted clips match across skeletons.
 
 ## State and errors

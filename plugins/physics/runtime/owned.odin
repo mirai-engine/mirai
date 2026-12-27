@@ -217,20 +217,46 @@ simulation_replaced :: proc(state:^Physics_State,seen:^u32) -> bool {
     return true
 }
 
-// The capacities the simulation of a world is made with: those of the settings, and the default of each one
-// left at zero.
-settings_capacities :: proc(settings:Physics_Settings) -> Physics_Settings {
+// What the rows of a world ask of its simulation, as capacities: each body, shape, joint, character and
+// fluid they make, and the breakables, whose pieces are each a shape that may come off as a body.
+@(private)
+world_demand :: proc "contextless" (rigids,colliders,characters,joints,fluids:int,breaks:Physics_Demand) -> Physics_Settings {
+    pieces:=int(breaks.pieces)
+    return {
+        bodies=capacity_of(rigids+characters+pieces),shapes=capacity_of(colliders+pieces),
+        joints=capacity_of(joints),characters=capacity_of(characters),fluids=capacity_of(fluids),
+        breakables=breaks.breakables,pieces=breaks.pieces,bonds=breaks.bonds,
+    }
+}
+
+@(private)
+capacity_of :: #force_inline proc "contextless" (count:int) -> i32 {return i32(clamp(count,0,CAPACITY_MOST))}
+
+CAPACITY_MOST :: 1<<24 // slots of an automatic capacity
+
+// The default, doubled until what a world asks for and half as much again, for what its game spawns, fits:
+// worlds that ask for about the same are made alike.
+@(private)
+capacity_room :: proc "contextless" (default:int,asked:i32) -> i32 {
+    room:=default
+    for room>0 && room<CAPACITY_MOST && room<int(asked)+int(asked)/2 {room*=2}
+    return i32(room)
+}
+
+// The capacities the simulation of a world is made with: those of the settings, and for each one left at
+// zero the default or, when asked is more (world_demand), room for it.
+settings_capacities :: proc(settings:Physics_Settings,asked:=Physics_Settings{}) -> Physics_Settings {
     desc:=sim.world_desc_default()
     s:=settings
-    if s.bodies<=0 {s.bodies=i32(desc.body_capacity)}
-    if s.shapes<=0 {s.shapes=i32(desc.shape_capacity)}
-    if s.contacts<=0 {s.contacts=i32(desc.contact_capacity)}
-    if s.joints<=0 {s.joints=i32(desc.joint_capacity)}
-    if s.characters<=0 {s.characters=i32(desc.character_capacity)}
-    if s.fluids<=0 {s.fluids=i32(desc.fluid_capacity)}
-    if s.breakables<=0 {s.breakables=i32(desc.breakable_capacity)}
-    if s.pieces<=0 {s.pieces=i32(desc.piece_capacity)}
-    if s.bonds<=0 {s.bonds=i32(desc.bond_capacity)}
+    if s.bodies<=0 {s.bodies=capacity_room(desc.body_capacity,asked.bodies)}
+    if s.shapes<=0 {s.shapes=capacity_room(desc.shape_capacity,asked.shapes)}
+    if s.contacts<=0 {s.contacts=capacity_room(desc.contact_capacity,capacity_of(int(asked.bodies)*(desc.contact_capacity/desc.body_capacity)))}
+    if s.joints<=0 {s.joints=capacity_room(desc.joint_capacity,asked.joints)}
+    if s.characters<=0 {s.characters=capacity_room(desc.character_capacity,asked.characters)}
+    if s.fluids<=0 {s.fluids=capacity_room(desc.fluid_capacity,asked.fluids)}
+    if s.breakables<=0 {s.breakables=capacity_room(desc.breakable_capacity,asked.breakables)}
+    if s.pieces<=0 {s.pieces=capacity_room(desc.piece_capacity,asked.pieces)}
+    if s.bonds<=0 {s.bonds=capacity_room(desc.bond_capacity,asked.bonds)}
     if s.hulls<=0 {s.hulls=i32(desc.hull_capacity)+s.pieces} // each piece owns one, beside those of the colliders
     if s.meshes<=0 {s.meshes=i32(desc.mesh_capacity)}
     if s.heightfields<=0 {s.heightfields=i32(desc.heightfield_capacity)}

@@ -11,6 +11,7 @@ Nav_Build_Request :: struct {
     box:mm.Aabb,
     want:bool,         // builds nothing again: only asks for the meshes (nav_want)
     spaces:Nav_Spaces, // spaces asked for by nav_want; empty defaults to every space
+    class:Nav_Class,   // with a radius: builds nothing again, asks for a class (class_ask)
 }
 
 @(storage,queue)

@@ -494,7 +494,7 @@ the_preview_of_the_editor_does_not_travel_into_a_play :: proc(t:^testing.T) {
     events:Animation_Events;defer delete(events.items)
     tick :: proc(w:^Preview_World,cache:^Character_Assets,app:^host.App,content:^host.Content_Animation,events:^Animation_Events,playing:bool) -> bool {
         animation_requests_serve(&w.requests,ANIMATION_SETTINGS_DEFAULT,nil,&w.playback,&w.actions,{playing=playing},
-            events,&w.modifiers,core.ref(cache),&w.motion)
+            events,&w.modifiers,core.ref(cache),&w.motion,core.read(&w.descriptions))
         if !prepare(&w.actions,&w.requests,cache,&w.descriptions,&w.playback,events,app,nil,played=&w.played,playing=playing) {return false}
         description,_:=core.get(&w.descriptions,w.playback.states[0].entity)
         stack_step(&w.actions,&w.playback.states[0],description,content,&w.playback,events,.1)
@@ -1228,7 +1228,7 @@ saved_actions_rebind_sections_and_resume_inside_a_window :: proc(t:^testing.T) {
             motion:Motion_Runtime
             modifiers:Modifier_Runtime
             animation_requests_serve(&requests,{},&problems,&w.playback,&w.actions,
-                {playing=true},&events,&modifiers,core.ref(&cache),&motion)
+                {playing=true},&events,&modifiers,core.ref(&cache),&motion,core.read(&w.animations))
             animation_serials_restore(&w.actions,core.read(&w.saved_actions),&requests,&problems)
             testing.expect_value(t,requests.play_serial,serial_played)
             testing.expect_value(t,play_at(&requests,entity,"attack",.1),serial_played)

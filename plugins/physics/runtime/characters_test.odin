@@ -250,7 +250,7 @@ a_newly_held_body_never_takes_an_unheld_step :: proc(t:^testing.T) {
     }
     physics_test_settle(f)
     queries:core.World_Queries
-    physics_prepare(&f.state,core.ref(&f.settings),&queries,&f.app.jobs,&f.problems)
+    physics_prepare(&f.state,core.ref(&f.settings),&queries,&f.app.jobs,&f.problems,{},{playing=true,dt=1.0/60},core.read(&f.rigids),core.read(&f.colliders),core.read(&f.characters),core.read(&f.joints),core.read(&f.fluids))
     physics_section_holds(&f.state,core.read(&f.section_held),core.read(&f.rigids))
     physics_test_step(f)
     for e in ([2]core.Entity{box,walker}) {

@@ -13,8 +13,9 @@ import volume "mirai:engine/volume"
 import "mirai:host"
 import "mirai:std/jobs"
 
-// Capacities of the simulation, read when its world is made; zero takes the
-// default. Where things fall is a Gravity of the world. Changing a capacity afterwards has no effect.
+// Capacities of the simulation, read when its world is made; zero is automatic: the default or, for a
+// world that asks for more (Physics_Demand), room for it. Where things fall is a Gravity of the world. In
+// Edit a world that outgrew its simulation makes it again; in Play a capacity stays as it was made.
 @(storage,life="setting")
 Physics_Settings :: struct {
     bodies:i32 `mirai:"section=Capacity,advanced"`,
@@ -26,6 +27,12 @@ Physics_Settings :: struct {
     events:i32 `mirai:"advanced"`, // of each kind per tick: contacts, sleep, hits
     substeps:i32 `mirai:"section=Simulation,advanced"`,
 }
+
+// The breakables the rows of a world will make, which the plugin that makes them counts before
+// physics_prepare for the capacities left at zero in Physics_Settings: those of the pieces are the
+// largest a world asks for, and nothing else tells them before the first one breaks.
+@(storage,shared)
+Physics_Demand :: struct {breakables,pieces,bonds:i32}
 
 // The what of the simulation of a world: the sim.World and the links from
 // entities to what was made for them. Copied state by state, with the
@@ -864,12 +871,12 @@ physics_parallel_for :: proc(count,grain:int,data:rawptr,body:proc(data:rawptr,f
 }
 
 // Makes the simulation of state with the capacities of settings, as the first physics_step of a world does;
-// true once it is ready. A tool or a test that simulates without a world (simulate) makes it here.
-state_make :: proc(state:^Physics_State,settings:^Physics_Settings,job_system:^jobs.Job_System,problems:^core.Problems) -> bool {
+// true once it is ready. asked: what the world asks of the capacities left at zero (world_demand). A tool or a test that simulates without a world (simulate) makes it here.
+state_make :: proc(state:^Physics_State,settings:^Physics_Settings,job_system:^jobs.Job_System,problems:^core.Problems,asked:=Physics_Settings{}) -> bool {
     if state.ready {return true}
     desc:=sim.world_desc_default()
     desc.allocator=context.allocator
-    made:=settings_capacities(settings^)
+    made:=settings_capacities(settings^,asked)
     desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=int(made.bodies),int(made.shapes),int(made.contacts),int(made.joints)
     desc.character_capacity,desc.fluid_capacity=int(made.characters),int(made.fluids)
     desc.breakable_capacity,desc.piece_capacity,desc.bond_capacity=int(made.breakables),int(made.pieces),int(made.bonds)

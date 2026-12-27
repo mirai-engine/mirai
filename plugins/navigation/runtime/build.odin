@@ -234,6 +234,14 @@ Limits :: struct {surface,air,water,dry:[]mm.Aabb}
 @(private)
 limits_of :: proc "contextless" (c:^Class_Mesh,limits:Limits) -> []mm.Aabb {return limits.water if c.class.space==.Water else limits.air}
 
+// The box of where meshes of the surface are made: that of the Nav_Bounds or, without any, of the static
+// collision. Empty while nothing asks for meshes.
+nav_bounds :: proc "contextless" (builds:core.Ref(Navigation_Builds)) -> mm.Aabb {
+    box:=mm.AABB_EMPTY
+    if builds.ptr!=nil {for bound in builds.bounds {box=mm.aabb_merge(box,bound)}}
+    return box
+}
+
 @(private)
 Area_Seen :: struct {
     box:mm.Aabb,
@@ -396,10 +404,16 @@ field_keep :: proc(b:^Navigation_Builds,build:^Build) {
     build.field={}
 }
 
+// The voxels of a class whose size is automatic, in m.
+NAV_CELL_LEAST :: f32(0.05)
+NAV_CELL_MOST :: f32(0.3)
+NAV_CELL_HEIGHT_MOST :: f32(0.2)
+
 // How a class is built.
 class_config :: proc "contextless" (settings:^Navigation_Settings,class:Nav_Class) -> ai.Nav_Build_Config {
-    cs:=settings.cell_size if settings.cell_size>0 else 0.15
-    ch:=settings.cell_height if settings.cell_height>0 else 0.1
+    // Two voxels across the radius hold its outline, and three up a step tell it from a wall.
+    cs:=settings.cell_size if settings.cell_size>0 else clamp(class.radius/2,NAV_CELL_LEAST,NAV_CELL_MOST)
+    ch:=settings.cell_height if settings.cell_height>0 else (clamp(class.climb/3,NAV_CELL_LEAST,NAV_CELL_HEIGHT_MOST) if class.climb>0 else 0.1)
     return {
         tile_size=settings.tile_cells if settings.tile_cells>0 else 64,
         cell_size=cs,cell_height=ch,
@@ -440,49 +454,71 @@ navigation_configure :: proc(n:^Navigation,settings:^Navigation_Settings,collisi
     navigation_free(n)
     n.uid,n.revision,n.made,n.build_tick=uid,revision,made,tick
     n.settings=settings^
-    tiles:=int(settings.max_tiles) if settings.max_tiles>0 else 1024
-    links:=int(settings.max_links) if settings.max_links>=0 else 0
     for &class in settings.classes {
-        if base.text_get(class.name[:])=="" {continue}
-        filter:=class_filter(collision,class)
-        if class.collision==phys.PRESET_CUSTOM || filter.filter.block==0 {
-            core.report(problems,core.NONE,"navigation.class","The class %q of Navigation_Settings takes collision preset %d, which blocks nothing: give it the preset of the colliders of its agents (not Custom nor a sensor). It has no mesh",base.text_get(class.name[:]),class.collision)
-            continue
-        }
-        if class.space!=.Surface {
-            if !(class.radius>0) || !(class.height>0) || class.radius>1e3 || class.height>1e3 {
-                core.report(problems,core.NONE,"navigation.class","The class %q of Navigation_Settings needs a radius and a height above 0 and below 1000 m: it has no volume",base.text_get(class.name[:]))
-                continue
-            }
-            c:=&n.classes[n.count]
-            c.class=class
-            c.filter=filter
-            c.volume_config=volume_config(class)
-            if !ai.nav_volume_init(&c.volume,{voxel=c.volume_config.voxel,layers=c.volume_config.layers,max_zones=min(tiles,ai.NAV_VOLUME_SLOT_MAX)}) || !class_marks_init(c,tiles) {
-                navigation_free(n)
-                n.uid,n.revision,n.made,n.build_tick=uid,revision+1,made,tick
-                return false
-            }
-            n.count+=1
-            continue
-        }
-        if !(class.radius>0) || !(class.height>0) || !(class.climb>=0) || !(class.max_slope>0 && class.max_slope<0.5*mm.PI) {
-            core.report(problems,core.NONE,"navigation.class","The class %q of Navigation_Settings needs a radius and a height above 0, a climb of 0 or more and a slope between 0 and 90 degrees: it has no mesh",base.text_get(class.name[:]))
-            continue
-        }
-        c:=&n.classes[n.count]
-        c.class=class
-        c.filter=filter
-        c.config=class_config(settings,class)
-        width:=f32(c.config.tile_size)*c.config.cell_size
-        if !ai.nav_mesh_init(&c.mesh,{tile_width=width,climb=class.climb,max_tiles=tiles,max_links=links}) || !class_marks_init(c,tiles) {
+        if base.text_get(class.name[:])!="" && !class_add(n,class,collision,problems) {
             navigation_free(n)
             n.uid,n.revision,n.made,n.build_tick=uid,revision+1,made,tick
             return false
         }
-        n.count+=1
     }
     n.ready=true
+    n.revision+=1
+    return true
+}
+
+// Makes the mesh or the volume of a class, empty, after those of n; a class that is not valid is reported
+// and left out. False without memory, with n as it was.
+@(private)
+class_add :: proc(n:^Navigation,class:Nav_Class,collision:^phys.Collision_Settings,problems:^core.Problems) -> bool {
+    class:=class
+    settings:=&n.settings
+    filter:=class_filter(collision,class)
+    if class.collision==phys.PRESET_CUSTOM || filter.filter.block==0 {
+        core.report(problems,core.NONE,"navigation.class","The class %q of Navigation_Settings takes collision preset %d, which blocks nothing: give it the preset of the colliders of its agents (not Custom nor a sensor). It has no mesh",base.text_get(class.name[:]),class.collision)
+        return true
+    }
+    if class.space!=.Surface && (!(class.radius>0) || !(class.height>0) || class.radius>1e3 || class.height>1e3) {
+        core.report(problems,core.NONE,"navigation.class","The class %q of Navigation_Settings needs a radius and a height above 0 and below 1000 m: it has no volume",base.text_get(class.name[:]))
+        return true
+    }
+    if class.space==.Surface && (!(class.radius>0) || !(class.height>0) || !(class.climb>=0) || !(class.max_slope>0 && class.max_slope<0.5*mm.PI)) {
+        core.report(problems,core.NONE,"navigation.class","The class %q of Navigation_Settings needs a radius and a height above 0, a climb of 0 or more and a slope between 0 and 90 degrees: it has no mesh",base.text_get(class.name[:]))
+        return true
+    }
+    tiles:=int(settings.max_tiles) if settings.max_tiles>0 else NAV_TILES_FIRST
+    links:=int(settings.max_links) if settings.max_links>0 else NAV_LINKS_FIRST
+    c:=&n.classes[n.count]
+    c.class,c.filter=class,filter
+    c.automatic={settings.max_tiles<=0,settings.max_links<=0}
+    made:bool
+    if class.space!=.Surface {
+        c.volume_config=volume_config(class)
+        made=ai.nav_volume_init(&c.volume,{voxel=c.volume_config.voxel,layers=c.volume_config.layers,max_zones=min(tiles,ai.NAV_VOLUME_SLOT_MAX)})
+    } else {
+        c.config=class_config(settings,class)
+        width:=f32(c.config.tile_size)*c.config.cell_size
+        made=ai.nav_mesh_init(&c.mesh,{tile_width=width,climb=class.climb,max_tiles=tiles,max_links=links})
+    }
+    if !made || !class_marks_init(c,tiles) {class_free(c);return false}
+    n.count+=1
+    return true
+}
+
+// Makes the class an agent asked for (class_ask), when none that came meanwhile holds it, and marks its
+// bounds. True when there is a new one.
+@(private)
+class_generate :: proc(n:^Navigation,class:Nav_Class,collision:^phys.Collision_Settings,limits:Limits,problems:^core.Problems) -> bool {
+    if n.count>=len(n.classes) || class_fit(n,class.radius,class.height,class.collision,class.climb,class.max_slope,class.space,-1)>=0 {return false}
+    at:=n.count
+    if !class_add(n,class,collision,problems) {
+        core.report(problems,core.NONE,"navigation.memory","No memory for the navigation mesh of agents of a radius of %.2f m and a height of %.2f m, which no class of Navigation_Settings holds; free memory",class.radius,class.height)
+        return false
+    }
+    if n.count==at {return false}
+    c:=&n.classes[at]
+    c.generated=true
+    for limit in limits.surface {mark_class(c,limit,limits)}
+    for limit in limits.air {mark_class(c,limit,limits)}
     n.revision+=1
     return true
 }
@@ -493,26 +529,28 @@ navigation_configure :: proc(n:^Navigation,settings:^Navigation_Settings,collisi
 // under the tiles as their last build read it.
 @(private)
 mark_box :: proc(n:^Navigation,box:mm.Aabb,limits:Limits,force:=false,volumes:=false,instant:=false) {
-    for i in 0..<n.count {
-        c:=&n.classes[i]
-        if class_in_volume(n,i) {
-            if !volumes {mark_zones(c,box,limits_of(c,limits),force)}
-            continue
-        }
-        margin:=ai.nav_build_margin(c.config)
-        grown:=mm.aabb_expand(box,margin)
-        low,high:=ai.nav_mesh_coord(&c.mesh,grown.min),ai.nav_mesh_coord(&c.mesh,grown.max)
-        if i64(high.x)-i64(low.x)>4096 || i64(high.y)-i64(low.y)>4096 {continue}
-        for z in low.y..=high.y {
-            for x in low.x..=high.x {
-                coord:=[2]i32{x,z}
-                if !tile_inside(c,coord,limits.surface) && ai.nav_mesh_tile_at(&c.mesh,coord)==nil {continue}
-                mark,_:=base.hash_map_insert(&c.marks,coord_key(coord))
-                if mark==nil {continue}
-                next:=marked(mark^,force,!volumes)
-                next.instant|=instant
-                mark_set(c,coord_key(coord),mark,next)
-            }
+    for &c in n.classes[:n.count] {mark_class(&c,box,limits,force,volumes,instant)}
+}
+
+@(private)
+mark_class :: proc(c:^Class_Mesh,box:mm.Aabb,limits:Limits,force:=false,volumes:=false,instant:=false) {
+    if c.class.space!=.Surface {
+        if !volumes {mark_zones(c,box,limits_of(c,limits),force)}
+        return
+    }
+    margin:=ai.nav_build_margin(c.config)
+    grown:=mm.aabb_expand(box,margin)
+    low,high:=ai.nav_mesh_coord(&c.mesh,grown.min),ai.nav_mesh_coord(&c.mesh,grown.max)
+    if i64(high.x)-i64(low.x)>4096 || i64(high.y)-i64(low.y)>4096 {return}
+    for z in low.y..=high.y {
+        for x in low.x..=high.x {
+            coord:=[2]i32{x,z}
+            if !tile_inside(c,coord,limits.surface) && ai.nav_mesh_tile_at(&c.mesh,coord)==nil {continue}
+            mark:=mark_insert(c,coord_key(coord))
+            if mark==nil {continue}
+            next:=marked(mark^,force,!volumes)
+            next.instant|=instant
+            mark_set(c,coord_key(coord),mark,next)
         }
     }
 }
@@ -527,7 +565,7 @@ mark_zones :: proc(c:^Class_Mesh,box:mm.Aabb,air:[]mm.Aabb,force:bool) {
             for x in low.x..=high.x {
                 coord:=[3]i32{x,y,z}
                 if !zone_inside(c,coord,air) && ai.nav_volume_zone_at(&c.volume,coord)==nil {continue}
-                mark,_:=base.hash_map_insert(&c.marks,zone_key(coord))
+                mark:=mark_insert(c,zone_key(coord))
                 if mark==nil {continue}
                 mark_set(c,zone_key(coord),mark,marked(mark^,force))
             }
@@ -784,7 +822,9 @@ navigation_build :: proc(
     areas_update(n,b,areas,volumes,splines,transforms,parents,limits,fresh,problems)
     obstacles_update(n,b,obstacles,colliders,volumes,splines,transforms,parents,physics,limits,time,fresh,problems)
     requested:Nav_Spaces
+    joined:=false
     for asked in core.take(&requests.queue) {
+        if asked.class.radius>0 {joined|=class_generate(n,asked.class,collision,limits,problems);continue}
         requested+=asked.spaces if asked.want && asked.spaces!={} else {.Surface,.Air,.Water}
         if asked.want {continue}
         if asked.box=={} {
@@ -809,6 +849,11 @@ navigation_build :: proc(
         next,count,overflow=phys.static_changes(physics,b.cursor,b.boxes[:])
     }
     n.cursor=b.cursor
+    for &c in n.classes[:n.count] {
+        if c.marks.failed==0 {continue}
+        core.report(problems,core.NONE,"navigation.tiles","The bounds of class %q have more tiles than its room of %d, and the rest has no mesh: raise max_tiles in Navigation_Settings or its cell_size, or give the walkable place a Nav_Bounds",base.text_get(c.class.name[:]),c.marks.capacity)
+        c.marks.failed=0
+    }
     sections_update(n,b,limits,fresh)
     paging_update(n,b,q.unloaded,time.playing,fresh,reset,app,problems)
     n.build_tick+=1
@@ -832,7 +877,7 @@ navigation_build :: proc(
     if !time.resimulating && instant>0 {host.load_phase_add(app,.Nav_Tiles,carve_ns,instant)}
     // Tiles building keep a load from being resident.
     if !time.resimulating {host.load_report(app,.Navigation,builds_busy(b))}
-    links_update(n,b,links,transforms,parents,physics,changed,fresh,problems)
+    links_update(n,b,links,transforms,parents,physics,changed,fresh || joined,problems)
     links_generate(n,physics,problems)
     coarse_update(n,b,problems)
 }
@@ -1698,7 +1743,7 @@ publish_build :: proc(n:^Navigation,b:^Navigation_Builds,build:^Build,problems:^
     switch build.status {
     case .Built:
         build.result.hash=build.hash
-        if tile_publish(&c.mesh,build.result) {
+        if class_tile_publish(c,build.result) {
             build.result={}
             mark.hash=build.hash
             n.stats.built+=1
@@ -1731,7 +1776,7 @@ zone_publish :: proc(n:^Navigation,c:^Class_Mesh,build:^Build,problems:^core.Pro
     switch build.status {
     case .Built:
         build.zone_result.hash=build.hash
-        if ai.nav_volume_add_zone(&c.volume,build.zone_result) {
+        if class_zone_publish(c,build.zone_result) {
             build.zone_result={}
             mark.hash=build.hash
             n.stats.built+=1
@@ -1937,7 +1982,7 @@ bakes_restore :: proc(n:^Navigation,b:^Navigation_Builds,back:Bake_Keys,app:^hos
         it:=base.hash_map_iterator(&back[i])
         for key in base.hash_map_iterate(&it) {
             restored:=mark_present(c,key,volume)
-            if mark,_:=base.hash_map_insert(&c.marks,key);mark!=nil {mark_set(c,key,mark,marked(mark^,!restored))}
+            if mark:=mark_insert(c,key);mark!=nil {mark_set(c,key,mark,marked(mark^,!restored))}
             // The links of the neighbours that reach into one that came back are made again.
             if !volume && restored {links_mark(n,i,coord_of_key(key))}
         }

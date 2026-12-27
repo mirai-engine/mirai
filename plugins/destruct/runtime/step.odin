@@ -3,6 +3,7 @@ package destruct
 import "core:math/linalg"
 import sorting "core:slice"
 import "core:strings"
+import "mirai:asset"
 import "mirai:core"
 import render "mirai:engine/render"
 import physics "plugins:physics/runtime"
@@ -44,6 +45,43 @@ Ctx :: struct {
     ids:^core.Table(core.Id),
     problems:^core.Problems,
 }
+
+// How many bonds a piece the mesh is cut into may ask for: with about fifteen neighbours, each shared by two.
+@(private)
+CUT_BONDS :: 8
+
+// Counts what the Destructibles of the world will ask of its simulation, for the capacities left at zero
+// in Physics_Settings: the pieces and bonds of their .fracture, or those their mesh may be cut into. Until
+// the simulation is made and, in Edit, whenever they change.
+@(step="fixed",loops="game editor",stage="simulate",before="physics_prepare")
+destruct_demand :: proc(
+    demand:^physics.Physics_Demand,counted:^Destruct_Counted,state:core.Ref(physics.Physics_State),
+    destructibles:^core.Table(Destructible,.Read),app:^host.App,time:core.Time,
+) {
+    if state.ready && (time.playing || time.dt>0) {return}
+    registry:=app.assets.registry.revision if app.assets!=nil else 0
+    if !(core.touched(destructibles,&counted.seen) | (counted.registry!=registry)) {return}
+    counted.registry=registry
+    next:physics.Physics_Demand
+    types:asset.Types
+    asset.types_init(&types,context.temp_allocator)
+    last:base.Asset_Id
+    pieces,bonds:=0,0
+    for row in 0..<core.count(destructibles) {
+        d:=core.at(destructibles,row)
+        if d.fracture=={} {pieces,bonds=int(d.pieces),int(d.pieces)*CUT_BONDS}
+        else if d.fracture!=last {pieces,bonds=fracture_size(app.assets,&types,d.fracture)}
+        last=d.fracture
+        next.breakables+=1
+        next.pieces=i32(min(int(next.pieces)+pieces,physics.CAPACITY_MOST))
+        next.bonds=i32(min(int(next.bonds)+bonds,physics.CAPACITY_MOST))
+    }
+    demand^=next
+}
+
+// What Physics_Demand was counted from.
+@(storage)
+Destruct_Counted :: struct {seen:core.Seen `mirai:"transient"`,registry:u64 `mirai:"transient"`}
 
 // Destruct makes its destructibles and the proxies of their bodies in the
 // simulation of physics (Physics_State is shared) and the entities of the

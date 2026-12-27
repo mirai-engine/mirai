@@ -146,6 +146,7 @@ Place_Pending :: struct {
     head:int,
     tick:u64,                     // of spent
     spent:int,                    // queries run in that tick
+    maps:bool,                    // a query measured the influence maps, which are made from then on (Influence_Use.Automatic)
     want:nav.Nav_Spaces,          // spaces whose meshes a query read while nothing lasting asks for them
 }
 
@@ -169,6 +170,7 @@ Place_World :: struct {
     builds:core.Ref(nav.Navigation_Builds),
     physics:core.Ref(phys.Physics_State),
     influence:core.Ref(Influence),
+    bodies:Sight_Bodies,
 }
 
 places_free :: proc(p:^Places) {
@@ -280,7 +282,7 @@ place_answer :: proc(
     _,memory:=place_run(
         w.places,query,&result,w.worlds,w.perceivers,w.perceptions,w.perceivables,
         w.paths,w.navigation,w.physics,&filter,smart,w.agents,w.influence.ptr,
-        builds=w.builds,pending=w.pending,
+        builds=w.builds,pending=w.pending,bodies=w.bodies,
     )
     if !memory {
         core.report(problems,query.querier,"behavior.memory","no memory for the path search of a place query: its Path tests find no path to any place; free memory")
@@ -350,7 +352,7 @@ place_run :: proc(
     paths:^core.Table(nav.Nav_Path,$D),navigation:core.Ref(nav.Navigation),
     physics:core.Ref(phys.Physics_State),filter:^ai.Nav_Filter,smart:Smart_View,
     agents:^core.Table(nav.Nav_Agent,$E),influence:^Influence,explain:^Place_Explain=nil,
-    builds:core.Ref(nav.Navigation_Builds)={},pending:^Place_Pending=nil,
+    builds:core.Ref(nav.Navigation_Builds)={},pending:^Place_Pending=nil,bodies:Sight_Bodies={},
 ) -> (evals:int,memory:bool) {
     query:=query
     memory=true
@@ -366,6 +368,9 @@ place_run :: proc(
     }
     center:=at_context(worlds,query.querier,query.center,query.target,query.point) or_return
     tests:=query.tests[:min(int(query.test_count),PLACE_TESTS)]
+    if pending!=nil {
+        for test in tests {pending.maps|=test.measure==.Influence || test.measure==.Cover}
+    }
     // A test measured from an entity that is gone has nothing to measure: no place is good.
     froms:[PLACE_TESTS]mm.Transform
     for test,k in tests {froms[k]=at_context(worlds,query.querier,test.from,test.target,test.point) or_return}
@@ -477,7 +482,7 @@ place_run :: proc(
             if costly[k] || (test.measure==.Path)!=search || c.count==0 {continue}
             measured+={k}
             if test.measure!=.Path {
-                for i in 0..<c.count {c.inputs[i*c.stride+k]=place_measure(test,froms[k],c.points[i],query.querier,perceivers,physics,influence)}
+                for i in 0..<c.count {c.inputs[i*c.stride+k]=place_measure(test,froms[k],c.points[i],query.querier,perceivers,physics,influence,bodies)}
                 continue
             }
             if mesh!=nil {evals+=1}
@@ -516,7 +521,7 @@ place_run :: proc(
                     evals+=1
                     if measure==.Path {
                         if !place_paths(places,froms[k].position,c.points[i:][:1],c.refs[i:][:1],nil,volume,filter,row[k:],c.stride) {memory=false}
-                    } else {row[k]=place_measure(test,froms[k],c.points[i],query.querier,perceivers,physics,influence)}
+                    } else {row[k]=place_measure(test,froms[k],c.points[i],query.querier,perceivers,physics,influence,bodies)}
                     taken+={k}
                     if !(ai.consideration_score(rule[k],row)>0) {
                         place_explain_add(explain,&c,i,rule,taken,.Vetoed)
@@ -665,7 +670,7 @@ place_explain_dropped :: proc(explain:^Place_Explain,c:^Place_Candidates,keep:[]
 place_below :: proc "contextless" (bound,top:f32) -> bool {return bound+bound*1e-5+1e-37<top}
 
 @(private)
-place_measure :: proc(test:Place_Test,from:mm.Transform,candidate:mm.Vec3,querier:core.Entity,perceivers:^core.Table(Perceiver,$A),physics:core.Ref(phys.Physics_State),influence:^Influence) -> f32 {
+place_measure :: proc(test:Place_Test,from:mm.Transform,candidate:mm.Vec3,querier:core.Entity,perceivers:^core.Table(Perceiver,$A),physics:core.Ref(phys.Physics_State),influence:^Influence,bodies:Sight_Bodies={}) -> f32 {
     source,target:=test.from,test.target
     #partial switch test.measure {
     case .Distance:
@@ -677,12 +682,12 @@ place_measure :: proc(test:Place_Test,from:mm.Transform,candidate:mm.Vec3,querie
         if linalg.length(to)<1e-4 || linalg.length(forward)<1e-4 {return 1}
         return linalg.dot(linalg.normalize(to),linalg.normalize(forward))
     case .Visible:
-        eyes:=f32(1.6)
+        eyes:=f32(0)
         who:=querier if source==.Querier else target if source==.Target else core.NONE
         if perceivers!=nil && who!=core.NONE {
             if p,found:=core.get(perceivers,who);found {eyes=p.eyes}
         }
-        eye:=from.position+{0,eyes,0}
+        eye:=from.position+{0,sight_height(eyes,SIGHT_EYES,bodies,who,from.scale.y),0}
         point:=candidate+{0,1.2,0}
         to:=point-eye
         distance:=linalg.length(to)

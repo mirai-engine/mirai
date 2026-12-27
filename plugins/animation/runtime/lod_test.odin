@@ -215,6 +215,48 @@ a_rig_gameplay_reads_runs_in_full_at_any_distance :: proc(t:^testing.T) {
     }
 }
 
+// A far rig another one aims at (a bone or a socket of its pose) is posed without Pose_Read: in every
+// tick for a motion target, whose root motion runs in every tick, also where nothing is drawn, and in
+// the ticks of the rig that aims for a modifier of it.
+@(test)
+a_far_rig_another_one_aims_at_is_posed_for_it :: proc(t:^testing.T) {
+    a:=new(Lod_Assets);defer free(a);if !lod_assets(t,a,"lod-aimed") {return};defer lod_assets_destroy(a)
+    Aim :: enum {None,Motion,Motion_Off,Near_Modifier,Far_Modifier}
+    for aim in Aim {
+        f:Clip_Test
+        if !clip_test_init(t,&f,&a.app) {return}
+        defer clip_test_destroy(&f)
+        aimed:=lod_rig(&f,a,100)
+        aiming:=lod_rig(&f,a,101 if aim==.Far_Modifier else 5,dynamics=true)
+        lod_source(&f,{})
+        lod_step(&f,0)
+        #partial switch aim {
+        case .Motion,.Motion_Off:
+            append(&f.motion.targets,Motion_Target_Entry{entity=aiming,target={target=spatial_bone(aimed,"foot"),enabled=aim==.Motion}})
+        case .Near_Modifier,.Far_Modifier:
+            rig:=modifier_rig(core.ref(&f.modifiers),aiming)
+            if !testing.expect(t,rig.row!=nil && len(rig.overrides)>0) {return}
+            rig.overrides[0]={rig=aiming,name=1,target=spatial_socket(aimed,"sole"),weight=1,enabled=true,goal=true}
+        }
+        inputs:=Animation_Sample_Lod{budget=f.budget,sources=core.ref(&f.simulation)}
+        full,together:=0,0
+        for tick in 1..<u64(31) {
+            f.time.tick=tick
+            lod_decide(&f.playback,&f.modifiers,core.ref(&f.motion),inputs,&f.transforms,core.read(&f.parents),f.time,true,nil)
+            here,there:=lod_of(&f.playback,rig_find(&f.playback,aiming)),lod_of(&f.playback,rig_find(&f.playback,aimed))
+            full+=int(!there.skip)
+            together+=int(here.skip || !there.skip)
+        }
+        switch aim {
+        case .None,.Motion_Off: testing.expectf(t,full<15,"%v: posed in %d of 30 ticks",aim,full)
+        case .Motion,.Near_Modifier: testing.expectf(t,full==30,"%v: posed in %d of 30 ticks",aim,full)
+        case .Far_Modifier: testing.expectf(t,full<30 && together==30,"%v: posed in %d of 30 ticks, %d with the rig that aims",aim,full,together)
+        }
+        lod_decide(&f.playback,&f.modifiers,core.ref(&f.motion),inputs,&f.transforms,core.read(&f.parents),f.time,false,nil)
+        testing.expectf(t,lod_of(&f.playback,rig_find(&f.playback,aimed)).skip==(aim!=.Motion),"%v: where nothing is drawn",aim)
+    }
+}
+
 // A rig that takes the pose of a far one (Pose_Source) is posed on the ticks of that one, whatever
 // its own distance: it never misses its pose.
 @(test)

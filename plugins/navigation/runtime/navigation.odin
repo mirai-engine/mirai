@@ -105,11 +105,11 @@ Nav_Area_Cost :: struct {
 @(storage,life="setting")
 Navigation_Settings :: struct {
     classes:[NAV_CLASS_CAPACITY]Nav_Class `mirai:"trim"`,
-    cell_size:f32 `mirai:"min=0,unit=m,section=Build,advanced"`, // across a voxel
-    cell_height:f32 `mirai:"min=0,unit=m,advanced"`,      // along y of a voxel
+    cell_size:f32 `mirai:"min=0,unit=m,section=Build,advanced"`, // across a voxel; 0: automatic, half the radius of each class
+    cell_height:f32 `mirai:"min=0,unit=m,advanced"`,      // along y of a voxel; 0: automatic, a third of what each class climbs
     tile_cells:i32 `mirai:"min=8,max=512,advanced"`,      // voxels across a tile
-    max_tiles:i32 `mirai:"min=1,advanced"`,                // of each class
-    max_links:i32 `mirai:"min=0,advanced"`,                // of each class, given and generated
+    max_tiles:i32 `mirai:"min=0,advanced"`,                // of each class; 0: automatic, as many as its bounds and what it has resident take
+    max_links:i32 `mirai:"min=0,advanced"`,                // of each class, given and generated; 0: automatic, as many as there are
     builds:i32 `mirai:"min=1,max=64,advanced"`,            // tiles a tick starts building
     resident:f32 `mirai:"min=0,unit=m,advanced"`,          // in a run, tiles build only this near a simulation source (Nav_Source sets its own); 0: everywhere
     resident_remove:f32 `mirai:"min=0,unit=m,advanced"`, // 0 or below reach uses 125% of it
@@ -124,7 +124,7 @@ NAVIGATION_SETTINGS_DEFAULT :: Navigation_Settings{
         1={name={0='F',1='l',2='i',3='e',4='r'},space=.Air,radius=0.3,height=1.8},
         2={name={0='S',1='w',2='i',3='m',4='m',5='e',6='r'},space=.Water,radius=0.3,height=1.8},
     },
-    cell_size=0.15,cell_height=0.1,tile_cells=64,max_tiles=1024,max_links=4096,builds=4,
+    tile_cells=64,builds=4,
     resident=128,path_iterations=2048,avoidance_reach=160,
 }
 
@@ -192,7 +192,8 @@ NAV_LINK_DEFAULT :: Nav_Link{enabled=true,end={0,0,2},kind=LINK_JUMP,area=AREA_W
 // The owner of a link the build generated: the bit, and the tile coordinate below it.
 LINK_OWNER_GENERATED :: u64(1)<<63
 
-// The navigation meshes of a world, one per class of the settings.
+// The navigation meshes of a world, one per class of the settings and one per class made for agents none
+// of them holds (class_ask).
 @(storage)
 Navigation :: struct {
     classes:[NAV_CLASS_CAPACITY]Class_Mesh,
@@ -209,7 +210,15 @@ Navigation :: struct {
     behind:bool, // nothing asked for its meshes: they are of the world as it was before (navigation_idle)
 }
 
+// The room of a class left automatic: it starts with these slots and doubles when they are taken, up to
+// NAV_TILES_MOST tiles of its bounds.
+NAV_TILES_FIRST :: 256
+NAV_LINKS_FIRST :: 256
+NAV_TILES_MOST :: 1<<16
+
 Class_Mesh :: struct {
+    automatic:struct {tiles,links:bool}, // its room grows (mark_insert, class_tile_publish, class_link_add)
+    generated:bool,                      // made for agents no class of the settings holds: no bake keeps it
     class:Nav_Class,                     // the one of the settings it was made for
     filter:phys.Query_Filter,            // the static collision its mesh is made of: what blocks its agents (class_filter)
     mesh:ai.Nav_Mesh,
@@ -318,6 +327,54 @@ mark_remove :: proc(c:^Class_Mesh,key:u64) {
     }
 }
 
+// The mark of a tile or a zone, which a class of automatic room always has a place for. nil: no room.
+@(private)
+mark_insert :: proc(c:^Class_Mesh,key:u64) -> ^Tile_Mark {
+    if c.automatic.tiles && c.marks.count>=c.marks.capacity && !base.hash_map_contains(&c.marks,key) {class_marks_grow(c)}
+    mark,_:=base.hash_map_insert(&c.marks,key)
+    return mark
+}
+
+// Doubles the marks of a class. The keys move first: what waits is in the first ones of each list.
+@(private)
+class_marks_grow :: proc(c:^Class_Mesh) -> bool {
+    room:=min(2*c.marks.capacity,NAV_TILES_MOST)
+    if room<=c.marks.capacity {return false}
+    for keys in ([2]^[]u64{&c.ready_keys,&c.loading_keys}) {
+        if len(keys)>=room {continue}
+        grown,error:=make([]u64,room)
+        if error!=nil {return false}
+        copy(grown,keys^)
+        delete(keys^)
+        keys^=grown
+    }
+    return base.hash_map_grow(&c.marks,room)
+}
+
+// Puts a tile in the mesh of a class, or a zone in its volume, doubling the slots of automatic ones when
+// they are taken. False, leaving the data to the caller, without room.
+@(private)
+class_tile_publish :: proc(c:^Class_Mesh,data:ai.Nav_Tile_Data) -> bool {
+    if c.automatic.tiles && c.mesh.free_tile<0 && ai.nav_mesh_tile_at(&c.mesh,data.coord)==nil {
+        ai.nav_mesh_reserve(&c.mesh,min(2*len(c.mesh.tiles),NAV_TILES_MOST),len(c.mesh.links))
+    }
+    return tile_publish(&c.mesh,data)
+}
+@(private)
+class_zone_publish :: proc(c:^Class_Mesh,data:ai.Nav_Volume_Data) -> bool {
+    if c.automatic.tiles && c.volume.free_zone<0 && ai.nav_volume_zone_at(&c.volume,data.coord)==nil {
+        ai.nav_volume_reserve(&c.volume,min(2*len(c.volume.zones),ai.NAV_VOLUME_SLOT_MAX))
+    }
+    return ai.nav_volume_add_zone(&c.volume,data)
+}
+@(private)
+class_link_add :: proc(c:^Class_Mesh,desc:ai.Nav_Link_Desc,enabled:=true) -> ai.Nav_Ref {
+    if c.automatic.links && c.mesh.free_link<0 {
+        ai.nav_mesh_reserve(&c.mesh,len(c.mesh.tiles),min(2*len(c.mesh.links),ai.NAV_SLOT_MAX))
+    }
+    return ai.nav_mesh_add_link(&c.mesh,desc,enabled)
+}
+
 @(private)
 class_marks_init :: proc(c:^Class_Mesh,tiles:int) -> bool {
     if !base.hash_map_init(&c.marks,tiles) {return false}
@@ -415,7 +472,7 @@ navigation_copy_kept :: proc(dst,src:^Navigation) -> bool {
 // A snapshot keeps queue order and jobs in flight. Only the ground cache is local.
 @(private)
 class_copy :: proc(to,from:^Class_Mesh) -> bool {
-    to.class=from.class
+    to.class,to.automatic,to.generated=from.class,from.automatic,from.generated
     to.filter,to.config,to.volume_config=from.filter,from.config,from.volume_config
     to.pending,to.ready,to.loading=from.pending,from.ready,from.loading
     to.linking,to.instant_ready,to.marked=from.linking,from.instant_ready,from.marked

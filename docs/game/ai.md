@@ -20,7 +20,7 @@ actions with scores. The highest score wins, subject to the running action's com
 Components on one entity: `core.Transform`, a physics `Character` with a capsule collider and a
 `Walk` (or `Fly`, `Swim`), `nav.Nav_Agent`, `behavior.Perceiver`, `behavior.Perceivable` (its
 team), `behavior.Mind_Agent{mind=behavior.mind_name("zombie")}` and an `anim.Animation` to be seen.
-The capsule selects the navigation class. `navigation.agent_class` reports missing sizes.
+The capsule selects the navigation class. In Play a size none holds gets one; list it to bake it.
 
 - With `Walk` and no `Character`, a crowd agent walks the mesh and links without collision.
   Navigation steers around others and writes `core.Motion` for motion matching.
@@ -32,7 +32,7 @@ The capsule selects the navigation class. `navigation.agent_class` reports missi
 - In Play, `Navigation_Settings.resident` loads within 128 m of sources (zero or none allows
   all). Keep `resident_remove` (160 m) larger. A baked `.navmesh` follows the scene ID.
 - Perception: `Perceiver.notices` is a `Teams` mask; the subject has a `Perceivable` with a team
-  and a collider, so the sight ray reaches it. Sight is a cone along the body's -Z.
+  and a collider for the sight ray. The cone looks along -Z from the capsule's head, or `eyes`.
 
 ## Recipes
 

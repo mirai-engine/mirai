@@ -84,9 +84,29 @@ Sync :: struct {
 
 // Makes the simulation of the world when it has none, before what asks of
 // its bodies in the tick looks for them, and gives the queries of the world.
+// Nothing moves in Edit, where every body is as its rows: one that outgrew its
+// simulation makes it again, so Play starts with room for it.
 @(step="fixed",prepare,loops="game editor",stage="simulate")
-physics_prepare :: proc(state:^Physics_State,settings:core.Ref(Physics_Settings),queries:^core.World_Queries,job_system:^jobs.Job_System,problems:^core.Problems) {
-    queries.ready=state_make(state,settings.ptr,job_system,problems)
+physics_prepare :: proc(
+    state:^Physics_State,settings:core.Ref(Physics_Settings),queries:^core.World_Queries,job_system:^jobs.Job_System,problems:^core.Problems,
+    demand:core.Ref(Physics_Demand),time:core.Time,rigids:^core.Table(Rigid_Body,.Read),colliders:^core.Table(Collider,.Read),
+    characters:^core.Table(Character,.Read),joints:^core.Table(Joint,.Read),fluids:^core.Table(Fluid,.Read),
+) {
+    if editing:=!time.playing && time.dt<=0;!state.ready || editing {
+        breaks:=demand.ptr^ if demand.ptr!=nil else {}
+        asked:=world_demand(len(rigids.entities),len(colliders.entities),len(characters.entities),len(joints.entities),len(fluids.entities),breaks)
+        if state.ready && capacities_outgrown(state.world.desc,settings_capacities(settings.ptr^,asked)) {physics_state_reset(state)}
+        if state_make(state,settings.ptr,job_system,problems,asked) {queries.ready=true;return}
+    }
+    queries.ready=state.ready
+}
+
+@(private)
+capacities_outgrown :: proc "contextless" (made:sim.World_Desc,wanted:Physics_Settings) -> bool {
+    return made.body_capacity<int(wanted.bodies) || made.shape_capacity<int(wanted.shapes) || made.contact_capacity<int(wanted.contacts) ||
+        made.joint_capacity<int(wanted.joints) || made.character_capacity<int(wanted.characters) || made.fluid_capacity<int(wanted.fluids) ||
+        made.breakable_capacity<int(wanted.breakables) || made.piece_capacity<int(wanted.pieces) || made.bond_capacity<int(wanted.bonds) ||
+        made.hull_capacity<int(wanted.hulls) || made.mesh_capacity<int(wanted.meshes) || made.heightfield_capacity<int(wanted.heightfields)
 }
 
 @(step="fixed",prepare,loops="game editor",stage="simulate",after="places_drop",stale="World_Transform")

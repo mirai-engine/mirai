@@ -1111,7 +1111,7 @@ nav_test_cross :: proc(f:^Nav_Test,time:core.Time) {
 
 @(private)
 nav_test_agents :: proc(f:^Nav_Test,time:core.Time) {
-    navigation_agents(core.ref(&f.nav),&f.run,core.read(&f.agents),&f.paths,&f.nav_requests,&f.nav_events,&f.inputs,core.read(&f.links),core.read(&f.seats),core.ref(&f.seat_state),core.read(&f.characters),core.read(&f.loco_states),core.read(&f.colliders),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.read(&f.character_states),&f.bodies,core.read(&f.worlds),core.read(&f.obstacles),core.read(&f.volumes),core.read(&f.splines),&f.loco,core.ref(&f.state),core.ref(&f.builds),&f.fars,
+    navigation_agents(core.ref(&f.nav),&f.run,core.read(&f.agents),&f.paths,&f.nav_requests,&f.build_requests,&f.nav_events,&f.inputs,core.read(&f.links),core.read(&f.seats),core.ref(&f.seat_state),core.read(&f.characters),core.read(&f.loco_states),core.read(&f.colliders),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.read(&f.character_states),&f.bodies,core.read(&f.worlds),core.read(&f.obstacles),core.read(&f.volumes),core.read(&f.splines),&f.loco,core.ref(&f.state),core.ref(&f.builds),&f.fars,
         &f.roamings,&f.disabled,{&f.transforms,core.read(&f.parents),&f.places,&f.jumps},&f.requests,&f.nav_crossings,core.ref(&f.sources),time,&f.app.jobs,&f.problems,core.ref(&f.sync_check))
 }
 
@@ -1831,10 +1831,10 @@ an_agent_that_walks_and_flies_takes_off_and_lands_by_links_of_the_air :: proc(t:
     testing.expectf(t,abs(at.position.y-4)<0.1 && at.position.x>17 && at.position.x<23,"on the platform, at %v",at.position)
 }
 
-// An agent that no class holds fails where it is sent, and says so once, as
+// An agent that the class it names does not hold fails where it is sent, and says so once, as
 // any other that cannot get there.
 @(test)
-an_agent_no_class_holds_fails_and_says_so_once :: proc(t:^testing.T) {
+an_agent_its_class_does_not_hold_fails_and_says_so_once :: proc(t:^testing.T) {
     f:=nav_fixture(t)
     e:=core.create(&f.entities)
     core.add(&f.transforms,e,core.Transform{{2,0,2},1,{1,1,1}})
@@ -1844,7 +1844,8 @@ an_agent_no_class_holds_fails_and_says_so_once :: proc(t:^testing.T) {
     core.add(&f.bodies,e,core.Motion{})
     core.add(&f.walks,e,locomotion.WALK_DEFAULT)
     core.add(&f.inputs,e,input.Move_Input{})
-    core.add(&f.agents,e,NAV_AGENT_DEFAULT)
+    agent:=NAV_AGENT_DEFAULT;base.text_set(agent.class[:],"Human")
+    core.add(&f.agents,e,agent)
     nav_move_to(&f.nav_requests,e,{4,0,2})
     failed:=0
     for _ in 0..<3 {
@@ -3047,5 +3048,88 @@ school_steering_matches_one_and_four_workers_without_steady_allocations :: proc(
             if threads==0 {expected[i]=n.position} else {testing.expect_value(t,n.position,expected[i])}
         }
         testing.expect_value(t,f.problems.count,0)
+    }
+}
+
+// Agents no class of the settings holds get one of their size, which those about as big share, and walk its
+// mesh; what a bake keeps are the classes of the settings alone.
+@(test)
+agents_no_class_holds_get_a_class_of_their_size :: proc(t:^testing.T) {
+    f:=nav_fixture(t)
+    nav_test_box(f,{8,-0.5,8},{8,0.5,8})
+    nav_test_step(f)
+    nav_test_settled(t,f)
+    given:=f.nav.count
+    walkers:[2]core.Entity
+    for &e,i in walkers {
+        e=core.create(&f.entities)
+        core.add(&f.transforms,e,core.Transform{{3,0,3+f32(i)*8},1,{1,1,1}})
+        core.add(&f.colliders,e,phys.collider_character(0.78-f32(i)*0.01,2.6))
+        character:=phys.character_default();character.step_height=0.45
+        core.add(&f.characters,e,character)
+        core.add(&f.moves,e,phys.Character_Move{})
+        core.add(&f.bodies,e,core.Motion{})
+        core.add(&f.walks,e,locomotion.WALK_DEFAULT)
+        core.add(&f.inputs,e,input.Move_Input{})
+        core.add(&f.agents,e,NAV_AGENT_DEFAULT)
+        nav_move_to(&f.nav_requests,e,{13,0,3+f32(i)*8})
+    }
+    for e in walkers {
+        arrived,_,_,failed:=agents_test_travel(f,e,20)
+        testing.expect(t,arrived && !failed)
+    }
+    testing.expect_value(t,f.nav.count,given+1)
+    made:=f.nav.classes[given]
+    testing.expectf(t,made.generated && made.class.radius>=0.78 && made.class.radius<0.85 && made.class.height>=2.6 && made.class.climb==0.45,"%v",made.class)
+    testing.expect_value(t,f.problems.count,0)
+    copied:Navigation
+    defer navigation_free(&copied)
+    testing.expect(t,navigation_copy(&copied,&f.nav) && copied.classes[given].generated)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    bytes,error:=bake_bytes(&f.nav,{1,2},&types)
+    file:asset.Asset
+    if !testing.expect(t,error==.None && asset.asset_take(&file,bytes)==.None) {return}
+    defer asset.asset_close(&file)
+    classes,read:=asset.asset_rows(&file,&types,"classes","",Bake_Class)
+    testing.expect(t,read==.None && len(classes)==given)
+}
+
+// The voxels left automatic follow each class, and those of a person are the ones it always had.
+@(test)
+automatic_voxels_follow_the_size_of_each_class :: proc(t:^testing.T) {
+    settings:=NAVIGATION_SETTINGS_DEFAULT
+    Case :: struct {radius,climb,cell,height:f32}
+    for c in ([?]Case{{0.3,0.3,0.15,0.1},{0.5,0.45,0.25,0.15},{2,1.5,NAV_CELL_MOST,NAV_CELL_HEIGHT_MOST},{0.05,0.02,NAV_CELL_LEAST,NAV_CELL_LEAST},{0.3,0,0.15,0.1}}) {
+        config:=class_config(&settings,{radius=c.radius,climb=c.climb,height=2})
+        testing.expectf(t,abs(config.cell_size-c.cell)<1e-6 && abs(config.cell_height-c.height)<1e-6,"%v: %v and %v",c,config.cell_size,config.cell_height)
+    }
+    person:=class_config(&settings,settings.classes[0])
+    testing.expect(t,person.cell_size==0.15 && person.cell_height==0.1,"a bake of a person stays valid")
+    settings.cell_size,settings.cell_height=0.4,0.3
+    config:=class_config(&settings,settings.classes[0])
+    testing.expect(t,config.cell_size==0.4 && config.cell_height==0.3)
+}
+
+// The room of a mesh left automatic holds the tiles of any bounds; what the settings give is kept, and says
+// when it is short.
+@(test)
+automatic_room_holds_every_tile_of_the_bounds :: proc(t:^testing.T) {
+    for asked in ([2]i32{0,40}) {
+        f:=nav_fixture(t)
+        for &class in f.nav_settings.classes[1:] {class={}}
+        f.nav_settings.cell_size,f.nav_settings.tile_cells,f.nav_settings.builds=0.5,8,64
+        f.nav_settings.max_tiles=asked
+        nav_test_box(f,{40,-0.5,40},{40,0.5,40})
+        nav_test_step(f)
+        nav_test_settled(t,f)
+        c:=&f.nav.classes[0]
+        tiles:=nav_test_tiles(&f.nav)
+        if asked==0 {
+            testing.expectf(t,tiles>=400 && len(c.mesh.tiles)>=tiles && f.problems.count==0,"%d tiles",tiles)
+            _,status:=nav_test_path(f,{2,0,2},{78,0,78})
+            testing.expect(t,status==.Found,"a way crosses the mesh that grew")
+        } else {
+            testing.expectf(t,tiles<=int(asked) && core.problem_find(&f.problems,core.NONE,"navigation.tiles")!=nil,"%d tiles",tiles)
+        }
     }
 }

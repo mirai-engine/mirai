@@ -469,7 +469,7 @@ animation_sample :: proc(
         if !playback.prepared {playback.frame+=1;return}
     }
     modifier_take(run.modifiers,core.ref(run.characters),run.requests,problems,0)
-    lod_decide(playback,run.modifiers,lod,tables.transforms,tables.parents,time,lod_presented(app),problems)
+    lod_decide(playback,run.modifiers,core.ref(run.motion),lod,tables.transforms,tables.parents,time,lod_presented(app),problems)
     animation_tick(tables.animations,tables.transforms,tables.parents,tables.hierarchy,tables.names,
         run.requests,run.events,tables.targets,playback,app,time,frame,run.skeletons,problems,
         run.characters,run.actions,run.motion,run.content_sources,tables.remotes,tables.played,

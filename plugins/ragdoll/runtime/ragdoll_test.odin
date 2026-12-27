@@ -115,11 +115,10 @@ ragdoll_fixture_free :: proc(f:^Ragdoll_Fixture) {
 
 @(private)
 ragdoll_fixture_prepare :: proc(f:^Ragdoll_Fixture,time:=core.Time{dt=1.0/60,playing=true}) {
-    settings:=RAGDOLL_SETTINGS_DEFAULT
     ragdoll_prepare(
         core.read(&f.configs),core.read(&f.bones),&f.states,core.read(&f.rigids),
         core.read(&f.joints),core.read(&f.transforms),core.read(&f.parents),core.ref(&f.playback),
-        &f.ragdoll,&f.index,core.ref(&settings),&f.requests,&f.joint_requests,
+        &f.ragdoll,&f.index,&f.requests,&f.joint_requests,
         time,&f.reads,&f.problems,
     )
     ragdoll_fixture_settle(f)

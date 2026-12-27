@@ -7,6 +7,7 @@ import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:editor/api"
+import "mirai:host"
 import "mirai:platform"
 import lib "mirai:std/anim"
 import "mirai:std/base"
@@ -33,7 +34,7 @@ Setup_Bias :: struct {clip:[64]u8 `mirai:"text"`,bias:f32 `mirai:"label=Negative
 Setup_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity,optional,label=The rig: the entity with the skinned mesh, whose Animation gets the .character. Or skeleton"`,
     skeleton:base.Asset_Id `mirai:"optional,label=The .skeleton instead of id: only writes the .character and returns it, with library"`,
-    library:base.Asset_Id `mirai:"optional,label=The .anim with its clips; empty takes what id plays"`,
+    library:base.Asset_Id `mirai:"optional,label=The .anim with its clips; empty takes what id plays, else the only .anim of the project that moves the skeleton"`,
     clips:[SETUP_CLIPS][64]u8 `mirai:"text,optional,label=The clips of the library to classify by name; omitted is all of them"`,
     speeds:[anim.MATCH_CLIPS]Setup_Speed `mirai:"optional,label=The m/s a locomotion clip travels at instead of the one measured from its feet"`,
     rates:[anim.MATCH_CLIPS]Setup_Rate `mirai:"optional,label=The least and most share of its own speed a locomotion clip plays at, in place of min_rate and max_rate: a set authored slower than it is played (a crouch), or a jog kept from beating a sprint"`,
@@ -60,6 +61,7 @@ Setup_Match_Clip_Result :: struct {clip,mode:string,entry,loop:bool,speed:f32 `m
 Setup_Clips_Result :: struct {locomotion:[]Setup_Match_Clip_Result,gestures:[]string}
 Setup_Result :: struct {
     id:base.Entity_Id `mirai:"optional"`,skeleton:base.Asset_Id `mirai:"optional"`,dry_run:bool `mirai:"optional"`,body:string `mirai:"label=stored or detected"`,
+    library:base.Asset_Id `mirai:"label=The .anim whose clips it plays"`,
     assets:[]Setup_Asset_Result,capabilities:[]Setup_Capability_Result,clips:Setup_Clips_Result,
 }
 
@@ -73,6 +75,22 @@ setup_register :: proc(s:^editor.Session) {
 Setup_Clip :: struct {name:string,class:anim.Clip_Class,mode:u16,loop:bool,speed,duration:f32,told:bool,rates:[2]f32}
 @(private)
 Setup_Clips :: struct {all:[dynamic]Setup_Clip,locomotion:[dynamic]Setup_Clip,gestures:[dynamic]string}
+
+// The .anim of the project whose bone tracks all name bones of the skeleton.
+@(private)
+setup_libraries :: proc(s:^editor.Session,skeleton:asset.Skeleton_View) -> []^asset.Registry_File {
+    found:=make([dynamic]^asset.Registry_File,context.temp_allocator)
+    for &record in s.app.assets.registry.files {
+        if record.kind!=asset.KIND_ANIMATION {continue}
+        file:asset.Asset
+        if host.assets_file(s.app.assets,record.id,asset.KIND_ANIMATION,&file)!=.None {continue}
+        defer asset.asset_close(&file)
+        view,error:=asset.animation_view(&file,&s.app.assets.types)
+        if error!=.None {continue}
+        if tracks,strange:=clip_strange_track(view,skeleton);tracks>0 && strange=="" {append(&found,&record)}
+    }
+    return found[:]
+}
 
 // The clips of the library, or those p names, by class and by how fast they travel (measured, or
 // told in p.speeds). Without a walking clip by name, loops that stand or travel walk; gestures are
@@ -194,7 +212,16 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         source,found:=program_source(s,call,animation.asset);if !found {return}
         library=source
     }
-    if library=={} {authoring_failure(call,"library","Required","the .anim with the clips of the character","none","The character has no clips",fix="Pass library: an .anim asset with idle, walk and gesture clips");return}
+    if library=={} {
+        found:=setup_libraries(s,skeleton)
+        if len(found)==0 {authoring_failure(call,"library","Required","the .anim with the clips of the character","none","The character has no clips",fix="Pass library: an .anim asset with idle, walk and gesture clips");return}
+        if len(found)>1 {
+            paths:=make([]string,len(found),context.temp_allocator)
+            for record,i in found {paths[i]=record.path}
+            authoring_failure(call,"library","Ambiguous","the .anim with the clips of the character",fmt.tprintf("%d move the skeleton: %s",len(found),setup_names(paths)),"Several .anim move the skeleton",fix="Pass library: one of them");return
+        }
+        library=found[0].id
+    }
     clips_view,loaded:=authoring_clip_open(s,call,library,&library_file);if !loaded {return}
     clips,classified:=setup_clips(call,clips_view,skeleton,p);if !classified {return}
     Capability :: struct {status:Setup_Status,detail,fix:string}
@@ -385,7 +412,7 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
     // The answer is written after the library closes and the temporary memory goes: its texts are copies.
     r:=api.call_result(call,Setup_Result)
     if rigged {r.id=editor.api_entity_id(w,e)} else {r.skeleton=p.skeleton}
-    r.dry_run,r.body=dry_run,body_source
+    r.dry_run,r.body,r.library=dry_run,body_source,library
     r.assets=make([]Setup_Asset_Result,1,call.allocator)
     r.assets[0]={file.kind,file.path,file.id,file.replaced}
     shown:=make([dynamic]Setup_Capability_Result,call.allocator)
