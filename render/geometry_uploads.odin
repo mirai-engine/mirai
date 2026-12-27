@@ -332,7 +332,8 @@ upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, 
 		if range.pool == .Vertex {
 			end := (until + 8) / 9
 			input := Input_Decode{p, primitives[range.filled / 9:end], s.vertices[range.first:][range.filled:end * 9]}
-			if js != nil && jobs.worker_count(js) > 1 && len(input.primitives) > INPUT_GRAIN {
+			// Streamed meshes decode root pages through a single shared scratch (pooled_page_block).
+			if p.stream == nil && js != nil && jobs.worker_count(js) > 1 && len(input.primitives) > INPUT_GRAIN {
 				jobs.parallel_for(js, jobs.OWNER, len(input.primitives), INPUT_GRAIN, input_decode, &input)
 			} else {
 				input_decode(&input, 0, len(input.primitives), jobs.OWNER)
