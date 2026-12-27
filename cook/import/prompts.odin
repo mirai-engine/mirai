@@ -265,8 +265,8 @@ prompts_write :: proc(w:^Writer,path:string,bytes:[]u8,entries:[]Prompts_Entry,o
         page_name:=fmt.tprintf("%s_atlas",name) if len(pages)==1 else fmt.tprintf("%s_atlas_%d",name,page)
         // Extend visible RGB under transparent texels before averaging straight-alpha mips.
         jobs[page]={
-            name=page_name,bytes=pixels,made=textures.rgba8(pixels,size.x,size.y),
-            size=u64(len(pixels)),hash=base.hash64(pixels),srgb=true,alpha_fill=1.0/255,
+            image={name=page_name,made=textures.rgba8(pixels,size.x,size.y),srgb=true,alpha_fill=1.0/255},
+            bytes=pixels,size=u64(len(pixels)),hash=base.hash64(pixels),
             index=page,version=w.version,
         }
     }

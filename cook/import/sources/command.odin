@@ -34,7 +34,10 @@ import "mirai:store"
 // one whose file already holds what the import makes is kept as it is,
 // unless --rebuild. --rdo-lambda 0 encodes the blocks of textures for the
 // least error and a higher lambda for smaller files. An image imported
-// without --srgb, --data or --normal holds what its name says (image_use).
+// without --srgb, --data or --normal holds what the materials and effects of
+// the project that show it read, else what its name says; its coverage and the
+// frames of its flipbook come from them too, unless --alpha-coverage and
+// --cells say them.
 // Only models, images and sounds have settings. The caches of built meshes
 // and textures are those of the store of the machine, or the one at --store,
 // shared with the machines of the project's team.
@@ -49,7 +52,7 @@ import "mirai:store"
 // Exit codes: 0 done, 1 failed, 2 misuse.
 
 @(private="file")
-IMPORT_USAGE :: "Usage: mirai import <file> [<file>...] [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--scale <meters-per-unit>] [--only <path>] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--store <folder>] [--profile] [--release]"
+IMPORT_USAGE :: "Usage: mirai import <file> [<file>...] [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--cells COLUMNSxROWS] [--blend auto|keep] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--scale <meters-per-unit>] [--only <path>] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--store <folder>] [--profile] [--release]"
 
 // What keeps the store small once an import is done (cook/kai.cache_upkeep).
 Upkeep :: #type proc(s:^store.Store,engine_root:string) -> (store.Cache_Maintained,store.Error)
@@ -98,8 +101,9 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_c
         case "--skeleton":
             text:string
             if text,ok=value(args,&at);ok {
-                parsed:bool
-                if given.skeleton,parsed=base.asset_id_parse(text);!parsed {fmt.wprintln(errors,"mirai import: --skeleton needs the 32-hex-digit id of a skeleton of the project (32 zeros import the model whole)");return 2}
+                skeleton,parsed:=base.asset_id_parse(text)
+                if !parsed {fmt.wprintln(errors,"mirai import: --skeleton needs the 32-hex-digit id of a skeleton of the project (32 zeros import the model whole)");return 2}
+                given.skeleton=skeleton
                 changed+={.Skeleton}
             }
         case "--rdo-lambda":
@@ -120,6 +124,24 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_c
                 given.alpha_coverage=f32(cutoff)
                 changed+={.Alpha_Coverage}
             }
+        case "--cells":
+            text:string
+            text,ok=value(args,&at)
+            if ok {
+                cells,parsed:=cells_from_text(text)
+                if !parsed {fmt.wprintln(errors,"mirai import: --cells needs the columns and rows of the atlas, such as 8x4, or 1x1 for an image that is not one");return 2}
+                given.cells=cells
+                changed+={.Cells}
+            }
+        case "--blend":
+            text:string
+            text,ok=value(args,&at)
+            switch text {
+            case "auto": given.blend=.Auto
+            case "keep": given.blend=.Keep
+            case: ok=false
+            }
+            changed+={.Blend}
         case "--store": store_root,ok=value(args,&at)
         case "--profile": profiled=true
         case "--rebuild": options.rebuild=true
@@ -247,9 +269,21 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_c
     return code
 }
 
+// "8x4": the columns and rows of an atlas; {} for the one cell of 1x1.
+@(private="file")
+cells_from_text :: proc(text:string) -> (cells:[2]int,ok:bool) {
+    cross:=strings.index_byte(text,'x')
+    if cross<=0 {return}
+    columns,first:=strconv.parse_int(text[:cross],10)
+    rows,second:=strconv.parse_int(text[cross+1:],10)
+    if !first || !second || columns<1 || rows<1 {return}
+    if columns*rows>1 {cells={columns,rows}}
+    return cells,true
+}
+
 // What the options of a command change of the settings a source has.
 @(private="file")
-Import_Change :: enum {Textures,Rdo_Lambda,Image,Alpha_Coverage,Lods,Parts,Front,Rig,Rig_Crotch,Rig_Neck,Skeleton,Sound}
+Import_Change :: enum {Textures,Rdo_Lambda,Image,Alpha_Coverage,Cells,Blend,Lods,Parts,Front,Rig,Rig_Crotch,Rig_Neck,Skeleton,Sound}
 
 // What the files of a command are imported with: its options, and of the
 // project of the last file its plugins and its team's cache, which the files of one
@@ -333,20 +367,20 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
         fmt.wprintfln(errors,"mirai import: %s: --scale requires a model or a source claimed by an import provider",file)
         return 2
     }
-    if changed&{.Image,.Alpha_Coverage}!={} && kind!=.Image {fmt.wprintfln(errors,"mirai import: %s: --srgb, --normal, --normal-green-down, --data and --alpha-coverage apply only to images",file);return 2}
-    if changed&{.Lods,.Parts,.Front,.Rig,.Rig_Crotch,.Rig_Neck,.Skeleton}!={} && kind!=.Model {fmt.wprintfln(errors,"mirai import: %s: --lods, --parts, --front, --skeleton and the --rig options apply only to models",file);return 2}
+    if changed&{.Image,.Alpha_Coverage,.Cells}!={} && kind!=.Image {fmt.wprintfln(errors,"mirai import: %s: --srgb, --normal, --normal-green-down, --data, --alpha-coverage and --cells apply only to images",file);return 2}
+    if changed&{.Lods,.Blend,.Parts,.Front,.Rig,.Rig_Crotch,.Rig_Neck,.Skeleton}!={} && kind!=.Model {fmt.wprintfln(errors,"mirai import: %s: --lods, --blend, --parts, --front, --skeleton and the --rig options apply only to models",file);return 2}
     if .Sound in changed && kind!=.Sound {fmt.wprintfln(errors,"mirai import: %s: --sound applies only to sounds (WAV, Ogg Vorbis)",file);return 2}
     // The heights tell the fit of a person where the body is.
     if given.rig!=.Humanoid && changed&{.Rig_Crotch,.Rig_Neck}!={} {fmt.wprintfln(errors,"mirai import: %s: --rig-crotch and --rig-neck go with --rig humanoid",file);return 2}
 
-    // The settings the options give, over the defaults; an image holds what
-    // its name says unless told, as in the editor.
+    // The settings the options give, over the defaults.
     chosen:importer.Import_Settings
-    if kind==.Image {chosen.image=image_use(origin)}
     if .Textures in changed {chosen.textures=given.textures}
     if .Rdo_Lambda in changed {chosen.rdo_lambda=given.rdo_lambda}
     if .Image in changed {chosen.image=given.image}
     if .Alpha_Coverage in changed {chosen.alpha_coverage=given.alpha_coverage}
+    if .Cells in changed {chosen.cells=given.cells}
+    if .Blend in changed {chosen.blend=given.blend}
     if .Lods in changed {chosen.lods=given.lods}
     if .Parts in changed {chosen.parts=given.parts}
     if .Front in changed {chosen.front=given.front}

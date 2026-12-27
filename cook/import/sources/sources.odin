@@ -38,32 +38,11 @@ FONT_EXTENSIONS :: [?]string{".ttf",".otf",".ttc"}
 
 Source_Kind :: enum u8 {None,Model,Image,Sound,Font,Prompts}
 
-// What an image imported on its own holds by what its name says, for a source
-// with no use in its settings: a normal map, linear data (roughness, metal,
-// occlusion, masks, heights) or else a color.
-image_use :: proc(path:string) -> importer.Image_Use {
-    name:=strings.to_lower(filepath.stem(path),context.temp_allocator)
-    for part in ([?]string{"normal","nrm"}) {
-        if strings.contains(name,part) {return .Normal}
-    }
-    // The short forms only as a word after the first: "wall_n_2" and "wall_nor_gl", not "panel_nmbr".
-    words:=name
-    _,_=strings.split_iterator(&words,"_")
-    for word in strings.split_iterator(&words,"_") {
-        switch word {
-        case "n","nm","nor","norm": return .Normal
-        }
-    }
-    for part in ([?]string{"rough","metal","orm","occlusion","_ao","height","displace","mask","specular","data"}) {
-        if strings.contains(name,part) {return .Data}
-    }
-    return .Color
-}
-
-// The use of an image by its name in asset.import and the settings: color,
+// The use of an image by its name in asset.import and the settings: auto, color,
 // data, normal, normal_green_down or vectors, in any case.
 image_use_from_name :: proc(name:string) -> (use:importer.Image_Use,ok:bool) {
     switch strings.to_lower(name,context.temp_allocator) {
+    case "auto": return .Auto,true
     case "color","srgb": return .Color,true
     case "data","linear": return .Data,true
     case "normal": return .Normal,true

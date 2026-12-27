@@ -160,13 +160,15 @@ model_finish :: proc(r:^Reader,model:^Imported_Model) -> bool {
     if len(r.meshes)==0 && len(r.animations)==0 && len(r.skeletons)==0 && (len(r.images)==0 || len(r.materials)>0) {return fail(r,.Malformed,"%s has no polygon geometry, skeleton, animation clips or images",r.file_name)}
     for &material in r.materials {space_material(r.space,&material.info)}
     {
+        zone(r.options,"import.alphas")
+        model_alphas(r)
+    }
+    {
         zone(r.options,"import.cutouts")
         model_cutouts(r)
     }
+    model_coverage(r)
     for &material in r.materials {
-        // Masked materials ask the image of their mask to keep its coverage.
-        image,_:=material_mask_image(&material)
-        if image>=0 && material.info.alpha_mode==.Mask && r.images[image].alpha_cutoff==0 {r.images[image].alpha_cutoff=material.info.alpha_cutoff}
         if !asset.material_check({info=&material.info}) {return fail(r,.Malformed,"material %s has a value outside its range",material.name)}
     }
     for node in r.nodes {

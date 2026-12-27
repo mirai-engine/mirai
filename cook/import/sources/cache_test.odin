@@ -165,7 +165,7 @@ an_import_takes_a_texture_that_another_import_built_from_the_texture_cache :: pr
         if !testing.expect_value(t,view_error,asset.Error.None) {return}
         return view.info.format,len(view.mips),strings.clone(string(view.texels),context.temp_allocator)
     }
-    options:=importer.Import_Options{store=kept}
+    options:=importer.Import_Options{store=kept,image=.Data}
     format,mips,first:=imported(t,&types,folder,"a",bytes,options)
     testing.expect(t,format==.BC1 && mips==5)
     entries:=cached_refs(kept,textures.CACHE)

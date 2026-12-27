@@ -117,7 +117,11 @@ The same for simplified meshes. It does not depend on materials.
 
 - `--scale` replaces the unit of the file: 0.01 for centimeters.
 - `--normal-green-down` is for normal maps of DirectX.
-- `--skeleton <id>` imports only clips, for a skeleton whose rest must match.
+- `--skeleton <id>` imports only clips, for a skeleton whose rest must match. A file of clips alone
+  finds the one skeleton of the project that fits (`skeleton_resolve`); 32 zeros import it whole.
+- `--blend keep` keeps blended what would be [masked](#blended-cutouts).
+- `--srgb`, `--data`, `--normal`, `--vectors`, `--alpha-coverage` and `--cells` win over
+  [what shows the image](#what-shows-an-image).
 - `--sound` chooses the smallest (default), without loss, or the file as it is.
 
 ### Root scale
@@ -152,6 +156,13 @@ its distance needs. Its error is in units of the object, which `lod_error_pixels
 screen. Leaves and cards are not simplified: some go and the rest grow. `lods=None` keeps only the
 original.
 
+### Blended cutouts
+
+A blended material whose format leaves its alpha open (`Imported_Material.alpha_open`) becomes
+masked when that alpha only cuts holes, with a warning (`model_alphas`): no transmission, opacity
+below 1, translucent vertex or soft gradient. `--blend keep` leaves it. A plugin format sets
+`alpha_open` only if its source does not tell the two apart.
+
 ### Masked cards
 
 Cards with alpha are cut to their outline: small clean leaves become opaque, which is much cheaper,
@@ -170,12 +181,24 @@ box, `USP_` sphere, `UCP_` capsule, `-colonly` and `-convcolonly` only for colli
 - In blocks, normals go to `BC5`, HDR to `BC6H`, color and data with alpha to `BC7` and opaque data
   to `BC1`. The image use decides between sRGB and linear.
 - Mips are averaged in linear light, normals are normalized again, and `alpha_coverage` keeps the
-  leaves far away.
+  leaves far away. The cutoff is that of the material over its opacity: an image of a model held
+  against several is a texture for each (`model_coverage`).
+- `cells` makes an atlas: no level, block or fill mixes two cells, whose sides are multiples of 4.
+- Coverage and format are those of the alpha `channels` gives.
 - `.exr` (`movie.exr_decode`: scanline, half or float RGB with optional A, uncompressed or ZIP) and
   `.hdr` are floats. An EXR NaN becomes 0 and an infinity the largest half. Uncompressed data,
   alpha below 1 or a negative channel gives `RGBA16F`, which keeps RGB and alpha above 1.
   Otherwise the format is `BC6H`, which has no alpha.
 - **A change in the output raises `BUILD_VERSION`.**
+
+### What shows an image
+
+An image imported on its own asks the project what its settings leave out (`texture_resolve`): the
+maps of materials give its use, the cutoff of masked ones its coverage (the highest), and the
+`flipbook` of effects its cells. Its name decides the use when none or several do. The report says
+what each came from, and a conflict warns. It is asked when importing: import again after giving an
+image to its first material or effect. Heights by name (`height`, `displace`, `_disp`) of more than
+8 bits keep them unless `--blocks` or `--uncompressed` is given.
 
 ### Heightmaps (`cook/textures/heightmap.odin`)
 
@@ -183,8 +206,17 @@ box, `USP_` sphere, `UCP_` capsule, `-colonly` and `-convcolonly` only for colli
 
 ## OBJ
 
-Meters, `+Y` up. A mesh per `o` or `g` and a slot per `usemtl`. It does not read roughness or metal
-maps.
+Meters, `+Y` up. A mesh per `o` or `g` and a slot per `usemtl`. `map_d`, `map_Pr` and `map_Pm` read
+the channel of `-imfchan`; without one, opacity is the alpha of its image or else its gray, and one
+image for both roughness and metal is packed as in glTF. A gray `map_Bump` is heights
+([packings](#maps-in-other-packings)).
+
+### Maps in other packings
+
+`cook/import/maps.odin` is for every format: `scalar_map` moves a channel, `metal_rough_maps` joins
+two images, `opacity_map` takes an opacity apart from the color with its own UVs (joined to the
+color when it blends, which needs equal UVs), and `bump_map` turns gray heights into a normal map,
+`BUMP_DEPTH` deep.
 
 ## glTF and GLB
 
@@ -216,13 +248,16 @@ Morph weights are tracks `<path>/@morph/<target>`.
 
 ## USD
 
-Composed or binary files need `usdcat`. Polygon meshes, `UsdPreviewSurface` and lights. Refused:
+Composed or binary files need `usdcat`. Polygon meshes, `UsdPreviewSurface` (each input from the
+channel it is connected to) and lights. Refused:
 subdivision, instancers, time samples and USDZ.
 
 ## FBX
 
 FBX 7 or newer, by [ufbx](../../../../third_party/ufbx/UPSTREAM.md). Clips are sampled at the rate
-of the scene, and custom animated numbers become curves. Lights and cameras warn.
+of the scene, and custom animated numbers become curves. Lights and cameras warn. A gloss texture
+becomes roughness where the shader says it is one; the shininess texture of a Phong has no defined
+scale and only its value is read.
 
 ## Sounds
 

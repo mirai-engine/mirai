@@ -263,16 +263,10 @@ material_given_parameters :: proc(material:^Imported_Material,image_ids:[]base.A
 
 @(private)
 Texture_Job :: struct {
-    name,input:string,
+    using image:Imported_Image, // with a path, the file is read when its texture is written
     bytes:[]u8,       // encoded, or the texels of an image the format made
-    made:textures.Source,   // of those texels; width 0 for an encoded image
-    make:Image_Make,        // of an image only its format decodes
     size:u64,
     hash:u64,
-    srgb,normal_map,green_down,vectors,keep_precision:bool,
-    alpha_cutoff:f32,
-    alpha_fill:f32,
-    channels:textures.Channels,
     index:int,
     version:u32,
 }
@@ -282,14 +276,14 @@ Texture_Job :: struct {
 // the format made them, what decodes them and the build options.
 @(private)
 texture_content :: proc(w:^Writer,job:Texture_Job) -> u64 {
-    hash:=base.hash64(transmute([]u8)path_key(job.input)) if job.input!="" else job.hash
+    hash:=base.hash64(transmute([]u8)path_key(job.path)) if job.path!="" else job.hash
     key:=textures.cache_key_build(hash,job.made,texture_options(w,job))
     return base.hash_combine(key,u64(uintptr(rawptr(job.make))))|1
 }
 
 @(private)
 texture_options :: proc(w:^Writer,job:Texture_Job) -> textures.Build_Options {
-    return image_build_options({srgb=job.srgb,normal_map=job.normal_map,green_down=job.green_down,vectors=job.vectors,alpha_cutoff=job.alpha_cutoff,alpha_fill=job.alpha_fill,keep_precision=job.keep_precision,channels=job.channels},w.options.settings)
+    return image_build_options(job.image,w.options.settings)
 }
 
 // Builds one texture of source as output, or keeps its file when it already
@@ -297,9 +291,9 @@ texture_options :: proc(w:^Writer,job:Texture_Job) -> textures.Build_Options {
 // turned into one (a warning says why) or it cannot be written (the writer
 // failed).
 @(private)
-write_texture :: proc(w:^Writer,job:Texture_Job,output:int,owner:base.Asset_Id,source:string) -> bool {
+write_texture :: proc(w:^Writer,job:Texture_Job,output:int,owner:base.Asset_Id,source:string,note:="") -> bool {
     out:=texture_write(w,job,w.outputs[output].id,owner,w.paths[output],w.targets[output],source,w.options.worker)
-    return texture_written(w,job,out,output)
+    return texture_written(w,job,out,output,note)
 }
 
 // What building and saving a texture gave, for its writer to record.
@@ -323,8 +317,8 @@ texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,targ
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     job:=job
-    if job.input!="" {
-        job.bytes,out.read=read_whole(job.input)
+    if job.path!="" {
+        job.bytes,out.read=read_whole(job.path)
         if out.read!=.None {return}
         job.size,job.hash=u64(len(job.bytes)),base.hash64(job.bytes)
     }
@@ -360,15 +354,15 @@ texture_write :: proc(w:^Writer,job:Texture_Job,id,owner:base.Asset_Id,path,targ
 
 // Moves what texture_write gave to its file and records it; false, with a
 // warning, for an image that does not become a texture, or with the writer
-// failed.
+// failed. note: what the report adds to what it holds.
 @(private)
-texture_written :: proc(w:^Writer,job:Texture_Job,out:Texture_Write,output:int) -> bool {
+texture_written :: proc(w:^Writer,job:Texture_Job,out:Texture_Write,output:int,note:="") -> bool {
     switch {
     case out.read==.Not_Found:
-        writer_warn(w,"image %s: the file %s does not exist",job.name,job.input)
+        writer_warn(w,"image %s: the file %s does not exist",job.name,job.path)
         return false
     case out.read!=.None:
-        writer_warn(w,"image %s: the file %s could not be read: %v",job.name,job.input,out.read)
+        writer_warn(w,"image %s: the file %s could not be read: %v",job.name,job.path,out.read)
         return false
     case out.built==.Too_Large:
         writer_warn(w,"image %s is not used: a side is above the %d texels a texture holds; scale it down in the source",job.name,asset.TEXTURE_MAX_SIZE)
@@ -382,7 +376,7 @@ texture_written :: proc(w:^Writer,job:Texture_Job,out:Texture_Write,output:int) 
         return writer_fail(w,.Write,"image %s could not be written to %s: %v",job.name,w.paths[output],out.saved)
     }
     if !out.kept && !writer_put(w,output,w.paths[output]) {return false}
-    record(w,output,job.name,texture_detail(out.format,out.width,out.height,out.mips),kept=out.kept)
+    record(w,output,job.name,fmt.tprintf("%s%s",texture_detail(out.format,out.width,out.height,out.mips),note),kept=out.kept)
     return true
 }
 
@@ -591,8 +585,8 @@ Mesh_Write :: struct {
 
 @(private="file")
 write_model :: proc(w:^Writer,model:^Imported_Model,prefab:Prefab_Write=nil) -> bool {
-    if w.options.settings.skeleton!={} {
-        return write_clips_onto(w,model,w.source,model.name if model.name!="" else filepath.stem(w.source),w.options.settings.skeleton)
+    if skeleton,onto:=settings_skeleton(w.options.settings);onto {
+        return write_clips_onto(w,model,w.source,model.name if model.name!="" else filepath.stem(w.source),skeleton)
     }
     plan:Model_Write
     model_plan(w,model,&plan)
@@ -635,14 +629,13 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
 
     jobs:=make([dynamic]Texture_Job,context.temp_allocator)
     for image,i in model.images {
-        job:=Texture_Job{name=image.name,input=image.path,srgb=image.srgb,normal_map=image.normal_map,green_down=image.green_down,keep_precision=image.keep_precision,alpha_cutoff=image.alpha_cutoff,alpha_fill=image.alpha_fill,channels=image.channels,index=i,version=model.version}
+        job:=Texture_Job{image=image,index=i,version=model.version}
         if image.path!="" && !os.is_file(image.path) {
             writer_warn(w,"image %s: the file %s does not exist",image.name,image.path)
             continue
         }
         if image.path=="" {
-            job.bytes,job.make=image.data,image.make
-            if image.made.width>0 {job.bytes,job.made=image.made.texels,image.made}
+            job.bytes=image.made.texels if image.made.width>0 else image.data
             job.size,job.hash=u64(len(job.bytes)),base.hash64(job.bytes)
         }
         append(&jobs,job)
@@ -946,7 +939,7 @@ write_clips_onto :: proc(w:^Writer,model:^Imported_Model,source,name:string,skel
 
 // The skeleton a clip plays on: the one with the most bones its transform tracks move, and its
 // index (-1: none).
-@(private="file")
+@(private)
 clip_skeleton :: proc(model:^Imported_Model,clip:asset.Animation_Clip_Desc,ids:[]base.Asset_Id) -> (id:base.Asset_Id,index:int) {
     best:=0;index=-1
     for skeleton,i in model.skeletons {
@@ -963,7 +956,7 @@ clip_skeleton :: proc(model:^Imported_Model,clip:asset.Animation_Clip_Desc,ids:[
 }
 
 // Whether a clip has a transform track: what binds it to the bones of a skeleton.
-@(private="file")
+@(private)
 clip_moves :: proc(clip:asset.Animation_Clip_Desc) -> bool {
     for track in clip.tracks {
         if track.property<=.Scale {return true}
@@ -1024,9 +1017,10 @@ mesh_detail :: proc(levels:[]asset.Mesh_Level,colliders:[]asset.Collider,points,
     return strings.to_string(b)
 }
 
-// Imports an image file as a texture of its own, read as options.image says
-// and keeping the coverage of options.alpha_coverage. The texture is the root
-// of the import: importing the file again writes over the file it wrote.
+// Imports an image file as a texture of its own, built as options.image,
+// alpha_coverage and cells say, or, where they do not, as what shows it in the
+// project reads it (texture_resolve). The texture is the root of the import:
+// importing the file again writes over the file it wrote.
 import_texture :: proc(path:string,options:Import_Options={},allocator:=context.allocator) -> (report:Import_Report,error:Error) {
     caller:=context.temp_allocator
     scratch:mem.Dynamic_Arena
@@ -1044,15 +1038,11 @@ import_texture :: proc(path:string,options:Import_Options={},allocator:=context.
         if read_error!=.None {
             ok=writer_fail(&w,read_error==.Not_Found?Error_Code.Not_Found:Error_Code.Read,"%s could not be read: %v",path,read_error)
         } else {
-            use:=options.image
-            if use==.Data && options.textures==nil {w.options.textures=.Auto_Data}
             source:=w.source
-            job:=Texture_Job{
-                name=filepath.stem(path),bytes=data,size=u64(len(data)),hash=base.hash64(data),
-                srgb=use==.Color,normal_map=use==.Normal || use==.Normal_Green_Down,green_down=use==.Normal_Green_Down,vectors=use==.Vectors,alpha_cutoff=options.alpha_coverage,version=import_version(0),
-            }
-            _,_,output:=root_take(&w,asset.KIND_TEXTURE,job.name,".tex")
-            built:=write_texture(&w,job,output,{},source)
+            id,_,output:=root_take(&w,asset.KIND_TEXTURE,filepath.stem(path),".tex")
+            image,note,resolved:=texture_resolve(&w,id,path,data)
+            job:=Texture_Job{image=image,bytes=data,size=u64(len(data)),hash=base.hash64(data),version=import_version(0)}
+            built:=resolved && write_texture(&w,job,output,{},source,note)
             if w.error.code!=.None {ok=false} else if !built {ok=writer_fail(&w,.Unsupported,"%s is not an image that can be decoded%s",path,movie.exr_is(data)?": "+movie.EXR_READS:"")}
             ok=ok && writer_finish(&w)
         }

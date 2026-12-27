@@ -36,7 +36,7 @@ output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.a
     caller:=context.temp_allocator
     w:=&o.w
     js:=w.options.worker.system
-    if js==nil || w.options.settings.skeleton!={} {
+    if _,onto:=settings_skeleton(w.options.settings);js==nil || onto {
         defer model_destroy(model)
         return output_model(o,model,allocator)
     }

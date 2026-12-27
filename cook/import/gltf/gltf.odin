@@ -23,7 +23,7 @@ import mm "mirai:std/math"
 FORMAT :: importer.Format{
     name="glTF",
     extensions={0=".gltf",1=".glb"},
-    version=5,
+    version=6,
     space=importer.GLTF_SPACE,
     sniff=sniff,
     read=read,
@@ -368,6 +368,7 @@ gltf_material :: proc(g:^Gltf,mat:^cg.material) -> (row:int,ok:bool) {
         if entry.present {importer.warn(r,"glTF material %s uses %s, which is not imported",name,entry.extension)}
     }
     row=importer.material_add(r,name,index,info,images)
+    r.materials[row].alpha_open=mat.alpha_mode==.blend
     g.materials[mat]=row
     return row,true
 }

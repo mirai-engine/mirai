@@ -1,5 +1,6 @@
 package usd
 
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:os"
@@ -7,6 +8,7 @@ import "core:path/filepath"
 import "core:strings"
 import "mirai:asset"
 import importer "mirai:cook/import"
+import "mirai:cook/textures"
 import mm "mirai:std/math"
 import "mirai:std/subprocess"
 
@@ -19,7 +21,7 @@ import "mirai:std/subprocess"
 FORMAT :: importer.Format{
     name="USD",
     extensions={0=".usd",1=".usda",2=".usdc"},
-    version=2,
+    version=3,
     space={meters_per_unit=0.01,axes=importer.FACING_PLUS_Z,v_origin=.Bottom},
     sniff=sniff,
     read=read,
@@ -416,19 +418,49 @@ usd_texture :: proc(u:^Usd_Import,file:string,srgb,normal_map:bool) -> int {
     return importer.image_file(u.r,importer.resolve_path(u.r,file),srgb,normal_map)
 }
 
-// A number read by a map from one channel of its image, which then holds the
-// whole value: the factor becomes 1.
+// The channel of a UsdUVTexture an output of one number names.
 @(private="file")
-usd_scalar_map :: proc(u:^Usd_Import,info:^asset.Material_Info,images:^[asset.Material_Map_Kind]int,slot:asset.Material_Map_Kind,input:Usd_Input,channel:string,factor:^f32) {
-    if input.file=="" {return}
-    if input.channel!=channel {
-        importer.warn(u.r,"a USD %v texture is read from its %s channel; the one connected (%s) is not imported",slot,channel,input.channel)
-        return
+usd_channel :: proc(name:string) -> (channel:textures.Channel,ok:bool) {
+    switch name {
+    case "r": return .R,true
+    case "g": return .G,true
+    case "b": return .B,true
+    case "a": return .A,true
     }
-    images[slot]=usd_texture(u,input.file,false,false)
-    if images[slot]<0 {return}
-    importer.material_map(info,slot)^=input.mapping
-    factor^=1
+    return .Same,false
+}
+
+// What a number of the surface reads of a texture; nil without one.
+@(private="file")
+usd_scalar :: proc(u:^Usd_Import,input:Usd_Input,label:string) -> Maybe(importer.Scalar_Map) {
+    if input.file=="" {return nil}
+    channel,one:=usd_channel(input.channel)
+    if !one {
+        importer.warn(u.r,"a USD %s is connected to the output %s of a texture, which is no number; it is not imported",label,input.channel)
+        return nil
+    }
+    return importer.Scalar_Map{source={path=importer.resolve_path(u.r,input.file)},channel=channel,mapping=input.mapping}
+}
+
+// A number read by a map from channel `slot` of its texture, which then holds
+// the whole value: the factor becomes 1.
+@(private="file")
+usd_scalar_map :: proc(u:^Usd_Import,info:^asset.Material_Info,images:^[asset.Material_Map_Kind]int,kind:asset.Material_Map_Kind,input:Usd_Input,label:string,slot:int,factor:^f32) {
+    if given,textured:=usd_scalar(u,input,label).?;textured && importer.scalar_map(u.r,info,images,kind,slot,given) {factor^=1}
+}
+
+// A color read by a map: the rgb of its texture, or one channel of it as a gray.
+@(private="file")
+usd_color_map :: proc(u:^Usd_Import,info:^asset.Material_Info,images:^[asset.Material_Map_Kind]int,kind:asset.Material_Map_Kind,input:Usd_Input) {
+    if input.file=="" {return}
+    channels:textures.Channels
+    if input.channel!="rgb" {
+        channel,one:=usd_channel(input.channel)
+        if !one {return}
+        channels.from={channel,channel,channel,.Same}
+    }
+    images[kind]=importer.image_file(u.r,importer.resolve_path(u.r,input.file),true,false,channels)
+    importer.material_map(info,kind)^=input.mapping
 }
 
 // The material of a Material prim, read from its UsdPreviewSurface; -1 for a
@@ -457,49 +489,38 @@ usd_material :: proc(u:^Usd_Import,material:int) -> int {
     diffuse:=usd_input(u,surface,"inputs:diffuseColor")
     color:=input_color(diffuse,{0.18,0.18,0.18})
     info.base_color={clamp(color.x,0,1),clamp(color.y,0,1),clamp(color.z,0,1)}
-    if diffuse.channel=="rgb" {
-        images[.Base_Color]=usd_texture(u,diffuse.file,true,false)
-        importer.material_map(&info,.Base_Color)^=diffuse.mapping
-    }
+    usd_color_map(u,&info,&images,.Base_Color,diffuse)
     if images[.Base_Color]>=0 {info.base_color={1,1,1}}
     emissive:=usd_input(u,surface,"inputs:emissiveColor")
     emission:=input_color(emissive,{0,0,0})
     info.emission={max(emission.x,0),max(emission.y,0),max(emission.z,0)}
-    if emissive.channel=="rgb" {
-        images[.Emission]=usd_texture(u,emissive.file,true,false)
-        importer.material_map(&info,.Emission)^=emissive.mapping
-    }
+    usd_color_map(u,&info,&images,.Emission,emissive)
     if images[.Emission]>=0 {info.emission={1,1,1}}
     if normal:=usd_input(u,surface,"inputs:normal");normal.channel=="rgb" {
         images[.Normal]=usd_texture(u,normal.file,false,true)
         importer.material_map(&info,.Normal)^=normal.mapping
     }
-    if occlusion:=usd_input(u,surface,"inputs:occlusion");occlusion.channel=="r" {
-        images[.Occlusion]=usd_texture(u,occlusion.file,false,false)
-        importer.material_map(&info,.Occlusion)^=occlusion.mapping
-    }
+    occluded:f32 // the occlusion of a surface has no factor
+    usd_scalar_map(u,&info,&images,.Occlusion,usd_input(u,surface,"inputs:occlusion"),"occlusion",0,&occluded)
     roughness,metallic:=usd_input(u,surface,"inputs:roughness"),usd_input(u,surface,"inputs:metallic")
     info.roughness=clamp(input_number(roughness,0.5),0,1)
     info.metallic=clamp(input_number(metallic,0),0,1)
-    // Mirai reads both from one image, roughness in green and metallic in blue.
-    rough_file:=roughness.file if roughness.channel=="g" else ""
-    metal_file:=metallic.file if metallic.channel=="b" else ""
-    if rough_file!="" && metal_file!="" && rough_file==metal_file && roughness.mapping!=metallic.mapping {
+    if roughness.file!="" && roughness.file==metallic.file && roughness.mapping!=metallic.mapping {
         importer.fail(r,.Unsupported,"USD packed metallic-roughness inputs must use the same texture mapping")
         return -1
     }
-    if rough_file=="" || metal_file=="" || rough_file==metal_file {
-        images[.Metallic_Roughness]=usd_texture(u,rough_file if rough_file!="" else metal_file,false,false)
-        if images[.Metallic_Roughness]>=0 {
-            importer.material_map(&info,.Metallic_Roughness)^=roughness.mapping if rough_file!="" else metallic.mapping
-            if rough_file!="" {info.roughness=1}
-            if metal_file!="" {info.metallic=1}
-        }
+    rough,metal:=usd_scalar(u,roughness,"roughness"),usd_scalar(u,metallic,"metallic")
+    if importer.metal_rough_maps(r,&info,&images,u.prims[material].name,fmt.tprintf("%s#metal-rough%d",r.path,material),rough,metal) {
+        if rough!=nil {info.roughness=1}
+        if metal!=nil {info.metallic=1}
     }
     opacity:=usd_input(u,surface,"inputs:opacity")
     info.opacity=clamp(input_number(opacity,1),0,1)
-    // Opacity is textured only by the alpha of the base color image.
-    alpha_map:=opacity.channel=="a" && opacity.file==diffuse.file && images[.Base_Color]>=0
+    // Opacity is the alpha of the base color image, or a mask of its own.
+    alpha_map:=opacity.channel=="a" && opacity.file==diffuse.file && opacity.mapping==diffuse.mapping && images[.Base_Color]>=0
+    if !alpha_map {
+        if given,textured:=usd_scalar(u,opacity,"opacity").?;textured {alpha_map=importer.opacity_map(r,&info,&images,given)}
+    }
     if alpha_map {info.opacity=1}
     // In the transparent mode, the default one, opacity dims the diffuse part
     // alone: the surface is there whole, as glass that lets the rest through.
@@ -522,13 +543,14 @@ usd_material :: proc(u:^Usd_Import,material:int) -> int {
     info.coat.weight=clamp(input_number(clearcoat,0),0,1)
     info.coat.roughness=clamp(input_number(clearcoat_roughness,0.01),0,1)
     if info.ior>=1 {info.coat.ior=info.ior}
-    usd_scalar_map(u,&info,&images,.Coat,clearcoat,"r",&info.coat.weight)
-    usd_scalar_map(u,&info,&images,.Coat_Roughness,clearcoat_roughness,"g",&info.coat.roughness)
+    usd_scalar_map(u,&info,&images,.Coat,clearcoat,"clearcoat",0,&info.coat.weight)
+    usd_scalar_map(u,&info,&images,.Coat_Roughness,clearcoat_roughness,"clearcoat roughness",1,&info.coat.roughness)
     if importer.failed(r) {return -1}
     name:=u.prims[material].name
     // Materials under different prims may share a name: the second is named by its path.
     if r.material_names[name] {name=u.prims[material].path}
     row:=importer.material_add(r,name,len(r.materials),info,images)
+    r.materials[row].alpha_open=true
     u.materials[material]=row
     return row
 }

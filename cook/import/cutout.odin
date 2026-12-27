@@ -93,6 +93,7 @@ Cutout_Material :: struct {
 @(private="file")
 Cutout_Alpha :: struct {
     source:textures.Source,
+    channels:textures.Channels,
     transfer:textures.Transfer,
     state:enum u8 {Unread,Read,Failed},
 }
@@ -175,12 +176,9 @@ model_cutouts :: proc(r:^Reader) {
     if c.materials,error=make([]Cutout_Material,len(r.materials),context.temp_allocator);error!=nil {cutout_warn(r);return}
     any:=false
     for &m,i in r.materials {
-        info:=&m.info
-        if info.alpha_mode!=.Mask || !(info.opacity>0) {continue}
         image,mapping:=material_mask_image(&m)
-        threshold:=info.alpha_cutoff/info.opacity
-        if image<0 || image>=len(r.images) {continue}
-        if !(threshold>0 && threshold<=1) {continue}
+        threshold:=material_threshold(&m.info)
+        if image<0 || image>=len(r.images) || threshold==0 {continue}
         sine,cosine:=mm.sincos_det(mapping.rotation)
         c.materials[i]={
             eligible=true,image=image,threshold=threshold,uv_set=mapping.uv_set,offset=mapping.offset,opaque=i,
@@ -387,7 +385,7 @@ cutout_card :: proc(c:^Cutout,mesh:^Imported_Mesh,m:^Cutout_Material,triangles:[
         kept :: proc(t:Cutout_Texels,x,y:int) -> bool {
             source:=t.alpha.source
             transfer:=t.alpha.transfer
-            return textures.texel_read(source.texels,source.format,(t.rect[1]+y)%source.height*source.width+(t.rect[0]+x)%source.width,&transfer).a>=t.threshold
+            return image_alpha_at(source,t.alpha.channels,(t.rect[1]+y)%source.height*source.width+(t.rect[0]+x)%source.width,&transfer)>=t.threshold
         }
         mask,reduced:=outline_mask_reduce(rect[2]-rect[0],rect[3]-rect[1],Cutout_Texels{alpha,rect,m.threshold},kept,context.allocator)
         if !reduced {return}
@@ -421,22 +419,8 @@ cutout_alpha :: proc(c:^Cutout,image:int) -> (alpha:^Cutout_Alpha,ok:bool) {
     case .Unread:
     }
     alpha.state=.Failed
-    from:=c.r.images[image]
-    bytes,made,read:=image_bytes(from)
-    if !read {return alpha,false}
-    source:textures.Source
-    switch {
-    case from.make!=nil:
-        source=from.make(bytes,context.temp_allocator,c.r.options.worker) or_return
-    case made.width>0:
-        source=made
-    case:
-        error:textures.Error
-        source,error=textures.source_decode(bytes,context.temp_allocator)
-        if error!=.None {return alpha,false}
-    }
-    if source.width<=0 || source.height<=0 || len(source.texels)<textures.source_bytes(source) {return alpha,false}
-    alpha.source=source
+    alpha.source=image_source(c.r,image) or_return
+    alpha.channels=c.r.images[image].channels
     alpha.transfer=textures.transfer_make(false)
     alpha.state=.Read
     return alpha,true

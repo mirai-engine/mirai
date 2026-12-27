@@ -19,7 +19,7 @@ import mstore "mirai:store"
 
 IMPORTER_NAME :: "mirai-import"
 // Of the writer: raise it when import_write gives other bytes for the same model.
-IMPORTER_VERSION :: 26
+IMPORTER_VERSION :: 27
 
 // What Import_Info.importer_version holds: the version of the writer in the
 // low 16 bits and the one of the format the source was read with in the high
@@ -112,10 +112,11 @@ Imported_Image :: struct {
     normal_map:bool,
     green_down:bool,     // a normal map whose green points down the image: it is turned to +Y up
     vectors:bool,        // a vector of two linear channels per texel (tex.Build_Options)
-    alpha_cutoff:f32,    // above 0: the base color of a masked material
+    alpha_cutoff:f32,    // above 0: the mask of a masked material, against this cutoff once its opacity is taken out (model_coverage)
     alpha_fill:f32,      // above 0: the base color of outlines cut from a mask with this cutoff (cutout.odin)
     keep_precision:bool, // its source asks for the precision of its 16 bits or floats (tex.Build_Options)
     channels:tex.Channels, // what each channel of its texture is made of (a gloss map turned into roughness); the zero value keeps them
+    cells:[2]int,        // of an atlas: its columns and rows (tex.Build_Options)
 }
 
 // The texels a format makes of the data of one of its images, in allocator;
@@ -131,6 +132,7 @@ Imported_Material :: struct {
     // the texture of one of kind Texture is the image parameter_images names.
     parameters:[]asset.Material_Parameter,
     parameter_images:[]int,         // by parameter: row of the model's images, -1 for none
+    alpha_open:bool,                // its format blends any alpha it finds: masked when that alpha only cuts holes (model_alphas)
 }
 
 Imported_Slot :: struct {

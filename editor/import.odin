@@ -162,7 +162,7 @@ import_root_of :: proc(s:^Session,r:^asset.Registry,folder:string) -> (root,rest
 // shown, when it cannot. profiled records the zones of the import
 // (importer.profile_totals) for asset.import_status. The settings are the
 // defaults with what is given: rig has the rig, rig_crotch and rig_neck;
-// image the use of an image, else its name says (sources.image_use);
+// image the use of an image, else what shows it or its name says (Image_Use.Auto);
 // skeleton, when not zero, the skeleton of the project the clips of a model
 // play on (Import_Settings.skeleton); front where a model stands facing.
 import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=false,rig:Maybe(importer.Import_Settings)=nil,image:Maybe(importer.Image_Use)=nil,skeleton:base.Asset_Id={},front:Maybe(importer.Front)=nil) -> bool {
@@ -247,7 +247,6 @@ import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=
     }
     if s.store.root!="" {job.options.store=&job.store}
     chosen:=&job.options.settings
-    if kind==.Image {chosen.image=sources.image_use(origin)}
     if use,given:=image.?;given {chosen.image=use}
     if wanted,given:=rig.?;given {chosen.rig,chosen.rig_crotch,chosen.rig_neck=wanted.rig,wanted.rig_crotch,wanted.rig_neck}
     if skeleton!={} {chosen.skeleton=skeleton}

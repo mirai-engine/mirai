@@ -291,7 +291,11 @@ model_import :: proc(path:string,formats:[]importer.Format,options:importer.Impo
 // Writes a model read from path as model_import does: its assets and the
 // prefab of its hierarchy; only its clips with Import_Settings.skeleton.
 model_write :: proc(model:^importer.Imported_Model,path:string,options:importer.Import_Options,allocator:=context.allocator) -> (report:importer.Import_Report,error:importer.Error) {
-    if len(model.nodes)>0 && options.settings.skeleton=={} && options.world==nil {
+    options:=options
+    registry:asset.Registry
+    defer asset.registry_destroy(&registry)
+    importer.skeleton_resolve(model,&options,&registry)
+    if _,onto:=importer.settings_skeleton(options.settings);len(model.nodes)>0 && !onto && options.world==nil {
         return {},importer.error_make(.Write,"the prefab of %s needs the game types from the project's editor library: %s",path,author.BUILD_FIX)
     }
     return importer.import_write(model,options,allocator,write_prefab)

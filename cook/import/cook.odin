@@ -53,7 +53,7 @@ image_build_options :: proc(image:Imported_Image,settings:Import_Settings) -> te
     return {srgb=image.srgb,normal_map=image.normal_map,green_down=image.green_down,
         vectors=image.vectors,alpha_coverage=image.alpha_cutoff,alpha_fill=image.alpha_fill,
         keep_precision=image.keep_precision,encoding=settings.textures.? or_else .Blocks,
-        rdo_lambda=settings.rdo_lambda,channels=image.channels}
+        rdo_lambda=settings.rdo_lambda,channels=image.channels,cells=image.cells}
 }
 
 // What a mesh is built with: the settings of its levels and the version of

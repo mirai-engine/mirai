@@ -21,7 +21,7 @@ import mm "mirai:std/math"
 MAX_SOURCE_SIDE :: 1<<15
 MAX_SOURCE_PIXELS :: 1<<28
 // Changes when build would give other bytes for the same image and options.
-BUILD_VERSION :: 16
+BUILD_VERSION :: 17
 
 RDO_LAMBDA_DEFAULT :: 30
 RDO_LAMBDA_MAX :: 100
@@ -252,7 +252,8 @@ Build_Options :: struct {
     vectors:bool,        // a linear vector in red and green, 128 of 255 zero (flipbook motion): stored in BC5, which keeps them apart and 128 exact, levels averaged as they are
     alpha_coverage:f32,  // above 0: the cutoff of a masked material whose coverage every level keeps
     // Above 0: texels whose alpha is below it take the color of the nearest
-    // texel of their layer whose alpha is not, their alpha as it was: the
+    // texel of their layer (of their cell, of an atlas) whose alpha is not,
+    // their alpha as it was: the
     // color an opaque outline of what a mask kept shows where the mask was
     // empty, and what the levels average at its edge.
     alpha_fill:f32,
@@ -272,6 +273,13 @@ Build_Options :: struct {
 // The side of a cell of an atlas, in texels, its last level keeps at least:
 // a block of the compressed formats, which no block then straddles.
 ATLAS_CELL_MIN :: 4
+
+// Whether an image of width and height divides into `cells`, an atlas
+// (Build_Options.cells): whole cells of blocks of 4x4 texels.
+atlas_valid :: proc "contextless" (width,height:int,cells:[2]int) -> bool {
+    return cells.x>0 && cells.y>0 && width>0 && height>0 && width%cells.x==0 && height%cells.y==0 &&
+        (width/cells.x)%ATLAS_CELL_MIN==0 && (height/cells.y)%ATLAS_CELL_MIN==0
+}
 
 // The levels of an atlas of `cells` (Build_Options.cells): halved while the
 // cells stay a multiple of ATLAS_CELL_MIN texels on a side.
@@ -337,7 +345,7 @@ settings_hash :: proc(options:Build_Options) -> u64 {
 }
 
 // The format a texture is stored in, by what it is used for and what its
-// source holds. Uncompressed (or a source of more than 8 bits that keeps its
+// source, with its channels as options make them, holds. Uncompressed (or a source of more than 8 bits that keeps its
 // precision) stores what the source holds: RGBA8, RGBA16, or RGBA16F for
 // floats. In blocks: a normal map keeps its two first channels (BC5, the
 // shader rebuilds the third); floats are HDR, BC6H unless some texel is not
@@ -383,9 +391,7 @@ build :: proc(
     if source.width>asset.TEXTURE_MAX_SIZE || source.height>asset.TEXTURE_MAX_SIZE {return {},.Too_Large}
     // The whole image is one cell, unless it is an atlas whose cells divide it.
     grid:=options.cells
-    if grid=={} {grid={1,1}}
-    if grid.x<=0 || grid.y<=0 || source.width%grid.x!=0 || source.height%grid.y!=0 {return {},.Invalid}
-    if options.cells!={} && ((source.width/grid.x)%ATLAS_CELL_MIN!=0 || (source.height/grid.y)%ATLAS_CELL_MIN!=0) {return {},.Invalid}
+    if grid=={} {grid={1,1}} else if !atlas_valid(source.width,source.height,grid) {return {},.Invalid}
     transfer:=transfer_make(options.srgb && !source_hdr(source.format))
     level:=source
     level.layers,level.allocator=layers,{}
@@ -397,9 +403,6 @@ build :: proc(
         if coverage,alloc_error=make([]f32,grid.x*grid.y,allocator);alloc_error!=nil {return {},.Out_Of_Memory}
     }
     defer if len(coverage)>1 {delete(coverage,allocator)}
-    if options.alpha_coverage>0 {
-        for &c,i in coverage {c=alpha_coverage_of(level,options.alpha_coverage,1,atlas_cell(level,grid,i))}
-    }
     owned:Source
     defer source_destroy(&owned)
     if options.channels!={} {
@@ -418,10 +421,14 @@ build :: proc(
         }
         level=owned
     }
+    // Of the alpha the texture has, which channels may take from another one.
+    if options.alpha_coverage>0 {
+        for &c,i in coverage {c=alpha_coverage_of(level,options.alpha_coverage,1,atlas_cell(level,grid,i))}
+    }
     if options.alpha_fill>0 {
         previous:=owned
         defer source_destroy(&previous)
-        if !alpha_fill(&owned,level,options.alpha_fill,allocator) {return {},.Out_Of_Memory}
+        if !alpha_fill(&owned,level,options.alpha_fill,grid,allocator) {return {},.Out_Of_Memory}
         level=owned
     }
     if options.green_down {
@@ -453,7 +460,7 @@ build :: proc(
         return reduced,true
     }
     built.width,built.height,built.layers=level.width,level.height,layers
-    built.format=stored_format(source,options)
+    built.format=stored_format(level,options)
     use_gpu:=asset.texture_block_bytes(built.format)>0
     count:=atlas_levels(level.width,level.height,options.cells)
     mips,alloc_error:=make([][]u8,count,allocator)
@@ -632,10 +639,10 @@ reduce :: proc(src,dst:Source,transfer:^Transfer,normal_map:bool) {
 }
 
 // Into owned, a copy of level whose texels below cutoff in alpha have the
-// color of the nearest of their layer that are not (Build_Options.alpha_fill).
+// color of the nearest of their cell of grid that are not (Build_Options.alpha_fill).
 // False without memory.
 @(private="file")
-alpha_fill :: proc(owned:^Source,level:Source,cutoff:f32,allocator:mem.Allocator) -> bool {
+alpha_fill :: proc(owned:^Source,level:Source,cutoff:f32,grid:[2]int,allocator:mem.Allocator) -> bool {
     owned^=level
     owned.allocator=allocator
     alloc_error:mem.Allocator_Error
@@ -647,18 +654,23 @@ alpha_fill :: proc(owned:^Source,level:Source,cutoff:f32,allocator:mem.Allocator
     sizes:=SOURCE_TEXEL_BYTES
     texel:=sizes[level.format]
     color:=texel*3/4
-    cells:=level.width*level.height
-    covered,no_covered:=make([]bool,cells,context.temp_allocator)
-    nearest,no_nearest:=make([]u32,cells,context.temp_allocator)
+    size:=atlas_cell(level,grid,0).zw
+    covered,no_covered:=make([]bool,size.x*size.y,context.temp_allocator)
+    nearest,no_nearest:=make([]u32,size.x*size.y,context.temp_allocator)
     if no_covered!=nil || no_nearest!=nil {return false}
     linear:=transfer_make(false)
     for layer in 0..<max(level.layers,1) {
-        first:=layer*cells
-        for &cover,at in covered {cover=texel_read(level.texels,level.format,first+at,&linear).a>=cutoff}
-        if !geom.grid_nearest(covered,level.width,level.height,0,nearest) {return false}
-        for from,at in nearest {
-            if covered[at] || from==max(u32) {continue}
-            copy(owned.texels[(first+at)*texel:][:color],level.texels[(first+int(from))*texel:][:color])
+        for i in 0..<grid.x*grid.y {
+            cell:=atlas_cell(level,grid,i)
+            first:=(layer*level.height+cell.y)*level.width+cell.x
+            for &cover,at in covered {cover=texel_read(level.texels,level.format,first+at/size.x*level.width+at%size.x,&linear).a>=cutoff}
+            if !geom.grid_nearest(covered,size.x,size.y,0,nearest) {return false}
+            for from,at in nearest {
+                if covered[at] || from==max(u32) {continue}
+                to:=first+at/size.x*level.width+at%size.x
+                source:=first+int(from)/size.x*level.width+int(from)%size.x
+                copy(owned.texels[to*texel:][:color],level.texels[source*texel:][:color])
+            }
         }
     }
     return true
@@ -756,7 +768,6 @@ blocks_of :: proc(
 }
 
 // A texel of an image as Channels make it.
-@(private)
 channels_apply :: proc "contextless" (c:Channels,value:[4]f32) -> (out:[4]f32) {
     for i in 0..<4 {
         switch c.from[i] {

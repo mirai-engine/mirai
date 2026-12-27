@@ -29,10 +29,10 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
 - Formats: OBJ, glTF/GLB, USD, FBX; PNG, JPEG, TGA, BMP, GIF, PSD, HDR, EXR; WAV and Ogg Vorbis
   (mono or stereo); TTF, OTF; prompt manifests. Texts are `.strings`: [texts](ui/texts.md).
 - A model writes meshes, materials, textures, skeletons, clips and a prefab: instantiate that.
-- An image is color unless its name says otherwise (`normal`, `_n`, `rough`, `metal`, `orm`, `_ao`,
-  `height`, `mask`); force it: `--srgb`, `--data`, `--normal`, `--normal-green-down`, `--vectors`.
-- Standalone data images up to 64 texels skip block compression unless you pass `--blocks`.
-  Use `--uncompressed` to preserve larger lookup tables.
+- An image is what the materials and effects that show it read (import it again after making them),
+  else a color unless its name says otherwise (`normal`, `rough`, `orm`, `_ao`, `mask`...);
+  `mirai import` lists what forces it (`--data`, `--normal`, `--cells 8x4`...).
+- Data images up to 64 texels skip block compression (`--blocks`); `--uncompressed` for larger.
 - Imports read sources in place and write compressed files under `assets/` (in `--folder` or the
   source folder) and programs in `shaders/`. Reimport keeps ids and edits to materials, skeletons
   and clips. It rebuilds the rest. Renaming a part creates a new asset.
@@ -40,7 +40,7 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
 - A mesh keeps only the colliders its source brings; placed, it collides only with them. An `Auto`
   `Collider` without them is its triangles when still, convex pieces of them when it moves.
 - A model faces -Z: `--front z` turns one that faces +Z, `negative_z` leaves it as read. `--rig`
-  gives a skeleton; `--skeleton <id>` puts clips on one there is ([animation](animation.md)).
+  gives a skeleton; clips alone go on the one they fit, or `--skeleton <id>` ([rigs](animation.md)).
 - With an editor session: `asset.import` (MCP `asset_import`) answers when it ends, with what it
   wrote; a CLI import is picked up by the editor at its next call. `asset.list` shows what exists.
 

@@ -253,9 +253,10 @@ normals_texture_coordinates_and_materials_of_usd_meshes :: proc(t:^testing.T) {
     testing.expect_value(t,glass.name,"Glass")
     testing.expect(t,close_to(glass.info.base_color,{0.2,0.4,0.6}),"an input connected to an input of its material takes that value")
     testing.expect(t,glass.info.alpha_mode==.Blend && glass.info.opacity==1 && abs(glass.info.transmission-0.5)<1e-5,"an opacity below 1 in the transparent mode is glass that lets the rest through")
-    testing.expect(t,abs(glass.info.roughness-0.5)<1e-5 && glass.info.metallic==0,"a separate roughness map is left out and the input keeps the default of UsdPreviewSurface")
-    for image in glass.images {testing.expect(t,image<0)}
-    for image in model.images {testing.expect(t,!contains(image.path,"glass_roughness"),"a map that is left out has no image")}
+    for image,kind in glass.images {testing.expect(t,(image>=0)==(kind==.Metallic_Roughness))}
+    if gloss:=glass.images[.Metallic_Roughness];gloss>=0 {
+        testing.expect(t,contains(model.images[gloss].path,"glass_roughness") && model.images[gloss].channels.from[1]==.R && glass.info.roughness==1 && glass.info.metallic==0,"a roughness in the red of its image goes to the green the engine reads")
+    }
 
     testing.expect_value(t,triangle_count(plain),1)
     testing.expect(t,plain.slots[0].material==-1 && plain.slots[0].label=="Slot 1","a mesh without a material has a slot without material")
@@ -394,7 +395,7 @@ usd_material_networks_resolve_through_graphs_and_bindings :: proc(t:^testing.T) 
     testing.expect(t,first.info.alpha_mode==.Blend && abs(first.info.opacity-0.25)<1e-5 && first.info.transmission==0,"an opacityThreshold of 0 does not mask, and in presence opacity is how much of the surface is there")
     second:=&model.materials[own.slots[0].material]
     testing.expect_value(t,second.name,"/B/Mat")
-    testing.expect(t,abs(second.info.roughness-0.5)<1e-5 && second.info.metallic==0,"metallic and roughness in different images cannot be packed: both keep their defaults")
+    testing.expect(t,abs(second.info.roughness-0.5)<1e-5 && second.info.metallic==0,"metallic and roughness in different images that cannot be read keep their defaults")
     for image in second.images {testing.expect(t,image<0)}
     testing.expect(t,own.vertices[0].color==importer.WHITE)
     testing.expect(t,unsupported.slots[0].material==-1 && close_to(color_of(unsupported.vertices[0].color),{0.2,0.8,0.4},1.0/255),"a mesh whose material is not imported keeps its displayColor")

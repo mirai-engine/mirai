@@ -32,19 +32,25 @@ png_sink :: proc "c" (user:rawptr,data:rawptr,size:c.int) {
     append(&sink.bytes,..([^]u8)(data)[:size])
 }
 
-// A PNG of one color, with a gradient in alpha when masked is set.
-png_bytes :: proc(width,height:int,rgb:[3]u8,masked:=false) -> []u8 {
-    pixels:=make([]u8,width*height*4,context.temp_allocator)
-    for y in 0..<height {
-        for x in 0..<width {
-            at:=(y*width+x)*4
-            pixels[at],pixels[at+1],pixels[at+2]=rgb[0],rgb[1],rgb[2]
-            pixels[at+3]=u8(x*255/max(width-1,1)) if masked else 255
-        }
-    }
+// A PNG of the texels of paint.
+png_painted :: proc(width,height:int,paint:proc(x,y:int) -> [4]u8) -> []u8 {
+    pixels:=make([][4]u8,width*height,context.temp_allocator)
+    for &pixel,at in pixels {pixel=paint(at%width,at/width)}
+    return png_encoded(width,height,pixels)
+}
+
+@(private="file")
+png_encoded :: proc(width,height:int,pixels:[][4]u8) -> []u8 {
     sink:=Png_Sink{allocator=context.temp_allocator}
     stbi.write_png_to_func(png_sink,&sink,c.int(width),c.int(height),4,raw_data(pixels),c.ptrdiff_t(width*4))
     return sink.bytes[:]
+}
+
+// A PNG of one color, with a gradient in alpha when masked is set.
+png_bytes :: proc(width,height:int,rgb:[3]u8,masked:=false) -> []u8 {
+    pixels:=make([][4]u8,width*height,context.temp_allocator)
+    for &pixel,at in pixels {pixel={rgb[0],rgb[1],rgb[2],u8(at%width*255/max(width-1,1)) if masked else 255}}
+    return png_encoded(width,height,pixels)
 }
 
 read_asset :: proc(t:^testing.T,written:importer.Written,types:^asset.Types) -> (a:asset.Asset,ok:bool) {

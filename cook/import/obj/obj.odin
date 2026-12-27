@@ -1,5 +1,6 @@
 package obj
 
+import "core:fmt"
 import "core:math"
 import "core:path/filepath"
 import "core:strconv"
@@ -7,6 +8,7 @@ import "core:strings"
 import "core:os"
 import "mirai:asset"
 import importer "mirai:cook/import"
+import "mirai:cook/textures"
 import mm "mirai:std/math"
 
 // OBJ with its MTL files: vertices, normals, texture coordinates, objects and
@@ -17,7 +19,7 @@ import mm "mirai:std/math"
 FORMAT :: importer.Format{
     name="OBJ",
     extensions={0=".obj"},
-    version=0,
+    version=1,
     space={meters_per_unit=1,axes=importer.FACING_PLUS_Z,v_origin=.Bottom},
     sniff=sniff,
     read=read,
@@ -27,9 +29,21 @@ FORMAT :: importer.Format{
 sniff :: proc(head:[]u8) -> importer.Sniff {return .Extension}
 
 @(private="file")
+Obj_Scalar :: enum {Opacity,Roughness,Metallic}
+
+// The image of a number, and the channel its statement names (-imfchan); Same for none.
+@(private="file")
+Obj_Texture :: struct {
+    path:string,
+    channel:textures.Channel,
+}
+
+@(private="file")
 Obj_Material :: struct {
     info:asset.Material_Info,
     paths:[asset.Material_Map_Kind]string,
+    bump:bool, // the normal map is of a bump statement: heights, unless it is no gray image
+    scalars:[Obj_Scalar]Obj_Texture,
     row:int,
     glass:bool, // illum 4, 6, 7 or 9: what it dissolves lets the light through and keeps its highlight
     ior:f32,    // Ni, which only glass refracts with
@@ -57,9 +71,10 @@ rest_of :: proc(line,keyword:string) -> string {
 }
 
 // The image of a map statement: what follows its options (-bm 1, -s 1 1 1...),
-// as a path next to the MTL file. bump is the value of -bm, 1 without it.
+// as a path next to the MTL file. bump is the value of -bm, 1 without it, and
+// channel what -imfchan names.
 @(private="file")
-obj_map :: proc(fields:[]string) -> (name:string,bump:f32) {
+obj_map :: proc(fields:[]string) -> (name:string,bump:f32,channel:textures.Channel) {
     bump=1
     i:=1
     for i<len(fields) && strings.has_prefix(fields[i],"-") {
@@ -75,11 +90,19 @@ obj_map :: proc(fields:[]string) -> (name:string,bump:f32) {
             value,is_number:=strconv.parse_f32(fields[i])
             if arguments>1 && !is_number {break}
             if option=="-bm" && is_number {bump=value}
+            if option=="-imfchan" {
+                switch fields[i] {
+                case "r","l": channel=.R // the luminance of a gray image is any of its channels
+                case "g": channel=.G
+                case "b": channel=.B
+                case "m": channel=.A
+                }
+            }
             i+=1
         }
     }
-    if i>=len(fields) {return "",bump}
-    return strings.join(fields[i:]," ",context.temp_allocator),bump
+    if i>=len(fields) {return "",bump,channel}
+    return strings.join(fields[i:]," ",context.temp_allocator),bump,channel
 }
 
 @(private="file")
@@ -132,18 +155,30 @@ read_mtl :: proc(r:^importer.Reader,path:string,materials:^map[string]Obj_Materi
             n,ok:=strconv.parse_f32(fields[1])
             if ok && n-n==0 && !explicit_roughness {m.info.roughness=1-math.sqrt(clamp(n/1000,0,1))}
         case "map_Kd":
-            name,_:=obj_map(fields[:])
+            name,_,_:=obj_map(fields[:])
             m.paths[.Base_Color]=strings.clone(name,context.temp_allocator)
         case "map_Ke":
-            name,_:=obj_map(fields[:])
+            name,_,_:=obj_map(fields[:])
             m.paths[.Emission]=strings.clone(name,context.temp_allocator)
         case "norm","map_Bump","map_bump","bump":
-            name,bump:=obj_map(fields[:])
+            name,bump,_:=obj_map(fields[:])
             m.paths[.Normal]=strings.clone(name,context.temp_allocator)
+            m.bump=fields[0]!="norm"
             m.info.normal_scale=clamp(bump,-16,16)
+        case "map_d","map_Pr","map_Pm":
+            name,_,channel:=obj_map(fields[:])
+            scalar:=Obj_Scalar.Opacity if fields[0]=="map_d" else .Roughness if fields[0]=="map_Pr" else .Metallic
+            m.scalars[scalar]={strings.clone(name,context.temp_allocator),channel}
         }
         materials[current]=m
     }
+}
+
+@(private="file")
+obj_source :: proc(r:^importer.Reader,directory,path:string) -> importer.Map_Source {
+    joined,_:=filepath.join({directory,path},context.temp_allocator)
+    clean:=importer.normalize_path(r,joined)
+    return {path=clean,name=filepath.stem(clean)}
 }
 
 @(private="file")
@@ -160,10 +195,36 @@ obj_material_row :: proc(r:^importer.Reader,materials:^map[string]Obj_Material,n
     for &image in images {image=-1}
     for path,slot in m.paths {
         if path=="" {continue}
-        joined,_:=filepath.join({directory,path},context.temp_allocator)
-        images[slot]=importer.image_file(r,joined,slot==.Base_Color || slot==.Emission,slot==.Normal)
+        if slot==.Normal && m.bump {
+            images[slot]=importer.bump_map(r,obj_source(r,directory,path))
+            continue
+        }
+        images[slot]=importer.map_image(r,obj_source(r,directory,path),slot==.Base_Color || slot==.Emission,slot==.Normal)
+    }
+    scalars:[Obj_Scalar]Maybe(importer.Scalar_Map)
+    for texture,scalar in m.scalars {
+        if texture.path=="" {continue}
+        scalars[scalar]=importer.Scalar_Map{source=obj_source(r,directory,texture.path),channel=texture.channel if texture.channel!=.Same else .R,mapping=asset.MATERIAL_MAP_DEFAULT}
+    }
+    // One image for both, whose channels nothing says, is packed as glTF does; a gray one is the same in any.
+    if rough,metal:=m.scalars[.Roughness],m.scalars[.Metallic];rough.path!="" && rough==metal && rough.channel==.Same {
+        (&scalars[.Roughness].?).channel=.G
+        (&scalars[.Metallic].?).channel=.B
+    }
+    if importer.metal_rough_maps(r,&m.info,&images,name,fmt.tprintf("%s#metal-rough %s",r.path,name),scalars[.Roughness],scalars[.Metallic]) {
+        // The map is the whole value, and what is written with it the default of who wrote it.
+        if scalars[.Roughness]!=nil {m.info.roughness=1}
+        if scalars[.Metallic]!=nil {m.info.metallic=1}
+    }
+    if opacity,textured:=scalars[.Opacity].?;textured {
+        stated:=m.scalars[.Opacity].channel
+        // The alpha of the image of the color is the opacity of its texture already.
+        shared:=m.scalars[.Opacity].path==m.paths[.Base_Color] && (stated==.Same || stated==.A)
+        if stated==.Same && !shared {opacity.channel=importer.opacity_channel(r,opacity.source)}
+        if shared || importer.opacity_map(r,&m.info,&images,opacity) {m.info.alpha_mode=.Blend}
     }
     m.row=importer.material_add(r,name,len(r.materials),m.info,images)
+    r.materials[m.row].alpha_open=true
     materials[name]=m
     return m.row
 }

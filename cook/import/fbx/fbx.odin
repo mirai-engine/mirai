@@ -23,7 +23,7 @@ import ufbx "mirai:third_party/ufbx"
 FORMAT :: importer.Format{
     name="FBX",
     extensions={0=".fbx"},
-    version=4,
+    version=5,
     space={meters_per_unit=0.01,axes=importer.FACING_PLUS_Z,v_origin=.Bottom}, // what FBX means when a file does not say
     sniff=sniff,
     read=read,
@@ -570,16 +570,22 @@ fbx_material :: proc(f:^Fbx,material:^ufbx.Material,mesh:^ufbx.Mesh) -> (row:int
     info.base_color=unit3(base)
     fbx_map(f,&info,&images,.Base_Color,&pbr.base_color,mesh,true,false,name) or_return
     if pbr.metalness.has_value {info.metallic=clamp(f32(pbr.metalness.value_real),0,1)}
-    if pbr.roughness.has_value {
-        roughness:=f32(pbr.roughness.value_real)
-        if material.features.roughness_as_glossiness.enabled {roughness=1-roughness}
-        info.roughness=clamp(roughness,0,1)
+    // ufbx leaves a gloss in its own map, and the roughness without a value.
+    gloss:=material.features.roughness_as_glossiness.enabled
+    if value:=&pbr.glossiness if gloss else &pbr.roughness;value.has_value {
+        roughness:=f32(value.value_real)
+        info.roughness=clamp(1-roughness if gloss else roughness,0,1)
     }
     fbx_metal_rough(f,&info,&images,material,mesh,name) or_return
     if pbr.normal_map.texture!=nil {
         fbx_map(f,&info,&images,.Normal,&pbr.normal_map,mesh,false,true,name) or_return
     } else if material.fbx.bump.texture!=nil {
-        importer.warn(r,"FBX material %s: its bump map is not imported; export a normal map",name)
+        bump:=&material.fbx.bump
+        if texture:=file_texture(f,bump.texture,name);texture!=nil && bump.texture_enabled {
+            info.maps.normal=fbx_mapping(f,texture,mesh,name) or_return
+            images[.Normal]=importer.bump_map(r,map_source(f,texture))
+            if factor:=&material.fbx.bump_factor;factor.has_value {info.normal_scale=clamp(f32(factor.value_real),-16,16)}
+        }
     }
     fbx_map(f,&info,&images,.Occlusion,&pbr.ambient_occlusion,mesh,false,false,name) or_return
     emission:=[3]f32{}
@@ -618,12 +624,17 @@ fbx_material :: proc(f:^Fbx,material:^ufbx.Material,mesh:^ufbx.Mesh) -> (row:int
         base_texture:=pbr.base_color.texture
         if images[.Base_Color]>=0 && base_texture!=nil && (cover.texture==base_texture || cover.texture.filename!="" && cover.texture.filename==base_texture.filename) {
             info.alpha_mode=.Blend
-        } else {
-            importer.warn(r,"FBX material %s: its opacity texture is not imported; give the base color texture its alpha",name)
+        } else if texture:=file_texture(f,cover.texture,name);texture!=nil {
+            opacity:=importer.Scalar_Map{source=map_source(f,texture),mapping=fbx_mapping(f,texture,mesh,name) or_return}
+            opacity.channel=importer.opacity_channel(r,opacity.source)
+            // The alpha of an image is its opacity everywhere; a gray one of Lambert and Phong is their transparency.
+            opacity.invert=legacy && opacity.channel!=.A
+            if importer.opacity_map(r,&info,&images,opacity) {info.alpha_mode=.Blend}
         }
     }
     if info.opacity<1 {info.alpha_mode=.Blend}
     row=importer.material_add(r,name,int(material.typed_id),info,images)
+    r.materials[row].alpha_open=true
     f.materials[material]=row
     return row,true
 }
@@ -657,13 +668,10 @@ texture_source :: proc(f:^Fbx,texture:^ufbx.Texture) -> (bytes:[]u8,path,stem:st
     return nil,texture.filename,stem
 }
 
-// The image of a file texture, -1 for one that names no file.
 @(private="file")
-fbx_image :: proc(f:^Fbx,texture:^ufbx.Texture,srgb,normal_map:bool) -> int {
+map_source :: proc(f:^Fbx,texture:^ufbx.Texture) -> importer.Map_Source {
     bytes,path,stem:=texture_source(f,texture)
-    if len(bytes)>0 {return importer.image_embedded(f.r,fmt.tprintf("%s#%d",f.r.path,texture.file_index),stem,bytes,srgb,normal_map)}
-    if path=="" {return -1}
-    return importer.image_file(f.r,path,srgb,normal_map)
+    return {bytes=bytes,path=path,name=stem,key=fmt.tprintf("%s#%d",f.r.path,texture.file_index)}
 }
 
 // The mapping of a texture: the UV set it names among those of the mesh, and
@@ -696,77 +704,32 @@ fbx_map :: proc(f:^Fbx,info:^asset.Material_Info,images:^[asset.Material_Map_Kin
     texture:=file_texture(f,map_.texture,name)
     if texture==nil {return true}
     importer.material_map(info,kind)^=fbx_mapping(f,texture,mesh,name) or_return
-    images[kind]=fbx_image(f,texture,srgb,normal_map)
+    images[kind]=importer.map_image(f.r,map_source(f,texture),srgb,normal_map)
     return true
 }
 
-// The roughness and metalness textures in the green and blue channels of one
-// image, as the engine reads them, from the red channel of each: FBX gives
-// them as images of one channel each.
+// The roughness, or the gloss, and the metalness textures, each in the red
+// channel of an image of its own (metal_rough_maps).
 @(private="file")
 fbx_metal_rough :: proc(f:^Fbx,info:^asset.Material_Info,images:^[asset.Material_Map_Kind]int,material:^ufbx.Material,mesh:^ufbx.Mesh,name:string) -> bool {
     r:=f.r
-    maps:=[2]^ufbx.Material_Map{&material.pbr.roughness,&material.pbr.metalness}
-    present:[2]bool
-    sources:[2]^ufbx.Texture
+    gloss:=material.features.roughness_as_glossiness.enabled
+    maps:=[2]^ufbx.Material_Map{&material.pbr.glossiness if gloss else &material.pbr.roughness,&material.pbr.metalness}
+    given:[2]Maybe(importer.Scalar_Map)
     for map_,i in maps {
         if map_.texture==nil || !map_.texture_enabled {continue}
         if i==0 && shininess_shader(material) {
             importer.warn(r,"FBX material %s: its shininess texture is not imported; its value is, as a roughness",name)
             continue
         }
-        sources[i]=file_texture(f,map_.texture,name)
-        present[i]=sources[i]!=nil
+        texture:=file_texture(f,map_.texture,name)
+        if texture==nil {continue}
+        given[i]=importer.Scalar_Map{source=map_source(f,texture),channel=.R,invert=i==0 && gloss,mapping=fbx_mapping(f,texture,mesh,name) or_return}
     }
-    if !present[0] && !present[1] {return true}
-    mappings:[2]asset.Material_Map
-    decoded:[2]textures.Image
-    width,height:=0,0
-    for i in 0..<2 {
-        if !present[i] {continue}
-        mappings[i]=fbx_mapping(f,sources[i],mesh,name) or_return
-        image,read:=texture_pixels(f,sources[i])
-        if !read {
-            importer.warn(r,"FBX material %s: its roughness or metalness texture cannot be read; their values are imported",name)
-            return true
-        }
-        decoded[i]=image
-        width,height=max(width,image.width),max(height,image.height)
-    }
-    if present[0] && present[1] && mappings[0]!=mappings[1] {
-        importer.warn(r,"FBX material %s: its roughness and metalness textures differ in UV set or transform; their values are imported",name)
-        return true
-    }
-    red :: proc(image:textures.Image,x,y,width,height:int) -> u8 {
-        sx,sy:=min(x*image.width/width,image.width-1),min(y*image.height/height,image.height-1)
-        return image.pixels[(sy*image.width+sx)*4]
-    }
-    pixels:=make([]u8,width*height*4,context.temp_allocator)
-    for y in 0..<height {
-        for x in 0..<width {
-            at:=(y*width+x)*4
-            pixels[at],pixels[at+1],pixels[at+2],pixels[at+3]=255,255,255,255
-            if present[0] {pixels[at+1]=red(decoded[0],x,y,width,height)}
-            if present[1] {pixels[at+2]=red(decoded[1],x,y,width,height)}
-        }
-    }
-    key:=fmt.tprintf("%s#metal-rough%d",r.path,material.typed_id)
-    images[.Metallic_Roughness]=importer.image_pixels(r,key,fmt.tprintf("%s metallic roughness",name),textures.rgba8(pixels,width,height),false,false)
-    importer.material_map(info,.Metallic_Roughness)^=mappings[0] if present[0] else mappings[1]
+    imported:=importer.metal_rough_maps(r,info,images,name,fmt.tprintf("%s#metal-rough%d",r.path,material.typed_id),given[0],given[1])
+    // A gloss multiplies nothing: its texture is the whole value.
+    if imported && gloss && given[0]!=nil {info.roughness=1}
     return true
-}
-
-@(private="file")
-texture_pixels :: proc(f:^Fbx,texture:^ufbx.Texture) -> (image:textures.Image,ok:bool) {
-    bytes,path,_:=texture_source(f,texture)
-    if len(bytes)==0 {
-        if path=="" || importer.unsafe_path(path) {return}
-        data,error:=os.read_entire_file_from_path(path,context.temp_allocator)
-        if error!=nil {return}
-        bytes=data
-    }
-    decoded,error:=textures.image_decode(bytes,context.temp_allocator)
-    return decoded,error==.None
 }
 
 // What ufbx resamples at where the scene gives no frame rate.

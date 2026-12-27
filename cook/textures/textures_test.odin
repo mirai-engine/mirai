@@ -354,3 +354,58 @@ the_cells_of_an_atlas_keep_apart_and_keep_their_own_coverage :: proc(t:^testing.
     testing.expect_value(t,atlas_levels(24,8,{2,1}),1)
     testing.expect_value(t,atlas_levels(64,64,{}),asset.texture_mip_count(64,64))
 }
+
+// What the mask of a cell left empty takes the color of its own cell, never of
+// the one beside it, however near; a cell without a texel kept stays as it was.
+@(test)
+the_fill_of_an_atlas_stays_inside_each_cell :: proc(t:^testing.T) {
+    CELL :: 8
+    pixels:[3*CELL*CELL*4]u8
+    for at in 0..<3*CELL*CELL {
+        x,cell:=at%(3*CELL),at%(3*CELL)/CELL
+        // A column kept at the left of the first cell and at the left of the second; the third is empty.
+        kept:=cell<2 && x%CELL==0
+        pixels[at*4+cell]=255 if kept else 10
+        pixels[at*4+3]=255 if kept else 0
+    }
+    options:=Build_Options{alpha_fill=0.5,encoding=.Uncompressed,cells={3,1}}
+    built,error:=build(rgba8(pixels[:],3*CELL,CELL),options)
+    defer built_destroy(&built)
+    if !testing.expect_value(t,error,Error.None) {return}
+    for at in 0..<3*CELL*CELL {
+        cell:=at%(3*CELL)/CELL
+        wanted:[3]u8
+        wanted[cell]=255 if cell<2 else 10
+        got:=[3]u8{built.mips[0][at*4],built.mips[0][at*4+1],built.mips[0][at*4+2]}
+        if !testing.expectf(t,got==wanted,"texel %d of cell %d: %v",at,cell,got) {return}
+    }
+    options.cells={}
+    whole,_:=build(rgba8(pixels[:],3*CELL,CELL),options)
+    defer built_destroy(&whole)
+    testing.expect_value(t,whole.mips[0][(CELL-1)*4+1],u8(255))
+}
+
+// The alpha a mask is held against is the one the channels give the texture:
+// its coverage and the format that keeps it are of that one.
+@(test)
+the_coverage_and_the_format_are_of_the_alpha_the_channels_give :: proc(t:^testing.T) {
+    SIDE :: 32
+    pixels:[SIDE*SIDE*4]u8
+    for at in 0..<SIDE*SIDE {
+        x,y:=at%SIDE,at/SIDE
+        // One texel of four in red, and an alpha that says nothing.
+        pixels[at*4]=255 if x%2==0 && y%2==0 else 0
+        pixels[at*4+3]=255
+    }
+    image:=rgba8(pixels[:],SIDE,SIDE)
+    channels:=Channels{from={.One,.One,.One,.R}}
+    built,error:=build(image,{alpha_coverage=0.5,encoding=.Uncompressed,channels=channels})
+    defer built_destroy(&built)
+    if !testing.expect_value(t,error,Error.None) {return}
+    testing.expect_value(t,alpha_coverage_of(rgba8(built.mips[0],SIDE,SIDE),0.5,1),f32(0.25))
+    // Every texel of the next level is the same mean, a quarter: with the coverage of the opaque
+    // alpha of the source all of them would pass at once, and with none, none.
+    kept:=alpha_coverage_of(rgba8(built.mips[1],SIDE/2,SIDE/2),0.5,1)
+    testing.expectf(t,kept>=0.25,"the level covers %v",kept)
+    testing.expect_value(t,stored_format(rgba8(built.mips[0],SIDE,SIDE),{}),asset.Texture_Format.BC7)
+}

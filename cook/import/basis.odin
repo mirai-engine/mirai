@@ -65,10 +65,9 @@ model_basis_validate :: proc(model:^Imported_Model,allocator:=context.temp_alloc
     return {}
 }
 
-// An external clip uses local bone transforms. The tracked bones and their
-// ancestors must have the same rest frames in both canonical skeletons.
+// Whether bone i of source and its ancestors are in target with the same rest frames.
 @(private)
-clip_basis_validate :: proc(clip:asset.Animation_Clip_Desc,source,target:[]asset.Skeleton_Bone) -> Error {
+bone_frames_same :: proc(source,target:[]asset.Skeleton_Bone,i:int) -> bool {
     TOLERANCE :: f32(1e-4)
     near :: proc(a,b:[3]f32) -> bool {
         for i in 0..<3 {
@@ -76,22 +75,29 @@ clip_basis_validate :: proc(clip:asset.Animation_Clip_Desc,source,target:[]asset
         }
         return true
     }
+    from,to:=i,int(asset.skeleton_bone_index(target,source[i].path))
+    for from>=0 && to>=0 {
+        a,b:=&source[from],&target[to]
+        q,r:=a.rotation,b.rotation
+        dot:=q.x*r.x+q.y*r.y+q.z*r.z+q.w*r.w
+        if a.path!=b.path || !near(a.translation,b.translation) ||
+            !near(a.scale,b.scale) || abs(1-abs(dot))>TOLERANCE {break}
+        from,to=int(a.parent),int(b.parent)
+    }
+    return from<0 && to<0
+}
+
+// An external clip uses local bone transforms. The tracked bones and their
+// ancestors must have the same rest frames in both canonical skeletons.
+@(private)
+clip_basis_validate :: proc(clip:asset.Animation_Clip_Desc,source,target:[]asset.Skeleton_Bone) -> Error {
     for track in clip.tracks {
         if track.property>.Scale {continue}
         path:=base.name_hash(track.target)
         matched:=false
         for &bone,i in source {
             if bone.target!=path {continue}
-            from,to:=i,int(asset.skeleton_bone_index(target,bone.path))
-            for from>=0 && to>=0 {
-                a,b:=&source[from],&target[to]
-                q,r:=a.rotation,b.rotation
-                dot:=q.x*r.x+q.y*r.y+q.z*r.z+q.w*r.w
-                if a.path!=b.path || !near(a.translation,b.translation) ||
-                    !near(a.scale,b.scale) || abs(1-abs(dot))>TOLERANCE {break}
-                from,to=int(a.parent),int(b.parent)
-            }
-            matched=from<0 && to<0
+            matched=bone_frames_same(source,target,i)
             break
         }
         if !matched {

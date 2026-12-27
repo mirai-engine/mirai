@@ -51,6 +51,7 @@ Reader :: struct {
 Image_Key :: struct {
     path:string,
     srgb,normal_map:bool,
+    channels:textures.Channels,
 }
 
 // Records the first failure and returns false, so a reader can `return fail(...)`.
@@ -112,25 +113,25 @@ mesh_add :: proc(r:^Reader,mesh:Imported_Mesh) -> int {
 }
 
 // The image at path, with how it is read; the same file read in another way is another image.
-image_file :: proc(r:^Reader,path:string,srgb,normal_map:bool) -> int {
+image_file :: proc(r:^Reader,path:string,srgb,normal_map:bool,channels:=textures.Channels{}) -> int {
     if unsafe_path(path) {
         warn(r,"the image %s is a device, not a file",path)
         return -1
     }
     clean:=normalize_path(r,path)
-    key:=Image_Key{clean,srgb,normal_map}
+    key:=Image_Key{clean,srgb,normal_map,channels}
     if row,found:=r.image_rows[key];found {return row}
-    append(&r.images,Imported_Image{name=own(r,filepath.stem(clean)),path=clean,srgb=srgb,normal_map=normal_map})
+    append(&r.images,Imported_Image{name=own(r,filepath.stem(clean)),path=clean,srgb=srgb,normal_map=normal_map,channels=channels})
     r.image_rows[key]=len(r.images)-1
     return len(r.images)-1
 }
 
 // An image inside the model; key tells it apart from the other images of the source.
-image_embedded :: proc(r:^Reader,key,name:string,data:[]u8,srgb,normal_map:bool) -> int {
-    k:=Image_Key{key,srgb,normal_map}
+image_embedded :: proc(r:^Reader,key,name:string,data:[]u8,srgb,normal_map:bool,channels:=textures.Channels{}) -> int {
+    k:=Image_Key{key,srgb,normal_map,channels}
     if row,found:=r.image_rows[k];found {return row}
-    append(&r.images,Imported_Image{name=own(r,name),data=own_slice(r,data),srgb=srgb,normal_map=normal_map})
-    r.image_rows[Image_Key{own(r,key),srgb,normal_map}]=len(r.images)-1
+    append(&r.images,Imported_Image{name=own(r,name),data=own_slice(r,data),srgb=srgb,normal_map=normal_map,channels=channels})
+    r.image_rows[Image_Key{own(r,key),srgb,normal_map,channels}]=len(r.images)-1
     return len(r.images)-1
 }
 
@@ -138,10 +139,10 @@ image_embedded :: proc(r:^Reader,key,name:string,data:[]u8,srgb,normal_map:bool)
 // texture cache does not keep its texture; the same data gives the same
 // texels. key tells it apart from the other images of the source.
 image_made :: proc(r:^Reader,key,name:string,data:[]u8,make:Image_Make,srgb,normal_map:bool,keep_precision:=false) -> int {
-    k:=Image_Key{key,srgb,normal_map}
+    k:=Image_Key{key,srgb,normal_map,{}}
     if row,found:=r.image_rows[k];found {return row}
     append(&r.images,Imported_Image{name=own(r,name),data=own_slice(r,data),make=make,srgb=srgb,normal_map=normal_map,keep_precision=keep_precision})
-    r.image_rows[Image_Key{own(r,key),srgb,normal_map}]=len(r.images)-1
+    r.image_rows[Image_Key{own(r,key),srgb,normal_map,{}}]=len(r.images)-1
     return len(r.images)-1
 }
 
@@ -149,12 +150,12 @@ image_made :: proc(r:^Reader,key,name:string,data:[]u8,make:Image_Make,srgb,norm
 // images, or a texture of an engine with its layers and the precision of its
 // source. key tells it apart from the other images of the source.
 image_pixels :: proc(r:^Reader,key,name:string,made:textures.Source,srgb,normal_map:bool,keep_precision:=false) -> int {
-    k:=Image_Key{key,srgb,normal_map}
+    k:=Image_Key{key,srgb,normal_map,{}}
     if row,found:=r.image_rows[k];found {return row}
     owned:=made
     owned.texels,owned.allocator=own_slice(r,made.texels[:textures.source_bytes(made)]),{}
     append(&r.images,Imported_Image{name=own(r,name),made=owned,srgb=srgb,normal_map=normal_map,keep_precision=keep_precision})
-    r.image_rows[Image_Key{own(r,key),srgb,normal_map}]=len(r.images)-1
+    r.image_rows[Image_Key{own(r,key),srgb,normal_map,{}}]=len(r.images)-1
     return len(r.images)-1
 }
 

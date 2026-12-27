@@ -233,9 +233,9 @@ job_pixels :: proc(job:Texture_Job,worker:jobs.Worker_Ref) -> (pixels:[]u8,width
         return made.texels,made.width,made.height
     }
     bytes:=job.bytes
-    if job.input!="" {
+    if job.path!="" {
         read_error:serial.File_Error
-        bytes,read_error=read_whole(job.input)
+        bytes,read_error=read_whole(job.path)
         if read_error!=.None {return}
     }
     image,error:=textures.image_decode(bytes,context.temp_allocator)
