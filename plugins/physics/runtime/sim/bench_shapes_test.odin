@@ -108,7 +108,7 @@ shapes_pair_time :: proc(pair:Shapes_Pair,calls:int) -> (ns:f64,points:int) {
     xf:=xf_inv_mul(shape_transform_of(w,a),shape_transform_of(w,b))
     out:[1+EXTRA_MANIFOLDS]Local_Manifold
     sat:Sat_Cache
-    count:=shapes_collide(w,a,b,xf,SPECULATIVE_DISTANCE,&out,&sat)
+    count,_:=shapes_collide(w,a,b,xf,SPECULATIVE_DISTANCE,&out,&sat)
     for m in out[:count] {points+=int(m.count)}
     start:=time.tick_now()
     for _ in 0..<calls {shapes_collide(w,a,b,xf,SPECULATIVE_DISTANCE,&out,&sat)}

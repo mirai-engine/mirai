@@ -57,7 +57,9 @@ hull_rebuild :: proc(w:^World,h:Hull_Handle,desc:Hull_Desc) -> bool {
         next:Hull
         if !hull_init(&next,desc,context.temp_allocator) {return false}
         copy(old.vertices,next.vertices);copy(old.planes,next.planes);copy(old.face_edges,next.face_edges);copy(old.edges,next.edges)
+        copy(old.lanes,next.lanes);copy(old.edge_lanes,next.edge_lanes)
         next.vertices,next.planes,next.face_edges,next.edges,next.share=old.vertices,old.planes,old.face_edges,old.edges,old.share
+        next.lanes,next.edge_lanes=old.lanes,old.edge_lanes
         old^=next
     } else {
         next:Hull
@@ -193,6 +195,7 @@ shape_create :: proc(w:^World,body_handle:Body_Handle,desc:Shape_Desc,update_mas
     }
     shape.drag=desc.drag>0?desc.drag:shape_drag_default(type)
     if desc.one_way {shape.flags+={.One_Way}}
+    shape_special_set(shape)
     if desc.hits {shape.flags+={.Hits};w.hit_shapes+=1}
     shape.tag=desc.tag
     if body.shape_list>=0 {stamp(w,.Shapes,body.shape_list);w.shapes[body.shape_list].prev=index}
@@ -547,6 +550,14 @@ shape_set_material :: proc(w:^World,h:Shape_Handle,friction,restitution:f32) -> 
     shape,_:=shape_read(w,h)
     return shape!=nil && shape_material_set(w,h,friction,restitution,shape.rolling_resistance)
 }
+// Whether the solver has to look at the shape for its contacts: round, it rolls about its center (contact_radius),
+// and its surface may move, dominate or be seen through a twin.
+@(private)
+shape_special_set :: proc "contextless" (shape:^Shape) {
+    round:=shape.type==.Sphere || shape.type==.Capsule || shape.type==.Cylinder
+    shape.flags-={.Special}
+    if round || shape.surface_speed!={} || shape.dominance!=0 || .Twin in shape.flags {shape.flags+={.Special}}
+}
 @(private)
 shape_material_set :: proc(w:^World,h:Shape_Handle,friction,restitution,rolling_resistance:f32) -> bool {
     if !finite(friction,restitution,rolling_resistance) {return false}
@@ -570,6 +581,7 @@ shape_set_surface :: proc(w:^World,h:Shape_Handle,surface_speed:Vec3,one_way:boo
     if shape==nil {return false}
     shape.surface_speed,shape.dominance=surface_speed,i32(dominance)
     if one_way {shape.flags+={.One_Way}} else {shape.flags-={.One_Way}}
+    shape_special_set(shape)
     body_wake(w,shape.body)
     body:=&w.bodies[shape.body]
     for key:=body.contact_list;key>=0; {
@@ -626,6 +638,13 @@ shape_fat :: #force_inline proc "contextless" (aabb:Aabb) -> Aabb {
 // Puts a shape in the list of the moved shapes, whose pairs the next step searches.
 @(private)
 shape_moved :: proc "contextless" (w:^World,index:i32) #no_bounds_check {
+    if len(w.step.paired)>0 {w.step.paired[index]=math.AABB_EMPTY}
+    shape_grown(w,index)
+}
+
+// The shape needs pairs because its fat box changed, and nothing else: those it had it keeps.
+@(private)
+shape_grown :: proc "contextless" (w:^World,index:i32) #no_bounds_check {
     shape:=&w.shapes[index]
     if .Moved in shape.flags {return}
     stamp(w,shape)

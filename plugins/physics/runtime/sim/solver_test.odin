@@ -3,6 +3,7 @@ package mirai_physics
 import "core:testing"
 import "core:mem"
 import cmath "core:math"
+import math "mirai:std/math"
 
 // More new pairs than the pair buffer holds: which ones become contacts must not depend on the workers.
 @(test)
@@ -334,9 +335,10 @@ the_step_visits_only_the_awake_bodies :: proc(t:^testing.T) {
     testing.expect(t,world_stats(w).awake_bodies<=2)
 }
 
-// Flat pair hash set stays consistent with every contact list through churn and snapshot restore.
+// The pair hash set stays consistent with every contact list, and every pair whose boxes meet has its contact, through
+// churn, filters that change and a restore.
 @(test)
-pair_hash_set_matches_contacts_through_churn_and_restore :: proc(t:^testing.T) {
+every_pair_that_meets_has_one_contact_through_churn_and_restore :: proc(t:^testing.T) {
     verify_pairs :: proc(t:^testing.T,w:^World) {
         live:=0
         for &c,i in w.contacts[:w.contact_high] {
@@ -346,6 +348,14 @@ pair_hash_set_matches_contacts_through_churn_and_restore :: proc(t:^testing.T) {
             testing.expect_value(t,contact_find(w,c.shape_b,c.shape_a),i32(i))
         }
         testing.expect_value(t,live,int(w.contact_count))
+        // What moved in the last step looks for its pairs in the next one.
+        for &a,i in w.shapes[:w.shape_high] {
+            if a.generation&1==0 || .Moved in a.flags {continue}
+            for &b,j in w.shapes[:i] {
+                if b.generation&1==0 || .Moved in b.flags || a.body==b.body || !math.aabb_overlaps(a.fat,b.fat) || !shapes_should_collide(w,&a,&b) {continue}
+                testing.expectf(t,contact_find(w,i32(i),i32(j))>=0,"shapes %v and %v meet without a contact",j,i)
+            }
+        }
     }
     w,kept:World
     testing.expect(t,test_world(&w,256,2048))
@@ -357,6 +367,10 @@ pair_hash_set_matches_contacts_through_churn_and_restore :: proc(t:^testing.T) {
     for step in 0..<25 {
         world_step(&w,1.0/60)
         verify_pairs(t,&w)
+        body,_:=body_read(&w,bodies[20])
+        shape:=shape_handle(&w,body.shape_list)
+        if step==5 {shape_set_filter(&w,shape,{})}
+        if step==8 {shape_set_filter(&w,shape,FILTER_DEFAULT)}
         if step==10 {testing.expect(t,test_keep(&kept,&w))}
         if step==15 {
             for i in 0..<15 {body_destroy(&w,bodies[i])}
@@ -369,6 +383,36 @@ pair_hash_set_matches_contacts_through_churn_and_restore :: proc(t:^testing.T) {
     verify_pairs(t,&w)
     world_step(&w,1.0/60)
     verify_pairs(t,&w)
+}
+
+// Two shapes that part while the pairs of a step do not fit find each other again when they come back.
+@(test)
+a_pair_that_parts_in_a_full_step_is_found_again :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w,64,4))
+    defer world_destroy(&w)
+    world_set_gravity(&w,{})
+    a,b:=test_body(&w,Sphere{0.5},{0,0,0}),test_body(&w,Sphere{0.5},{1.1,0,0})
+    body_a,_:=body_read(&w,a)
+    body_b,_:=body_read(&w,b)
+    world_step(&w,1.0/60)
+    testing.expect(t,contact_find(&w,body_a.shape_list,body_b.shape_list)>=0)
+    crowd:[8]Body_Handle
+    for &body,i in crowd {body=test_body(&w,Sphere{0.5},{20+f32(i)*0.05,0,0})}
+    for _ in 0..<4 {
+        body_set_velocity(&w,a,{-12,0,0},{})
+        world_step(&w,1.0/60)
+    }
+    testing.expect(t,contact_find(&w,body_a.shape_list,body_b.shape_list)<0)
+    for _ in 0..<4 {
+        body_set_velocity(&w,a,{12,0,0},{})
+        world_step(&w,1.0/60)
+    }
+    body_set_velocity(&w,a,{},{})
+    for body in crowd {body_destroy(&w,body)}
+    world_step(&w,1.0/60)
+    testing.expect(t,math.aabb_overlaps(w.shapes[body_a.shape_list].fat,w.shapes[body_b.shape_list].fat))
+    testing.expect(t,contact_find(&w,body_a.shape_list,body_b.shape_list)>=0)
 }
 
 // Isotropic bodies (spheres, cubes) skip the gyroscopic Newton solve while anisotropic bodies still tumble.
@@ -392,7 +436,7 @@ isotropic_bodies_skip_gyroscopic_solve_while_anisotropic_bodies_tumble :: proc(t
     gyro_of :: proc(w:^World,h:Body_Handle) -> bool {
         slot:=body_slot(h)
         for s,i in w.step.awake[:w.step.awake_count] {
-            if s==slot {return w.step.params[i].gyroscopic}
+            if s==slot {return .Gyroscopic in transmute(Drive_Needs)w.step.drives[i].scale[3]}
         }
         return false
     }

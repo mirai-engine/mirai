@@ -56,6 +56,7 @@ body_set_toi :: #force_inline proc "contextless" (body:^Body,set:bool) {
 // Scratch of the continuous collision of a step.
 @(private)
 Continuous :: struct {
+    answered:bool,             // some impact of the step changed its contacts
     bodies:[]CCD_Body,         // by body slot
     bounds:[]math.Aabb,        // by shape slot, of moving bodies: the box its sweep covers
     proxies:[]i32,             // by shape slot, of moving bodies: its proxy in tree
@@ -103,6 +104,16 @@ Toi_Visit :: struct {
     middle:Vec3, // where the shape starts: the frame of a hull can be far from it
     best:^f32,
     keep,core:f32,
+    center_start,center_end:Vec3, // of mass, as the poses
+    parallel:f32, // m that count as sliding over a face; zero for a bullet
+    arc:f32, // how far the turn of the sweep takes a point from the straight way between its ends
+}
+
+// How high the lowest point of a proxy is over the plane through `a`.
+@(private)
+proxy_height :: proc "contextless" (proxy:Proxy,xf:Transform,a,n:Vec3) -> f32 {
+    _,support:=proxy_support_point(proxy,q_inv_rotate(xf.q,-n))
+    return dot(xf_point(xf,support)-a,n)-proxy.radius
 }
 
 @(private)
@@ -111,21 +122,34 @@ toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     // One-sided, as the contacts of meshes: a bullet that starts behind a face goes through it.
     face:=cross(b-a,c-a)
     if dot(face,visit.middle-a)<0 {return true}
+    // Most triangles of the box that the shape sweeps are never reached: at both ends it is in front of their plane, or
+    // past one of their sides. The clearance of the search does not count: what ends there meets the contacts of the
+    // next step.
+    clear:=visit.arc+0.1*GJK_LINEAR_SLOP
+    normal:=normalize(face)
+    // Nor does what is no bullet need stopping while its center barely comes closer to the plane and stays well in front
+    // of it, as sliding over the surface: the contacts hold it (Box3D's fast parallel movement).
+    center_start,center_end:=dot(visit.center_start-a,normal),dot(visit.center_end-a,normal)
+    if visit.parallel>0 && center_start-center_end<visit.parallel && center_end>visit.parallel {return true}
+    height_start:=proxy_height(visit.proxy,visit.start,a,normal)
+    height_end:=proxy_height(visit.proxy,visit.end,a,normal)
+    if min(height_start,height_end)>clear {return true}
     points:=[3]Vec3{a,b,c}
+    for from,i in points {
+        side:=normalize(cross(points[(i+1)%3]-from,normal))
+        if proxy_height(visit.proxy,visit.start,from,side)>clear && proxy_height(visit.proxy,visit.end,from,side)>clear {return true}
+    }
+    // The same for the core that a shape that starts touching sweeps.
+    core:=visit.core
+    if min(center_start,center_end)-core>clear {core=0}
     triangle:=Proxy{points[:],0,0}
     out:=continuous_toi(visit.proxy,triangle,visit.sweep,visit.other,
-                        visit.best^,visit.keep,visit.core)
+                        visit.best^,visit.keep,core)
     if out.state!=.Hit || out.fraction>=visit.best^ {return true}
     // While traveling along a face, a sweep can enter the clearance of the
     // next triangle's inactive edge. Keep real crossings of the plane.
     if flags!=0b111 {
-        normal:=normalize(face)
-        gap :: proc "contextless" (proxy:Proxy,xf:Transform,a,n:Vec3) -> f32 {
-            _,support:=proxy_support_point(proxy,q_inv_rotate(xf.q,-n))
-            return dot(xf_point(xf,support)-a,n)-proxy.radius
-        }
-        if gap(visit.proxy,visit.start,a,normal)<=GJK_LINEAR_SLOP &&
-           gap(visit.proxy,visit.end,a,normal)>=-GJK_LINEAR_SLOP {
+        if height_start<=GJK_LINEAR_SLOP && height_end>=-GJK_LINEAR_SLOP {
             at:=xf_inv_mul(sweep_transform(visit.other,out.fraction),
                            sweep_transform(visit.sweep,out.fraction))
             hit:=gjk_distance(triangle,visit.proxy,at)
@@ -166,11 +190,13 @@ continuous_bound :: proc "contextless" (w:^World,shape:^Shape,body:^Body,sweep:S
 // the clearance `keep` of the gap there was at the start. Zero searches the real surfaces and leaves a start
 // in contact to the solver of the step; a bullet that resumes after an impact keeps half the gap, so that no
 // impact of the step leaves it touching what it would then go through unseen. Shapes that start touching sweep
-// a sphere of radius `core` at the center of mass instead, so a body in contact still cannot go through.
+// a sphere of radius `core` at the center of mass instead, so a body in contact still cannot go through; zero when it
+// is known to meet nothing.
 @(private)
 continuous_toi :: proc(a,b:Proxy,sa,sb:Sweep,fraction:f32,keep,core:f32) -> Toi_Output {
     out:=time_of_impact(a,b,sa,sb,fraction)
     if out.state==.Overlapped {
+        if core==0 {return out}
         center:=[1]Vec3{sa.local_center}
         out=time_of_impact({center[:],core,0},b,sa,sb,fraction)
         return out.state==.Hit && out.fraction>0?out:{.Overlapped,0}
@@ -283,7 +309,9 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
                         middle:Vec3
                         for point in proxy.points {middle+=point/f32(len(proxy.points))}
                         visit:=Toi_Visit{proxy,sweep,other_sweep,local_start,local_end,
-                                         xf_point(local_start,middle),&local,keep,core}
+                                         xf_point(local_start,middle),&local,keep,core,
+                                         xf_point(local_start,sweep.local_center),xf_point(local_end,sweep.local_center),
+                                         .Bullet in body.flags?0:max(0.5*body.min_extent,SPECULATIVE_DISTANCE),radius}
                         triangles_visit(w,other,local_box,{},&visit,toi_triangle)
                     }
                     if local<limit {
@@ -307,6 +335,7 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
 continuous_update :: proc(w:^World) #no_bounds_check {
     st:=&w.step
     c:=&st.ccd
+    c.answered=false
     count,bullets:=0,0
     for index in st.awake[:st.awake_count] {
         body:=&w.bodies[index]
@@ -612,7 +641,7 @@ continuous_body_prepare :: proc(w:^World,index:i32) {
     i:=body.solver_index
     st.bodies[i]={v=body.linear_velocity,w=body.angular_velocity,flags=body.flags,dq=QUAT_IDENTITY}
     st.params[i]={q0=body.rotation}
-    if body.type==.Dynamic {st.params[i].inv_mass,st.params[i].inv_inertia=body.inv_mass,body_inv_inertia_world(body)}
+    if body.type==.Dynamic {st.masses[i]=solver_mass(body.inv_mass,body_inv_inertia_world(body))} else {st.masses[i]={}}
 }
 
 // Answers an accepted impact at the pose of the impact: updates the manifold and solves it at once with the
@@ -622,10 +651,12 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     index:=contact_find(w,shape_a,shape_b)
     if index<0 {index=contact_create(w,shape_a,shape_b)}
     if index<0 {return}
+    w.step.ccd.answered=true
     contact:=&w.contacts[index]
     started:=.Started in contact.flags
-    prepared:=int(contact.manifold_count) if .Visited in contact.flags else 0
-    contact_update(w,index)
+    prepared:=int(contact.manifold_count) if bit_set_has(w.step.visited,index) else 0
+    // At the pose of the impact: what the contact had is not carried to it.
+    contact_update(w,index,false)
     if .Stopped in contact.flags {
         // A pair that began in this step has not said so yet: it begins and ends without events.
         if started {
@@ -636,22 +667,22 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     if contact.manifold_count==0 {return}
     if started {contact.flags+={.Started}}
     st:=&w.step
-    if .Visited not_in contact.flags {
+    if !bit_set_has(st.visited,index) {
         st.active[st.active_count]=index
         st.active_count+=1
-        contact.flags+={.Visited}
+        bit_set_on(st.visited,index)
     }
     continuous_body_prepare(w,contact.body_a)
     continuous_body_prepare(w,contact.body_b)
     a,b:=&w.bodies[contact.body_a],&w.bodies[contact.body_b]
     island_link(w,contact.body_a,contact.body_b)
-    spare:=len(st.wide)-1
+    spare:=len(st.wide.blocks)-1
     for lane in 0..<WIDE {st.refs[spare*WIDE+lane]={contact=-1}}
     st.use_bias=false
     for m in 0..<int(contact.manifold_count) {
-        st.refs[spare*WIDE]={index,i32(m),0}
+        st.refs[spare*WIDE]={contact=index,manifold=i32(m),a=a.solver_index,b=b.solver_index}
         contacts_prepare_task(w,spare,spare+1,0)
-        block:=&st.wide[spare]
+        block,rare:=&st.wide.blocks[spare],&st.wide.rare[spare]
         // What the step already applied is in the velocities: this answer accumulates from zero, and the
         // next warm start gets both.
         applied:[MANIFOLD_MAX_POINTS]f32
@@ -663,15 +694,17 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
             lane_set(&point.normal_impulse,0,0)
         }
         friction:=[2]f32{lane_get(&block.friction_impulse[0],0),lane_get(&block.friction_impulse[1],0)}
-        twist,rolling:=lane_get(&block.twist_impulse,0),lane_get3(&block.rolling_impulse,0)
+        rolls:=block.rare && rare.rolls
+        twist,rolling:=lane_get(&block.twist_impulse,0),rolls?lane_get3(&rare.rolling_impulse,0):Vec3{}
         lane_set(&block.friction_impulse[0],0,0);lane_set(&block.friction_impulse[1],0,0)
-        lane_set(&block.twist_impulse,0,0);lane_set3(&block.rolling_impulse,0,{})
-        contact_block_solve(st,block,w.desc.contact_speed)
-        contact_block_restitution(st,block,w.desc.restitution_threshold)
+        lane_set(&block.twist_impulse,0,0)
+        if rolls {lane_set3(&rare.rolling_impulse,0,{})}
+        contact_block_solve(st,block,&st.wide.warm[spare],rare,w.desc.contact_speed,false)
+        contact_block_restitution(st,block,rare,w.desc.restitution_threshold)
         for &point,i in block.points[:block.count] {lane_set(&point.normal_impulse,0,lane_get(&point.normal_impulse,0)+applied[i])}
         for k in 0..<2 {lane_set(&block.friction_impulse[k],0,lane_get(&block.friction_impulse[k],0)+friction[k])}
         lane_set(&block.twist_impulse,0,lane_get(&block.twist_impulse,0)+twist)
-        lane_set3(&block.rolling_impulse,0,lane_get3(&block.rolling_impulse,0)+rolling)
+        if rolls {lane_set3(&rare.rolling_impulse,0,lane_get3(&rare.rolling_impulse,0)+rolling)}
         contacts_store_task(w,spare,spare+1,0)
     }
     for body in ([2]^Body{a,b}) {

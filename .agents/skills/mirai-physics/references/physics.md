@@ -72,12 +72,25 @@ the characters, events, sleep, breakables.
 - **Soft step:** each substep solves with bias, integrates and relaxes without it. Restitution goes
   once at the end, so a deep overlap does not bounce.
 - **Colors:** contacts and joints share one graph, so each color is one dispatch.
+- **Lanes:** contacts are prepared, solved and stored eight at a time, and common joints solved,
+  from structs laid out as rows of eight floats (their `#assert`s keep the layout). `avx2.odin` has
+  the tasks once more for processors with AVX2 (`Step.avx2`); both give the same bits, so what they
+  call with lanes has to be inlined and nothing may fuse a product and a sum.
+- **Narrow phase** (`narrow.odin`): a pair keeps its manifolds until a point of B moves
+  `CARRY_DISTANCE` in the frame of A (less for round shapes), and shapes known to be a `gap` apart
+  stay apart until they move that much. Only the rest go through `contact_update`.
+- **Awake contacts** are walked in order of slot (`Step.awake_contacts`), which is memory order.
+- **Broad phase:** the moved proxies enter the tree at once, and its rebuild, by the middle of the
+  longest side, runs in parts that do not depend on the workers. Whatever makes a shape look again
+  for pairs it already met (a filter, a type, a joint) calls `shape_moved`; `shape_grown` is only
+  for a box that moved.
 - **Islands** persist and are state. Kinematics are an island of their own and statics of none.
 - The step walks lists of what is awake, never whole pools.
 
 ### Bullets
 
-Fast bodies are swept against statics. `bullet` adds dynamics and other bullets: use it for
+Fast bodies are swept against statics; what slides along a mesh without closing in on it is not
+stopped. `bullet` adds dynamics and other bullets: use it for
 projectiles, and for whatever has to be noticed by a trigger that moves.
 
 ### Bullets and overlaps
@@ -152,7 +165,8 @@ returns. Without it everything runs inline.
 ## `std/spatial`
 
 `Dynamic_Tree` for what moves and `Bvh` for what does not. Neither allocates to query. The copy of a
-tree is by stamped chunks, as the snapshot needs.
+tree is by stamped chunks, as the snapshot needs. `dynamic_tree_move_all` moves many leaves and
+rebuilds what is above them in parts that any thread can build.
 
 ## Debug draw
 

@@ -528,8 +528,8 @@ joints_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check 
         js.a,js.b=body_a.solver_index,body_b.solver_index
         js.ma,js.mb=0,0
         js.ia,js.ib={},{}
-        if js.a>=0 {js.ma,js.ia=st.params[js.a].inv_mass,st.params[js.a].inv_inertia}
-        if js.b>=0 {js.mb,js.ib=st.params[js.b].inv_mass,st.params[js.b].inv_inertia}
+        if js.a>=0 {js.ma,js.ia=st.masses[js.a].inv_mass,solver_inv_inertia(&st.masses[js.a])}
+        if js.b>=0 {js.mb,js.ib=st.masses[js.b].inv_mass,solver_inv_inertia(&st.masses[js.b])}
         js.ra=q_rotate(body_a.rotation,joint.frame_a.p-body_a.local_center)
         js.rb=q_rotate(body_b.rotation,joint.frame_b.p-body_b.local_center)
         js.qa,js.qb=body_a.rotation*joint.frame_a.q,body_b.rotation*joint.frame_b.q

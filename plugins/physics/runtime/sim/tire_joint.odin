@@ -338,8 +338,8 @@ tire_joints_prepare :: proc(w:^World) #no_bounds_check {
         st.tire_count+=1
         ma,mb:f32
         ia,ib:Mat3
-        if a>=0 {ma,ia=st.params[a].inv_mass,st.params[a].inv_inertia}
-        if b>=0 {mb,ib=st.params[b].inv_mass,st.params[b].inv_inertia}
+        if a>=0 {ma,ia=st.masses[a].inv_mass,solver_inv_inertia(&st.masses[a])}
+        if b>=0 {mb,ib=st.masses[b].inv_mass,solver_inv_inertia(&st.masses[b])}
         qa,qb:=body_a.rotation,body_b.rotation
         frame_qb:=qb*tire.frame_b.q
         origin_a:=q_rotate(qa,tire.local_point_a-body_a.local_center)

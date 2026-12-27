@@ -98,10 +98,10 @@ world_debug_draw :: proc(w:^World,out:^Debug_Draw,flags:Debug_Draw_Flags,region:
             if contact.flags&{.Touching,.Overlap}!={.Touching} {continue}
             for m in 0..<int(contact.manifold_count) {
                 manifold:=m==0?&w.manifolds[index]:&w.extra_manifolds[contact.extra][m-1]
-                for point in manifold.points[:manifold.count] {
+                for point,k in manifold.points[:manifold.count] {
                     if !meets({point.point,point.point},region,everywhere) {continue}
                     if out.point_count>=len(out.points) {out.points_dropped+=1;continue}
-                    out.points[out.point_count]={point.point,manifold.normal,point.separation,point.impulse}
+                    out.points[out.point_count]={point.point,manifold.normal,point.separation,manifold.impulses[k]}
                     out.point_count+=1
                 }
             }

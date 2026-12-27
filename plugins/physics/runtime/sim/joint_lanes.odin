@@ -3,34 +3,39 @@ package mirai_physics
 import cmath "core:math"
 import "core:simd"
 
-// Joints of every kernel but General are solved four at a time, like contacts: a block holds joints of one
+// Joints of every kernel but General are solved eight at a time, like contacts: a block holds joints of one
 // kernel and one graph color. The joints without color share bodies and run in order on blocks of one lane.
 // General joints go through joint_solve, one at a time.
 @(private) LANE_JOINT_KERNELS :: int(Joint_Kernel.General)
 
 @(private) Joint_Block :: struct($N:int) {
-    a,b:[N]i32,             // solver bodies, -1 when static or asleep
-    write_a,write_b:[N]i32, // the same for the bodies the joint moves, else -1
+    a,b:[N]i32,             // solver bodies, as in Contact_Block
     joint:[N]i32,           // slot of the joint, -1 in an empty lane
     kernel:Joint_Kernel,
     flags:Joint_Flags,      // of all the lanes
     _:[2]u32,
+    // At the poses of the substep, which only the passes with Step.moved_bodies find changed: the anchors from the
+    // centers of mass, the way from one to the other, and the inverse of the mass that resists moving them apart.
+    anchor_a,anchor_b,apart:[3]#simd[N]f32,
+    point_mass:Sym3(N),
     ma,mb:#simd[N]f32,
     ia,ib:Sym3(N),
-    angular_mass:Sym3(N),   // inverse of ia+ib
+    linear:[3]#simd[N]f32,
     ra,rb:[3]#simd[N]f32,   // anchors from the centers of mass at the start of the step, world axes
-    qa,qb:[4]#simd[N]f32,   // world rotation of the frames at the start of the step: x, y, z, w
     dc:[3]#simd[N]f32,      // center of B less center of A at the start of the step
+    // A joint that only holds a point reads nothing from here on.
+    frame_a,frame_b:[4]#simd[N]f32, // at the poses of the substep
+    qa,qb:[4]#simd[N]f32,   // world rotation of the frames at the start of the step: x, y, z, w
+    angular:[3]#simd[N]f32,
+    angular_mass:Sym3(N),   // inverse of ia+ib
     lower,upper,cone,length:#simd[N]f32,
     target,drive_speed,max_drive_impulse:#simd[N]f32, // of the drive: position, velocity and force times the substep
     drive_bias,drive_mass,drive_decay:#simd[N]f32,    // softness of the drive: rigid without a position
     target_q:[4]#simd[N]f32,                          // target relative quaternion for 3D spherical drive: x, y, z, w
     drive_omega:[3]#simd[N]f32,                       // target angular velocity in frame A for 3D spherical drive
     limit,drive,coned,drive_pos:#simd[N]u32,          // lanes that have each option
-    linear,angular:[3]#simd[N]f32,
     lower_impulse,upper_impulse,drive_impulse,cone_impulse:#simd[N]f32,
 }
-#assert(offset_of(Joint_Block(WIDE),ma)==96)
 
 @(private) Joint_Row :: struct($N:int) {lin,ang_a,ang_b:[3]#simd[N]f32,mass:#simd[N]f32}
 
@@ -81,14 +86,14 @@ normalize_length4 :: #force_inline proc "contextless" (v:[3]#simd[$N]f32) -> (n:
     return v*s,simd.select(long,l,zero)
 }
 @(private)
-atan2_lanes :: proc "contextless" (y,x:#simd[$N]f32) -> (out:#simd[N]f32) {
+atan2_lanes :: #force_inline proc "contextless" (y,x:#simd[$N]f32) -> (out:#simd[N]f32) {
     y,x:=y,x
     for i in 0..<N {lane_set(&out,i,cmath.atan2(lane_get(&y,i),lane_get(&x,i)))}
     return
 }
 // Angle of a revolute joint or twist of a spherical one, in (-pi,pi].
 @(private)
-twist_angle4 :: proc "contextless" (qa,qb:[4]#simd[$N]f32) -> #simd[N]f32 {
+twist_angle4 :: #force_inline proc "contextless" (qa,qb:[4]#simd[$N]f32) -> #simd[N]f32 {
     rel:=quat_mul4(quat_conj4(qa),qb)
     zero:#simd[N]f32=0
     x:=simd.select(simd.lanes_lt(rel[3],zero),-rel[0],rel[0])
@@ -97,9 +102,9 @@ twist_angle4 :: proc "contextless" (qa,qb:[4]#simd[$N]f32) -> #simd[N]f32 {
 @(private) sym_add4 :: #force_inline proc "contextless" (a,b:Sym3($N)) -> Sym3(N) {
     return {a.xx+b.xx,a.yy+b.yy,a.zz+b.zz,a.xy+b.xy,a.xz+b.xz,a.yz+b.yz}
 }
-// Solves k x = b for symmetric k; zero in the lanes where k is singular, with the tolerance of mat3_solve.
+// The inverse of symmetric k; zero in the lanes where k is singular, with the tolerance of mat3_inverse.
 @(private)
-sym_solve4 :: proc "contextless" (k:Sym3($N),b:[3]#simd[N]f32) -> [3]#simd[N]f32 {
+sym_inverse4 :: #force_inline proc "contextless" (k:Sym3($N)) -> Sym3(N) {
     zero:#simd[N]f32=0
     largest:#simd[N]f32=max(f32)
     scale:=simd.max(simd.max(simd.max(simd.abs(k.xx),simd.abs(k.yy)),simd.max(simd.abs(k.zz),simd.abs(k.xy))),simd.max(simd.abs(k.xz),simd.abs(k.yz)))
@@ -116,12 +121,11 @@ sym_solve4 :: proc "contextless" (k:Sym3($N),b:[3]#simd[N]f32) -> [3]#simd[N]f32
     s:=inv/det
     ok:=simd.bit_and(simd.bit_and(valid,simd.lanes_ge(simd.abs(det),MAT3_SINGULAR)),simd.lanes_le(simd.abs(s),largest))
     s=simd.select(ok,s,zero)
-    return {s*(c_xx*b.x+c_xy*b.y+c_xz*b.z),s*(c_xy*b.x+c_yy*b.y+c_yz*b.z),s*(c_xz*b.x+c_yz*b.y+c_zz*b.z)}
+    return {s*c_xx,s*c_yy,s*c_zz,s*c_xy,s*c_xz,s*c_yz}
 }
 // (ma+mb) I - [ra]x Ia [ra]x - [rb]x Ib [rb]x: the mass that resists moving the anchors apart.
 @(private)
 point_mass4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),ra,rb:[3]#simd[N]f32) -> (k:Sym3(N)) {
-    zero:#simd[N]f32=0
     m:=jb.ma+jb.mb
     k.xx,k.yy,k.zz=m,m,m
     add :: #force_inline proc "contextless" (k:^Sym3($N),i:Sym3(N),r:[3]#simd[N]f32) {
@@ -161,7 +165,7 @@ row_apply4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),row:^Joint_R
 
 // Soft TGS unilateral limit: speculative when c > 0, compliant with mass_scale and impulse_scale when violated.
 @(private)
-row_limits4 :: proc "contextless" (jb:^Joint_Block($N),row:^Joint_Row(N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),position:#simd[N]f32,lanes:#simd[N]u32) {
+row_limits4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),row:^Joint_Row(N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),position:#simd[N]f32,lanes:#simd[N]u32) {
     for is_upper in ([2]bool{false,true}) {
         c:=is_upper?jb.upper-position:position-jb.lower
         speculative:=simd.lanes_gt(c,pass.zero)
@@ -181,7 +185,7 @@ row_limits4 :: proc "contextless" (jb:^Joint_Block($N),row:^Joint_Row(N),a,b:^Bo
 // Drive and limits along one row, as axis_solve does them; `position` is the angle, translation or length along
 // it.
 @(private)
-row_solve4 :: proc "contextless" (jb:^Joint_Block($N),row:^Joint_Row(N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),position:#simd[N]f32,flags:Joint_Flags) {
+row_solve4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),row:^Joint_Row(N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),position:#simd[N]f32,flags:Joint_Flags) {
     if pass.warm {
         row_apply4(jb,row,a,b,jb.drive_impulse+jb.lower_impulse-jb.upper_impulse)
         return
@@ -205,11 +209,11 @@ row_solve4 :: proc "contextless" (jb:^Joint_Block($N),row:^Joint_Row(N),a,b:^Bod
 
 // The anchors coincide.
 @(private)
-joint_point4 :: proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),ra,rb,d:[3]#simd[N]f32) {
+joint_point4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),ra,rb,d:[3]#simd[N]f32) {
     impulse:=jb.linear
     if !pass.warm {
         speed:=b.v+cross4(b.w,rb)-a.v-cross4(a.w,ra)
-        impulse=-pass.mass_scale*sym_solve4(point_mass4(jb,ra,rb),speed+pass.bias_rate*d)-pass.impulse_scale*jb.linear
+        impulse=-pass.mass_scale*sym_mul4(jb.point_mass,speed+pass.bias_rate*d)-pass.impulse_scale*jb.linear
         jb.linear+=impulse
     }
     a.v-=jb.ma*impulse
@@ -220,7 +224,7 @@ joint_point4 :: proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^
 
 // The frames keep their relative rotation.
 @(private)
-joint_lock4 :: proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),qa,qb:[4]#simd[N]f32) {
+joint_lock4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),qa,qb:[4]#simd[N]f32) {
     impulse:=jb.angular
     if !pass.warm {
         rel:=quat_mul4(qb,quat_conj4(qa))
@@ -236,7 +240,7 @@ joint_lock4 :: proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^J
 
 // Two coupled rows along the Y and Z axes of frame A; `error` is their position error.
 @(private)
-joint_pair4 :: proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),row_y,row_z:^Joint_Row(N),kyy,kzz,kyz,error_y,error_z:#simd[N]f32,impulse:^[2]#simd[N]f32) {
+joint_pair4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^Joint_Pass(N),row_y,row_z:^Joint_Row(N),kyy,kzz,kyz,error_y,error_z:#simd[N]f32,impulse:^[2]#simd[N]f32) {
     applied:=impulse^
     if !pass.warm {
         rhs_y:=row_speed4(row_y,a,b)+pass.bias_rate*error_y
@@ -257,16 +261,29 @@ joint_pair4 :: proc "contextless" (jb:^Joint_Block($N),a,b:^Body_Wide(N),pass:^J
 @(private)
 joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block($N),warm:bool) #no_bounds_check {
     rest:=SOLVER_BODY_REST
-    a:=bodies_gather(st.bodies,jb.a,&rest,true)
-    b:=bodies_gather(st.bodies,jb.b,&rest,true)
+    a,b:Body_Wide(N)
+    if st.moved_bodies {
+        a=bodies_gather(st.bodies,jb.a,&rest,true)
+        b=bodies_gather(st.bodies,jb.b,&rest,true)
+        jb.anchor_a,jb.anchor_b=rotate4(a.dq,jb.ra),rotate4(b.dq,jb.rb)
+        jb.apart=b.dp-a.dp+jb.dc+jb.anchor_b-jb.anchor_a
+        if jb.kernel!=.Spherical || jb.flags!={} {jb.frame_a,jb.frame_b=quat_mul4(a.dq,jb.qa),quat_mul4(b.dq,jb.qb)}
+        if jb.kernel==.Fixed || jb.kernel==.Revolute || jb.kernel==.Spherical {jb.point_mass=sym_inverse4(point_mass4(jb,jb.anchor_a,jb.anchor_b))}
+    } else {
+        a=bodies_gather(st.bodies,jb.a,&rest,false)
+        b=bodies_gather(st.bodies,jb.b,&rest,false)
+    }
     use_bias:=st.use_bias && !warm
     soft:=use_bias?st.joint_softness:Softness{0,1,0}
     pass:=Joint_Pass(N){soft.bias_rate,soft.mass_scale,soft.impulse_scale,st.inv_h,0,1,warm,use_bias}
-    ra:=rotate4(a.dq,jb.ra)
-    rb:=rotate4(b.dq,jb.rb)
-    qa:=quat_mul4(a.dq,jb.qa)
-    qb:=quat_mul4(b.dq,jb.qb)
-    d:=b.dp-a.dp+jb.dc+rb-ra
+    ra,rb,d:=jb.anchor_a,jb.anchor_b,jb.apart
+    if jb.kernel==.Spherical && jb.flags=={} {
+        joint_point4(jb,&a,&b,&pass,ra,rb,d)
+        bodies_scatter(st.bodies,jb.a,&a)
+        bodies_scatter(st.bodies,jb.b,&b)
+        return
+    }
+    qa,qb:=jb.frame_a,jb.frame_b
     ax:=quat_axis4(qa,0)
     switch jb.kernel {
     case .Fixed:
@@ -402,42 +419,61 @@ joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block(
         }
     case .General:
     }
-    bodies_scatter(st.bodies,jb.write_a,&a)
-    bodies_scatter(st.bodies,jb.write_b,&b)
+    bodies_scatter(st.bodies,jb.a,&a)
+    bodies_scatter(st.bodies,jb.b,&b)
 }
 
 // Fills the lanes of a block from the joints of `slots`; a lane whose slot is -1 stays empty.
 @(private)
 joint_block_prepare :: proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds_check {
     st:=&w.step
-    jb^={}
-    for lane in 0..<N {jb.a[lane],jb.b[lane],jb.write_a[lane],jb.write_b[lane],jb.joint[lane]=-1,-1,-1,-1,slots[lane]}
+    jb.kernel,jb.flags=.Spherical,{}
+    jb.ma,jb.mb,jb.ia,jb.ib={},{},{},{}
+    jb.ra,jb.rb,jb.dc,jb.linear={},{},{},{}
+    for lane in 0..<N {
+        index:=slots[lane]
+        jb.a[lane],jb.b[lane],jb.joint[lane]=-1,-1,index
+        if index<0 {continue}
+        joint:=&w.joints[index]
+        body_a,body_b:=&w.bodies[joint.body_a],&w.bodies[joint.body_b]
+        a,b:=body_a.solver_index,body_b.solver_index
+        mass_a,mass_b:Solver_Mass
+        if a>=0 {mass_a=st.masses[a]}
+        if b>=0 {mass_b=st.masses[b]}
+        jb.kernel=joint.kernel
+        jb.flags+=joint.flags
+        jb.a[lane]=a<0 || mass_a.inv_mass>0?a:a|BODY_FIXED
+        jb.b[lane]=b<0 || mass_b.inv_mass>0?b:b|BODY_FIXED
+        lane_set(&jb.ma,lane,mass_a.inv_mass)
+        lane_set(&jb.mb,lane,mass_b.inv_mass)
+        lane_set_sym(&jb.ia,lane,solver_inv_inertia(&mass_a))
+        lane_set_sym(&jb.ib,lane,solver_inv_inertia(&mass_b))
+        lane_set3(&jb.ra,lane,q_rotate(body_a.rotation,joint.frame_a.p-body_a.local_center))
+        lane_set3(&jb.rb,lane,q_rotate(body_b.rotation,joint.frame_b.p-body_b.local_center))
+        lane_set3(&jb.dc,lane,body_b.center-body_a.center)
+        lane_set3(&jb.linear,lane,joint.linear_impulse)
+    }
+    // Joints that only hold a point, most of them, need nothing else, and its lines are left alone.
+    if jb.kernel==.Spherical && jb.flags=={} {return}
+    if jb.kernel==.Fixed || jb.kernel==.Prismatic || jb.kernel==.Spherical && .Drive in jb.flags {jb.angular_mass=sym_inverse4(sym_add4(jb.ia,jb.ib))}
+    jb.qa,jb.qb={},{}
+    jb.angular,jb.lower_impulse,jb.upper_impulse={},{},{}
+    jb.drive_impulse,jb.cone_impulse={},{}
+    jb.lower,jb.upper,jb.cone,jb.length,jb.target,jb.drive_speed,jb.max_drive_impulse={},{},{},{},{},{},{}
+    jb.drive_bias,jb.drive_mass,jb.drive_decay={},{},{}
+    jb.target_q,jb.drive_omega={},{}
+    jb.limit,jb.drive,jb.coned,jb.drive_pos={},{},{},{}
     for lane in 0..<N {
         index:=slots[lane]
         if index<0 {continue}
         joint:=&w.joints[index]
         axes:=&w.joint_axes[index]
-        body_a,body_b:=&w.bodies[joint.body_a],&w.bodies[joint.body_b]
-        a,b:=body_a.solver_index,body_b.solver_index
-        ma,mb:f32
-        ia,ib:Mat3
-        if a>=0 {ma,ia=st.params[a].inv_mass,st.params[a].inv_inertia}
-        if b>=0 {mb,ib=st.params[b].inv_mass,st.params[b].inv_inertia}
-        jb.kernel=joint.kernel
-        jb.flags+=joint.flags
-        jb.a[lane],jb.b[lane]=a,b
-        jb.write_a[lane],jb.write_b[lane]=ma>0?a:-1,mb>0?b:-1
-        lane_set(&jb.ma,lane,ma)
-        lane_set(&jb.mb,lane,mb)
-        lane_set_sym(&jb.ia,lane,ia)
-        lane_set_sym(&jb.ib,lane,ib)
-        if joint.kernel==.Fixed || joint.kernel==.Prismatic || joint.kernel==.Spherical && .Drive in joint.flags {lane_set_sym(&jb.angular_mass,lane,mat3_inverse(ia+ib))}
-        lane_set3(&jb.ra,lane,q_rotate(body_a.rotation,joint.frame_a.p-body_a.local_center))
-        lane_set3(&jb.rb,lane,q_rotate(body_b.rotation,joint.frame_b.p-body_b.local_center))
-        qa,qb:=body_a.rotation*joint.frame_a.q,body_b.rotation*joint.frame_b.q
+        qa,qb:=w.bodies[joint.body_a].rotation*joint.frame_a.q,w.bodies[joint.body_b].rotation*joint.frame_b.q
         lane_set(&jb.qa[0],lane,qa.x);lane_set(&jb.qa[1],lane,qa.y);lane_set(&jb.qa[2],lane,qa.z);lane_set(&jb.qa[3],lane,qa.w)
         lane_set(&jb.qb[0],lane,qb.x);lane_set(&jb.qb[1],lane,qb.y);lane_set(&jb.qb[2],lane,qb.z);lane_set(&jb.qb[3],lane,qb.w)
-        lane_set3(&jb.dc,lane,body_b.center-body_a.center)
+        lane_set3(&jb.angular,lane,joint.angular_impulse)
+        lane_set(&jb.lower_impulse,lane,joint.lower_impulse)
+        lane_set(&jb.upper_impulse,lane,joint.upper_impulse)
         axis:=joint_kernel_axis(joint.kernel,axes.linear_axes,axes.angular_axes)
         lane_set(&jb.lower,lane,axis.lower)
         lane_set(&jb.upper,lane,axis.upper)
@@ -465,10 +501,6 @@ joint_block_prepare :: proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds
         lane_mask_set(&jb.drive,lane,.Drive in joint.flags)
         lane_mask_set(&jb.coned,lane,.Cone in joint.flags)
         lane_mask_set(&jb.drive_pos,lane,.Drive in joint.flags && .Position in axis.drive)
-        lane_set3(&jb.linear,lane,joint.linear_impulse)
-        lane_set3(&jb.angular,lane,joint.angular_impulse)
-        lane_set(&jb.lower_impulse,lane,joint.lower_impulse)
-        lane_set(&jb.upper_impulse,lane,joint.upper_impulse)
         lane_set(&jb.drive_impulse,lane,joint.drive_impulse)
         lane_set(&jb.cone_impulse,lane,joint.cone_impulse)
     }
@@ -480,7 +512,9 @@ joint_block_store :: proc(w:^World,jb:^Joint_Block($N)) #no_bounds_check {
         index:=jb.joint[lane]
         if index<0 {continue}
         joint:=&w.joints[index]
-        joint.linear_impulse,joint.angular_impulse=lane_get3(&jb.linear,lane),lane_get3(&jb.angular,lane)
+        joint.linear_impulse=lane_get3(&jb.linear,lane)
+        if jb.kernel==.Spherical && jb.flags=={} {continue}
+        joint.angular_impulse=lane_get3(&jb.angular,lane)
         joint.lower_impulse,joint.upper_impulse=lane_get(&jb.lower_impulse,lane),lane_get(&jb.upper_impulse,lane)
         joint.drive_impulse,joint.cone_impulse=lane_get(&jb.drive_impulse,lane),lane_get(&jb.cone_impulse,lane)
     }
@@ -499,7 +533,7 @@ joint_singles_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds
 }
 
 @(private)
-joint_blocks :: proc(st:^Step,blocks:[]Joint_Block($N)) {
+joint_blocks :: #force_inline proc(st:^Step,blocks:[]Joint_Block($N)) {
     warm:=st.pass==.Warm_Start
     for &jb in blocks {joint_block_solve(st,&jb,warm)}
 }

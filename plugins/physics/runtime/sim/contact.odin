@@ -1,5 +1,6 @@
 package mirai_physics
 
+import "base:intrinsics"
 import cmath "core:math"
 import "core:mem"
 import "core:slice"
@@ -126,6 +127,22 @@ pair_set_rebuild :: proc "contextless" (w:^World) #no_bounds_check {
     ps.dirty=false
 }
 
+@(private) bit_set_on :: #force_inline proc "contextless" (bits:[]u64,index:i32) #no_bounds_check {bits[index>>6]|=1<<u64(index&63)}
+@(private) bit_set_off :: #force_inline proc "contextless" (bits:[]u64,index:i32) #no_bounds_check {bits[index>>6]&~=1<<u64(index&63)}
+@(private) bit_set_has :: #force_inline proc "contextless" (bits:[]u64,index:i32) -> bool #no_bounds_check {return bits[index>>6]&(1<<u64(index&63))!=0}
+
+// Makes Step.awake_contacts again after a copy of the state.
+@(private)
+awake_contacts_sync :: proc "contextless" (w:^World) #no_bounds_check {
+    st:=&w.step
+    if !st.awake_contacts_stale {return}
+    st.awake_contacts_stale=false
+    mem.zero_slice(st.awake_contacts)
+    for &c,i in w.contacts[:w.contact_high] {
+        if c.shape_b>=0 && .Awake in (w.bodies[c.body_a].flags+w.bodies[c.body_b].flags) {bit_set_on(st.awake_contacts,i32(i))}
+    }
+}
+
 @(private)
 contact_mix_material :: proc "contextless" (w:^World,contact:^Contact) {
     a,b:=&w.shapes[contact.shape_a],&w.shapes[contact.shape_b]
@@ -156,6 +173,8 @@ contact_create :: proc(w:^World,shape_a,shape_b:i32) -> i32 {
     contact:=&w.contacts[index]
     contact^={shape_a=a,shape_b=b,body_a=w.shapes[a].body,body_b=w.shapes[b].body,extra=-1}
     pair_set_insert(&w.step.pair_set,a,b,index)
+    if .Awake in (w.bodies[contact.body_a].flags+w.bodies[contact.body_b].flags) {bit_set_on(w.step.awake_contacts,index)}
+    bit_set_off(w.step.visited,index)
     if filter_response(w.shapes[a].filter,w.shapes[b].filter)==.Overlap {contact.flags+={.Overlap}}
     contact_mix_material(w,contact)
     if w.shapes[a].type>=.Mesh {
@@ -169,7 +188,7 @@ contact_create :: proc(w:^World,shape_a,shape_b:i32) -> i32 {
         } else {
             w.stats.manifold_capacity_exhausted+=1
         }
-        if contact.extra>=0 {stamp(w,.Blocks,contact.extra);w.blocks[contact.extra]={}}
+        if contact.extra>=0 {stamp(w,.Blocks,contact.extra);w.blocks[contact.extra]={};contact.flags+={.Extra}}
     }
     for body_index,side in ([2]i32{contact.body_a,contact.body_b}) {
         body:=&w.bodies[body_index]
@@ -211,6 +230,8 @@ contact_destroy :: proc(w:^World,index:i32,wake:=true) {
     }
     stamp(w,contact)
     contact^={shape_a=w.contact_free,shape_b=-1,extra=-1}
+    // Last: the bodies it woke set it.
+    bit_set_off(w.step.awake_contacts,index)
     w.contact_free=index
     w.contact_count-=1
 }
@@ -260,16 +281,21 @@ Pair_Gather :: struct #align(64) {
 }
 
 @(private)
-pair_visit :: proc(data:rawptr,user_a,user_b:u64) #no_bounds_check {
+pair_visit :: proc(data:rawptr,pairs:[][2]u64) #no_bounds_check {
     g:=(^Pair_Gather)(data)
-    a,b:=i32(user_a),i32(user_b)
-    if a==b {return}
     w:=g.w
-    if pair_set_find(&w.step.pair_set,a,b)>=0 {return}
-    if !shapes_should_collide(w,&w.shapes[a],&w.shapes[b]) {return}
-    if g.count<len(g.pairs) {g.pairs[g.count]=pair_set_key(a,b)}
-    g.count+=1
+    for pair in pairs {
+        a,b:=i32(pair[0]),i32(pair[1])
+        if math.aabb_overlaps(w.step.paired[a],w.step.paired[b]) {continue}
+        if pair_set_find(&w.step.pair_set,a,b)>=0 {continue}
+        if !shapes_should_collide(w,&w.shapes[a],&w.shapes[b]) {continue}
+        if g.count<len(g.pairs) {g.pairs[g.count]=pair_set_key(a,b)}
+        g.count+=1
+    }
 }
+
+@(private) PAIR_SEEDS :: 16 // subtrees that a worker takes together
+@(private) pair_blocks :: #force_inline proc "contextless" (seeds:int) -> int {return (seeds+PAIR_SEEDS-1)/PAIR_SEEDS}
 
 // Each moved pair belongs to one subtree (its lowest common ancestor) or one cross-tree seed.
 @(private)
@@ -278,6 +304,7 @@ pairs_task :: proc(data:rawptr,first,last,worker:int) {
     st:=&w.step
     tree:=&w.trees[DYNAMIC_TREE]
     g:=&st.pair_workers[worker]
+    own:=pair_blocks(st.self_count)
     for i in first..<last {
         if st.pair_replay {
             g.pairs=st.pairs[st.pair_offsets[i]:st.pair_offsets[i+1]]
@@ -285,18 +312,20 @@ pairs_task :: proc(data:rawptr,first,last,worker:int) {
             g.count=0
         }
         start:=g.count
-        if i<st.self_count {
-            node:=&tree.nodes[st.dyn_internals[i]]
-            spatial.dynamic_tree_collide_subtrees(tree,tree,node.child1,node.child2,st.dyn_moved_bits,st.dyn_moved_bits,g,pair_visit)
+        if i<own {
+            seeds:[PAIR_SEEDS]spatial.Tree_Node_Pair=---
+            internals:=st.dyn_internals[i*PAIR_SEEDS:min((i+1)*PAIR_SEEDS,st.self_count)]
+            for index,k in internals {seeds[k]={tree.nodes[index].child1,tree.nodes[index].child2}}
+            spatial.dynamic_tree_collide_subtrees(tree,tree,seeds[:len(internals)],st.dyn_moved_bits,st.dyn_moved_bits,g,pair_visit)
         } else {
-            seed:=st.cross_seeds[i-st.self_count]
-            spatial.dynamic_tree_collide_subtrees(tree,&w.trees[STATIC_TREE],seed.a,seed.b,st.dyn_moved_bits,st.static_moved_bits,g,pair_visit)
+            seeds:=st.cross_seeds[(i-own)*PAIR_SEEDS:min((i-own+1)*PAIR_SEEDS,st.cross_seed_count)]
+            spatial.dynamic_tree_collide_subtrees(tree,&w.trees[STATIC_TREE],seeds,st.dyn_moved_bits,st.static_moved_bits,g,pair_visit)
         }
         if !st.pair_replay {st.pair_offsets[i]=g.count-start}
     }
 }
 
-// Worker slices compact in place. If any fills, prefix counts give each subtree its own output
+// Worker slices compact in place. If any fills, prefix counts give each block of subtrees its own output
 // range on a parallel retry, truncating in tree order even when the contact capacity is exceeded.
 @(private)
 pairs_gather :: proc(w:^World,self_count:int) -> (total:int,overflow:bool) {
@@ -307,8 +336,8 @@ pairs_gather :: proc(w:^World,self_count:int) -> (total:int,overflow:bool) {
     for &g,i in st.pair_workers {
         g={w=w,pairs=st.pairs[i*capacity/workers:(i+1)*capacity/workers]}
     }
-    count:=self_count+st.cross_seed_count
-    grain:=clamp(count/(4*workers),1,32)
+    count:=pair_blocks(self_count)+pair_blocks(st.cross_seed_count)
+    grain:=clamp(count/(4*workers),1,4)
     world_parallel(w,count,grain,w,pairs_task)
     for &g in st.pair_workers {
         if g.count>len(g.pairs) {
@@ -370,18 +399,28 @@ pairs_update :: proc(w:^World) {
     }
     // Pairs that did not fit are searched again at the next step.
     if !overflow {
-        for i in st.moved[:moved] {stamp(w,.Shapes,i);w.shapes[i].flags-={.Moved}}
+        for i in st.moved[:moved] {
+            stamp(w,.Shapes,i)
+            w.shapes[i].flags-={.Moved}
+            st.paired[i]=w.shapes[i].fat
+        }
         w.moved_head=-1
+    } else {
+        // Nor do they count as found: a contact of theirs may end before they are.
+        for i in st.moved[:moved] {st.paired[i]=math.AABB_EMPTY}
     }
-    if dyn_internal_count>=2 {
+    // What the step moved it already rebuilt (proxies_update); this is for what was made or placed since.
+    if dyn_tree.placed>0 && dyn_internal_count>=2 {
         spatial.dynamic_tree_rebuild_incremental(dyn_tree,st.dyn_moved_bits,&st.tree_scratch)
     }
     spatial.dynamic_tree_clear_moved(st.dyn_moved[:dyn_moved_count],st.dyn_internals[:dyn_internal_count],st.dyn_moved_bits)
     spatial.dynamic_tree_clear_moved(st.static_moved[:static_moved_count],st.static_internals[:static_internal_count],st.static_moved_bits)
 }
 
+// The manifolds of a pair, `xf` shape B in the frame of A, and, without any, how far apart it proved the shapes
+// when it knows it, else a gap that is not above the speculative distance.
 @(private)
-shapes_collide :: proc(w:^World,a,b:^Shape,xf:Transform,speculative:f32,out:^[1+EXTRA_MANIFOLDS]Local_Manifold,sat:^Sat_Cache) -> int #no_bounds_check {
+shapes_collide :: proc(w:^World,a,b:^Shape,xf:Transform,speculative:f32,out:^[1+EXTRA_MANIFOLDS]Local_Manifold,sat:^Sat_Cache) -> (count:int,gap:f32) #no_bounds_check {
     m:=&out[0]
     m.count=0
     switch a.type {
@@ -397,7 +436,7 @@ shapes_collide :: proc(w:^World,a,b:^Shape,xf:Transform,speculative:f32,out:^[1+
         }
     case .Box,.Hull:
         if a.radius+b.radius>0 {
-            collide_rounded(w,m,a,b,xf,speculative,sat)
+            gap=collide_rounded(w,m,a,b,xf,speculative,sat)
             break
         }
         storage_a,storage_b:Box_Hull=---,---
@@ -411,36 +450,44 @@ shapes_collide :: proc(w:^World,a,b:^Shape,xf:Transform,speculative:f32,out:^[1+
             collide_hull_capsule(m,&hull_a,xf.p-axis,xf.p+axis,b.size.x,speculative)
         case .Box,.Hull:
             if a.type==.Box && b.type==.Box {
-                collide_boxes(m,a.size,b.size,xf,speculative)
+                gap=collide_boxes(m,a.size,b.size,xf,speculative)
                 break
             }
             hull_b:=b.type==.Box?box_hull(&storage_b,b.size):shape_hull_of(w,b,false,&scaled_b)^
-            collide_hulls(m,&hull_a,&hull_b,xf,speculative,sat)
+            gap=collide_hulls(m,&hull_a,&hull_b,xf,speculative,sat,w.step.avx2)
         }
     case .Cylinder:
         collide_cylinder(w,m,a,b,xf,speculative)
     case .Mesh:
-        return mesh_collide(w,&w.meshes[a.resource].mesh,b,xf,speculative,out)
+        return mesh_collide(w,&w.meshes[a.resource].mesh,b,xf,speculative,out),0
     case .Heightfield:
-        return heightfield_collide(w,&w.heightfields[a.resource].field,b,xf,speculative,out)
+        return heightfield_collide(w,&w.heightfields[a.resource].field,b,xf,speculative,out),0
     }
-    return m.count>0?1:0
+    return m.count>0?1:0,gap
 }
 
 // Carries the impulses of the points that persist: matched by feature id, or else by position on shape A,
 // because clipping near-coincident edges names the same point differently from one step to the next.
 @(private)
 manifold_state_update :: proc "contextless" (state:^Manifold_State,local:^Local_Manifold) #no_bounds_check {
+    // Most pairs are apart and were.
+    if local.count==0 {
+        if state.count!=0 {
+            state.count,state.normal=0,{}
+            state.friction_impulse,state.twist_impulse,state.rolling_impulse={},0,{}
+        }
+        state.surface=local.surface
+        return
+    }
     old:=state^
     state.count=local.count
     state.surface=local.surface
-    state.normal=local.count>0?local.normal:{}
+    state.normal=local.normal
     used,matched:[MANIFOLD_MAX_POINTS]bool
     for i in 0..<int(local.count) {
         id:=local.points[i].id
         state.ids[i]=id
-        state.points[i]=local.points[i].point
-        state.separations[i]=local.points[i].separation
+        state.points[i]={local.points[i].point,local.points[i].separation}
         state.normal_impulses[i]=0
         for j in 0..<int(old.count) {
             if old.ids[j]==id && !used[j] {
@@ -456,14 +503,14 @@ manifold_state_update :: proc "contextless" (state:^Manifold_State,local:^Local_
         nearest_distance:f32=MATCH_DISTANCE*MATCH_DISTANCE
         for j in 0..<int(old.count) {
             if used[j] {continue}
-            if d:=length2(old.points[j]-local.points[i].point);d<nearest_distance {nearest=j;nearest_distance=d}
+            if d:=length2(old.points[j].point-local.points[i].point);d<nearest_distance {nearest=j;nearest_distance=d}
         }
         if nearest>=0 {
             state.normal_impulses[i]=old.normal_impulses[nearest]
             used[nearest]=true
         }
     }
-    if local.count==0 || old.count==0 {
+    if old.count==0 {
         state.friction_impulse={}
         state.twist_impulse=0
         state.rolling_impulse={}
@@ -471,18 +518,36 @@ manifold_state_update :: proc "contextless" (state:^Manifold_State,local:^Local_
 }
 
 @(private)
-manifold_to_world :: proc "contextless" (out:^Manifold,local:^Local_Manifold,xf:Transform,center_a,center_b:Vec3) #no_bounds_check {
+manifold_to_world :: proc "contextless" (out:^Manifold,local:^Local_Manifold,xf:Transform) #no_bounds_check {
     out.normal=q_rotate(xf.q,local.normal)
     out.count=local.count
     out.surface=local.surface
-    for i in 0..<int(local.count) {
-        point:=xf_point(xf,local.points[i].point)
-        out.points[i]={point-center_a,point-center_b,point,local.points[i].separation,0,0}
-    }
+    for i in 0..<int(local.count) {out.points[i]={xf_point(xf,local.points[i].point),local.points[i].separation}}
+    out.impulses,out.approaches={},{}
 }
 
-@(private) CARRY_DISTANCE :: 0.001 // m that B may move in the frame of A before its manifolds are collided again
-@(private) CARRY_COS :: 0.9998477 // cosine of half the 2 degrees that B may turn in the frame of A
+// How far any point of B may go in the frame of A before the pair collides again. Below the speculative distance
+// shapes without points cannot have come to touch. The point under a round shape rolls away from under it, so
+// that it goes less.
+@(private) CARRY_DISTANCE :: SPECULATIVE_DISTANCE
+@(private) CARRY_ROUND_DISTANCE :: 0.001 // m, of its origin, turning no more than CARRY_ROUND_COS
+@(private) CARRY_ROUND_COS :: 0.9998477  // cosine of half of 2 degrees
+@(private) CARRY_COS :: 0.5 // a null rotation carries nothing
+
+// Whether the narrow phase of a pair at `relative` still holds, as narrow_group does it.
+@(private)
+pair_carries :: #force_inline proc "contextless" (contact:^Contact,b:^Shape,xf_b,relative:Transform) -> bool {
+    old:=contact.relative
+    cosine:=abs(q_dot(relative.q,old.q))
+    if .Special in contact.flags {
+        return cosine>=CARRY_ROUND_COS && length2(relative.p-old.p)<=CARRY_ROUND_DISTANCE*CARRY_ROUND_DISTANCE
+    }
+    if cosine<CARRY_COS {return false}
+    half:=0.5*(b.fat.max-b.fat.min)
+    center:=xf_inv_point(xf_b,b.fat.min+half)
+    travel:=length(xf_point(relative,center)-xf_point(old,center))
+    return travel+2*cmath.sqrt(max(1-cosine*cosine,0))*length(half)<CARRY_DISTANCE
+}
 
 // The manifolds of the last narrow phase with B at `relative` in the frame of A: each point keeps its place on
 // A and its place on B moves with B, so the separation follows the motion along the normal.
@@ -494,8 +559,8 @@ manifolds_carry :: proc "contextless" (w:^World,contact:^Contact,relative:Transf
         local:=&out[m]
         local.normal,local.count,local.surface=state.normal,state.count,state.surface
         for i in 0..<int(state.count) {
-            half:=0.5*state.separations[i]*state.normal
-            on_a,on_b:=state.points[i]-half,xf_point(move,state.points[i]+half)
+            half:=0.5*state.points[i].separation*state.normal
+            on_a,on_b:=state.points[i].point-half,xf_point(move,state.points[i].point+half)
             local.points[i]={0.5*(on_a+on_b),dot(on_b-on_a,state.normal),state.ids[i]}
         }
     }
@@ -503,12 +568,13 @@ manifolds_carry :: proc "contextless" (w:^World,contact:^Contact,relative:Transf
 
 // Narrow phase of one contact. Writes only to the contact and its manifolds, so contacts update in parallel.
 @(private)
-contact_update :: proc(w:^World,index:i32) #no_bounds_check {
+contact_update :: proc(w:^World,index:i32,may_carry:bool) #no_bounds_check {
     contact:=&w.contacts[index]
     a,b:=&w.shapes[contact.shape_a],&w.shapes[contact.shape_b]
     stamp(w,contact)
     if contact.extra>=0 {stamp(w,.Blocks,contact.extra)}
-    contact.flags-={.Started,.Stopped,.Disjoint}
+    contact.flags-={.Started,.Stopped,.Disjoint,.Special}
+    if .Special in (a.flags+b.flags) {contact.flags+={.Special}}
     was_touching:=.Touching in contact.flags
     if !math.aabb_overlaps(a.fat,b.fat) {
         contact.flags+={.Disjoint}
@@ -528,15 +594,17 @@ contact_update :: proc(w:^World,index:i32) #no_bounds_check {
     // and cuts) always collides.
     carry:=!overlap && w.cut_count==0 && (a.flags+b.flags)&{.One_Way,.Twin}=={} && .Character not_in (body_a.flags+body_b.flags)
     count:int
-    if carry && length2(relative.p-contact.relative.p)<=CARRY_DISTANCE*CARRY_DISTANCE && abs(q_dot(relative.q,contact.relative.q))>=CARRY_COS {
+    if carry && may_carry && pair_carries(contact,b,xf_b,relative) {
         count=int(contact.manifold_count)
         manifolds_carry(w,contact,relative,&locals,count)
         contact.flags+={.Carried}
     } else {
-        count=shapes_collide(w,a,b,relative,overlap?0:speculative,&locals,&contact.sat)
+        gap:f32
+        count,gap=shapes_collide(w,a,b,relative,overlap?0:speculative,&locals,&contact.sat)
         // Only the triangles of a mesh or a heightfield name their surface.
         if a.type<.Mesh {for &local in locals[:count] {local.surface=0}}
         contact.relative=carry?relative:{}
+        contact.gap=carry && count==0?gap:0
         contact.flags-={.Carried}
     }
     if count>0 && (w.cut_count>0 || .Twin in (a.flags+b.flags)) {count=manifolds_cut(w,contact,a,b,xf_a,&locals,count)}
@@ -558,22 +626,16 @@ contact_update :: proc(w:^World,index:i32) #no_bounds_check {
         if count==0 {locals[0].count,locals[0].surface=0,0}
         // A contact of a copy of a twin is solved in the frame of the body of the copy.
         frame:=xf_a
-        center_a,center_b:=body_a.center,body_b.center
-        if .Twin in (a.flags+b.flags) {
-            to:=xf_inv(contact_through(w,contact))
-            frame=xf_mul(to,xf_a)
-            center_a=xf_point(to,xf_point(twin_through(w,a),center_a))
-            center_b=xf_point(to,xf_point(twin_through(w,b),center_b))
-        }
+        if .Twin in (a.flags+b.flags) {frame=xf_mul(xf_inv(contact_through(w,contact)),xf_a)}
         carried:=.Carried in contact.flags
         if !carried {manifold_state_update(&contact.manifold,&locals[0])}
-        manifold_to_world(&w.manifolds[index],&locals[0],frame,center_a,center_b)
+        manifold_to_world(&w.manifolds[index],&locals[0],frame)
         if contact.extra>=0 {
             block:=&w.blocks[contact.extra]
             for i in 1..=EXTRA_MANIFOLDS {
                 if i>=count {locals[i].count,locals[i].surface=0,0}
                 if !carried {manifold_state_update(&block.manifolds[i-1],&locals[i])}
-                manifold_to_world(&w.extra_manifolds[contact.extra][i-1],&locals[i],frame,center_a,center_b)
+                manifold_to_world(&w.extra_manifolds[contact.extra][i-1],&locals[i],frame)
             }
         }
     }
@@ -609,11 +671,6 @@ one_way_passes :: proc "contextless" (w:^World,contact:i32,one_way:^Shape,motion
     return dot(motion,q_rotate(shape_transform_of(w,one_way).q,UP))>=0
 }
 
-@(private)
-narrow_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
-    w:=(^World)(data)
-    for i in first..<last {contact_update(w,w.step.active[i])}
-}
 
 @(private)
 contact_handles :: proc(w:^World,contact:^Contact) -> (shape_a,shape_b:Shape_Handle,body_a,body_b:Body_Handle) {
@@ -669,73 +726,70 @@ contact_stopped :: proc(w:^World,contact:^Contact) {
     if .Overlap not_in contact.flags {island_unlink(w,contact.body_a,contact.body_b)}
 }
 
-// Narrow phase of the step: updates every contact with an awake body, in the order of the awake bodies, then
-// applies in order the consequences that touch shared state: events, wake-ups and the removal of separated pairs.
+// Narrow phase of the step: updates every contact with an awake body, in the order of their slots, which is that
+// of memory, then applies in order the consequences that touch shared state: events, wake-ups and the removal of
+// separated pairs.
 @(private)
 contacts_update :: proc(w:^World) #no_bounds_check {
     st:=&w.step
+    awake_contacts_sync(w)
     count:=0
-    // One of two awake bodies comes from the lower slot.
-    for index:=w.awake_head;index>=0;index=w.bodies[index].awake_next {
-        for key:=w.bodies[index].contact_list;key>=0; {
-            contact:=&w.contacts[key>>1]
-            other:=key&1==0?contact.body_b:contact.body_a
-            if .Awake not_in w.bodies[other].flags || other>index {
-                st.active[count]=key>>1
-                count+=1
-                stamp(w,contact)
-                contact.flags+={.Visited}
-            }
-            key=contact.edges[key&1].next
+    words:=(int(w.contact_high)+63)/64
+    for word,k in st.awake_contacts[:words] {
+        st.visited[k]=word
+        for bits:=word;bits!=0;bits&=bits-1 {
+            st.active[count]=i32(k*64)+i32(intrinsics.count_trailing_zeros(bits))
+            count+=1
         }
     }
-    world_parallel(w,count,32,w,narrow_task)
+    world_parallel(w,count,NARROW_GRAIN,w,st.avx2?narrow_avx2_task:narrow_task)
     st.woken_count=0
-    kept:=0
-    for i in st.active[:count] {
-        contact:=&w.contacts[i]
-        if .Stopped in contact.flags {contact_stopped(w,contact)}
-        if .Disjoint in contact.flags {
-            contact_destroy(w,i,false)
-            continue
+    kept,carried:=0,0
+    for i,k in st.active[:count] {
+        result:=st.narrowed[k]
+        carried+=int(.Carried in result.flags)
+        if result.flags&{.Stopped,.Disjoint}!={} {
+            contact:=&w.contacts[i]
+            if .Stopped in contact.flags {contact_stopped(w,contact)}
+            if .Disjoint in contact.flags {
+                contact_destroy(w,i,false)
+                continue
+            }
         }
-        st.active[kept]=i
+        st.active[kept],st.narrowed[kept]=i,result
         kept+=1
-        if .Touching not_in contact.flags {continue}
-        if .Overlap in contact.flags {
-            if .Started in contact.flags && !overlap_shared(w,contact,false) {
+        if result.flags&{.Started,.Overlap}=={.Started,.Overlap} {
+            contact:=&w.contacts[i]
+            if !overlap_shared(w,contact,false) {
                 shape_a,shape_b,body_a,body_b:=contact_handles(w,contact)
                 users,swapped:=event_users(w,contact.shape_a,contact.shape_b)
                 event_push(w,w.events.overlap_begin,2,Overlap_Event{shape_a,shape_b,body_a,body_b,false,users})
                 event_push(w,w.events.overlap_begin,2,Overlap_Event{shape_b,shape_a,body_b,body_a,false,swapped})
             }
-            continue
         }
-        // A sleeping dynamic body wakes, with its island, when touched by an awake dynamic body or by a
-        // kinematic body that moves. body_wake lists who woke.
-        for pair in ([2][2]i32{{contact.body_a,contact.body_b},{contact.body_b,contact.body_a}}) {
-            body,other:=&w.bodies[pair[0]],&w.bodies[pair[1]]
-            if body.type!=.Dynamic || .Awake in body.flags || .Awake not_in other.flags {continue}
-            if other.type==.Dynamic || other.linear_velocity!={} || other.angular_velocity!={} {body_wake(w,pair[0])}
-        }
+        // body_wake lists who woke.
+        if result.wakes==1 {body_wake(w,result.body_a)}
+        if result.wakes==2 {body_wake(w,result.body_b)}
     }
     // The contacts of the islands woken here were skipped above: their manifolds are stale.
     for body_index in st.woken[:st.woken_count] {
         for key:=w.bodies[body_index].contact_list;key>=0; {
-            contact_index:=key>>1
-            contact:=&w.contacts[contact_index]
+            index:=key>>1
+            contact:=&w.contacts[index]
             key=contact.edges[key&1].next
-            if .Visited in contact.flags {continue}
-            contact_update(w,contact_index)
+            if bit_set_has(st.visited,index) {continue}
+            contact_update(w,index,true)
             if .Stopped in contact.flags {contact_stopped(w,contact)}
             if .Disjoint in contact.flags {
-                contact_destroy(w,contact_index,false)
+                contact_destroy(w,index,false)
                 continue
             }
-            contact.flags+={.Visited}
-            st.active[kept]=contact_index
+            bit_set_on(st.visited,index)
+            st.active[kept],st.narrowed[kept]=index,narrow_result(w,contact)
+            carried+=int(.Carried in contact.flags)
             kept+=1
         }
     }
     st.active_count=kept
+    w.stats.carried_contacts=carried
 }

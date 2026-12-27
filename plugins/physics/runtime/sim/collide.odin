@@ -1,5 +1,7 @@
 package mirai_physics
 
+import "base:intrinsics"
+import "core:simd"
 import cmath "core:math"
 import math "mirai:std/math"
 
@@ -204,9 +206,13 @@ hull_face_contact :: proc "contextless" (m:^Local_Manifold,reference,incident:^H
     plane:=reference.planes[face]
     normal_in_incident:=q_inv_rotate(xf.q,plane.n)
     incident_face:=0
-    lowest:=max(f32)
-    for p,i in incident.planes {
-        if d:=dot(p.n,normal_in_incident);d<lowest {lowest=d;incident_face=i}
+    if incident.lanes!=nil {
+        incident_face=lanes_farthest(hull_lanes(incident,nil).normals,len(incident.planes),-normal_in_incident)
+    } else {
+        lowest:=max(f32)
+        for p,i in incident.planes {
+            if d:=dot(p.n,normal_in_incident);d<lowest {lowest=d;incident_face=i}
+        }
     }
     buffer_a,buffer_b:[CLIP_MAX]Clip_Vertex=---,---
     input,output:=buffer_a[:],buffer_b[:]
@@ -226,10 +232,15 @@ hull_face_contact :: proc "contextless" (m:^Local_Manifold,reference,incident:^H
         next:=reference.edges[edge].next
         v1:=reference.vertices[reference.edges[edge].origin]
         v2:=reference.vertices[reference.edges[next].origin]
-        side:=cross(normalize(v2-v1),plane.n)
-        count=clip_polygon(output,input,count,{side,dot(side,v1)},plane,edge)
-        input,output=output,input
-        if count<3 {return 0,false}
+        side:=cross(v2-v1,plane.n)
+        offset:=dot(side,v1)
+        beyond:=false
+        for v in input[:count] {beyond|=dot(side,v.p)>offset}
+        if beyond {
+            count=clip_polygon(output,input,count,{side,offset},plane,edge)
+            input,output=output,input
+            if count<3 {return 0,false}
+        }
         edge=next
         if edge==first {break}
     }
@@ -246,6 +257,18 @@ hull_face_contact :: proc "contextless" (m:^Local_Manifold,reference,incident:^H
     m.normal=plane.n
     manifold_reduce(m,points[:],kept,speculative)
     return deepest,m.count>0
+}
+
+// The corner of `incident` deepest under a face of `reference`, as the only point.
+@(private)
+hull_corner_contact :: proc "contextless" (m:^Local_Manifold,reference,incident:^Hull,xf:Transform,face:int) #no_bounds_check {
+    plane:=reference.planes[face]
+    corner:=hull_support(incident,q_inv_rotate(xf.q,-plane.n))
+    p:=xf_point(xf,incident.vertices[corner])
+    separation:=plane_distance(plane,p)
+    m.normal=plane.n
+    m.points[0]={p-plane.n*(0.5*separation),separation,u32(reference.face_edges[face])<<16|u32(ID_OWNER_B|corner)}
+    m.count=1
 }
 
 // Expresses a manifold computed with B as the reference in the frame of A. Feature ids swap owners so a
@@ -279,71 +302,192 @@ edge_contact :: proc "contextless" (m:^Local_Manifold,p1,d1,p2,d2,normal:Vec3,in
 
 @(private) Sat_Axis :: struct {normal:Vec3,separation:f32,index_a,index_b:int}
 
-// SAT between two convex polyhedra with face clipping, in the frame of A; `xf` is B in that frame. Returns the
-// largest separation along the axes it tried, below the distance of the hulls; the axis of a cache that
-// decides returns its separation.
-collide_hulls :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache=nil) -> f32 #no_bounds_check {
-    m.count=0
-    if cache!=nil && sat_cache_try(m,a,b,xf,speculative,cache) {return cache.separation}
-    scratch:Sat_Cache
-    cache:=cache if cache!=nil else &scratch
-    cache^={}
-    vertices_b:[HULL_MAX_VERTICES]Vec3=---
-    normals_b:[HULL_MAX_FACES]Vec3=---
-    rotation:=q_matrix(xf.q)
-    for v,i in b.vertices {vertices_b[i]=rotation*v+xf.p}
-    for p,i in b.planes {normals_b[i]=rotation*p.n}
+// One edge of a hull in a lane: the normals of its two faces, its direction and its first point.
+@(private) Lane_Edges :: struct {n1,n2,direction,start:[3][HULL_MAX_HALF_EDGES/2+WIDE]f32,index:[HULL_MAX_HALF_EDGES/2]u16,count:int}
 
-    face_a:=Sat_Axis{separation=min(f32)}
-    for plane,i in a.planes {
-        separation:=max(f32)
-        for v in vertices_b[:len(b.vertices)] {separation=min(separation,dot(plane.n,v))}
-        separation-=plane.d
-        if separation>face_a.separation {
-            face_a={plane.n,separation,i,0}
-            if separation>speculative {cache^={separation,u16(i),0,.Face_A};return separation}
-        }
+@(private) wide_at :: #force_inline proc "contextless" (values:[^]f32,at:int) -> Wide #no_bounds_check {return intrinsics.unaligned_load((^Wide)(&values[at]))}
+@(private) wide3_at :: #force_inline proc "contextless" (values:^[3][$N]f32,at:int) -> [3]Wide #no_bounds_check {
+    return {wide_at(raw_data(values[0][:]),at),wide_at(raw_data(values[1][:]),at),wide_at(raw_data(values[2][:]),at)}
+}
+@(private) wide3_of :: #force_inline proc "contextless" (v:Vec3) -> [3]Wide {return {Wide(v.x),Wide(v.y),Wide(v.z)}}
+
+// The face of `hull` that the points of `other` stay farthest in front of, the first of equal ones, or the first
+// found past the speculative distance. `turn` takes a direction of the hull to the frame of the other one, whose
+// origin is at `at` in the frame of the hull, and its center `toward` from that of the hull. A face cannot part the
+// hulls by more than the distance between their centers along it less `radius`, the sum of their inner radii, so few
+// are measured, nor is one that would not beat `floor`.
+@(private)
+hull_faces_query :: #force_inline proc "contextless" (hull,other:^Hull,own,points:Hull_Lanes,turn:Mat3,at,toward:Vec3,radius,floor,speculative:f32) -> (best:Sat_Axis) #no_bounds_check {
+    best={separation=min(f32),index_a=-1}
+    count:=len(hull.planes)
+    reaches:[HULL_MAX_FACES+WIDE]f32=---
+    way:=wide3_of(toward)
+    farthest:Lane_Farthest
+    for i:=0;i<count;i+=WIDE {
+        reach:=dot4(lane_vectors_at(own.normals,i),way)-radius
+        intrinsics.unaligned_store((^Wide)(&reaches[i]),reach)
+        lane_farthest_add(&farthest,reach,i)
     }
-    face_b:=Sat_Axis{separation=min(f32)}
-    for plane,i in b.planes {
-        normal:=normals_b[i]
-        separation:=max(f32)
-        for v in a.vertices {separation=min(separation,dot(normal,v))}
-        separation-=plane.d+dot(normal,xf.p)
-        if separation>face_b.separation {
-            face_b={normal,separation,0,i}
-            if separation>speculative {cache^={separation,0,u16(i),.Face_B};return separation}
-        }
+    seed:=lane_farthest_index(&farthest)
+    measure :: #force_inline proc "contextless" (hull:^Hull,points:Lane_Vectors,count:int,turn:Mat3,at:Vec3,i:int) -> f32 #no_bounds_check {
+        plane:=hull.planes[i]
+        direction:=wide3_of(turn*plane.n)
+        least:Wide=max(f32)
+        for k:=0;k<count;k+=WIDE {least=simd.min(least,dot4(lane_vectors_at(points,k),direction))}
+        return simd.reduce_min(least)+(dot(plane.n,at)-plane.d)
     }
-    edge:=Sat_Axis{separation=min(f32),index_a=-1}
-    for i:=0;i<len(a.edges);i+=2 {
-        e1,t1:=a.edges[i],a.edges[i+1]
-        p1:=a.vertices[e1.origin]
-        d1:=a.vertices[t1.origin]-p1
-        u1,v1:=a.planes[e1.face].n,a.planes[t1.face].n
-        for j:=0;j<len(b.edges);j+=2 {
-            e2,t2:=b.edges[j],b.edges[j+1]
-            p2:=vertices_b[e2.origin]
-            d2:=vertices_b[t2.origin]-p2
-            // The edges form a face of the Minkowski difference only if their arcs cross on the Gauss map.
-            cba:=dot(normals_b[e2.face],d1);dba:=dot(normals_b[t2.face],d1)
-            adc:=-dot(u1,d2);bdc:=-dot(v1,d2)
-            if !(cba*dba<0 && adc*bdc<0 && cba*bdc>0) {continue}
-            axis:=cross(d1,d2)
-            l2:=length2(axis)
-            PARALLEL :: 0.005
-            if l2<PARALLEL*PARALLEL*length2(d1)*length2(d2) {continue}
-            axis*=1/cmath.sqrt(l2)
-            if dot(axis,p1-a.center)<0 {axis=-axis}
-            separation:=dot(axis,p2-p1)
-            if separation>edge.separation {
-                edge={axis,separation,i,j}
-                if separation>speculative {cache^={separation,u16(i),u16(j),.Edges};return separation}
+    seeded:=measure(hull,points.vertices,len(other.vertices),turn,at,seed)
+    if seeded>speculative {return {hull.planes[seed].n,seeded,seed,seed}}
+    bound:=max(seeded,floor)
+    // Which faces are left is found for eight at once: one by one the processor guesses it wrong too often.
+    for group:=0;group<count;group+=WIDE {
+        near:=simd.lanes_ge(intrinsics.unaligned_load((^Wide)(&reaches[group])),Wide(max(bound,best.separation)))
+        for bits:=transmute(u8)simd.extract_msbs(near);bits!=0;bits&=bits-1 {
+            i:=group+int(intrinsics.count_trailing_zeros(bits))
+            if i>=count || reaches[i]<best.separation {continue}
+            separation:=i==seed?seeded:measure(hull,points.vertices,len(other.vertices),turn,at,i)
+            if separation>best.separation {
+                best={hull.planes[i].n,separation,i,i}
+                if separation>speculative {return}
             }
         }
     }
+    // Nothing beat the floor: the seed stands for the faces, below it.
+    if best.index_a<0 {best={hull.planes[seed].n,seeded,seed,seed}}
+    return
+}
 
-    largest:=max(face_a.separation,face_b.separation,edge.separation)
+// Between faces as opposite as those of a triangle the arc goes half way around, and it may reach anything.
+@(private) OPPOSITE_COS :: -0.9999
+
+// The edges of a hull whose normals, those of the arc between its two faces, can reach `bound` in front of it at a
+// point: only they can be of the axis of an edge pair that parts the hulls by that much, with the point inside the
+// other one by the difference. They also have to reach `corner_bound` in front of `corner`, a vertex of the other
+// hull. After "Inscribed spheres" of Dirk Gregorius and Cairn Overturf, as in Box3D. With `xf`, the edges come out in
+// the frame it leads to; the points are in that of the hull.
+@(private)
+hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hull,rotation:Mat3,offset,point:Vec3,bound:f32,corner:Vec3,corner_bound:f32,$MOVED:bool) #no_bounds_check {
+    out.count=0
+    add :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hull,rotation:Mat3,offset:Vec3,i:int) #no_bounds_check {
+        edge,twin:=hull.edges[i],hull.edges[i+1]
+        n1,n2:=hull.planes[edge.face].n,hull.planes[twin.face].n
+        start:=hull.vertices[edge.origin]
+        direction:=hull.vertices[twin.origin]-start
+        when MOVED {n1,n2,start,direction=rotation*n1,rotation*n2,rotation*start+offset,rotation*direction}
+        k:=out.count
+        out.count+=1
+        out.index[k]=u16(i)
+        #unroll for c in 0..<3 {out.n1[c][k],out.n2[c][k],out.direction[c][k],out.start[c][k]=n1[c],n2[c],direction[c],start[c]}
+    }
+    if hull.edge_lanes!=nil {
+        reach :: #force_inline proc "contextless" (group:^Hull_Edge_Lanes,point:[3]Wide,limit:Wide) -> u8 {
+            a1,a2:=dot4(group.n1,point)-group.d1,dot4(group.n2,point)-group.d2
+            high,low:=simd.max(a1,a2),simd.min(a1,a2)
+            // The arc peaks between the faces when the lower one is over the shadow of the higher one.
+            over:=low-group.cosine*high
+            sine2:=1-group.cosine*group.cosine
+            peaks:=simd.lanes_ge(over,Wide(0))&(simd.lanes_lt(sine2,Wide(1e-4))|simd.lanes_ge(over*over,(limit-high)*(limit+high)*sine2))
+            return transmute(u8)simd.extract_msbs(simd.lanes_ge(high,limit)|peaks|simd.lanes_lt(group.cosine,Wide(OPPOSITE_COS)))
+        }
+        center,limit:=wide3_of(point),Wide(bound)
+        near,near_limit:=wide3_of(corner),Wide(corner_bound)
+        pairs:=len(hull.edges)/2
+        for &group,g in hull.edge_lanes {
+            for bits:=reach(&group,center,limit)&reach(&group,near,near_limit);bits!=0;bits&=bits-1 {
+                k:=g*WIDE+int(intrinsics.count_trailing_zeros(bits))
+                if k<pairs {add(out,hull,rotation,offset,2*k)}
+            }
+        }
+    } else {
+        for i:=0;i<len(hull.edges);i+=2 {
+            p1,p2:=hull.planes[hull.edges[i].face],hull.planes[hull.edges[i+1].face]
+            a1,a2:=plane_distance(p1,point),plane_distance(p2,point)
+            high,low:=max(a1,a2),min(a1,a2)
+            if cosine:=dot(p1.n,p2.n);high<bound && cosine>=OPPOSITE_COS {
+                over:=low-cosine*high
+                if over<0 {continue}
+                sine2:=1-cosine*cosine
+                if sine2>=1e-4 && over*over<(bound-high)*(bound+high)*sine2 {continue}
+            }
+            add(out,hull,rotation,offset,i)
+        }
+    }
+    #unroll for c in 0..<3 {
+        for values in ([4][^]f32{&out.n1[c][0],&out.n2[c][0],&out.direction[c][0],&out.start[c][0]}) {intrinsics.unaligned_store((^Wide)(&values[out.count]),Wide(0))}
+    }
+}
+
+// The pair of edges whose axis parts the hulls most, or the first found past the speculative distance.
+@(private)
+hull_edges_query :: #force_inline proc "contextless" (a:^Hull,edges_a,edges_b:^Lane_Edges,speculative:f32) -> (best:Sat_Axis) #no_bounds_check {
+    best={separation=min(f32),index_a=-1}
+    zero:Wide=0
+    for i in 0..<edges_a.count {
+        at :: #force_inline proc "contextless" (values:^[3][$N]f32,i:int) -> Vec3 #no_bounds_check {return {values[0][i],values[1][i],values[2][i]}}
+        d1,p1:=at(&edges_a.direction,i),at(&edges_a.start,i)
+        start:=wide3_of(p1)
+        along,u1,v1:=wide3_of(d1),wide3_of(at(&edges_a.n1,i)),wide3_of(at(&edges_a.n2,i))
+        for group:=0;group<edges_b.count;group+=WIDE {
+            // The edges form a face of the Minkowski difference only if their arcs cross on the Gauss map.
+            d2:=wide3_at(&edges_b.direction,group)
+            cba,dba:=dot4(wide3_at(&edges_b.n1,group),along),dot4(wide3_at(&edges_b.n2,group),along)
+            adc,bdc:=-dot4(u1,d2),-dot4(v1,d2)
+            crossed:=simd.lanes_lt(cba*dba,zero)&simd.lanes_lt(adc*bdc,zero)&simd.lanes_gt(cba*bdc,zero)
+            if simd.reduce_or(crossed)==0 {continue}
+            // From the edges and not from the normals of A: those of a triangle are opposite, and nothing is between.
+            axis:=cross4(along,d2)
+            l2:=dot4(axis,axis)
+            PARALLEL :: 0.005
+            crossed&=simd.lanes_ge(l2,PARALLEL*PARALLEL*length2(d1)*dot4(d2,d2))
+            out:=simd.select(simd.lanes_lt(dot4(axis,wide3_of(p1-a.center)),zero),Wide(-1),Wide(1))
+            axis*=out/simd.sqrt(simd.select(crossed,l2,Wide(1)))
+            separation:=simd.select(crossed,dot4(axis,wide3_at(&edges_b.start,group)-start),Wide(min(f32)))
+            for bits:=transmute(u8)simd.extract_msbs(simd.lanes_gt(separation,Wide(best.separation)));bits!=0;bits&=bits-1 {
+                lane:=int(intrinsics.count_trailing_zeros(bits))
+                if found:=lane_get(&separation,lane);found>best.separation {
+                    best={{lane_get(&axis.x,lane),lane_get(&axis.y,lane),lane_get(&axis.z,lane)},found,int(edges_a.index[i]),int(edges_b.index[group+lane])}
+                    if found>speculative {return}
+                }
+            }
+        }
+    }
+    return
+}
+
+// SAT between two convex polyhedra with face clipping, in the frame of A; `xf` is B in that frame. Returns the
+// largest separation along the axes it tried, below the distance of the hulls; the axis of a cache that
+// decides returns its separation.
+collide_hulls :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache=nil,avx2:=false) -> f32 {
+    if avx2 {return collide_hulls_avx2(m,a,b,xf,speculative,cache)}
+    return collide_hulls_lanes(m,a,b,xf,speculative,cache)
+}
+
+@(private)
+collide_hulls_lanes :: #force_inline proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache) -> f32 #no_bounds_check {
+    m.count=0
+    if cache!=nil {
+        if decided,separation:=sat_cache_try(m,a,b,xf,speculative,cache);decided {return separation}
+    }
+    scratch:Sat_Cache
+    cache:=cache if cache!=nil else &scratch
+    cache^={}
+    storage_a,storage_b:Hull_Lane_Storage=---,---
+    lanes_a,lanes_b:=hull_lanes(a,&storage_a),hull_lanes(b,&storage_b)
+    rotation:=q_matrix(xf.q)
+    back:=intrinsics.transpose(rotation)
+    center_b:=rotation*b.center+xf.p
+    toward:=center_b-a.center
+    distance:=length(toward)
+    // Loosened for rounding, so that the best axis is never left out.
+    slack:=LINEAR_SLOP+0.001*(distance+a.inner_radius+b.inner_radius)
+    radius:=a.inner_radius+b.inner_radius-slack
+    face_a:=hull_faces_query(a,b,lanes_a,lanes_b,back,xf.p,toward,radius,min(f32),speculative)
+    if face_a.separation>speculative {cache^={face_a.separation,u16(face_a.index_a),0,.Face_A};return face_a.separation}
+    // A keeps the reference face unless one of B is clearly better.
+    origin_a:=-(back*xf.p)
+    face_b:=hull_faces_query(b,a,lanes_b,lanes_a,rotation,origin_a,-(back*toward),radius,face_a.separation,speculative)
+    if face_b.separation>speculative {cache^={face_b.separation,0,u16(face_b.index_b),.Face_B};return face_b.separation}
+
     deepest:f32
     touching:bool
     // A keeps the reference face unless B is clearly better: resting faces tie, and alternating would jitter.
@@ -357,12 +501,48 @@ collide_hulls :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,sp
             cache^={deepest,0,u16(face_b.index_b),.Face_B}
         }
     }
+    // Only an axis of edges that parts them more than the faces matters; but where they gave no points any axis does,
+    // once none is better than theirs.
+    faces:=max(face_a.separation,face_b.separation)
+    bound:=faces-slack
+    // The vertex of each hull nearest to the best face of the other: an axis parts them by no more than it parts that.
+    corner_b:=rotation*b.vertices[hull_support(b,back*-face_a.normal)]+xf.p
+    corner_a:=a.vertices[hull_support(a,-(rotation*face_b.normal))]
+    edges_a,edges_b:Lane_Edges=---,---
+    edge:Sat_Axis
+    for {
+        edge={separation=min(f32),index_a=-1}
+        hull_edges_gather(&edges_a,a,{},{},center_b,bound+b.inner_radius,corner_b,bound,false)
+        if edges_a.count>0 {
+            hull_edges_gather(&edges_b,b,rotation,xf.p,origin_a+back*a.center,bound+a.inner_radius,back*(corner_a-xf.p),bound,true)
+            edge=hull_edges_query(a,&edges_a,&edges_b,speculative)
+        }
+        if touching || edge.separation>=faces || bound==min(f32) {break}
+        bound=min(f32)
+    }
+    if edge.separation>speculative {
+        m.count=0
+        cache^={edge.separation,u16(edge.index_a),u16(edge.index_b),.Edges}
+        return edge.separation
+    }
+    largest:=max(faces,edge.separation)
+    // The face most against the reference one may lie beside it whole, while what is deepest under it is a corner of
+    // others.
+    if !touching && faces<0 && edge.separation<=faces {
+        if face_a.separation>=face_b.separation {
+            hull_corner_contact(m,a,b,xf,face_a.index_a)
+        } else {
+            hull_corner_contact(m,b,a,xf_inv(xf),face_b.index_b)
+            manifold_flip(m,xf)
+        }
+        return largest
+    }
     if edge.index_a<0 || (touching && edge.separation<=deepest+LINEAR_SLOP) {return largest}
     cache^={edge.separation,u16(edge.index_a),u16(edge.index_b),.Edges}
 
     p1:=a.vertices[a.edges[edge.index_a].origin]
-    p2:=vertices_b[b.edges[edge.index_b].origin]
-    edge_contact(m,p1,a.vertices[a.edges[edge.index_a+1].origin]-p1,p2,vertices_b[b.edges[edge.index_b+1].origin]-p2,edge.normal,edge.index_a,edge.index_b)
+    p2:=b.vertices[b.edges[edge.index_b].origin]
+    edge_contact(m,p1,a.vertices[a.edges[edge.index_a+1].origin]-p1,xf_point(xf,p2),q_rotate(xf.q,b.vertices[b.edges[edge.index_b+1].origin]-p2),edge.normal,edge.index_a,edge.index_b)
     return largest
 }
 
@@ -591,48 +771,50 @@ triangle_closest_point :: proc "contextless" (a,b,c,p:Vec3) -> Vec3 {
 }
 
 // The axis that the last full search chose, tried first: true when it decides this step too, the hulls
-// still apart along it or resting on its face within LINEAR_SLOP of the depth that search found. The
-// depth is not updated on a hit, so a slow drift ends in a new search.
+// still apart along it, by the separation it returns, or resting on its face within LINEAR_SLOP of the depth
+// that search found. The depth is not updated on a hit, so a slow drift ends in a new search.
 @(private)
-sat_cache_try :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache) -> bool #no_bounds_check {
+sat_cache_try :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache) -> (decided:bool,separation:f32) #no_bounds_check {
     switch cache.kind {
     case .None:
-        return false
+        return
     case .Face_A:
-        if int(cache.index_a)>=len(a.planes) {return false}
+        if int(cache.index_a)>=len(a.planes) {return}
         plane:=a.planes[cache.index_a]
         support:=xf_point(xf,b.vertices[hull_support(b,q_inv_rotate(xf.q,-plane.n))])
-        if plane_distance(plane,support)>speculative {return true}
+        separation=plane_distance(plane,support)
+        if separation>speculative {return true,separation}
         deepest,touching:=hull_face_contact(m,a,b,xf,int(cache.index_a),speculative)
-        if touching && abs(deepest-cache.separation)<LINEAR_SLOP {return true}
+        if touching && abs(deepest-cache.separation)<LINEAR_SLOP {return true,cache.separation}
     case .Face_B:
-        if int(cache.index_b)>=len(b.planes) {return false}
+        if int(cache.index_b)>=len(b.planes) {return}
         inverse:=xf_inv(xf)
         plane:=b.planes[cache.index_b]
         support:=xf_point(inverse,a.vertices[hull_support(a,q_rotate(xf.q,-plane.n))])
-        if plane_distance(plane,support)>speculative {return true}
+        separation=plane_distance(plane,support)
+        if separation>speculative {return true,separation}
         deepest,touching:=hull_face_contact(m,b,a,inverse,int(cache.index_b),speculative)
         if touching && abs(deepest-cache.separation)<LINEAR_SLOP {
             manifold_flip(m,xf)
-            return true
+            return true,cache.separation
         }
     case .Edges:
-        if int(cache.index_a)+1>=len(a.edges) || int(cache.index_b)+1>=len(b.edges) {return false}
+        if int(cache.index_a)+1>=len(a.edges) || int(cache.index_b)+1>=len(b.edges) {return}
         p1:=a.vertices[a.edges[cache.index_a].origin]
         d1:=a.vertices[a.edges[cache.index_a+1].origin]-p1
         d2:=q_rotate(xf.q,b.vertices[b.edges[cache.index_b+1].origin]-b.vertices[b.edges[cache.index_b].origin])
         axis:=cross(d1,d2)
         l2:=length2(axis)
-        if l2<1e-12 {return false}
+        if l2<1e-12 {return}
         axis*=1/cmath.sqrt(l2)
         if dot(axis,p1-a.center)<0 {axis=-axis}
         // The supports along the axis prove the hulls apart; the distance of the edges alone would not.
         far_a:=dot(axis,a.vertices[hull_support(a,axis)])
         near_b:=dot(axis,xf_point(xf,b.vertices[hull_support(b,q_inv_rotate(xf.q,-axis))]))
-        if near_b-far_a>speculative {return true}
+        if near_b-far_a>speculative {return true,near_b-far_a}
     }
     m.count=0
-    return false
+    return false,0
 }
 
 // Moves a manifold found between the cores of two shapes to their surfaces, rounded by ra and rb.
@@ -1025,9 +1207,9 @@ collide_convex :: proc(m:^Local_Manifold,a,b:^Convex,xf:Transform,speculative:f3
 
 // A box or hull A against a sphere, capsule, box or hull B, `xf` B in the frame of A, one of them rounded:
 // the routine of the pair between their cores, with the speculative distance grown by the radii, inflated
-// back; GJK where the SAT does not decide.
+// back; GJK where the SAT does not decide. Returns how far apart it proved the shapes, as shapes_collide.
 @(private)
-collide_rounded :: proc(w:^World,m:^Local_Manifold,a,b:^Shape,xf:Transform,speculative:f32,sat:^Sat_Cache) #no_bounds_check {
+collide_rounded :: proc(w:^World,m:^Local_Manifold,a,b:^Shape,xf:Transform,speculative:f32,sat:^Sat_Cache) -> (gap:f32) #no_bounds_check {
     ra,rb:=a.radius,b.radius
     spec:=speculative+ra+rb
     storage_a,storage_b:Box_Hull=---,---
@@ -1045,7 +1227,7 @@ collide_rounded :: proc(w:^World,m:^Local_Manifold,a,b:^Shape,xf:Transform,specu
             separation=collide_boxes(m,a.size-ra,b.size-rb,xf,spec)
         } else {
             hull_b:=b.type==.Box?box_hull(&storage_b,b.size-rb):shape_hull_of(w,b,true,&scaled_b)^
-            separation=collide_hulls(m,&hull_a,&hull_b,xf,spec,sat)
+            separation=collide_hulls(m,&hull_a,&hull_b,xf,spec,sat,w.step.avx2)
         }
         if !sat_decides(m,separation,spec) {
             // The cores are apart and their nearest features are off the axes of the SAT: GJK.
@@ -1055,8 +1237,10 @@ collide_rounded :: proc(w:^World,m:^Local_Manifold,a,b:^Shape,xf:Transform,specu
             if _,overlap:=collide_convex(m,&convex_a,&convex_b,xf,speculative,false);!overlap {return}
             m^=cores
         }
+        gap=separation-ra-rb
     }
     manifold_inflate(m,ra,rb)
+    return
 }
 
 // A cylinder A against a sphere, capsule, box, hull or cylinder B, `xf` B in the frame of A.

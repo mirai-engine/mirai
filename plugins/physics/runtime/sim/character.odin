@@ -124,6 +124,7 @@ Character :: struct {
     generation:u32, // odd while the slot is in use
     next_free:i32,
     held:bool,
+    _:[7]u8,
 }
 #assert(size_of(Character)==320)
 
@@ -999,7 +1000,7 @@ characters_prepare :: proc(w:^World) #no_bounds_check {
             cs.anchor=ground.point-under.center
             if under.solver_index>=0 {
                 cs.g=under.solver_index
-                cs.inv_mass_g,cs.inv_inertia_g=st.params[cs.g].inv_mass,st.params[cs.g].inv_inertia
+                cs.inv_mass_g,cs.inv_inertia_g=st.masses[cs.g].inv_mass,solver_inv_inertia(&st.masses[cs.g])
                 // The ground point moves on a circle: aim at its velocity half a step ahead.
                 spin:=under.angular_velocity
                 cs.target+=0.5*st.dt*cross(spin,cross(spin,cs.anchor))

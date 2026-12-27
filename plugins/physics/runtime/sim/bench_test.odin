@@ -106,7 +106,7 @@ test_world_threaded :: proc(w:^World,pool:^Test_Pool,bodies,contacts,joints:int)
 }
 
 @(test)
-worker_threads_give_the_same_result_as_one_thread :: proc(t:^testing.T) {
+worker_threads_and_lanes_without_avx2_give_the_same_result_as_one_thread :: proc(t:^testing.T) {
     for workers in ([2]int{4,8}) {
         pool:Test_Pool
         test_pool_init(&pool,workers)
@@ -114,6 +114,7 @@ worker_threads_give_the_same_result_as_one_thread :: proc(t:^testing.T) {
         a,b:World
         testing.expect(t,test_world_threaded(&a,nil,512,4096,64))
         testing.expect(t,test_world_threaded(&b,&pool,512,4096,64))
+        b.step.avx2=false
         defer world_destroy(&a)
         defer world_destroy(&b)
         for w in ([2]^World{&a,&b}) {

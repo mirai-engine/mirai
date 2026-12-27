@@ -102,11 +102,16 @@ Body_Desc :: struct {
 BODY_DESC_DEFAULT :: Body_Desc{type=.Dynamic,rotation=QUAT_IDENTITY,gravity_scale=1,sleep_threshold=0.05}
 
 // Slot of a body. Plain data: the whole array is copied by snapshots.
-Body :: struct {
-    user_data:u64,
+// Whoever visits it for a contact needs the first cache line.
+Body :: struct #align(64) {
     position:Vec3, // origin of the body frame
     rotation:Quat,
+    solver_index:i32,
     center:Vec3,   // world center of mass
+    flags:Body_Flags,
+    type:Body_Type,
+    island:i32, // -1 when static
+    user_data:u64,
     local_center:Vec3,
     linear_velocity,angular_velocity:Vec3,
     force,torque:Vec3,
@@ -118,17 +123,15 @@ Body :: struct {
     shape_list,shape_count:i32,
     contact_list,contact_count:i32, // edge keys: contact index *2 + side
     joint_list:i32,
-    island,island_prev,island_next:i32, // island of the body, -1 when static, and its neighbors in it
-    solver_index:i32,
+    island_prev,island_next:i32, // its neighbors in its island
     generation:u32,  // odd while the slot is in use
-    type:Body_Type,
-    flags:Body_Flags,
     gravity:Vec3, // m/s2, with Own_Gravity
     awake_prev,awake_next:i32, // neighbors in the list of the awake bodies, while Awake
     holds:u32,    // of body_hold: kinematic while any holds it
     own:Body_Type, // while held, the type it takes back when the last hold lets go
+    _:[7]u32,
 }
-#assert(size_of(Body)==296)
+#assert(size_of(Body)==320 && offset_of(Body,center)==32 && offset_of(Body,local_center)==64)
 
 // Dynamic bodies that touching contacts and joints connect, directly or not, fall asleep and wake together as
 // an island. A kinematic body is an island of its own; a static body has none.
@@ -188,6 +191,7 @@ Shape_Flag :: enum u32 {
     Hits,    // its contacts raise hit events
     Twin,    // a copy that the twin of its body carries elsewhere (twin.odin)
     Ghost,   // the step meets nothing with it, as a character crossing a link; queries still find it, but those of moves (Query_Filter.solid)
+    Special, // its contacts need more than the geometry of their manifold (shape_special)
 }
 Shape_Flags :: bit_set[Shape_Flag;u32]
 
@@ -215,20 +219,23 @@ Shape_Desc :: struct {
 
 SHAPE_DESC_DEFAULT :: Shape_Desc{transform=TRANSFORM_IDENTITY,friction=0.6,density=1000,filter=FILTER_DEFAULT}
 
+// What the narrow phase needs of a pair that barely moved comes first.
 Shape :: struct {
+    fat:Aabb,
+    local:Transform,
+    body:i32,
+    type:Shape_Type,
+    flags:Shape_Flags,
     user_data:u64,
     filter:Filter,
-    local:Transform,
     size:Vec3, // sphere: radius in x. capsule and cylinder: radius in x, half height in y. box: half extents. hull: its scale
-    aabb,fat:Aabb,
+    aabb:Aabb,
     friction,restitution,density:f32,
-    body,next,prev:i32,
+    next,prev:i32,
     proxy:i32,
     resource:u32, // slot of the hull, mesh or heightfield
     tag:u32,
     generation:u32,
-    type:Shape_Type,
-    flags:Shape_Flags,
     rolling_resistance:f32,
     dominance:i32,
     surface_speed:Vec3, // m/s, in the frame of the shape
@@ -245,55 +252,68 @@ Contact_Flag :: enum u32 {
     Started,  // touching began in the last step
     Stopped,
     Disjoint, // the fat boxes stopped overlapping
-    Visited,  // in the active contacts of the step being taken
     Pass,     // met a one-way shape from its back: goes through it until the shapes stop touching
     Carried,  // its manifolds are those of its last narrow phase moved to the poses of the step
+    Special,  // one of its shapes is Special
+    Extra,    // it has a block of further manifolds
 }
 Contact_Flags :: bit_set[Contact_Flag;u32]
 
+Manifold_Point :: struct {point:Vec3,separation:f32}
+
 // What a manifold carries from one step to the next: feature ids and impulses for warm starting, and the
 // geometry of its last narrow phase, in the frame of shape A, that a contact that barely moved reuses.
+// In rows of eight floats, which the solver and the narrow phase load as lanes.
 Manifold_State :: struct {
-    count:i32,
-    surface:u32, // of the triangles of shape A it is on: the index of their surface in its heightfield; 0 for others
-    ids:[MANIFOLD_MAX_POINTS]u32,
-    points:[MANIFOLD_MAX_POINTS]Vec3, // midway between the surfaces
-    separations:[MANIFOLD_MAX_POINTS]f32,
-    normal:Vec3,
     normal_impulses:[MANIFOLD_MAX_POINTS]f32,
-    friction_impulse:Vec3, // world
     twist_impulse:f32,
+    friction_impulse:Vec3, // world
+    points:[MANIFOLD_MAX_POINTS]Manifold_Point, // midway between the surfaces
+    normal:Vec3,
+    count:i32,
+    ids:[MANIFOLD_MAX_POINTS]u32,
     rolling_impulse:Vec3,  // world
+    surface:u32, // of the triangles of shape A it is on: the index of their surface in its heightfield; 0 for others
 }
+#assert(offset_of(Manifold_State,points)==32 && offset_of(Manifold_State,normal)==96 && size_of(Manifold_State)==144)
 
 Contact_Edge :: struct {prev,next:i32}
 
 // The axis that decided the last narrow phase of two hulls, tried first at the next one.
-Sat_Kind :: enum u8 {None,Face_A,Face_B,Edges}
+Sat_Kind :: enum u32 {None,Face_A,Face_B,Edges}
 Sat_Cache :: struct {separation:f32,index_a,index_b:u16,kind:Sat_Kind}
 
-Contact :: struct {
+// Four cache lines: what a contact that barely moved needs of it is in the first three.
+Contact :: struct #align(64) {
     shape_a,shape_b:i32,
     body_a,body_b:i32,
-    edges:[2]Contact_Edge,
     flags:Contact_Flags,
     friction,restitution,rolling_resistance:f32,
-    manifold:Manifold_State,
-    extra:i32, // block of further manifolds of a contact with a mesh, or -1
-    manifold_count:i32,
     // Pose of shape B in the frame of shape A at the last narrow phase; a null rotation when its manifolds
     // may not be carried.
     relative:Transform,
+    gap:f32, // m, how far apart the narrow phase proved the shapes at `relative`; zero when it did not
+    manifold:Manifold_State,
+    edges:[2]Contact_Edge,
+    manifold_count:i32,
+    extra:i32, // block of further manifolds of a contact with a mesh, with Extra, or -1
     sat:Sat_Cache,
+    _:[3]u32,
 }
-#assert(size_of(Contact)==240)
+#assert(size_of(Contact)==256 && offset_of(Contact,relative)==32 && offset_of(Contact,manifold)==64)
 
-// Geometry of a manifold, recomputed every step for awake contacts. Anchors are relative to the centers of
-// mass of the bodies, in world axes.
-// `impulse` is the normal impulse of the last step and `approach` the speed in m/s at which the surfaces
+// Geometry of a manifold in the world, recomputed every step for awake contacts, in rows of eight floats.
+// `impulses` are the normal impulses of the last step and `approaches` the speeds in m/s at which the surfaces
 // closed in before it, both zero until the contact is solved.
-Manifold_Point :: struct {anchor_a,anchor_b,point:Vec3,separation,impulse,approach:f32}
-Manifold :: struct {normal:Vec3,count:i32,surface:u32,points:[MANIFOLD_MAX_POINTS]Manifold_Point} // surface: as Manifold_State
+Manifold :: struct #align(64) {
+    normal:Vec3,
+    count:i32,
+    surface:u32, // as Manifold_State
+    _:[3]u32,
+    points:[MANIFOLD_MAX_POINTS]Manifold_Point,
+    impulses,approaches:[MANIFOLD_MAX_POINTS]f32,
+}
+#assert(size_of(Manifold)==128 && offset_of(Manifold,points)==32 && offset_of(Manifold,impulses)==96)
 
 EXTRA_MANIFOLDS :: 3
 Manifold_Block :: struct {manifolds:[EXTRA_MANIFOLDS]Manifold_State,next_free:i32}

@@ -1,8 +1,11 @@
 package mirai_physics
 
 import "core:mem"
+import "base:intrinsics"
 import cmath "core:math"
+import "core:simd"
 import "core:time"
+import sysinfo "core:sys/info"
 import "mirai:std/spatial"
 import math "mirai:std/math"
 
@@ -21,24 +24,39 @@ soft_make :: proc "contextless" (hertz,zeta,h:f32) -> Softness {
 }
 
 // Velocity of an awake body and its motion since the start of the step.
-// Four rows of four floats, which the contact solver loads as lanes.
+// Two rows of eight floats, which the contact solver loads as lanes.
 @(private) Solver_Body :: struct {v:Vec3,flags:Body_Flags,w:Vec3,_:u32,dp:Vec3,_:u32,dq:Quat}
-#assert(size_of(Solver_Body)==64 && offset_of(Solver_Body,dq)==48)
+#assert(size_of(Solver_Body)==64 && offset_of(Solver_Body,w)==16 && offset_of(Solver_Body,dp)==32 && offset_of(Solver_Body,dq)==48)
 @(private) Solver_Params :: struct {
-    inv_inertia:Mat3, // world
-    inertia:Mat3,     // local
-    q0:Quat,
-    v0:Vec3,          // linear velocity at start of step
-    linear_acceleration,angular_acceleration:Vec3,
-    inv_mass,linear_damping,angular_damping:f32,
-    gyroscopic:bool,  // false when local inertia is isotropic or all angular axes are locked
+    q0:Quat,          // rotation at the start of the step
+    v0:Vec3,          // linear velocity at the start of the step
+    _:u32,
+    inertia:Solver_Mass, // local; without the mass
 }
+#assert(size_of(Solver_Params)==64 && offset_of(Solver_Params,inertia)==32)
+// What a constraint reads of the mass of an awake body: a row of eight floats, which prepares lanes. The inverse
+// inertia is in the world.
+@(private) Solver_Mass :: struct {xx,yy,zz,xy,xz,yz,inv_mass:f32,_:u32}
+@(private)
+solver_mass :: #force_inline proc "contextless" (inv_mass:f32,i:Mat3) -> Solver_Mass {
+    return {xx=i[0,0],yy=i[1,1],zz=i[2,2],xy=i[0,1],xz=i[0,2],yz=i[1,2],inv_mass=inv_mass}
+}
+// The world inverse inertia of an awake body.
+@(private)
+solver_inv_inertia :: #force_inline proc "contextless" (m:^Solver_Mass) -> Mat3 {return Mat3{m.xx,m.xy,m.xz, m.xy,m.yy,m.yz, m.xz,m.yz,m.zz}}
+
+// What a substep does to the velocities of an awake body, as rows of Solver_Body: v*scale+add. Between the vectors of
+// scale is what else its integration needs (Drive_Needs).
+@(private) Solver_Drive :: struct {scale,add:Lane_Row}
+@(private) Drive_Need :: enum u32 {Gyroscopic,Locks}
+@(private) Drive_Needs :: bit_set[Drive_Need;u32]
 @(private) SOLVER_BODY_REST :: Solver_Body{dq=QUAT_IDENTITY}
 @(private) RESTITUTION_ITERATIONS :: 2
 @(private) ISOTROPIC_INERTIA_EPS :: f32(1e-3) // relative principal-inertia deviation below which w x (I w) is negligible
 
 // `bucket` orders the manifolds of a step: by color, then by number of points.
-@(private) Constraint_Ref :: struct {contact,manifold,bucket:i32}
+// a, b: the solver bodies of the contact.
+@(private) Constraint_Ref :: struct {contact,manifold,bucket,a,b:i32}
 
 @(private) OVERFLOW_COLOR :: GRAPH_COLORS
 @(private) DYNAMIC_COLORS :: GRAPH_COLORS-4
@@ -48,10 +66,14 @@ Step :: struct {
     dt,inv_dt,h,inv_h:f32,
     contact_softness,static_softness,joint_softness:Softness,
     use_bias:bool,
+    moved_bodies:bool, // since the last pass over the constraints: in the first of the step and after each integration
+    avx2:bool, // what the processor has
     awake:[]i32,
     awake_count:int,
     bodies:[]Solver_Body,
     params:[]Solver_Params,
+    masses:[]Solver_Mass,
+    drives:[]Solver_Drive,
     island_time:[]f32,   // per island: the least time its bodies have been still
     island_bodies:[]i32, // bodies of the island being split
     island_stack:[]i32,
@@ -65,6 +87,7 @@ Step :: struct {
     grouping:u32,        // a new number for each bodies_group
     moved:[]i32,
     dyn_moved:[]i32,
+    moved_boxes:[]Aabb,
     static_moved:[]i32,
     dyn_internals:[]i32,
     static_internals:[]i32,
@@ -74,6 +97,9 @@ Step :: struct {
     cross_seed_count:int,
     tree_scratch:spatial.Tree_Rebuild_Scratch,
     pair_set:Pair_Set,
+    // By shape slot, the fat box with which the pairs of the shape were last found: two shapes whose boxes met then
+    // need no search. Empty for one that has to find them all again.
+    paired:[]Aabb,
     woken:[]i32,
     woken_count:int,
     pairs:[]u64,
@@ -81,17 +107,22 @@ Step :: struct {
     pair_offsets:[]int, // subtree counts, then prefix offsets if a worker runs out of room
     pair_replay:bool,
     self_count:int,
-    active:[]i32,
+    // The contacts with an awake body, a bit for each slot; stale after a copy of the state.
+    awake_contacts:[]u64,
+    awake_contacts_stale:bool,
+    active:[]i32,   // the contacts the step updates
     active_count:int,
+    narrowed:[]Narrow_Result, // of each of them, until the events of the step
+    visited:[]u64,  // which they are, a bit for each slot
     any_restitution:i32, // non-zero when any prepared contact has restitution > 0
     refs:[]Constraint_Ref,        // manifold of each lane of each block; contact -1 in an empty lane
     ref_scratch:[]Constraint_Ref, // manifolds of the step; once gathered, the first single_count found no color
     ref_count:int,
     pass:Solve_Pass,
-    block_memory:[]Contact_Block(WIDE), // holds the blocks of the step, then the singles
-    wide:[]Contact_Block(WIDE),         // by color, then a spare that continuous collision uses
+    block_memory:Contact_Blocks(WIDE), // holds the blocks of the step, then the singles
+    wide:Contact_Blocks(WIDE),         // by color, then a spare that continuous collision uses
     wide_start:[GRAPH_COLORS+1]int,
-    singles:[]Contact_Block(1),
+    singles:Contact_Blocks(1),
     single_count:int,
     joint_order:[]i32,      // joints solved one at a time, by color
     joint_slots:[]i32,
@@ -122,6 +153,7 @@ Step :: struct {
 @(private)
 step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     ok:=true
+    when ODIN_ARCH==.amd64 {st.avx2=.avx2 in sysinfo.cpu_features()}
     alloc :: proc($T:typeid,count:int,a:mem.Allocator,ok:^bool) -> []T {
         if count<=0 {return nil}
         slice,error:=make([]T,count,a)
@@ -132,6 +164,8 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.awake=alloc(i32,d.body_capacity,a,&ok)
     st.bodies=alloc(Solver_Body,d.body_capacity,a,&ok)
     st.params=alloc(Solver_Params,d.body_capacity,a,&ok)
+    st.masses=alloc(Solver_Mass,d.body_capacity,a,&ok)
+    st.drives=alloc(Solver_Drive,d.body_capacity,a,&ok)
     st.island_bodies=alloc(i32,d.body_capacity,a,&ok)
     st.island_stack=alloc(i32,d.body_capacity,a,&ok)
     st.island_group=alloc(i32,d.body_capacity,a,&ok)
@@ -144,6 +178,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.grouped=alloc(u32,d.body_capacity,a,&ok)
     st.moved=alloc(i32,d.shape_capacity,a,&ok)
     st.dyn_moved=alloc(i32,d.shape_capacity,a,&ok)
+    st.moved_boxes=alloc(Aabb,d.shape_capacity,a,&ok)
     st.static_moved=alloc(i32,d.shape_capacity,a,&ok)
     st.dyn_internals=alloc(i32,d.shape_capacity,a,&ok)
     st.static_internals=alloc(i32,d.shape_capacity,a,&ok)
@@ -152,16 +187,26 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.static_moved_bits=alloc(u64,moved_words,a,&ok)
     if !spatial.tree_rebuild_scratch_init(&st.tree_scratch,d.shape_capacity,a) {ok=false}
     if !pair_set_init(&st.pair_set,d.contact_capacity,a) {ok=false}
+    st.paired=alloc(Aabb,d.shape_capacity,a,&ok)
+    for &box in st.paired {box=math.AABB_EMPTY}
     st.woken=alloc(i32,d.body_capacity,a,&ok)
     st.pairs=alloc(u64,d.contact_capacity,a,&ok)
     st.pair_workers=alloc(Pair_Gather,d.worker_count,a,&ok)
     st.pair_offsets=alloc(int,d.shape_capacity+CROSS_SEED_CAPACITY+1,a,&ok)
     st.active=alloc(i32,d.contact_capacity,a,&ok)
+    st.narrowed=alloc(Narrow_Result,d.contact_capacity,a,&ok)
+    st.awake_contacts=alloc(u64,(d.contact_capacity+63)/64,a,&ok)
+    st.visited=alloc(u64,(d.contact_capacity+63)/64,a,&ok)
     blocks:=(manifolds+WIDE-1)/WIDE+GRAPH_COLORS+2
     st.refs=alloc(Constraint_Ref,blocks*WIDE,a,&ok)
     st.ref_scratch=alloc(Constraint_Ref,manifolds,a,&ok)
-    // Blocks of four take a quarter of the bytes of a single per manifold, and the singles share the room.
-    st.block_memory=alloc(Contact_Block(WIDE),(manifolds*size_of(Contact_Block(1))+(GRAPH_COLORS+2)*size_of(Contact_Block(WIDE)))/size_of(Contact_Block(WIDE))+1,a,&ok)
+    // Wide blocks take at most the bytes of a single per manifold, and the singles share the room.
+    room :: proc($T:typeid,$S:typeid,manifolds:int) -> int {return (manifolds*size_of(S)+(GRAPH_COLORS+2)*size_of(T))/size_of(T)+1}
+    st.block_memory={
+        alloc(Contact_Block(WIDE),room(Contact_Block(WIDE),Contact_Block(1),manifolds),a,&ok),
+        alloc(Contact_Warm(WIDE),room(Contact_Warm(WIDE),Contact_Warm(1),manifolds),a,&ok),
+        alloc(Contact_Rare(WIDE),room(Contact_Rare(WIDE),Contact_Rare(1),manifolds),a,&ok),
+    }
     st.joint_order=alloc(i32,d.joint_capacity,a,&ok)
     st.joint_slots=alloc(i32,d.joint_capacity,a,&ok)
     st.joint_data=alloc(Joint_Solver,d.joint_capacity,a,&ok)
@@ -182,14 +227,15 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
 
 @(private)
 step_destroy :: proc(st:^Step,a:mem.Allocator) {
-    delete(st.awake,a);delete(st.bodies,a);delete(st.params,a);delete(st.island_bodies,a);delete(st.island_stack,a);delete(st.island_group,a);delete(st.island_local,a);delete(st.island_edges,a)
+    delete(st.awake,a);delete(st.bodies,a);delete(st.params,a);delete(st.masses,a);delete(st.drives,a);delete(st.island_bodies,a);delete(st.island_stack,a);delete(st.island_group,a);delete(st.island_local,a);delete(st.island_edges,a)
     delete(st.island_time,a);delete(st.island_head,a);delete(st.groups,a);delete(st.grouped,a);delete(st.moved,a);delete(st.woken,a)
-    delete(st.dyn_moved,a);delete(st.static_moved,a);delete(st.dyn_internals,a);delete(st.static_internals,a)
+    delete(st.dyn_moved,a);delete(st.moved_boxes,a);delete(st.static_moved,a);delete(st.dyn_internals,a);delete(st.static_internals,a)
     delete(st.dyn_moved_bits,a);delete(st.static_moved_bits,a)
     spatial.tree_rebuild_scratch_destroy(&st.tree_scratch,a)
     pair_set_destroy(&st.pair_set,a)
+    delete(st.paired,a)
     delete(st.pair_workers,a);delete(st.pair_offsets,a)
-    delete(st.pairs,a);delete(st.active,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory,a)
+    delete(st.pairs,a);delete(st.active,a);delete(st.narrowed,a);delete(st.awake_contacts,a);delete(st.visited,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory.blocks,a);delete(st.block_memory.warm,a);delete(st.block_memory.rare,a)
     delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.color_bits,a)
     delete(st.joint_blocks,a);delete(st.joint_lanes,a);delete(st.joint_scratch,a);delete(st.joint_singles,a)
     delete(st.joint_single_slots,a);delete(st.joint_solved,a)
@@ -229,28 +275,32 @@ world_step :: proc(w:^World,dt:f32) {
     world_parallel(w,st.joint_block_start[GRAPH_COLORS],8,w,joint_blocks_prepare_task)
     world_parallel(w,st.joint_single_count,16,w,joint_singles_prepare_task)
     st.any_restitution=0
-    world_parallel(w,st.wide_start[GRAPH_COLORS],8,w,contacts_prepare_task)
+    world_parallel(w,st.wide_start[GRAPH_COLORS],8,w,st.avx2?contacts_prepare_avx2_task:contacts_prepare_task)
     world_parallel(w,st.single_count,32,w,contacts_singles_prepare_task)
     profile_lap(&w.profile.prepare,&mark)
+    st.moved_bodies=true
     for _ in 0..<w.desc.substeps {
-        world_parallel(w,st.awake_count,64,w,integrate_velocities_task)
+        world_parallel(w,st.awake_count,64,w,st.avx2?integrate_velocities_avx2_task:integrate_velocities_task)
         solve_stage(w,.Warm_Start)
+        st.moved_bodies=false
         tire_joints_warm_start(w)
         st.use_bias=true
         characters_solve(w)
         solve_stage(w,.Solve)
         tire_joints_solve(w,true)
-        world_parallel(w,st.awake_count,64,w,integrate_positions_task)
+        world_parallel(w,st.awake_count,64,w,st.avx2?integrate_positions_avx2_task:integrate_positions_task)
         st.use_bias=false
+        st.moved_bodies=true
         characters_solve(w)
         solve_stage(w,.Solve)
+        st.moved_bodies=false
         tire_joints_solve(w,false)
     }
     if st.any_restitution!=0 {
         for _ in 0..<RESTITUTION_ITERATIONS {solve_stage(w,.Restitution)}
     }
     tire_joints_store(w)
-    world_parallel(w,st.wide_start[GRAPH_COLORS],16,w,contacts_store_task)
+    world_parallel(w,st.wide_start[GRAPH_COLORS],16,w,st.avx2?contacts_store_avx2_task:contacts_store_task)
     world_parallel(w,st.single_count,64,w,contacts_singles_store_task)
     world_parallel(w,st.joint_block_start[GRAPH_COLORS],16,w,joint_blocks_store_task)
     world_parallel(w,st.joint_single_count,32,w,joint_singles_store_task)
@@ -265,12 +315,6 @@ world_step :: proc(w:^World,dt:f32) {
     joints_break(w)
     islands_sleep(w)
     step_hits(w)
-    w.stats.carried_contacts=0
-    for i in st.active[:st.active_count] {
-        stamp(w,.Contacts,i)
-        w.contacts[i].flags-={.Visited}
-        w.stats.carried_contacts+=int(.Carried in w.contacts[i].flags)
-    }
     w.stats.awake_bodies=st.awake_count
     w.stats.active_contacts=st.active_count
     w.stats.constraints=st.ref_count
@@ -297,17 +341,17 @@ Solve_Color :: struct {
     w:^World,
     scalar:[]i32,
     joints:[]Joint_Block(WIDE),
-    contacts:[]Contact_Block(WIDE),
+    contacts:Contact_Blocks(WIDE),
 }
 
 // The three ranges share a color, so no two entries write the same dynamic body.
 @(private)
-solve_color_task :: proc(data:rawptr,first,last,worker:int) {
+solve_color_task :: #force_inline proc(data:rawptr,first,last,worker:int) {
     c:=(^Solve_Color)(data)
     a,b:=len(c.scalar),len(c.scalar)+len(c.joints)
     if first<a {joints_scalar(&c.w.step,c.scalar[first:min(last,a)])}
     if first<b && last>a {joint_blocks(&c.w.step,c.joints[max(first-a,0):min(last,b)-a])}
-    if last>b {contacts_pass(c.w,c.contacts[max(first-b,0):last-b])}
+    if last>b {contacts_pass(c.w,contact_blocks_range(c.contacts,max(first-b,0),last-b))}
 }
 
 @(private)
@@ -319,16 +363,30 @@ solve_stage :: proc(w:^World,pass:Solve_Pass) {
         joints_scalar(st,st.joint_order[st.joint_color_start[OVERFLOW_COLOR]:st.joint_count])
         joint_blocks(st,st.joint_singles[:st.joint_single_count])
     }
-    contacts_pass(w,st.singles[:st.single_count])
+    contacts_pass(w,st.singles)
     c:=Solve_Color{w=w}
     for color in 0..<GRAPH_COLORS {
         if pass!=.Restitution {
             c.scalar=st.joint_order[st.joint_color_start[color]:st.joint_color_start[color+1]]
             c.joints=st.joint_blocks[st.joint_block_start[color]:st.joint_block_start[color+1]]
         }
-        c.contacts=st.wide[st.wide_start[color]:st.wide_start[color+1]]
-        world_parallel(w,len(c.scalar)+len(c.joints)+len(c.contacts),8,&c,solve_color_task)
+        c.contacts=contact_blocks_range(st.wide,st.wide_start[color],st.wide_start[color+1])
+        world_parallel(w,len(c.scalar)+len(c.joints)+len(c.contacts.blocks),8,&c,st.avx2?solve_color_avx2_task:solve_color_task)
     }
+}
+
+// Awake bodies in the order of their list, with their velocities and the constants of the step.
+@(private)
+solver_bodies_gather :: proc(w:^World) {
+    st:=&w.step
+    st.awake_count=bodies_awake(w,st.awake)
+    world_parallel(w,st.awake_count,64,w,solver_bodies_task)
+}
+
+@(private)
+solver_bodies_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+    w:=(^World)(data)
+    for i in first..<last {solver_body_make(w,i)}
 }
 
 // True when the local inertia tensor deviates enough from a scalar multiple of identity that
@@ -344,29 +402,28 @@ inertia_is_anisotropic :: #force_inline proc "contextless" (inertia:Mat3,flags:B
     return 2*deviation>3*(ISOTROPIC_INERTIA_EPS*ISOTROPIC_INERTIA_EPS)*mean*mean
 }
 
-// Awake bodies in the order of their list, with their velocities and the constants of the step.
+// Makes ready the solver body of the awake body i, and what a substep does to its velocities.
 @(private)
-solver_bodies_gather :: proc(w:^World) #no_bounds_check {
+solver_body_make :: proc "contextless" (w:^World,i:int) #no_bounds_check {
     st:=&w.step
-    st.awake_count=bodies_awake(w,st.awake)
-    for i,count in st.awake[:st.awake_count] {
-        body:=&w.bodies[i]
-        body.solver_index=i32(count)
-        st.bodies[count]={v=body.linear_velocity,flags=body.flags,w=body.angular_velocity,dq=QUAT_IDENTITY}
-        params:=&st.params[count]
-        if body.type==.Dynamic {
-            inv_inertia:=body_inv_inertia_world(body)
-            params^={
-                inv_inertia=inv_inertia,inertia=body.inertia,q0=body.rotation,v0=body.linear_velocity,
-                linear_acceleration=body.inv_mass*body.force+body.gravity_scale*body_gravity_of(w,body),
-                angular_acceleration=inv_inertia*body.torque,
-                inv_mass=body.inv_mass,linear_damping=body.linear_damping,angular_damping=body.angular_damping,
-                gyroscopic=inertia_is_anisotropic(body.inertia,body.flags),
-            }
-        } else {
-            params^={q0=body.rotation}
-        }
-    }
+    body:=&w.bodies[st.awake[i]]
+    body.solver_index=i32(i)
+    st.bodies[i]={v=body.linear_velocity,w=body.angular_velocity,flags=body.flags,dq=QUAT_IDENTITY}
+    st.params[i]={q0=body.rotation,v0=body.linear_velocity,inertia=solver_mass(0,body.inertia)}
+    drive:=&st.drives[i]
+    drive^={scale={1,1,1,0,1,1,1,0}}
+    st.masses[i]={}
+    if body.type!=.Dynamic {return}
+    inverse:=body_inv_inertia_world(body)
+    st.masses[i]=solver_mass(body.inv_mass,inverse)
+    needs:Drive_Needs
+    if body.flags&BODY_LOCKS!={} {needs+={.Locks}}
+    if inertia_is_anisotropic(body.inertia,body.flags) {needs+={.Gyroscopic}}
+    linear,angular:=1/(1+st.h*body.linear_damping),1/(1+st.h*body.angular_damping)
+    dv:=st.h*linear*(body.inv_mass*body.force+body.gravity_scale*body_gravity_of(w,body))
+    dw:=st.h*angular*(inverse*body.torque)
+    drive.scale={linear,linear,linear,transmute(f32)needs,angular,angular,angular,0}
+    drive.add={dv.x,dv.y,dv.z,0,dw.x,dw.y,dw.z,0}
 }
 
 // The root of the set of index, in a forest where parents[i]==i is a root. Halves the paths it walks.
@@ -389,8 +446,8 @@ union_join :: #force_inline proc "contextless" (parents:[]i32,a,b:i32) {
 // against static or kinematic bodies take the last colors, solved last, which keeps stacks firm.
 @(private)
 color_assign :: proc "contextless" (st:^Step,a,b:i32) -> int #no_bounds_check {
-    dynamic_a:=a>=0 && st.params[a].inv_mass>0
-    dynamic_b:=b>=0 && st.params[b].inv_mass>0
+    dynamic_a:=a>=0 && st.masses[a].inv_mass>0
+    dynamic_b:=b>=0 && st.masses[b].inv_mass>0
     words:=st.color_words
     if dynamic_a && dynamic_b {
         wa,ma:=int(a>>6),u64(1)<<u64(a&63)
@@ -503,27 +560,27 @@ constraints_gather :: proc(w:^World) #no_bounds_check {
     count:=0
     edges:=!w.desc.sleep_disabled
     st.island_edge_count=0
-    for i in st.active[:st.active_count] {
-        contact:=&w.contacts[i]
-        if contact.flags&{.Touching,.Overlap}!={.Touching} {continue}
-        island_constraint(w,contact.body_a,contact.body_b)
+    for i,k in st.active[:st.active_count] {
+        result:=st.narrowed[k]
+        if result.flags&{.Touching,.Overlap}!={.Touching} {continue}
+        island_constraint(w,result.body_a,result.body_b)
         if edges {
-            st.island_edges[st.island_edge_count]={contact.body_a,contact.body_b}
+            st.island_edges[st.island_edge_count]={result.body_a,result.body_b}
             st.island_edge_count+=1
         }
-        a,b:=w.bodies[contact.body_a].solver_index,w.bodies[contact.body_b].solver_index
+        a,b:=w.bodies[result.body_a].solver_index,w.bodies[result.body_b].solver_index
         // A body seen through a twin turns: the contact is solved as a single.
         turned:=false
-        if .Twin in (w.shapes[contact.shape_a].flags+w.shapes[contact.shape_b].flags) {
-            _,side:=contact_turn(w,contact)
+        if .Special in result.flags {
+            _,side:=contact_turn(w,&w.contacts[i])
             turned=side==1 && a>=0 || side==2 && b>=0
         }
-        for manifold in 0..<contact.manifold_count {
-            points:=manifold==0?contact.manifold.count:w.blocks[contact.extra].manifolds[manifold-1].count
+        for manifold in 0..<i32(result.manifolds) {
+            points:=manifold==0?i32(result.points):w.blocks[w.contacts[i].extra].manifolds[manifold-1].count
             if points==0 {continue}
             // A block runs every lane for the points of its fullest one: equal counts go together.
             bucket:=(turned?OVERFLOW_COLOR:color_assign(st,a,b))*MANIFOLD_MAX_POINTS+int(MANIFOLD_MAX_POINTS-points)
-            st.ref_scratch[count]={i,manifold,i32(bucket)}
+            st.ref_scratch[count]={i,manifold,i32(bucket),a,b}
             count+=1
             buckets[bucket]+=1
         }
@@ -557,48 +614,117 @@ constraints_gather :: proc(w:^World) #no_bounds_check {
     }
     st.single_count=singles
     w.stats.overflow_constraints=singles
-    st.wide=st.block_memory[:blocks+1]
-    st.singles=([^]Contact_Block(1))(raw_data(st.block_memory[blocks+1:]))[:singles]
+    memory:=st.block_memory
+    st.wide=contact_blocks_range(memory,0,blocks+1)
+    st.singles={
+        ([^]Contact_Block(1))(raw_data(memory.blocks[blocks+1:]))[:singles],
+        ([^]Contact_Warm(1))(raw_data(memory.warm[blocks+1:]))[:singles],
+        ([^]Contact_Rare(1))(raw_data(memory.rare[blocks+1:]))[:singles],
+    }
 }
 
 @(private)
-integrate_velocities_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+integrate_velocities_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
     st:=&w.step
-    h:=st.h
-    for i in first..<last {
-        params:=&st.params[i]
-        if params.inv_mass==0 {continue}
-        body:=&st.bodies[i]
-        v,om:Vec3
-        if st.fluid_active && st.wet[i].water_count>0 {
-            // The fluid, with its drags implicit: v-u shrinks by 1+h k |v-u|, w by 1+h k_a |w| I^-1, each speed
-            // the one at the start of the substep.
-            linear,angular,k,angular_k:=fluid_forces(w,i,worker)
-            current:=st.wet[i].current
-            v=body.v+h*(params.linear_acceleration+linear)
-            if k>0 {v=current+(v-current)*(1/(1+h*k*length(body.v-current)))}
-            v*=1/(1+h*params.linear_damping)
-            om=body.w+h*(params.angular_acceleration+angular)
-            if angular_k>0 {om=mat3_solve(mat3_diagonal({1,1,1})+(h*angular_k*length(body.w))*params.inv_inertia,om)}
-            om*=1/(1+h*params.angular_damping)
-        } else {
-            v=(body.v+h*params.linear_acceleration)*(1/(1+h*params.linear_damping))
-            om=(body.w+h*params.angular_acceleration)*(1/(1+h*params.angular_damping))
-        }
-        // Gyroscopic torque, implicit: one Newton step of I(om2-om1)+h om2×Iom2=0 in body axes.
-        // Skipped for isotropic bodies and zero spin, where om x (I om) == 0.
-        if params.gyroscopic && om!={} {
-            q:=body.dq*params.q0
-            local:=q_inv_rotate(q,om)
-            momentum:=params.inertia*local
-            residual:=h*cross(local,momentum)
-            jacobian:=params.inertia+h*(mat3_skew(local)*params.inertia-mat3_skew(momentum))
-            om=q_rotate(q,local-mat3_solve(jacobian,residual))
-        }
-        if body.flags&BODY_LOCKS!={} {v,om=locks_apply(body.flags,v,om)}
-        body.v,body.w=v,om
+    if st.fluid_active {
+        for i in first..<last {integrate_wet_velocity(w,i,worker)}
+        return
     }
+    for start:=first;start<last;start+=WIDE {
+        gyroscopic:u8
+        for i in start..<min(start+WIDE,last) {
+            body,drive:=&st.bodies[i],&st.drives[i]
+            row:=intrinsics.unaligned_load((^Wide)(&body.v))
+            driven:=row*intrinsics.unaligned_load((^Wide)(&drive.scale))+intrinsics.unaligned_load((^Wide)(&drive.add))
+            intrinsics.unaligned_store((^Wide)(&body.v),simd.shuffle(driven,row,0,1,2,11,4,5,6,15))
+            needs:=transmute(Drive_Needs)drive.scale[3]
+            if needs=={} {continue}
+            if .Gyroscopic in needs && body.w!={} {gyroscopic|=1<<uint(i-start)}
+        }
+        if gyroscopic!=0 {gyroscopic_group(st,start,gyroscopic)}
+        for i in start..<min(start+WIDE,last) {
+            if .Locks not_in transmute(Drive_Needs)st.drives[i].scale[3] {continue}
+            body:=&st.bodies[i]
+            body.v,body.w=locks_apply(body.flags,body.v,body.w)
+        }
+    }
+}
+
+// Gyroscopic torque, implicit: one Newton step of I(om2-om1)+h om2×Iom2=0 in body axes, for the bodies of a group
+// whose spin and inertia make it count: isotropic bodies and those without spin have om x (I om) == 0.
+@(private)
+gyroscopic_group :: #force_inline proc "contextless" (st:^Step,start:int,lanes:u8) #no_bounds_check {
+    F :: Wide
+    empty:=(^Lane_Row)(&LANE_EMPTY)
+    speeds,motions,poses,inertias,out:[WIDE]^Lane_Row
+    #unroll for lane in 0..<WIDE {
+        on:=lanes&(1<<uint(lane))!=0
+        body,params:=&st.bodies[on?start+lane:start],&st.params[on?start+lane:start]
+        speeds[lane]=on?(^Lane_Row)(&body.v):empty
+        motions[lane]=on?(^Lane_Row)(&body.dp):empty
+        poses[lane]=on?(^Lane_Row)(&params.q0):empty
+        inertias[lane]=on?(^Lane_Row)(&params.inertia):empty
+        if on {out[lane]=(^Lane_Row)(&body.v)}
+    }
+    speed,motion,pose,sym:=rows_load(speeds),rows_load(motions),rows_load(poses),rows_load(inertias)
+    q:=quat_mul4([4]F{motion[4],motion[5],motion[6],motion[7]},[4]F{pose[0],pose[1],pose[2],pose[3]})
+    i:=Sym3(WIDE){sym[0],sym[1],sym[2],sym[3],sym[4],sym[5]}
+    om:=rotate_inverse4(q,[3]F{speed[4],speed[5],speed[6]})
+    momentum:=sym_mul4(i,om)
+    h:F=st.h
+    residual:=h*cross4(om,momentum)
+    // The columns of I + h ([om]x I - [I om]x).
+    c0:=[3]F{i.xx,i.xy,i.xz}
+    c1:=[3]F{i.xy,i.yy,i.yz}
+    c2:=[3]F{i.xz,i.yz,i.zz}
+    zero:F=0
+    c0+=h*(cross4(om,c0)-[3]F{zero,momentum.z,-momentum.y})
+    c1+=h*(cross4(om,c1)-[3]F{-momentum.z,zero,momentum.x})
+    c2+=h*(cross4(om,c2)-[3]F{momentum.y,-momentum.x,zero})
+    // To a largest diagonal of one, so that tensors of any size solve.
+    scale:=1/simd.max(simd.max(i.xx,simd.max(i.yy,i.zz)),F(1e-30))
+    c0*=scale
+    c1*=scale
+    c2*=scale
+    residual*=scale
+    c12:=cross4(c1,c2)
+    det:=dot4(c0,c12)
+    inv:=simd.select(simd.lanes_gt(simd.abs(det),F(MAT3_SINGULAR)),1/det,zero)
+    step:=[3]F{inv*dot4(residual,c12),inv*dot4(residual,cross4(c2,c0)),inv*dot4(residual,cross4(c0,c1))}
+    turned:=rotate4(q,om-step)
+    rows_store(out,{speed[0],speed[1],speed[2],speed[3],turned.x,turned.y,turned.z,speed[7]})
+}
+
+// The velocity of a body over a substep, in a world with fluids.
+@(private)
+integrate_wet_velocity :: proc(w:^World,i,worker:int) #no_bounds_check {
+    st:=&w.step
+    h:=st.h
+    mass:=&st.masses[i]
+    if mass.inv_mass==0 {return}
+    body,at:=&st.bodies[i],&w.bodies[st.awake[i]]
+    inv_inertia:=solver_inv_inertia(mass)
+    linear_acceleration,angular_acceleration:=at.inv_mass*at.force+at.gravity_scale*body_gravity_of(w,at),inv_inertia*at.torque
+    v,om:Vec3
+    if st.wet[i].water_count>0 {
+        // The fluid, with its drags implicit: v-u shrinks by 1+h k |v-u|, w by 1+h k_a |w| I^-1, each speed
+        // the one at the start of the substep.
+        linear,angular,k,angular_k:=fluid_forces(w,i,worker)
+        current:=st.wet[i].current
+        v=body.v+h*(linear_acceleration+linear)
+        if k>0 {v=current+(v-current)*(1/(1+h*k*length(body.v-current)))}
+        v*=1/(1+h*at.linear_damping)
+        om=body.w+h*(angular_acceleration+angular)
+        if angular_k>0 {om=mat3_solve(mat3_diagonal({1,1,1})+(h*angular_k*length(body.w))*inv_inertia,om)}
+        om*=1/(1+h*at.angular_damping)
+    } else {
+        v=(body.v+h*linear_acceleration)*(1/(1+h*at.linear_damping))
+        om=(body.w+h*angular_acceleration)*(1/(1+h*at.angular_damping))
+    }
+    body.v,body.w=v,om
+    if .Gyroscopic in transmute(Drive_Needs)st.drives[i].scale[3] && om!={} {gyroscopic_group(st,i,1)}
+    if body.flags&BODY_LOCKS!={} {body.v,body.w=locks_apply(body.flags,body.v,body.w)}
 }
 
 @(private)
@@ -614,21 +740,41 @@ locks_apply :: proc "contextless" (flags:Body_Flags,v,om:Vec3) -> (Vec3,Vec3) {
 }
 
 @(private)
-integrate_positions_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+integrate_positions_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+    F :: Wide
     w:=(^World)(data)
     st:=&w.step
-    h:=st.h
-    max_linear:=w.desc.max_linear_speed
-    max_angular:=MAX_ROTATION*st.inv_dt
-    for i in first..<last {
-        body:=&st.bodies[i]
-        v,om:=body.v,body.w
-        if body.flags&BODY_LOCKS!={} && st.params[i].inv_mass>0 {v,om=locks_apply(body.flags,v,om)}
-        if s:=length2(v);s>max_linear*max_linear {v*=max_linear/cmath.sqrt(s)}
-        if s:=length2(om);s>max_angular*max_angular {om*=max_angular/cmath.sqrt(s)}
-        body.v,body.w=v,om
-        body.dp+=h*v
-        body.dq=q_integrate(body.dq,h*om)
+    h:F=st.h
+    one,half,least:F=1,0.5,1e-30
+    max_linear,max_angular:F=w.desc.max_linear_speed,MAX_ROTATION*st.inv_dt
+    empty:=(^Lane_Row)(&LANE_EMPTY)
+    for start:=first;start<last;start+=WIDE {
+        speeds,motions,moved:[WIDE]^Lane_Row
+        #unroll for lane in 0..<WIDE {speeds[lane],motions[lane]=empty,empty}
+        for i in start..<min(start+WIDE,last) {
+            body:=&st.bodies[i]
+            if .Locks in transmute(Drive_Needs)st.drives[i].scale[3] {body.v,body.w=locks_apply(body.flags,body.v,body.w)}
+            lane:=i-start
+            speeds[lane],motions[lane]=(^Lane_Row)(&body.v),(^Lane_Row)(&body.dp)
+            moved[lane]=motions[lane]
+        }
+        speed,motion:=rows_load(speeds),rows_load(motions)
+        v,om:=[3]F{speed[0],speed[1],speed[2]},[3]F{speed[4],speed[5],speed[6]}
+        v2,om2:=dot4(v,v),dot4(om,om)
+        fast,spins:=simd.lanes_gt(v2,max_linear*max_linear),simd.lanes_gt(om2,max_angular*max_angular)
+        if simd.reduce_or(fast|spins)!=0 {
+            v*=simd.select(fast,max_linear/simd.sqrt(simd.max(v2,least)),one)
+            om*=simd.select(spins,max_angular/simd.sqrt(simd.max(om2,least)),one)
+            for i in start..<min(start+WIDE,last) {
+                st.bodies[i].v,st.bodies[i].w=lane_get3(&v,i-start),lane_get3(&om,i-start)
+            }
+        }
+        dq:=[4]F{motion[4],motion[5],motion[6],motion[7]}
+        turn:=(half*h)*om
+        // dq advanced by the rotation vector h om, first order, as q_integrate.
+        q:=dq+quat_mul4([4]F{turn.x,turn.y,turn.z,F(0)},dq)
+        q*=one/simd.sqrt(simd.max(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3],least))
+        rows_store(moved,{motion[0]+h*v.x,motion[1]+h*v.y,motion[2]+h*v.z,motion[3],q[0],q[1],q[2],q[3]})
     }
 }
 
@@ -644,7 +790,7 @@ finalize_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
         stamp(w,body)
         solved:=&st.bodies[i]
         // The passes after the last move of the substeps leave velocity along locked axes that never moves the body.
-        if body.flags&BODY_LOCKS!={} && st.params[i].inv_mass>0 {solved.v,solved.w=locks_apply(body.flags,solved.v,solved.w)}
+        if body.flags&BODY_LOCKS!={} && st.masses[i].inv_mass>0 {solved.v,solved.w=locks_apply(body.flags,solved.v,solved.w)}
         body.linear_velocity,body.angular_velocity=solved.v,solved.w
         body.center+=solved.dp
         body.rotation=q_normalize(solved.dq*body.rotation)
@@ -682,16 +828,29 @@ finalize_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
 proxies_update :: proc(w:^World) #no_bounds_check {
     st:=&w.step
     tree:=&w.trees[DYNAMIC_TREE]
+    count:=0
     for index in st.awake[:st.awake_count] {
         body:=&w.bodies[index]
         if .Enlarged not_in body.flags {continue}
         for s:=body.shape_list;s>=0;s=w.shapes[s].next {
             shape:=&w.shapes[s]
             if spatial.dynamic_tree_aabb(tree,shape.proxy)==shape.fat {continue}
-            spatial.dynamic_tree_move(tree,shape.proxy,shape.fat)
-            shape_moved(w,s)
+            st.dyn_moved[count],st.moved_boxes[count]=shape.proxy,shape.fat
+            count+=1
+            shape_grown(w,s)
         }
     }
+    if count==0 {return}
+    if parts:=spatial.dynamic_tree_move_all(tree,st.dyn_moved[:count],st.moved_boxes[:count],st.dyn_moved_bits,st.dyn_internals,&st.tree_scratch);parts>0 {
+        world_parallel(w,parts,1,w,tree_parts_task)
+        spatial.dynamic_tree_rebuild_end(tree,&st.tree_scratch)
+    }
+}
+
+@(private)
+tree_parts_task :: proc(data:rawptr,first,last,worker:int) {
+    w:=(^World)(data)
+    for part in first..<last {spatial.dynamic_tree_rebuild_part(&w.trees[DYNAMIC_TREE],&w.step.tree_scratch,part)}
 }
 
 // The surface of shape A a manifold of a contact is on.
@@ -703,9 +862,11 @@ manifold_surface :: proc "contextless" (w:^World,contact:^Contact,index:u32) -> 
 
 // Contact events with the impulse of the step, in contact order.
 @(private)
-step_events :: proc(w:^World) {
+step_events :: proc(w:^World) #no_bounds_check {
     st:=&w.step
-    for i in st.active[:st.active_count] {
+    for i,k in st.active[:st.active_count] {
+        // What the narrow phase left, but for the contacts that continuous collision answered.
+        if !st.ccd.answered && .Started not_in st.narrowed[k].flags {continue}
         contact:=&w.contacts[i]
         if contact.flags&{.Started,.Overlap,.Touching}!={.Started,.Touching} {continue}
         if .Debris in (w.bodies[contact.body_a].flags+w.bodies[contact.body_b].flags) {continue}
@@ -713,9 +874,9 @@ step_events :: proc(w:^World) {
         shape_a,shape_b,body_a,body_b:=contact_handles(w,contact)
         event:=Contact_Begin_Event{shape_a=shape_a,shape_b=shape_b,body_a=body_a,body_b=body_b,normal=manifold.normal,surface=manifold_surface(w,contact,manifold.surface)}
         event.users,_=event_users(w,contact.shape_a,contact.shape_b)
-        for point in manifold.points[:manifold.count] {
+        for point,k in manifold.points[:manifold.count] {
             event.point+=point.point/f32(manifold.count)
-            event.impulse+=point.impulse
+            event.impulse+=manifold.impulses[k]
         }
         // In the world, where the copy of a twin touched.
         if through:=contact_through(w,contact);through!=TRANSFORM_IDENTITY {
@@ -740,10 +901,10 @@ step_hits :: proc(w:^World) {
         points:=0
         for m in 0..<contact.manifold_count {
             manifold:=m==0?&w.manifolds[i]:&w.extra_manifolds[contact.extra][m-1]
-            for p in manifold.points[:manifold.count] {
-                if p.approach<w.desc.hit_speed {continue}
-                impulse+=p.impulse
-                approach=max(approach,p.approach)
+            for p,k in manifold.points[:manifold.count] {
+                if manifold.approaches[k]<w.desc.hit_speed {continue}
+                impulse+=manifold.impulses[k]
+                approach=max(approach,manifold.approaches[k])
                 point+=p.point
                 points+=1
             }
