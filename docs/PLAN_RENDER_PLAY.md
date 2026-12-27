@@ -62,6 +62,11 @@ Tried and rejected, so do not repeat without new evidence:
   small surfaces.
 - Fusing the lighting and transmission dispatches of glass was slower than separate ones. PR #218
   joins them in another form; compare whole frames before keeping it.
+- Drawing the tonemap and the UI straight into the image of the window. On M6 the copy it would save
+  (`present_blit`) takes 0.020 ms at 1440x900, 0.030 at 1080p and 0.109 at 4K. It needs a second set
+  of UI, debug and Post pipelines in BGRA8, and `renderer_capture` reads the image it leaves out.
+- Declaring that a Blend node draws only in front of the water. `water over` never asks for the wet
+  copies: particles that read `Water_Depth` do, and those of the raft are under the water.
 
 ## Open items
 

@@ -25,7 +25,7 @@ import "mirai:render/abi"
 // ray again only where what it may meet changed and lights its hit again only
 // where its lights did, and of the others it reads the bounces again.
 
-IRRADIANCE_TILE :: 8
+IRRADIANCE_TILE :: abi.IRRADIANCE_TILE
 DISTANCE_TILE   :: abi.DISTANCE_TILE
 VOLUME_CASCADES_MAX :: abi.VOLUME_CASCADES_MAX
 PROBE_GRID_MAX :: 32

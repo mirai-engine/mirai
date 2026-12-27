@@ -300,6 +300,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"MEDIA_PATTERN_PLANES",abi.MEDIA_PATTERN_PLANES)
     u(&b,"MEDIA_SHAFTS_EVEN",abi.MEDIA_SHAFTS_EVEN)
     u(&b,"CONTACT_RAYS",abi.CONTACT_RAYS)
+    i(&b,"IRRADIANCE_TILE",abi.IRRADIANCE_TILE)
     i(&b,"DISTANCE_TILE",abi.DISTANCE_TILE)
     u(&b,"PROBE_BUCKETS",abi.PROBE_BUCKETS)
     u(&b,"PROBE_RANGES",abi.PROBE_RANGES)

@@ -284,6 +284,7 @@ MEDIA_SHAFTS_EVEN    :: 1 // Media_Frame.counts.w: media take the sun without th
 DEPTH_PYRAMID_BATCH :: 4
 
 // The probe volume, and the rays of its contact occlusion at each pixel.
+IRRADIANCE_TILE :: 8
 DISTANCE_TILE :: 16
 PROBE_BUCKETS :: 22
 PROBE_RANGES :: 128 // contiguous parts of each priority bucket for resolving ties

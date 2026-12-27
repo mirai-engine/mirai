@@ -6,15 +6,14 @@
 // no ray this update: its rays end where they did.
 #include "probe_update.slang"
 #include "probe_tile.slang"
-#define TILE 16
-#define MIRAI_GROUP_X TILE
-#define MIRAI_GROUP_Y TILE
+#define MIRAI_GROUP_X DISTANCE_TILE
+#define MIRAI_GROUP_Y DISTANCE_TILE
 #define MIRAI_GROUP_Z 1
 
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> ray_data : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rg16f")]] RWTexture2D<float2> distances : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 
-groupshared float2 tile_values[TILE][TILE];
+groupshared float2 tile_values[DISTANCE_TILE][DISTANCE_TILE];
 #define MAX_RAYS 256
 groupshared float2 ray_moments[MAX_RAYS];
 groupshared float3 ray_dirs[MAX_RAYS];
@@ -44,10 +43,10 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     if (backfaces * 4u > rays && probe_holds(probes[probe], cell)) return;
     int2 local = int2(local_id.xy);
     uint per_row = frame.volume_atlas.x;
-    int2 origin = int2(int(probe % per_row), int(probe / per_row)) * TILE;
-    bool interior = all(local >= int2(1)) && all(local < int2(TILE - 1));
+    int2 origin = int2(int(probe % per_row), int(probe / per_row)) * DISTANCE_TILE;
+    bool interior = all(local >= int2(1)) && all(local < int2(DISTANCE_TILE - 1));
     if (interior) {
-        float2 oct = ((float2(local - 1) + 0.5) / float(TILE - 2)) * 2.0 - 1.0;
+        float2 oct = ((float2(local - 1) + 0.5) / float(DISTANCE_TILE - 2)) * 2.0 - 1.0;
         float3 texel_dir = oct_decode(oct);
         float2 sum = float2(0.0);
         float weight_sum = 0.0;
@@ -59,6 +58,6 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
         tile_values[local.y][local.x] = weight_sum > 1e-5 ? sum / weight_sum : float2(1.0);
     }
     GroupMemoryBarrierWithGroupSync();
-    int2 source = interior ? local : probe_tile_interior(local, TILE);
+    int2 source = interior ? local : probe_tile_interior(local, DISTANCE_TILE);
     distances[origin + local] = tile_values[source.y][source.x];
 }

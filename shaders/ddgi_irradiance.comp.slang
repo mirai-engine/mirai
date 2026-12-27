@@ -48,9 +48,8 @@
 #define CHOSEN_WRITABLE
 #include "probe_update.slang"
 #include "probe_tile.slang"
-#define TILE 8
-#define MIRAI_GROUP_X TILE
-#define MIRAI_GROUP_Y TILE
+#define MIRAI_GROUP_X IRRADIANCE_TILE
+#define MIRAI_GROUP_Y IRRADIANCE_TILE
 #define MIRAI_GROUP_Z 1
 #define PROBE_SETTLED 0.01
 // A move of the light of a probe, in exposed scene-linear units, below what
@@ -77,7 +76,7 @@
 // What each probe held after its last trace (ddgi_keep.comp).
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> kept : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 
-groupshared float4 tile_values[TILE][TILE];
+groupshared float4 tile_values[IRRADIANCE_TILE][IRRADIANCE_TILE];
 // The tile of the light around the narrow lobes: more texels than threads, so a
 // thread takes every one a group of threads apart, by its index.
 #define GLOSS int(PROBE_GLOSS_TILE)
@@ -147,7 +146,7 @@ float4 probe_neighbor(int3 cell, uint cascade, int3 step, uint self_index, float
     bool own_open = own >= PROBE_FILTER_OPEN * limit;
     bool seen_open = reach >= PROBE_FILTER_OPEN * limit;
     if ((!own_open && own < apart - slack) || (!seen_open && own > apart + slack)) return float4(0.0, 0.0, 0.0, -1.0);
-    float4 held = kept.Load(int3(tile * TILE + local, 0));
+    float4 held = kept.Load(int3(tile * IRRADIANCE_TILE + local, 0));
     return float4(probe_light_decode(held.rgb), held.a);
 }
 
@@ -179,13 +178,13 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     if (buried && held) return;
     int2 local = int2(local_id.xy);
     uint per_row = frame.volume_atlas.x;
-    int2 origin = int2(int(probe % per_row), int(probe / per_row)) * TILE;
-    bool interior = all(local >= int2(1)) && all(local < int2(TILE - 1));
+    int2 origin = int2(int(probe % per_row), int(probe / per_row)) * IRRADIANCE_TILE;
+    bool interior = all(local >= int2(1)) && all(local < int2(IRRADIANCE_TILE - 1));
     float light = 0.0, moved = 0.0;
     float4 stored = interior ? kept.Load(int3(origin + local, 0)) : float4(0.0);
     float4 before = float4(probe_light_decode(stored.rgb), stored.a);
     if (interior) {
-        float2 oct = ((float2(local - 1) + 0.5) / float(TILE - 2)) * 2.0 - 1.0;
+        float2 oct = ((float2(local - 1) + 0.5) / float(IRRADIANCE_TILE - 2)) * 2.0 - 1.0;
         float3 texel_dir = oct_decode(oct);
         float4 value = probe_lobe<false>(texel_dir, rays);
         float3 self = probe_world_position(probe);
@@ -217,7 +216,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     bool marked = (state.w & PROBE_MARKED) != 0;
     bool change = !held || marked || share > max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise);
     if (interior && !change) tile_values[local.y][local.x] = probe_blend(stored, before, tile_values[local.y][local.x], PROBE_BLEND);
-    int2 gloss_origin = int2(probe_gloss_origin(float2(origin / TILE), probe_gloss_under()));
+    int2 gloss_origin = int2(probe_gloss_origin(float2(origin / IRRADIANCE_TILE), probe_gloss_under()));
     int across = GLOSS - 2;
     for (int j = int(local_index); j < across * across; j += THREADS) {
         int2 inside = int2(j % across, j / across);
@@ -231,7 +230,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
         gloss_values[at.y * GLOSS + at.x] = fresh;
     }
     GroupMemoryBarrierWithGroupSync();
-    int2 source = interior ? local : probe_tile_interior(local, TILE);
+    int2 source = interior ? local : probe_tile_interior(local, IRRADIANCE_TILE);
     float4 value = tile_values[source.y][source.x];
     irradiance[origin + local] = float4(probe_light_encode(value.rgb), value.a);
     for (int k = int(local_index); k < GLOSS * GLOSS; k += THREADS) {
@@ -243,7 +242,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     if (local_index != 0u || buried) return;
     if (held && !marked) probes[probe].frames.w = asuint(lerp(noise, share, PROBE_NOISE_RATE));
     // The mean move of a texel, exposed.
-    float seen = float(tile_moved) * 0.001 * peak / float((TILE - 2) * (TILE - 2)) * frame.exposure;
+    float seen = float(tile_moved) * 0.001 * peak / float((IRRADIANCE_TILE - 2) * (IRRADIANCE_TILE - 2)) * frame.exposure;
     if (held && !marked && (share <= 0.5 * PROBE_SETTLED || seen <= PROBE_UNSEEN)) chosen[chosen_traced(slot)] |= CHOSEN_STILL;
     if (held && share <= max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise)) return;
     bool passing = (chosen[chosen_traced(slot)] & CHOSEN_PASSING) != 0u;
