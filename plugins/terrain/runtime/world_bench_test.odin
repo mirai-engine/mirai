@@ -77,9 +77,9 @@ bench_terrain_world_of_tiles :: proc(t:^testing.T) {
             colliders:=len(w.colliders.values)
             for &owner in resident.owners {
                 source:=resident_source_find(&resident,owner.source,owner.entity)
-                for node,i in owner.nodes {
+                for node,i in test_rows(&owner.nodes) {
                     if !node.visible {continue}
-                    chunk:=&source.chunks[i]
+                    chunk:=slot_at(&source.chunks,i)
                     if chunk.mesh=={} {continue}
                     depth:=quad_depth(&owner.quad,i)
                     ref:=assets.index[chunk.mesh]
@@ -93,14 +93,14 @@ bench_terrain_world_of_tiles :: proc(t:^testing.T) {
             for &owner in resident.owners {
                 q:=&owner.quad
                 count:=make([]int,q.first[1],context.temp_allocator)
-                for node,i in owner.nodes {
+                for node,i in test_rows(&owner.nodes) {
                     if !node.visible {continue}
                     a,b:=quad_chunks(q,i)
                     for z in a.y..<b.y {for x in a.x..<b.x {count[x+q.counts[0].x*z]+=1}}
                     source:=resident_source_find(&resident,owner.source,owner.entity)
                     if source==nil {continue}
-                    if i<q.first[1] {if i<len(source.grounds) && source.grounds[i].entity!=core.NONE {collide+=1} else {plain+=1}}
-                    if source.chunks[i].mesh=={} {empty+=1}
+                    if i<q.first[1] {if i<source.grounds.count && slot_at(&source.grounds,i).entity!=core.NONE {collide+=1} else {plain+=1}}
+                    if slot_at(&source.chunks,i).mesh=={} {empty+=1}
                 }
                 for n in count {if n==0 {holes+=1} else if n>1 {overlaps+=1}}
             }

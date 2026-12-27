@@ -397,11 +397,11 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
         testing.expect(t,has && control!={},"each chunk shows its maps")
     }
     before:[16]base.Asset_Id
-    for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {before[i]=chunk.mesh}
+    for chunk,i in test_rows(&resident.sources[0].chunks)[:resident.sources[0].quad.first[1]] {before[i]=chunk.mesh}
     dig(&w.terrain_requests,{kind=.Paint,center={-6,0,-6},radius=0.6,amount=1,layer=1},owner)
     terrain_test_update(&w,&resident,&app)
     changed:=0
-    for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
+    for chunk,i in test_rows(&resident.sources[0].chunks)[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
     testing.expect_value(t,changed,1)
     // A stylized layer turns the look on in every chunk, and its row of the
     // table holds its shade and softness; without it they are as before.

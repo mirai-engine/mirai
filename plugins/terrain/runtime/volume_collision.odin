@@ -150,9 +150,9 @@ volume_within :: proc "contextless" (place:^Ground_Place,s:^Source,q:^Quad,groun
 // Whether the children of node i that may collide are all known to hold no
 // triangle: then it stands for none of them, as their neighbors go.
 @(private)
-volume_children_empty :: proc "contextless" (place:^Ground_Place,entry:^Data_Source,q:^Quad,grounds:[]Ground_Piece,i:int,pass:u32) -> bool {
+volume_children_empty :: proc "contextless" (place:^Ground_Place,entry:^Data_Source,q:^Quad,grounds:^Slots(Ground_Piece),i:int,pass:u32) -> bool {
     for child in quad_children(q,i) {
-        if child>=0 && !volume_empty(&grounds[child],entry,child) && volume_within(place,&entry.source,q,&grounds[child],child,pass) {return false}
+        if child>=0 && !volume_empty(slot_at(grounds,child),entry,child) && volume_within(place,&entry.source,q,slot_at(grounds,child),child,pass) {return false}
     }
     return true
 }
@@ -198,7 +198,7 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     place:=ground_place(s,worlds,owner.entity,sources,settings)
     if !place.ok {return}
     chunks:=q.first[1]
-    grounds:=source.grounds
+    grounds:=&source.grounds
     n:=chunk_counts(s)
     origin:=source_origin(s)
     near:=GROUND_REACH*place.width
@@ -211,7 +211,7 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     if !source.collides && !volume_reached(resident,&place,soon,s,near) {return}
     source.collides=true
     // What a point of the simulation reaches: a body only the ground about it.
-    mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
+    mark :: proc(s:^Source,q:^Quad,grounds:^Slots(Ground_Piece),place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
         far:=near
         if point==.Source {far=max(far,place.stream?scene.RESIDENT_KEEP*reach:0,place.distance*LOD_HYSTERESIS)}
         low:=(p-origin-far)/place.width
@@ -222,8 +222,9 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
         for axis in 0..<3 {first[axis],last[axis]=int(max(math.floor(low[axis]),0)),int(min(math.floor(high[axis]),f32(n[axis]-1)))}
         for z in first.z..=last.z {for y in first.y..=last.y {for x in first.x..=last.x {
             i:=chunk_index(s,{i32(x),i32(y),i32(z)})
-            if i<0 || i>=len(grounds) {continue}
-            ground:=&grounds[i]
+            if i<0 || i>=grounds.count {continue}
+            if !slots_hold(grounds,i) {continue}
+            ground:=slot_at(grounds,i)
             a,b:=node_box(s,q,s.coarse.ranges,i)
             d:=scene.box_distance(a,b,p)
             was:=ground.entity!=core.NONE
@@ -242,7 +243,8 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
             if .Chunk in fresh {above+={.Open}}
             if above=={} {continue}
             for up:=quad_parent(q,i);up>=0;up=quad_parent(q,up) {
-                over:=ground_marks(&grounds[up],pass)
+                if !slots_hold(grounds,up) {break}
+                over:=ground_marks(slot_at(grounds,up),pass)
                 if above<=over^ {break}
                 over^+=above
             }
@@ -256,10 +258,12 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     }
     for point,k in place.near.points[:place.near.count] {mark(s,q,grounds,&place,n,origin,point,near,place.near.reaches[k],.Source,pass)}
     // The nodes with something that collides under them.
-    for &ground,i in grounds {
+    cursor:=0
+    for ground,i in slot_next(grounds,&cursor) {
         if ground.entity==core.NONE {continue}
         for up:=quad_parent(q,i);up>=0;up=quad_parent(q,up) {
-            over:=ground_marks(&grounds[up],pass)
+            if !slots_hold(grounds,up) {break}
+            over:=ground_marks(slot_at(grounds,up),pass)
             if .Under in over^ {break}
             over^+={.Under}
         }
@@ -272,7 +276,8 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     for i in q.first[q.depth]..<quad_total(q) {append(stack,u32(i))}
     for len(stack)>0 {
         i:=int(pop(stack))
-        ground:=&grounds[i]
+        if !slots_hold(grounds,i) {return}
+        ground:=slot_at(grounds,i)
         marks:=ground_marks(ground,pass)
         within:=volume_within(&place,s,q,ground,i,pass)
         // Nothing collides here, nor under it, nor may.
@@ -280,6 +285,7 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
         ground.wanted=volume_ground_key(resident,data,owner,s,source,q,i)
         // A node with chunks the simulation keeps under it.
         open:=i>=chunks && (!place.stream || .Open in marks^)
+        if open {for child in quad_children(q,i) {if child>=0 && !slots_hold(grounds,child) {return}}}
         far:=f32(0)
         if within && (open || .Under in marks^ || owner.held) {
             low,high:=node_box(s,q,s.coarse.ranges,i)
@@ -321,11 +327,12 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     }
     if !merges {return}
     // What collides under a node that takes its place stays until it does.
-    for &ground,i in grounds {
-        if ground.entity==core.NONE || ground_member(&ground,pass) {continue}
+    cursor=0
+    for ground,i in slot_next(grounds,&cursor) {
+        if ground.entity==core.NONE || ground_member(ground,pass) {continue}
         for up:=quad_parent(q,i);up>=0;up=quad_parent(q,up) {
-            if over:=&grounds[up];over.seen==pass && .Merge in over.marks {
-                ground_marks(&ground,pass)^+={.Member}
+            if over:=slot_at(grounds,up);over!=nil && over.seen==pass && .Merge in over.marks {
+                ground_marks(ground,pass)^+={.Member}
                 break
             }
         }
@@ -392,7 +399,7 @@ volume_move_before :: proc "contextless" (a,b:Volume_Move) -> bool {
 @(private)
 volume_move_live :: proc(v:^Volume_Call,move:Volume_Move) -> bool {
     ground_at(&v.at,v.data,v.resident,v.worlds,v.sources,v.settings,move.owner)
-    stands:=v.at.source.grounds[move.node].entity!=core.NONE
+    stands:=slot_at(&v.at.source.grounds,move.node).entity!=core.NONE
     return stands==(move.kind==.Rebuild || move.kind==.Split)
 }
 
@@ -411,7 +418,8 @@ volume_targets :: proc(v:^Volume_Call,move:Volume_Move) {
         pass:=v.resident.pass
         for child in quad_children(q,i) {
             if child<0 {continue}
-            ground:=&at.source.grounds[child]
+            if !slots_hold(&at.source.grounds,child) {continue}
+            ground:=slot_at(&at.source.grounds,child)
             if !soon && !volume_within(&at.place,s,q,ground,child,pass) {continue}
             if deep && child>=q.first[1] && ground.seen==pass && .Near in ground.marks {children(v,targets,child,true,false);continue}
             append(targets,u32(child))
@@ -444,8 +452,9 @@ volumes_prepare :: proc(v:^Volume_Call,moves:[]Volume_Move,now,rebuilds,wait:boo
 volume_ready :: proc(v:^Volume_Call,move:Volume_Move) -> bool {
     if !volume_move_live(v,move) {return false}
     volume_targets(v,move)
+    if v.at.source.grounds.failed {return false}
     for target in v.resident.targets {
-        if !volume_fresh(&v.at.source.grounds[target],v.at.entry,int(target)) {return false}
+        if !volume_fresh(slot_at(&v.at.source.grounds,target),v.at.entry,int(target)) {return false}
     }
     return true
 }
@@ -469,7 +478,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     s,q:=&at.entry.source,&at.owner.quad
     data:=v.data
     pass:=v.resident.pass
-    ground:=&at.source.grounds[i]
+    ground:=slot_at(&at.source.grounds,i)
     ground_marks(ground,pass)^+={.Reads}
     ground.wanted=volume_ground_key(v.resident,data,at.owner,s,at.source,q,i)
     edits:=data_edits(at.entry,i)
@@ -554,7 +563,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
 @(private)
 volume_start :: proc(v:^Volume_Call,slot:^Work_Slot,i:int,low,high:[3]int,scale:[3]f32) -> bool {
     at:=&v.at
-    key:=at.source.grounds[i].wanted
+    key:=slot_at(&at.source.grounds,i).wanted
     if key!=0 && at.source.join.ground!={} || source_region_cost(&at.entry.source,low,high)>int(v.data.settings.samples) {return false}
     edges:[SIDES]Edge_Read
     if key!=0 {edges=owner_edges(v.resident,v.data,at.owner)}
@@ -570,7 +579,7 @@ volume_start :: proc(v:^Volume_Call,slot:^Work_Slot,i:int,low,high:[3]int,scale:
 volume_ahead :: proc(v:^Volume_Call,i:int,terrains:^core.Table(Terrain,$A)) {
     at:=&v.at
     s,q,data,resident:=&at.entry.source,&at.owner.quad,v.data,v.resident
-    ground:=&at.source.grounds[i]
+    ground:=slot_at(&at.source.grounds,i)
     if built:=volume_built(v,ground,i);built!=nil && built.asked==resident.pass {return}
     wanted:=ground.wanted
     // Asked for in this call already, by the turn.
@@ -634,7 +643,7 @@ volume_keep :: proc(v:^Volume_Call,slot:^Work_Slot,ground:^Ground_Piece) {
 volume_built_remove :: proc(resident:^Terrain_Resident,k:int) {
     ground_of :: proc(resident:^Terrain_Resident,built:Volume_Built) -> ^Ground_Piece {
         source:=resident_source_find(resident,built.source,built.owner)
-        return source!=nil && int(built.node)<len(source.grounds)?&source.grounds[built.node]:nil
+        return source!=nil && int(built.node)<source.grounds.count?slot_at(&source.grounds,built.node):nil
     }
     last:=len(resident.built)-1
     if ground:=ground_of(resident,resident.built[k]);ground!=nil && int(ground.built)==k+1 {ground.built=0}
@@ -700,11 +709,11 @@ volume_take :: proc(v:^Volume_Call,slot:^Work_Slot,terrains:^core.Table(Terrain,
     entry:=data_find(data,slot.id)
     if slot.epoch!=data.epoch || entry==nil {resident.stats.stale+=1;return}
     source:=resident_source_find(resident,slot.id,slot.owner)
-    if source==nil || slot.index>=len(source.grounds) {return}
+    if source==nil || slot.index>=source.grounds.count {return}
     // The pages it was read from may go.
     source_let_go(entry)
-    ground:=&source.grounds[slot.index]
-    if data_edits(entry,slot.index)!=slot.version || ground.wanted!=slot.key.join {resident.stats.stale+=1;return}
+    ground:=slot_at(&source.grounds,slot.index)
+    if ground==nil || data_edits(entry,slot.index)!=slot.version || ground.wanted!=slot.key.join {resident.stats.stale+=1;return}
     // Not again in this call.
     ground.failed=resident.pass
     if !slot.ok {
@@ -730,12 +739,12 @@ volume_apply :: proc(v:^Volume_Call,move:Volume_Move) {
     at:=&v.at
     q:=&at.owner.quad
     resident:=v.resident
-    grounds:=at.source.grounds
+    grounds:=&at.source.grounds
     i:=int(move.node)
-    ground:=&grounds[i]
+    ground:=slot_at(grounds,i)
     // Its entity goes, and it is known to hold nothing.
     leave :: proc(v:^Volume_Call,i:int) {
-        ground:=&v.at.source.grounds[i]
+        ground:=slot_at(&v.at.source.grounds,i)
         edits,key:=data_edits(v.at.entry,i),ground.wanted
         ground_remove(v.c,v.resident,v.at.source,i)
         ground.empty,ground.revision,ground.join=true,edits,key
@@ -748,14 +757,14 @@ volume_apply :: proc(v:^Volume_Call,move:Volume_Move) {
     case .Split:
         targets:=resident.targets[:]
         solid:=0
-        for target in targets {if !grounds[target].empty {solid+=1}}
+        for target in targets {if !slot_at(grounds,target).empty {solid+=1}}
         if room_left(resident,v.c,v.physics,.Mesh)<solid-1 {
             if move.now {volume_starved(v,i)}
             return
         }
         // Children that hold nothing leave nothing here.
         if solid==0 {leave(v,i)} else {ground_remove(v.c,resident,at.source,i)}
-        for target in targets {if !grounds[target].empty {volume_stand(v,int(target),move.now)}}
+        for target in targets {if !slot_at(grounds,target).empty {volume_stand(v,int(target),move.now)}}
     case .Merge:
         stack:=&resident.stack
         clear(stack)
@@ -763,7 +772,8 @@ volume_apply :: proc(v:^Volume_Call,move:Volume_Move) {
         for len(stack)>0 {
             for child in quad_children(q,int(pop(stack))) {
                 if child<0 {continue}
-                under:=&grounds[child]
+                under:=slot_at(grounds,child)
+                if under==nil {continue}
                 if under.entity!=core.NONE {ground_remove(v.c,resident,at.source,child);continue}
                 if child>=q.first[1] && under.seen==resident.pass && .Under in under.marks {append(stack,u32(child))}
             }
@@ -787,7 +797,7 @@ volume_starved :: proc(v:^Volume_Call,i:int) {
 volume_stand :: proc(v:^Volume_Call,i:int,near:bool) -> bool {
     at:=&v.at
     c,resident:=v.c,v.resident
-    ground:=&at.source.grounds[i]
+    ground:=slot_at(&at.source.grounds,i)
     e:=ground.entity
     if !ground_entity_matches(c,e,at.owner.entity,i) {
         if !room_take(resident,c,v.physics,.Mesh,1) {
@@ -834,7 +844,8 @@ volumes_sweep :: proc(v:^Volume_Call) {
         entry:=data_find(data,source.id)
         if entry==nil || entry.source.kind!=.Volume || !source.collides {continue}
         source.collides=false
-        for &ground in source.grounds {
+        cursor:=0
+        for ground,_ in slot_next(&source.grounds,&cursor) {
             if ground.entity==core.NONE && ground.mesh=={} {continue}
             if ground.entity!=core.NONE || ground.seen==pass && .Reads in ground.marks {source.collides=true;continue}
             resident_mesh_release(resident,ground.mesh)

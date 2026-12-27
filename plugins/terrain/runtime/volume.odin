@@ -71,7 +71,7 @@ volume_cell_crossed :: proc "contextless" (s:^Source,cell:[3]int) -> (crossed,kn
     if l.x<BLOCK-1 && l.y<BLOCK-1 && l.z<BLOCK-1 {
         slot,_:=grid_find(g,q)
         if slot<0 {return false,true}
-        values:=g.pages[slot].values
+        values:=grid_at(g,slot).values
         if values==nil {return false,!g.paged || g.blocks[slot].size==0}
         across,above:=min(BLOCK,g.size.x-q.x*BLOCK),min(BLOCK,g.size.y-q.y*BLOCK)
         at:=l.x+across*(l.y+above*l.z)

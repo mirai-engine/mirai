@@ -118,7 +118,7 @@ prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
         app.content.replay=nil
         if !testing.expect(t,len(visual.resident.sources)>0) {return}
         shown:=0
-        for &source in visual.resident.sources {for chunk in source.chunks {
+        for &source in visual.resident.sources {for chunk in test_rows(&source.chunks) {
             if chunk.mesh!={} {shown+=1;testing.expect(t,host.assets_mesh_generated(&assets,chunk.mesh))}
         }}
         testing.expect(t,shown>0,"the live cut survived a multi-tick correction")
@@ -136,11 +136,14 @@ failed_coverage_keeps_the_previous_selection :: proc(t:^testing.T) {
     core.add(&w.terrains,e,Terrain{source=id})
     test_world_settle(&w.w)
     pieces:=[2]Ground_Piece{{empty=true},{entity=e,mesh={5,6}}}
-    sources:=[1]Resident_Source{{owner=e,id=id,grounds=pieces[:]}}
+    source:=Resident_Source{owner=e,id=id}
+    testing.expect(t,slots_init(&source.grounds,2,context.allocator) && slots_hold(&source.grounds,0))
+    defer slots_free(&source.grounds)
+    copy(source.grounds.blocks[0][:],pieces[:])
     failure:=Failing_Allocator{owner=context.allocator,remaining=0}
     assets:=host.Assets{allocator={failing_allocator,&failure}}
     resident:=Terrain_Resident{assets=&assets}
-    append(&resident.sources,sources[0])
+    append(&resident.sources,source)
     defer delete(resident.sources)
     g:=&w.terrain_ground
     append(&g.cover,Ground_Record{node=9})

@@ -174,7 +174,7 @@ terrains_of_a_shared_source_keep_one_set_of_pieces_each_across_world_copies :: p
             if author==core.NONE {continue}
             mine:=resident_source_find(&resident,id,author)
             if !testing.expectf(t,mine!=nil,"pass %d: terrain %v has its pieces",pass,author) {continue}
-            for chunk in mine.chunks[:mine.quad.first[1]] {testing.expect(t,host.assets_mesh_generated(&assets,chunk.mesh))}
+            for chunk in test_rows(&mine.chunks)[:mine.quad.first[1]] {testing.expect(t,host.assets_mesh_generated(&assets,chunk.mesh))}
         }
     }
 }
@@ -238,7 +238,7 @@ restored_entity_handles_do_not_turn_authors_into_cached_terrain_chunks :: proc(t
             testing.expect(t,!core.has(&w.ids,e) && parent.entity==author)
             if chunk.coord==([3]i32{}) {
                 shown,_:=render.mesh_of(&w.statics,&w.generated,e)
-                testing.expect_value(t,shown.mesh,resident_source_find(&resident,id,author).chunks[0].mesh)
+                testing.expect_value(t,shown.mesh,slot_at(&resident_source_find(&resident,id,author).chunks,0).mesh)
             }
             count+=1
         }
@@ -289,11 +289,11 @@ changing_the_source_retires_only_previous_chunks_before_publishing_the_new_shape
         }
     }
     previous:[4]core.Entity
-    copy(previous[:],resident.owners[0].chunks)
+    for &e,i in previous {e=slot_at(&resident.owners[0].nodes,i).entity}
     retired:[4]base.Asset_Id
     bound,_:=core.get(&w.terrains,owner)
     mine:=resident_source_find(&resident,bound.source,owner)
-    for chunk,index in mine.chunks[:mine.quad.first[1]] {retired[index]=chunk.mesh}
+    for chunk,index in test_rows(&mine.chunks)[:mine.quad.first[1]] {retired[index]=chunk.mesh}
     core.edit(&w.terrains,owner).source=ids[1]
     terrain_test_update(&w,&resident,&app)
     for e in previous {testing.expect(t,!core.alive(&w.entities,e),"previous chunks retire before the new source publishes")}
@@ -301,7 +301,7 @@ changing_the_source_retires_only_previous_chunks_before_publishing_the_new_shape
     current:[2]core.Entity
     // Each terrain has its own pieces.
     if !testing.expect(t,len(resident.owners)==(preloaded?3:1) && len(resident.sources)==(preloaded?3:1) && len(w.chunks.values)==(preloaded?6:2)) {return}
-    for value in resident.owners {if value.entity==owner {copy(current[:],value.chunks)}}
+    for &value in resident.owners {if value.entity==owner {for &e,i in current {e=slot_at(&value.nodes,i).entity}}}
     marker,_:=core.get(&w.terrains,owner)
     testing.expect(t,marker.revision==7,"binding another source does not retain the previous source revision")
     static,_:=core.get(&w.statics,owner)
@@ -321,7 +321,7 @@ changing_the_source_retires_only_previous_chunks_before_publishing_the_new_shape
     testing.expect_value(t,w.data.stats.loads,loads)
     testing.expect_value(t,w.terrains.version,markers_version)
     testing.expect(t,len(w.chunks.values)==(preloaded?6:2) && len(w.colliders.values)==(preloaded?6:2),"stable updates keep the replacement source and its colliders")
-    for value in resident.owners {if value.entity==owner {testing.expect(t,value.chunks[0]==current[0] && value.chunks[1]==current[1])}}
+    for &value in resident.owners {if value.entity==owner {testing.expect(t,slot_at(&value.nodes,0).entity==current[0] && slot_at(&value.nodes,1).entity==current[1])}}
     }
 }
 
@@ -447,7 +447,8 @@ terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app
         idle:=!work_busy(&w.data) && !resident.cut
         for &source in resident.sources {
             if len(source.pending)>0 {idle=false}
-            for chunk in source.chunks {if chunk.resident && !chunk.shown {idle=false}}
+            cursor:=0
+            for chunk,_ in slot_next(&source.chunks,&cursor) {if chunk.resident && !chunk.shown {idle=false}}
         }
         if !reading && (idle || k>=8) {break}
         terrain_test_tick(w,resident,app,{playing=time.playing,tick=time.tick+u64(k)+1},view,settings,locals)
@@ -464,8 +465,10 @@ grounds_settled :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident) -> boo
     for &source in resident.sources {
         entry:=data_find(&w.data,source.id)
         owner:=resident_owner_find(resident,source.owner,source.id)
-        if entry==nil || owner==nil || entry.source.kind!=.Heightfield || !source_samples_held(&entry.source) || len(source.grounds)!=len(owner.nodes) {continue}
-        for ground,i in source.grounds[:owner.quad.first[1]] {
+        if entry==nil || owner==nil || entry.source.kind!=.Heightfield || !source_samples_held(&entry.source) || source.grounds.count!=owner.nodes.count {continue}
+        cursor:=0
+        for ground,i in slot_next(&source.grounds,&cursor) {
+            if i>=owner.quad.first[1] {break}
             if ground.entity!=core.NONE && (!ground.exact || ground.revision!=data_edits(entry,i)) {return false}
         }
     }
@@ -611,8 +614,8 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
     terrain_test_update(w,&edit,&app)
     testing.expectf(t,edit.stats.built==settled,"%v: Edit builds again what it showed (%d, then %d)",kind,settled,edit.stats.built)
     if !testing.expect(t,len(edit.sources)==1 && len(w.chunks.values)>0) {return}
-    edited:=make([]base.Asset_Id,len(edit.sources[0].chunks));defer delete(edited)
-    for chunk,i in edit.sources[0].chunks {edited[i]=chunk.mesh}
+    edited:=make([]base.Asset_Id,edit.sources[0].chunks.count);defer delete(edited)
+    for chunk,i in test_rows(&edit.sources[0].chunks) {edited[i]=chunk.mesh}
     meshes,built:=assets.stats.generated,edit.stats.built
     at:=kind==.Heightfield?[3]int{8,0,8}:[3]int{8,8,8}
     point:=source_point(&w.data.entries[0].source,at)
@@ -628,8 +631,8 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
         visual:Terrain_Visual
         defer terrain_visual_free(&visual)
         for _ in 0..<3 {testing.expect(t,test_visual(&visual,played,&app))}
-        if !testing.expect(t,len(play.sources)==1 && len(play.sources[0].chunks)==len(edited)) {return}
-        for chunk,i in play.sources[0].chunks {testing.expect(t,chunk.mesh==edited[i],"Play shows the mesh the edited World built")}
+        if !testing.expect(t,len(play.sources)==1 && play.sources[0].chunks.count==len(edited)) {return}
+        for chunk,i in test_rows(&play.sources[0].chunks) {testing.expect(t,chunk.mesh==edited[i],"Play shows the mesh the edited World built")}
         hit,ok:=phys.raycast({&played.state},{point.x+0.25,40,point.z+0.25},{0,-1,0})
         testing.expect(t,ok && piece_depth(played,hit)==0,"what the edited World collides with, Play collides with")
         // A dig in Play: pieces of its own, the edited World as it was.
@@ -640,9 +643,9 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
         testing.expect_value(t,source_value(&w.data.entries[0].source,at) or_else 0,before)
         for _ in 0..<3 {testing.expect(t,test_visual(&visual,played,&app))}
         own:=0
-        for chunk,i in visual.resident.sources[0].chunks {if chunk.mesh!=edited[i] {own+=1}}
+        for chunk,i in test_rows(&visual.resident.sources[0].chunks) {if chunk.mesh!=edited[i] {own+=1}}
         testing.expectf(t,own>0 && visual.resident.stats.built>0 && play.stats.built==0,"%v: the dig builds pieces of Play (%d)",kind,own)
-        for chunk,i in edit.sources[0].chunks {
+        for chunk,i in test_rows(&edit.sources[0].chunks) {
             testing.expect(t,chunk.mesh==edited[i] && (edited[i]=={} || host.assets_mesh_generated(&assets,edited[i])),"the edited World keeps its meshes")
         }
         terrain_test_update(w,&edit,&app)
@@ -693,11 +696,11 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     testing.expect_value(t,resident.stats.built,u64(16))
     testing.expect_value(t,w.data.stats.loads,u64(1))
     before:[16]base.Asset_Id
-    for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {before[i]=chunk.mesh}
+    for chunk,i in test_rows(&resident.sources[0].chunks)[:resident.sources[0].quad.first[1]] {before[i]=chunk.mesh}
     dig(&w.terrain_requests,{kind=.Raise,center={-6,0,-6},radius=0.4,amount=1},owner)
     terrain_test_update(w,&resident,&app)
     changed:=0
-    for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
+    for chunk,i in test_rows(&resident.sources[0].chunks)[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
     testing.expect_value(t,changed,1)
     // The edited one, once with its levels: what it collides with is read apart, in the tick of the edit.
     testing.expect_value(t,resident.stats.built,u64(17))
@@ -770,13 +773,13 @@ volume_runtime_keeps_empty_chunk_identity_and_updates_collision_when_material_ap
     testing.expect_value(t,len(w.colliders.values),4)
     // Its eight chunks, and the root over them.
     identities:[9]core.Entity
-    copy(identities[:],resident.owners[0].chunks)
+    for &e,i in identities {e=slot_at(&resident.owners[0].nodes,i).entity}
     dig(&w.terrain_requests,{kind=.Add,center={0,3,0},radius=1.5,amount=1},owner)
     terrain_test_update(&w,&resident,&app)
     hit,ok:=phys.raycast({&w.state},{0,8,0},{0,-1,0})
     testing.expect(t,ok && abs(hit.point.y-4.5)<1e-3)
     testing.expect(t,len(w.colliders.values)>4)
-    for e,i in resident.owners[0].chunks {testing.expect_value(t,e,identities[i])}
+    for e,i in identities {testing.expect_value(t,slot_at(&resident.owners[0].nodes,i).entity,e)}
     testing.expect_value(t,len(w.digs.items),0)
     dig(&w.terrain_requests,{kind=.Carve,center={0,0,0},radius=30,amount=1},owner)
     terrain_test_update(&w,&resident,&app,{playing=true,dt=1.0/60})

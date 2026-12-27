@@ -79,7 +79,7 @@ pipeline_owner :: proc(w:^Terrain_Test_World,id:base.Asset_Id,solid:=true) -> co
 
 @(private="file")
 pipeline_meshes :: proc(resident:^Terrain_Resident,out:[]base.Asset_Id) {
-    for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if i<len(out) {out[i]=chunk.mesh}}
+    for chunk,i in test_rows(&resident.sources[0].chunks)[:resident.sources[0].quad.first[1]] {if i<len(out) {out[i]=chunk.mesh}}
 }
 
 // The ground of a Heightfield takes an edit in the tick of the edit, whatever
@@ -201,8 +201,8 @@ builds_that_end_together_are_published_over_calls_nearest_first_within_the_bound
         chunks:=source.quad.first[1]
         testing.expect_value(t,chunks,16)
         maps:[16]Piece_Maps
-        for chunk,i in source.chunks[:chunks] {maps[i]=chunk.maps}
-        testing.expectf(t,source.chunks[0].shown && !source.chunks[15].shown,"%v: the quarter near the viewer shows chunks, the rest nodes",test_case)
+        for chunk,i in test_rows(&source.chunks)[:chunks] {maps[i]=chunk.maps}
+        testing.expectf(t,slot_at(&source.chunks,0).shown && !slot_at(&source.chunks,15).shown,"%v: the quarter near the viewer shows chunks, the rest nodes",test_case)
         shown,staged:[16]base.Asset_Id;pipeline_meshes(&resident,shown[:])
         calls:=0
         view.position=test_case.moved
@@ -214,8 +214,9 @@ builds_that_end_together_are_published_over_calls_nearest_first_within_the_bound
             for slot,s in w.data.work {ended[s]=slot.kind==.Build?slot.index:-1}
             pipeline_tick(&w,&resident,&app,test_case.to,view,playing=test_case.playing)
             vertices,pieces,farthest:=0,0,f32(0)
-            for &chunk,i in source.chunks[:chunks] {
-                testing.expectf(t,resident.owners[0].nodes[i].covered,"%v, tick %d: the region of chunk %d shows",test_case,tick,i)
+            holes,overlaps:=quad_coverage(&resident.owners[0])
+            testing.expectf(t,holes==0 && overlaps==0,"%v, tick %d: %d holes, %d overlaps",test_case,tick,holes,overlaps)
+            for chunk,i in test_rows(&source.chunks)[:chunks] {
                 published:=base.Asset_Id{}
                 if chunk.next.ready && chunk.next.mesh!=staged[i] {published=chunk.next.mesh}
                 if chunk.mesh!=shown[i] {
@@ -233,14 +234,14 @@ builds_that_end_together_are_published_over_calls_nearest_first_within_the_bound
             for index,s in ended[:len(w.data.work)] {
                 slot:=w.data.work[s]
                 if index<0 || slot.kind!=.Build || slot.index!=index {continue}
-                testing.expectf(t,source.chunks[index].distance>=farthest,"%v, tick %d: a nearer build waits behind a farther one",test_case,tick)
+                testing.expectf(t,slot_at(&source.chunks,index).distance>=farthest,"%v, tick %d: a nearer build waits behind a farther one",test_case,tick)
             }
             testing.expectf(t,pipeline_cracks(&resident)==0,"%v, tick %d: chunks side by side show other levels along their edge",test_case,tick)
             done:=!work_busy(&w.data) && len(source.staged)==0
-            for chunk in source.chunks[:chunks] {done&&=chunk.built==chunk.wanted}
+            for chunk in test_rows(&source.chunks)[:chunks] {done&&=chunk.built==chunk.wanted}
             if done {break}
         }
-        for chunk,i in source.chunks[:chunks] {
+        for chunk,i in test_rows(&source.chunks)[:chunks] {
             if !chunk.resident {continue}
             testing.expectf(t,chunk.shown && chunk.built==chunk.wanted,"%v: chunk %d shows what is wanted",test_case,i)
             // Its maps hold every sample: a new border keeps them.
@@ -260,18 +261,18 @@ builds_that_end_together_are_published_over_calls_nearest_first_within_the_bound
 @(private="file")
 pipeline_cracks :: proc(resident:^Terrain_Resident) -> (cracks:int) {
     source:=&resident.sources[0]
-    nodes:=resident.owners[0].nodes
+    nodes:=test_rows(&resident.owners[0].nodes)
     n:=source.quad.counts[0]
     for z in 0..<n.y {for x in 0..<n.x {
         i:=x+n.x*z
         if !nodes[i].visible {continue}
-        a:=source.chunks[i].built.lod
+        a:=slot_at(&source.chunks,i).built.lod
         if x+1<n.x && nodes[i+1].visible {
-            b:=source.chunks[i+1].built.lod
+            b:=slot_at(&source.chunks,i+1).built.lod
             if a.sides[1]!=b.sides[0] || a.corners[1]!=b.corners[0] || a.corners[3]!=b.corners[2] {cracks+=1}
         }
         if z+1<n.y && nodes[i+n.x].visible {
-            b:=source.chunks[i+n.x].built.lod
+            b:=slot_at(&source.chunks,i+n.x).built.lod
             if a.sides[3]!=b.sides[2] || a.corners[2]!=b.corners[0] || a.corners[3]!=b.corners[1] {cracks+=1}
         }
     }}
@@ -351,12 +352,12 @@ chunks_without_a_slot_for_their_collider_still_show_their_ground_and_the_nearest
     s:=&w.data.entries[0].source
     farthest_with:=f32(0)
     nearest_without:=max(f32)
-    for chunk,i in resident.sources[0].chunks[:16] {
+    for chunk,i in test_rows(&resident.sources[0].chunks)[:16] {
         low,high:=chunk_box(s,source_origin(s),i,{-1,1})
         distance:=scene_distance(low,high,view.position)
-        e:=resident.owners[0].chunks[i]
+        e:=slot_at(&resident.owners[0].nodes,i).entity
         testing.expect(t,core.has(&w.statics,e),"no chunk waits for its collider to show its ground")
-        if resident.sources[0].grounds[i].entity!=core.NONE {farthest_with=max(farthest_with,distance)} else {nearest_without=min(nearest_without,distance)}
+        if slot_at(&resident.sources[0].grounds,i).entity!=core.NONE {farthest_with=max(farthest_with,distance)} else {nearest_without=min(nearest_without,distance)}
         _=chunk
     }
     testing.expect(t,farthest_with>0 && farthest_with<=nearest_without,"the colliders go to the nearest chunks")
@@ -434,7 +435,7 @@ letting_go_of_an_excavated_zone_and_reading_it_again_keeps_its_edits :: proc(t:^
         s:=&w.data.entries[0].source
         testing.expect(t,source_paged(s),"a Heightfield on disk is read by pages")
         resident_chunks:=0
-        for node in resident.owners[0].nodes[:64] {if node.resident {resident_chunks+=1}}
+        for node in test_rows(&resident.owners[0].nodes)[:64] {if node.resident {resident_chunks+=1}}
         testing.expect(t,resident_chunks>0 && resident_chunks<64,"only the chunks near the viewer are resident")
         testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE*PAGE,"only the pages they read are in memory")
         testing.expect(t,w.data.stats.pages_read>0,"the chunks farther from the viewer read their pages in jobs")
@@ -673,11 +674,11 @@ a_streamed_volume_past_its_budget_shows_nodes_in_place_of_its_far_chunks :: proc
     o:=&resident.owners[0]
     chunks:=o.quad.first[1]
     visible,nodes:=0,0
-    for node,i in o.nodes {if node.visible {visible+=1;if i>=chunks {nodes+=1}}}
+    for node,i in test_rows(&o.nodes) {if node.visible {visible+=1;if i>=chunks {nodes+=1}}}
     testing.expectf(t,visible<=8 && nodes>0 && visible>nodes,"%d pieces, %d of them nodes",visible,nodes)
     corner:=chunk_index(&w.data.entries[0].source,{0,0,0})
-    testing.expect(t,o.nodes[corner].visible,"the nearest chunk shows")
-    testing.expect(t,!o.nodes[chunks-1].visible,"the farthest shows in a node")
+    testing.expect(t,slot_at(&o.nodes,corner).visible,"the nearest chunk shows")
+    testing.expect(t,slot_at(&o.nodes,chunks-1)==nil || !slot_at(&o.nodes,chunks-1).visible,"the farthest shows in a node")
     testing.expect(t,core.problem_find(&w.problems,owner,"terrain.chunks_full")==nil)
 }
 
@@ -757,19 +758,19 @@ pieces_that_wait_for_pages_that_do_not_fit_cost_nothing_while_nothing_changes ::
     testing.expect(t,core.problem_find(&w.problems,owner,"terrain.budget")!=nil,"the budget is a problem of the terrain")
     stamp:=pages_stamp(&w.data,entry)
     waiting:=0
-    for index in source.pending {if source.chunks[index].waits==stamp {waiting+=1}}
+    for index in source.pending {if slot_at(&source.chunks,index).waits==stamp {waiting+=1}}
     testing.expectf(t,waiting>0,"pieces of %d pending wait for a page to come or go",len(source.pending))
     // Nothing comes or goes: the levels are not chosen again, and no piece is looked at.
     pass,read_before:=resident.lod_pass,w.data.stats.pages_read
     for _ in 0..<8 {tick(&w,&resident,&app,settings,view)}
     testing.expect_value(t,resident.lod_pass,pass)
     testing.expect_value(t,w.data.stats.pages_read,read_before)
-    for index in source.pending {testing.expect(t,source.chunks[index].waits==0 || source.chunks[index].waits==pages_stamp(&w.data,entry))}
+    for index in source.pending {testing.expect(t,slot_at(&source.chunks,index).waits==0 || slot_at(&source.chunks,index).waits==pages_stamp(&w.data,entry))}
     // Pages that go change what the waiting pieces wait for.
     w.data.stats.pages_left+=1
     tick(&w,&resident,&app,settings,view)
     still:=0
-    for index in source.pending {if source.chunks[index].waits==stamp {still+=1}}
+    for index in source.pending {if slot_at(&source.chunks,index).waits==stamp {still+=1}}
     testing.expectf(t,still==0,"%d pieces were not looked at again once a page went",still)
 }
 
@@ -840,7 +841,7 @@ a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows
         source_place(&w,far)
         pipeline_tick(&w,&resident,&app,settings,playing=true,tick=32)
         for slot in w.data.work {testing.expectf(t,slot.kind==.None || !slot.urgent,"%d threads: a %v job the next call would wait for",threads,slot.kind)}
-        for chunk in resident.sources[0].chunks {testing.expect(t,!chunk.urgent,"no piece is built in the call that wants it")}
+        for chunk in test_rows(&resident.sources[0].chunks) {testing.expect(t,!chunk.urgent,"no piece is built in the call that wants it")}
         testing.expect_value(t,visual.resident.stats.built,built)
         hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
         testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y)<1e-3,"the chunk under the body collides in the call that finds it there (%d threads): %v",threads,hit.point)
@@ -897,7 +898,7 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
         }
         if !testing.expect(t,under>=0,"the body is over a chunk") {return}
         near,exact,covered:=0,0,0
-        for ground,i in source.grounds[:chunks] {
+        for ground,i in test_rows(&source.grounds)[:chunks] {
             if .Near in ground.marks {
                 near+=1
                 testing.expectf(t,ground.exact,"%d threads: chunk %d near the body collides without every sample",threads,i)
@@ -908,8 +909,8 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
         // And of the others the nearest to the simulation, in the tick of its turn.
         testing.expectf(t,near>0 && near<chunks/2 && exact==near+1 && covered==chunks,"%d threads: %d chunks near, %d with every sample, %d that collide",threads,near,exact,covered)
         support:=quad_parent(q,under)
-        testing.expect(t,owner.nodes[support].visible && shown.chunks[support].built.tiles!=0)
-        for chunk in shown.chunks[:chunks] {testing.expect(t,!chunk.shown)}
+        testing.expect(t,slot_at(&owner.nodes,support).visible && slot_at(&shown.chunks,support).built.tiles!=0)
+        for chunk in test_rows(&shown.chunks)[:chunks] {testing.expect(t,!chunk.shown)}
         testing.expect_value(t,visual.resident.stats.built,7) // Four children and the three siblings of their parent.
         testing.expect_value(t,resident.stats.fixed.exact,u64(near+1))
         // Where the body is, the samples: not the coarse grid, which is off there by more.
@@ -921,7 +922,7 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
         for tick in 1..=3*GROUND_TURN {
             pipeline_tick(&w,&resident,&app,settings,view,playing=true,tick=u64(tick))
             exact=0
-            for ground in source.grounds[:chunks] {if ground.exact {exact+=1}}
+            for ground in test_rows(&source.grounds)[:chunks] {if ground.exact {exact+=1}}
             if !testing.expectf(t,exact==near+1+tick/GROUND_TURN,"%d threads, tick %d: %d chunks with every sample, %d near",threads,tick,exact,near) {break}
         }
         // The simulation never keeps jobs between turns. Visual jobs may
@@ -930,11 +931,11 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
             work_wait(&visual.data)
             pipeline_tick(&w,&resident,&app,settings,view,playing=true,tick=u64(tick))
             test_visual(&visual,&w,&app,settings,view)
-            for chunk,i in shown.chunks[:roots] {testing.expectf(t,!chunk.urgent,"piece %d waits for a visual job",i)}
+            for chunk,i in test_rows(&shown.chunks)[:roots] {testing.expectf(t,!chunk.urgent,"piece %d waits for a visual job",i)}
             for slot in w.data.work {testing.expect(t,slot.kind==.None,"a fixed job survived its tick")}
         }
-        testing.expect(t,owner.nodes[under].visible,"the chunk shows once the jobs built it")
-        for ground,i in source.grounds[:chunks] {testing.expectf(t,ground.exact,"chunk %d never took every sample",i)}
+        testing.expect(t,slot_at(&owner.nodes,under).visible,"the chunk shows once the jobs built it")
+        for ground,i in test_rows(&source.grounds)[:chunks] {testing.expectf(t,ground.exact,"chunk %d never took every sample",i)}
         hit,ok=phys.raycast({&w.state},probe+{0,20,0},{0,-1,0})
         testing.expect(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y-height)<1e-3)
         testing.expect_value(t,w.problems.count,0)
@@ -1111,7 +1112,7 @@ volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.
         if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
         if !testing.expect_value(t,len(v.resident.sources),1) {return}
         source:=&v.resident.sources[0]
-        roots:=source.chunks[source.quad.first[source.quad.depth]:]
+        roots:=test_rows(&source.chunks)[source.quad.first[source.quad.depth]:]
         if !testing.expect_value(t,len(roots),2) {return}
         pages:=0
         for slot in v.data.work {if slot.kind==.Page {pages+=1}}
@@ -1288,8 +1289,8 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
                 owner:=&resident.owners[stop]
                 source:=resident_source_find(resident,owner.source,owner.entity)
                 at:=chunk_index(&data_find(data,owner.source).source,{4,1,4})
-                if covers<0 && owner.nodes[at].covered {covers=n}
-                if owner.nodes[at].visible && source.chunks[at].shown {shows=n;break}
+                if covers<0 && slot_at(&owner.nodes,at).covered {covers=n}
+                if slot_at(&owner.nodes,at).visible && slot_at(&source.chunks,at).shown {shows=n;break}
             }
             testing.expectf(t,covers>0 && covers<=c.covers,"%s: source %d covers the viewer in call %d, not in %d",c.name,stop,covers,c.covers)
             testing.expectf(t,shows>0,"%s: the chunk under the viewer of source %d never shows in %d calls: %v",c.name,stop,c.calls,resident.stats.pending)
@@ -1305,7 +1306,7 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
             if !work_drawing(data) && resident.stats.pending=={} {break}
         }
         testing.expectf(t,resident.stats.pending=={},"%s: %v",c.name,resident.stats.pending)
-        for &owner,o in resident.owners {for node,i in owner.nodes[:owner.quad.first[1]] {testing.expectf(t,node.visible,"%s: chunk %d of source %d does not show",c.name,i,o)}}
+        for &owner,o in resident.owners {for node,i in test_rows(&owner.nodes)[:owner.quad.first[1]] {testing.expectf(t,node.visible,"%s: chunk %d of source %d does not show",c.name,i,o)}}
         for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"%s: %s",c.name,core.problem_text(&problem))}
         call(t,&c,&w,&fixed,&v,&app,settings,view)
         requests:=counter.requests
@@ -1362,7 +1363,7 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
         for &source in v.resident.sources {settled&&=len(source.pending)==0}
         if settled {break}
         for &source in v.resident.sources {for index in source.pending {
-            chunk:=&source.chunks[index]
+            chunk:=slot_at(&source.chunks,index)
             if chunk.surface!=0 && chunk.surface==data_version(data_find(&v.data,source.id),int(index)) {directories+=1}
         }}
     }
@@ -1375,7 +1376,7 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
         far:=world.position.x!=0
         testing.expect_value(t,source.collides,!far)
         looked:=0
-        for ground in source.grounds {looked+=int(ground.seen!=0)}
+        for ground in test_rows(&source.grounds) {looked+=int(ground.seen!=0)}
         testing.expectf(t,(looked==0)==far,"%d nodes of the Volume at %v looked at",looked,source.owner)
     }
     // What collides next is built ahead, and then nothing is asked for.
@@ -1503,7 +1504,7 @@ a_root_that_never_fits_starves_no_detail_and_holds_no_capture :: proc(t:^testing
             shown:=0
             owner:=&resident.owners[0]
             if owner.source!=near {owner=&resident.owners[1]}
-            chunks:=owner.nodes[:owner.quad.first[1]]
+            chunks:=test_rows(&owner.nodes)[:owner.quad.first[1]]
             for node in chunks {shown+=int(node.visible)}
             testing.expectf(t,shown==len(chunks),"%s, playing %v: %d of %d chunks of the near Volume show when a capture stops waiting, in call %d: %v",c.name,playing,shown,len(chunks),ended,resident.stats.pending)
             testing.expectf(t,(resident.stats.pending!={})==c.reported && (w.problems.count>0)==c.reported,"%s, playing %v: %v, %d problems",c.name,playing,resident.stats.pending,w.problems.count)

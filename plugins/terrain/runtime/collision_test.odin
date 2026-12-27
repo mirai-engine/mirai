@@ -103,7 +103,7 @@ cover_paths :: proc() -> [6]Cover_Path {
 cover_digest :: proc(t:^testing.T,w:^Terrain_Test_World,resident:^Terrain_Resident,side:f32,name:string,tick:int) -> u64 {
     h:=phys.state_hash({&w.state})
     for &source in resident.sources {
-        for ground in source.grounds {h=base.hash_mix(base.hash_mix(h,u64(ground.entity)),u64(ground.exact?1:0))}
+        for ground in test_rows(&source.grounds) {h=base.hash_mix(base.hash_mix(h,u64(ground.entity)),u64(ground.exact?1:0))}
     }
     for j in 0..<9 {
         for i in 0..<9 {
@@ -646,7 +646,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
             // What collides, by terrain and node: the rows of the World go in the order their entities took.
             exact,urgent:=0,0
             for &source in resident.sources {
-                for ground,i in source.grounds {
+                for ground,i in test_rows(&source.grounds) {
                     if ground.entity==core.NONE {continue}
                     h=base.hash_mix(base.hash_mix(h,u64(source.id[1])<<32|u64(i)),u64(ground.revision)<<1|u64(ground.exact))
                     if ground.exact {exact+=1}
@@ -659,7 +659,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
                 for col in ([2]int{0,7}) {
                     if col==0 && k%4==0 || col==7 && k%4==3 {continue}
                     for row in 0..<8 {
-                        if !source.grounds[row*8+col].exact {continue}
+                        if !slot_at(&source.grounds,row*8+col).exact {continue}
                         z:=row*32+16
                         at:=place(k)+{col==0?-127.75:127.75,900,f32(z)-128}
                         hit,ok:=phys.raycast({&w.state},at,{0,-1,0},2000)
@@ -881,7 +881,7 @@ a_paged_terrain_keeps_its_draws_across_a_wrapped_prediction_ring :: proc(t:^test
         }
         if pass==2 {
             for _ in 0..<64 {test_visual(&visual,&w,&app,settings,view)}
-            for &source in visual.resident.sources {for chunk in source.chunks {if chunk.visible && chunk.mesh!={} {append(&meshes,chunk.mesh)}}}
+            for &source in visual.resident.sources {for chunk in test_rows(&source.chunks) {if chunk.visible && chunk.mesh!={} {append(&meshes,chunk.mesh)}}}
             testing.expect(t,len(meshes)>0)
         }
     }
@@ -918,7 +918,7 @@ a_corrected_brush_only_replaces_the_pieces_it_changed :: proc(t:^testing.T) {
         testing.expect(t,data_edit(&w.data,&w.data.entries[0],{kind=.Raise,center={-56,0,-56},radius=2,amount=amount}).changed)
         for _ in 0..<96 {testing.expect(t,test_visual(&visual,&w,&app,view=view))}
         if !testing.expect(t,len(visual.resident.sources)==1) {return}
-        chunks:=visual.resident.sources[0].chunks
+        chunks:=test_rows(&visual.resident.sources[0].chunks)
         if old!={} {
             testing.expect(t,chunks[0].mesh!=old)
             testing.expect_value(t,chunks[63].mesh,far)
@@ -953,7 +953,7 @@ a_whole_head_can_replace_the_displayed_grid_without_changing_origin :: proc(t:^t
         for _ in 0..<12 {testing.expect(t,test_visual(&visual,&w,&app))}
         testing.expect_value(t,visual.data.entries[0].source.samples,head.info.samples)
         testing.expect_value(t,visual.data.entries[0].source.cell,head.info.cell)
-        mesh:=visual.resident.sources[0].chunks[0].mesh
+        mesh:=slot_at(&visual.resident.sources[0].chunks,0).mesh
         testing.expect(t,mesh!={} && mesh!=previous,"the first piece must match the new grid")
         previous=mesh
     }

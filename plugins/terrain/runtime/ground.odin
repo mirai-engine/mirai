@@ -307,7 +307,7 @@ ground_unloaded :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terra
         entry:=data_find(data,owner.source)
         shown:=resident_source_find(resident,owner.source,owner.entity)
         world,placed:=core.get(worlds,owner.entity)
-        if entry==nil || shown==nil || !placed || len(owner.chunks)!=len(shown.chunks) {continue}
+        if entry==nil || shown==nil || !placed || owner.quad!=shown.quad {continue}
         unloaded_runs(&g.unloaded,&entry.source,shown,&owner,world.transform)
     }
     if slice.equal(before,g.unloaded[:]) {return}
@@ -324,7 +324,7 @@ unloaded_runs :: proc(out:^[dynamic]mm.Aabb,s:^Source,shown:^Resident_Source,own
     m:=mm.transform_matrix(placed)
     loaded :: proc(shown:^Resident_Source,owner:^Resident_Owner,i:int) -> bool {
         // It collides by itself or within a node above it, whatever shows there.
-        return i<len(shown.grounds) && ground_covers(shown,&owner.quad,i)
+        return i<shown.grounds.count && ground_covers(shown,&owner.quad,i)
     }
     for z in 0..<n.z {
         for y in 0..<n.y {

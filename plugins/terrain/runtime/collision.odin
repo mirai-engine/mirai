@@ -103,8 +103,6 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     members:=&resident.splits
     clear(members)
     clear(&resident.moves)
-    // The moves of the Volumes after the ground of the Heightfields, whatever leaves this call.
-    defer volumes_update(c,data,resident,meshes,worlds,sources,settings,time,phase,physics,problems,terrains)
     // The terrains in the order of their rows, which a World that is copied keeps.
     for row in 0..<core.count(terrains) {
         e:=core.entity_at(terrains,row)
@@ -115,18 +113,26 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         owner:=&resident.owners[o]
         entry:=data_find(data,owner.source)
         source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if source==nil || len(source.grounds)!=len(owner.nodes) {continue}
+        if source==nil || source.grounds.count!=owner.nodes.count {continue}
         switch entry.source.kind {
         case .Heightfield: grounds_cover(resident,owner,u32(o),i32(row),entry,source,worlds,sources,settings,pass)
         case .Volume:      volume_cover(resident,data,owner,u32(o),entry,source,worlds,sources,settings,pass)
         }
+        if source.grounds.failed {
+            source.grounds.failed=false
+            source_memory(problems,e,resident.assets,source.id)
+            resident.grounds_full=true
+            return
+        }
     }
+    // Only a complete selection may retire the previous colliders.
+    defer volumes_update(c,data,resident,meshes,worlds,sources,settings,time,phase,physics,problems,terrains)
     // What no longer collides gives its slot of Physics_Settings back before anything takes one.
     for row in 0..<core.count(c.grounds) {
         value:=c.grounds.values[row]
         for &source in resident.sources {
-            if source.owner!=value.owner || int(value.node)>=len(source.grounds) {continue}
-            if ground:=&source.grounds[value.node];ground.entity==c.grounds.entities[row] && !ground_member(ground,pass) {ground_remove(c,resident,&source,int(value.node))}
+            if source.owner!=value.owner || int(value.node)>=source.grounds.count {continue}
+            if ground:=slot_at(&source.grounds,value.node);ground!=nil && ground.entity==c.grounds.entities[row] && !ground_member(ground,pass) {ground_remove(c,resident,&source,int(value.node))}
             break
         }
     }
@@ -138,7 +144,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     for member in members {
         ground_at(&at,data,resident,worlds,sources,settings,member.owner)
         i:=int(member.node)
-        ground:=&at.source.grounds[i]
+        ground:=slot_at(&at.source.grounds,i)
         if !ground_member(ground,pass) {continue}
         s:=&at.entry.source
         ground.wanted=ground_key(resident,data,at.owner,s,at.source,i)
@@ -162,8 +168,8 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         wanted:=false
         if entry:=data_find(data,slot.id);entry!=nil {
             source:=resident_source_find(resident,slot.id,slot.owner)
-            if source!=nil && slot.index<len(source.grounds) {
-                ground:=&source.grounds[slot.index]
+            if source!=nil && slot.index<source.grounds.count && slot_at(&source.grounds,slot.index)!=nil {
+                ground:=slot_at(&source.grounds,slot.index)
                 fresh:=ground.exact && ground.mesh!={} && ground.revision==slot.version && ground.join==ground.wanted
                 wanted=ground_member(ground,pass) && !fresh && slot.version==data_edits(entry,slot.index) && slot.key.join==ground.wanted
                 if wanted && !(.Near in ground.marks || ground.exact) {reading+=1}
@@ -180,7 +186,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     for member in members {
         i:=int(member.node)
         ground_at(&at,data,resident,worlds,sources,settings,member.owner)
-        ground:=&at.source.grounds[i]
+        ground:=slot_at(&at.source.grounds,i)
         if i>=at.owner.quad.first[1] || !ground_member(ground,pass) || !(.Near in ground.marks || ground.exact) {continue}
         if ground.exact && ground.mesh!={} && ground.revision==data_edits(at.entry,i) && ground.join==ground.wanted {continue}
         slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
@@ -194,7 +200,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     for waits,k in ahead[:waiting] {
         ground_at(&at,data,resident,worlds,sources,settings,waits.owner)
         i:=int(waits.node)
-        at.source.grounds[i].marks+={.Reads}
+        slot_at(&at.source.grounds,i).marks+={.Reads}
         slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
         now:=k==0 && (time.playing?ground_turn(time):slot!=nil && !work_pending(slot))
         if time.playing && !now {continue}
@@ -215,7 +221,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     for member in members {
         ground_at(&at,data,resident,worlds,sources,settings,member.owner)
         i:=int(member.node)
-        ground:=&at.source.grounds[i]
+        ground:=slot_at(&at.source.grounds,i)
         if !ground_member(ground,pass) || !coarse_ready(&at.entry.source) {continue}
         if ground.mesh!={} && ground.revision==data_edits(at.entry,i) && ground.join==ground.wanted {continue}
         ground_coarse(c,data,resident,at.owner,at.entry,at.source,i,physics,problems)
@@ -304,12 +310,12 @@ grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,ran
     place:=ground_place(s,worlds,owner.entity,sources,settings)
     if !place.ok {return}
     chunks:=q.first[1]
-    grounds:=source.grounds
+    grounds:=&source.grounds
     n:=chunk_counts(s)
     origin:=source_origin(s)
     near:=GROUND_REACH*place.width
     // What a point of the simulation reaches: a body only the ground under it.
-    mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
+    mark :: proc(s:^Source,q:^Quad,grounds:^Slots(Ground_Piece),place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
         far:=near
         if point==.Source {far=max(far,place.stream?scene.RESIDENT_KEEP*reach:0,place.distance*LOD_HYSTERESIS)}
         low:=(p.xz-origin.xz-far)/place.width
@@ -319,16 +325,25 @@ grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,ran
         for z in int(max(math.floor(low.y),0))..=int(min(math.floor(high.y),f32(n.z-1))) {
             for x in int(max(math.floor(low.x),0))..=int(min(math.floor(high.x),f32(n.x-1))) {
                 i:=chunk_index(s,{i32(x),0,i32(z)})
-                if i<0 || i>=len(grounds) {continue}
-                ground:=&grounds[i]
+                if i<0 || i>=grounds.count {continue}
+                if !slots_hold(grounds,i) {continue}
+                ground:=slot_at(grounds,i)
                 a,b:=node_box(s,q,s.coarse.ranges,i)
                 d:=scene.box_distance(a,b,p)
                 was:=ground.entity!=core.NONE
                 marks:=ground_marks(ground,pass)
                 if d<=near {marks^+=point==.Resting?{.Chunk,.Within}:{.Near,.Chunk,.Within}}
-                if point!=.Source {continue}
-                if place.stream && scene.resident(d/reach,was) {marks^+={.Chunk}}
-                if d<=place.distance || was && d<=place.distance*LOD_HYSTERESIS {marks^+={.Within}}
+                if point==.Source {
+                    if place.stream && scene.resident(d/reach,was) {marks^+={.Chunk}}
+                    if d<=place.distance || was && d<=place.distance*LOD_HYSTERESIS {marks^+={.Within}}
+                }
+                if !place.stream || .Chunk not_in marks^ {continue}
+                for up:=quad_parent(q,i);up>=0;up=quad_parent(q,up) {
+                    if !slots_hold(grounds,up) {return}
+                    over:=ground_marks(slot_at(grounds,up),pass)
+                    if .Open in over^ {break}
+                    over^+={.Open}
+                }
             }
         }
     }
@@ -341,8 +356,9 @@ grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,ran
     for point,k in place.near.points[:place.near.count] {mark(s,q,grounds,&place,n,origin,point,near,place.near.reaches[k],.Source,pass)}
     members:=&resident.splits
     first:=len(members)
-    member :: proc(members:^[dynamic]Split,grounds:[]Ground_Piece,place:^Ground_Place,s:^Source,q:^Quad,o:u32,rank:i32,i:int,chunks:int,pass:u32) {
-        ground:=&grounds[i]
+    member :: proc(members:^[dynamic]Split,grounds:^Slots(Ground_Piece),place:^Ground_Place,s:^Source,q:^Quad,o:u32,rank:i32,i:int,chunks:int,pass:u32) {
+        if !slots_hold(grounds,i) {return}
+        ground:=slot_at(grounds,i)
         marks:=ground_marks(ground,pass)
         if place.distance>0 && .Within not_in marks^ {
             // A node above the chunks: by its own box.
@@ -357,21 +373,12 @@ grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,ran
         for i in 0..<chunks {member(members,grounds,&place,s,q,o,rank,i,chunks,pass)}
         return
     }
-    // The nodes over the chunks the simulation keeps open, and their children in their place.
-    for i in 0..<chunks {
-        if ground:=&grounds[i];ground.seen!=pass || .Chunk not_in ground.marks {continue}
-        for up:=quad_parent(q,i);up>=0;up=quad_parent(q,up) {
-            marks:=ground_marks(&grounds[up],pass)
-            if .Open in marks^ {break}
-            marks^+={.Open}
-        }
-    }
     stack:=&resident.stack
     clear(stack)
     for i in q.first[q.depth]..<quad_total(q) {append(stack,u32(i))}
     for len(stack)>0 {
         i:=int(pop(stack))
-        if i>=chunks && grounds[i].seen==pass && .Open in grounds[i].marks {
+        if ground:=slot_at(grounds,i);i>=chunks && ground!=nil && ground.seen==pass && .Open in ground.marks {
             for child in quad_children(q,i) {if child>=0 {append(stack,u32(child))}}
             continue
         }
@@ -392,7 +399,7 @@ grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
     need:=0
     for member in members {
         ground_at(&at,data,resident,worlds,sources,settings,member.owner)
-        if at.source.grounds[member.node].entity==core.NONE {need+=1}
+        if slot_at(&at.source.grounds,member.node).entity==core.NONE {need+=1}
     }
     // Another collider of the World may have taken what one of them held.
     free:=room_left(resident,c,physics,.Heightfield)
@@ -401,7 +408,7 @@ grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         ground_at(&at,data,resident,worlds,sources,settings,member.owner)
         s:=&at.entry.source
         i:=int(member.node)
-        ground:=&at.source.grounds[i]
+        ground:=slot_at(&at.source.grounds,i)
         low,high:=node_box(s,&at.owner.quad,s.coarse.ranges,i)
         member.near=.Near in ground.marks?0:i<at.owner.quad.first[1]?1:2
         // One that collides keeps its slot from one a little nearer.
@@ -411,7 +418,7 @@ grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
     for member in members[max(len(members)-(need-free),0):] {
         ground_at(&at,data,resident,worlds,sources,settings,member.owner)
         i:=int(member.node)
-        ground:=&at.source.grounds[i]
+        ground:=slot_at(&at.source.grounds,i)
         ground.marks-={.Member}
         ground_remove(c,resident,at.source,i)
         if .Near not_in ground.marks {continue}
@@ -492,7 +499,7 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         }
     }
     if slot==nil {return nil}
-    work_ground(data,slot,entry,source.owner,i,source.grounds[i].wanted,phase,&source.join,edges)
+    work_ground(data,slot,entry,source.owner,i,slot_at(&source.grounds,i).wanted,phase,&source.join,edges)
     slot.asked=resident.pass
     return slot
 }
@@ -573,9 +580,9 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         if slot.epoch!=data.epoch || entry==nil {resident.stats.stale+=1;continue}
         source:=resident_source_find(resident,slot.id,slot.owner)
         owner:=resident_owner_find(resident,slot.owner,slot.id)
-        if source==nil || owner==nil || slot.index>=len(source.grounds) || slot.index>=len(owner.nodes) {continue}
-        ground:=&source.grounds[slot.index]
-        if !slot.ok || !ground_member(ground,pass) || data_edits(entry,slot.index)!=slot.version || ground.wanted!=slot.key.join {
+        if source==nil || owner==nil || slot.index>=source.grounds.count || slot.index>=owner.nodes.count {continue}
+        ground:=slot_at(&source.grounds,slot.index)
+        if !slot.ok || ground==nil || !ground_member(ground,pass) || data_edits(entry,slot.index)!=slot.version || ground.wanted!=slot.key.join {
             if slot.ok {resident.stats.stale+=1}
             continue
         }
@@ -630,7 +637,7 @@ ground_coarse :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
 // terrain says so.
 @(private)
 ground_set :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,field:host.Assets_Heightfield,origin:[3]f32,exact:bool,physics:phys.Physics_Settings,problems:^core.Problems) -> bool {
-    ground:=&source.grounds[i]
+    ground:=slot_at(&source.grounds,i)
     e:=ground.entity
     if !ground_entity_matches(c,e,owner.entity,i) {
         if !room_take(resident,c,physics,.Heightfield,1) {
@@ -683,8 +690,8 @@ ground_entity_matches :: proc(c:^Chunk_Tables,e,owner:core.Entity,i:int) -> bool
 // are let go.
 @(private)
 ground_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,source:^Resident_Source,i:int) {
-    ground:=&source.grounds[i]
-    if ground.entity==core.NONE && ground.mesh=={} {return}
+    ground:=slot_at(&source.grounds,i)
+    if ground==nil || ground.entity==core.NONE && ground.mesh=={} {return}
     if ground_entity_matches(c,ground.entity,source.owner,i) {
         if collider,has:=core.get(c.colliders,ground.entity);has {room_give(resident,collider.kind)}
         core.destroy(c.commands.entities,ground.entity)
@@ -711,11 +718,12 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
         i:=int(value.node)
         source:^Resident_Source
         for &candidate in resident.sources {if candidate.owner==value.owner {source=&candidate;break}}
-        if source==nil || i>=len(source.grounds) || !ground_entity_matches(c,e,value.owner,i) {
+        if source==nil || i>=source.grounds.count || !ground_entity_matches(c,e,value.owner,i) {
             core.destroy(entities,e)
             continue
         }
-        ground:=&source.grounds[i]
+        if !slots_hold(&source.grounds,i) {continue}
+        ground:=slot_at(&source.grounds,i)
         field,_:=core.get(c.fields,e)
         if ground.entity==e && ground.mesh!={} && ground.mesh==field.mesh && ground.exact==value.exact && ground.revision==value.revision {continue}
         // Two for one node: the one it holds stays.
@@ -729,11 +737,12 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
         ground^={entity=e,exact=value.exact,revision=value.revision,wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
     }
     for &source in resident.sources {
-        for &ground,i in source.grounds {
+        cursor:=0
+        for ground,i in slot_next(&source.grounds,&cursor) {
             if ground.entity==core.NONE || ground_entity_matches(c,ground.entity,source.owner,i) {continue}
             resident_mesh_release(resident,ground.mesh)
             resident.marks+=1
-            ground={wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
+            ground^={wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
         }
     }
 }
@@ -742,8 +751,8 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
 // region of a Volume known to hold no surface.
 @(private)
 ground_covers :: proc "contextless" (source:^Resident_Source,q:^Quad,i:int) -> bool {
-    for at:=i;at>=0 && at<len(source.grounds);at=quad_parent(q,at) {
-        if source.grounds[at].entity!=core.NONE || source.grounds[at].empty {return true}
+    for at:=i;at>=0 && at<source.grounds.count;at=quad_parent(q,at) {
+        if ground:=slot_at(&source.grounds,at);ground!=nil && (ground.entity!=core.NONE || ground.empty) {return true}
     }
     return false
 }

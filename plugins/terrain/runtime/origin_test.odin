@@ -72,16 +72,16 @@ terrain_pieces_far_from_the_render_origin_cover_their_region_on_both_sides :: pr
         o:Resident_Owner
         for &candidate in resident.owners {if candidate.entity==owner {o=candidate}}
         source:=resident_source_find(&resident,o.source,owner)
-        if !testing.expect(t,source!=nil && len(o.nodes)>0) {return}
+        if !testing.expect(t,source!=nil && o.nodes.count>0) {return}
         s:=&data_find(&w.data,id).source
         start:=places[i]+source_origin(s)
         low_expected,high_expected:=[2]f64{f64(start.x),f64(start.z)}-{f64(origin.x),f64(origin.z)},[2]f64{f64(start.x+SIDE),f64(start.z+SIDE)}-{f64(origin.x),f64(origin.z)}
         area,drawn:=0.0,0
         world,_:=core.get(&w.worlds,owner)
-        for node,index in o.nodes {
+        for node,index in test_rows(&o.nodes) {
             if !node.visible {continue}
-            e:=o.chunks[index]
-            mesh:=source.chunks[index].mesh
+            e:=slot_at(&o.nodes,index).entity
+            mesh:=slot_at(&source.chunks,index).mesh
             if !testing.expectf(t,e!=core.NONE && mesh!={},"terrain %d: piece %d is shown with its entity and mesh",i,index) {continue}
             local,placed:=core.get(&w.transforms,e)
             parent,parented:=core.get(&w.parents,e)

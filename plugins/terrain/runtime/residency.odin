@@ -111,7 +111,6 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     for &owner,o in resident.owners {
         place:=&resident.places[o]
         if place.s==nil {continue}
-        entry:=data_find(data,owner.source)
         q:=place.q
         chunks:=q.first[1]
         roots+=q.counts[q.depth].x*q.counts[q.depth].y*q.tall[q.depth]
@@ -119,11 +118,13 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         for at in owner.visit {
             i:=int(at)
             if i<chunks {continue}
-            node:=&owner.nodes[i]
+            node:=slot_at(&owner.nodes,i)
             node.want=false
             for child in quad_children(q,i) {
-                if child<0 || owner.nodes[child].visit!=pass {continue}
-                if child<chunks?owner.nodes[child].resident:owner.nodes[child].want {node.want=true;break}
+                if child<0 {continue}
+                under:=slot_at(&owner.nodes,child)
+                if under==nil || under.visit!=pass {continue}
+                if child<chunks?under.resident:under.want {node.want=true;break}
             }
             if node.want {append(&resident.splits,Split{node.reach,node.distance,-i32(quad_depth(q,i)),u32(o),u32(i)})}
         }
@@ -131,10 +132,18 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         count:=len(owner.visit)
         for k in 0..<count {
             i:=int(owner.visit[k])
-            if i<chunks || !owner.nodes[i].want {continue}
+            if i<chunks || !slot_at(&owner.nodes,i).want {continue}
             for child in quad_children(q,i) {if child>=0 {visit_add(&owner,place,child,pass,views.count,stream)}}
         }
-        slice.sort(owner.visit[:])
+        if len(owner.visit)>count {slice.sort(owner.visit[:])}
+    }
+    for &place,o in resident.places {
+        if !place.failed {continue}
+        owner:=&resident.owners[o]
+        source_memory(problems,owner.entity,resident.assets,owner.source)
+        resident.marks+=1
+        resident.cut=false
+        return
     }
     // Within Terrain_Settings.chunks of pieces, the nearest open first.
     budget:=int(data.settings.chunks)
@@ -143,13 +152,13 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     }
     budget-=roots
     slice.sort_by(resident.splits[:],split_before)
-    for &owner in resident.owners {for i in owner.visit {owner.nodes[i].open=false}}
+    for &owner in resident.owners {for i in owner.visit {slot_at(&owner.nodes,i).open=false}}
     for split in resident.splits {
         owner:=&resident.owners[split.owner]
         q:=&owner.quad
-        node:=&owner.nodes[split.node]
+        node:=slot_at(&owner.nodes,split.node)
         parent:=quad_parent(q,int(split.node))
-        if parent>=0 && !owner.nodes[parent].open {continue}
+        if parent>=0 && !slot_at(&owner.nodes,parent).open {continue}
         cost:=-1
         for child in quad_children(q,int(split.node)) {if child>=0 {cost+=1}}
         if budget<cost {continue}
@@ -161,8 +170,8 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         if resident.places[o].s==nil {continue}
         for i in owner.visit {
             parent:=quad_parent(q,int(i))
-            node:=&owner.nodes[i]
-            cut:=!node.open && (parent<0 || owner.nodes[parent].open)
+            node:=slot_at(&owner.nodes,i)
+            cut:=!node.open && (parent<0 || slot_at(&owner.nodes,parent).open)
             if !owner.started {node.initial=node.open}
             node.cut=cut
             node.preview=false
@@ -174,23 +183,25 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         place:=&resident.places[o]
         entry:=data_find(data,owner.source)
         source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if place.s==nil || source==nil || len(source.chunks)!=len(entry.dirty) || len(owner.nodes)!=len(source.chunks) {continue}
+        if place.s==nil || source==nil || source.chunks.count!=len(entry.dirty) || owner.nodes.count!=source.chunks.count {continue}
         s:=&entry.source
         q:=&source.quad
         chunks:=q.first[1]
         field:=s.kind==.Heightfield
+        source.near=max(f32)
         opening:=field && looked && !owner.far
         if opening {opening_cut(&owner,place,views.count,resident.bodies[:],entering)}
         for i in owner.visit {
-            node:=&owner.nodes[i]
-            chunk:=&source.chunks[i]
+            node:=slot_at(&owner.nodes,i)
+            chunk:=slot_at(&source.chunks,i)
             // A streamed terrain keeps its open nodes and its roots too: they stand in
             // for what they cover while it comes (owner_cut), and show when all else goes.
             root:=int(i)>=q.first[q.depth]
+            if root {source.near=min(source.near,piece_near(chunk,stream))}
             // The visit is bottom up. The parent still holds the decision to split.
             if opening && int(i)>=chunks && (!node.covered || node.covering) {
                 parent:=quad_parent(q,int(i))
-                node.preview=!node.preview && (node.visible || parent<0 || owner.nodes[parent].preview)
+                node.preview=!node.preview && (node.visible || parent<0 || slot_at(&owner.nodes,parent).preview)
             } else {
                 node.preview=false
                 chunk.wanted.tiles=0
@@ -204,29 +215,8 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             resident:=node.cut || standing || stands && (node.open || root) || node.open && !node.initial
             if chunk.resident && !resident {piece_let_go(entry,int(i))}
             chunk.resident=resident
-            if int(i)<chunks {source.deep[i]=node.cut && (!stream || node.reach<=DEEP_REACH)}
+            if field && int(i)<chunks {source.deep[i]=node.cut && (!stream || node.reach<=DEEP_REACH)}
         }
-        if s.kind!=.Heightfield {continue}
-        // The borders of a node read the chunks along its edges: under it, none is deep.
-        count:=len(owner.visit)
-        for k in 0..<count {
-            i:=int(owner.visit[k])
-            if i<chunks || !owner.nodes[i].cut {continue}
-            a,b:=quad_chunks(q,i)
-            edge :: proc(owner:^Resident_Owner,place:^Lod_Place,source:^Resident_Source,j:int,pass:u32,count:int,stream:bool) {
-                visit_add(owner,place,j,pass,count,stream)
-                if j>=0 {source.deep[j]=false}
-            }
-            for x in a.x..<b.x {
-                edge(&owner,place,source,chunk_index(s,{i32(x),0,i32(a.y)}),pass,views.count,stream)
-                edge(&owner,place,source,chunk_index(s,{i32(x),0,i32(b.y-1)}),pass,views.count,stream)
-            }
-            for z in a.y..<b.y {
-                edge(&owner,place,source,chunk_index(s,{i32(a.x),0,i32(z)}),pass,views.count,stream)
-                edge(&owner,place,source,chunk_index(s,{i32(b.x-1),0,i32(z)}),pass,views.count,stream)
-            }
-        }
-        slice.sort(owner.visit[:])
     }
     visited:=0
     for &owner in resident.owners {visited+=len(owner.visit)}
@@ -235,7 +225,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         place:=&resident.places[o]
         entry:=data_find(data,owner.source)
         source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if place.s==nil || source==nil || len(source.chunks)!=len(entry.dirty) || len(owner.nodes)!=len(source.chunks) {continue}
+        if place.s==nil || source==nil || source.chunks.count!=len(entry.dirty) || owner.nodes.count!=source.chunks.count {continue}
         s:=&entry.source
         q:=&source.quad
         chunks:=q.first[1]
@@ -246,7 +236,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         for &side in owner.sides {alone&&=side.owner<0}
         for at in owner.visit {
             i:=int(at)
-            chunk:=&source.chunks[i]
+            chunk:=slot_at(&source.chunks,i)
             if !chunk.resident {
                 if (chunk.shown || chunk.mesh!={}) && !chunk.visible {source_pending(source,i)}
                 continue
@@ -291,16 +281,16 @@ opening_cut :: proc(owner:^Resident_Owner,place:^Lod_Place,count:int,bodies:[][3
     for p in place.near.points[:place.near.count] {support_tiles(owner,place,p)}
     for p in place.ground.points[:place.ground.count] {support_tiles(owner,place,p)}
     // At entry a body can already stand on ground before the camera arrives.
-    if entering || !owner.nodes[root].covered {
+    if entering || !slot_at(&owner.nodes,root).covered {
         for p in bodies {support_tiles(owner,place,(place.inverse*[4]f32{p.x,p.y,p.z,1}).xyz)}
     }
     for at in owner.visit {
         i:=int(at)
         if i<q.first[1] {continue}
-        node,chunk:=&owner.nodes[i],&place.chunks[i]
+        node,chunk:=slot_at(&owner.nodes,i),slot_at(place.chunks,i)
         // Keep a tile until the leaves show. Crossing back cannot undo its work.
         if !node.open || node.covered && !node.covering {chunk.wanted.tiles=0}
-        if i<root && (node.preview || chunk.wanted.tiles!=0) {owner.nodes[quad_parent(q,i)].preview=true}
+        if i<root && (node.preview || chunk.wanted.tiles!=0) {slot_at(&owner.nodes,quad_parent(q,i)).preview=true}
     }
 }
 
@@ -318,13 +308,13 @@ support_tiles :: proc(owner:^Resident_Owner,place:^Lod_Place,p:[3]f32) {
     span:=2*int(s.chunk_cells)
     for z in a.y/span..=b.y/span {for x in a.x/span..=b.x/span {
         i:=quad_index(q,1,{x,z})
-        if i<0 || !owner.nodes[i].open {continue}
+        if i<0 || slot_at(&owner.nodes,i)==nil || !slot_at(&owner.nodes,i).open {continue}
         low,high:=node_box(s,q,s.coarse.ranges,i)
         if !(scene.box_distance(low,high,p)<=max(f32(radius),f32(s.chunk_cells))*s.cell) {continue}
         first,last:=a-[2]int{x,z}*span,b-[2]int{x,z}*span
         for tz in max(first.y,0)/PAGE..=min(last.y,span-1)/PAGE {
             for tx in max(first.x,0)/PAGE..=min(last.x,span-1)/PAGE {
-                place.chunks[i].wanted.tiles|=tile_bit(tx,tz)
+                slot_at(place.chunks,i).wanted.tiles|=tile_bit(tx,tz)
             }
         }
     }}
@@ -334,28 +324,36 @@ support_tiles :: proc(owner:^Resident_Owner,place:^Lod_Place,p:[3]f32) {
 // look at: what it wants, shows or is built.
 @(private)
 node_held :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i:int) -> bool {
-    n:=&owner.nodes[i]
-    if n.want || n.open || n.cut || n.visible || n.covering || n.covered || n.can || n.resident {return true}
-    if i>=len(place.chunks) {return false}
-    c:=&place.chunks[i]
-    return c.resident || c.visible || c.shown || c.mesh!={} || c.working || c.urgent
+    n:=slot_at(&owner.nodes,i)
+    if n.want || n.open || n.cut || n.visible || n.can || n.resident {return true}
+    c:=slot_at(place.chunks,i)
+    return c.resident || c.visible || c.shown || c.mesh!={} || c.working || c.paging || c.urgent
 }
 
 // Looks at node i in this evaluation (pass): measures it the first time.
 @(private)
 visit_add :: proc(owner:^Resident_Owner,place:^Lod_Place,i:int,pass:u32,count:int,stream:bool) {
-    if i<0 || i>=len(owner.nodes) {return}
-    node:=&owner.nodes[i]
-    if node.visit==pass {return}
+    if i<0 || i>=owner.nodes.count {return}
+    node:=slot_at(&owner.nodes,i)
+    if node!=nil && node.visit==pass {return}
+    if node==nil {
+        if !slots_hold(&owner.nodes,i) {place.failed=true;return}
+        node=slot_at(&owner.nodes,i)
+    }
+    if !slots_hold(place.chunks,i) {place.failed=true;return}
+    if append(&owner.visit,u32(i))!=1 {place.failed=true;return}
+    if node.visit+1!=pass {node.covered,node.covering=false,false}
     node.visit=pass
-    append(&owner.visit,u32(i))
     node_measure(owner,place,i,count,stream)
 }
 
 // Looks at node i and at every node above it.
 @(private)
 visit_add_up :: proc(owner:^Resident_Owner,place:^Lod_Place,i:int,pass:u32,count:int,stream:bool) {
-    for at:=i;at>=0 && owner.nodes[at].visit!=pass;at=quad_parent(place.q,at) {visit_add(owner,place,at,pass,count,stream)}
+    for at:=i;at>=0;at=quad_parent(place.q,at) {
+        if node:=slot_at(&owner.nodes,at);node!=nil && node.visit==pass {break}
+        visit_add(owner,place,at,pass,count,stream)
+    }
 }
 
 // The walk of an owner from its roots: it goes down where a chunk under a
@@ -374,13 +372,14 @@ owner_walk :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident
     for len(stack)>0 {
         i:=int(pop(stack))
         visit_add(owner,place,i,pass,count,stream)
+        if place.failed {return}
         if i<q.first[1] {continue}
-        node:=&owner.nodes[i]
+        node:=slot_at(&owner.nodes,i)
         down:=node.open || !stream || node.reach<=scene.RESIDENT_KEEP
         // A root all air or all solid stands for all under it. Beside the simulation it opens, so a dig there shows on its chunks.
         if down && !node.open && stream && s.kind==.Volume && i>=q.first[q.depth] && node.ground>GROUND_REACH && source.join.ground=={} {
             low,high:=quad_region3(s,q,i)
-            down=!piece_empty(entry,&place.chunks[i],i,true) || edge_key(resident,data,owner,s,low,high)!=0
+            down=!piece_empty(entry,slot_at(place.chunks,i),i,true) || edge_key(resident,data,owner,s,low,high)!=0
         }
         if !down && focus.radius>0 && focus.source==owner.source {
             low,high:=node_box(s,q,nil,i)
@@ -408,17 +407,16 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
     for &owner in resident.owners {
         entry:=data_find(data,owner.source)
         source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if source==nil || len(source.chunks)!=len(entry.dirty) || len(owner.nodes)!=len(source.chunks) {continue}
-        for i in owner.visit {source.chunks[i].urgent,source.chunks[i].covers=false,false}
+        if source==nil || source.chunks.count!=len(entry.dirty) || owner.nodes.count!=source.chunks.count {continue}
         stream:=resident.lod_distances[1]>0
         owner_cut(&owner,source,stream)
         field:=entry.source.kind==.Heightfield
         q:=&source.quad
         for at in owner.visit {
             i:=int(at)
-            node:=&owner.nodes[i]
-            chunk:=&source.chunks[i]
-            chunk.visible=node.visible
+            node:=slot_at(&owner.nodes,i)
+            chunk:=slot_at(&source.chunks,i)
+            chunk.visible,chunk.urgent=node.visible,false
             switch {
             case field:
                 // What already covers is built again without haste as its tiles change.
@@ -430,10 +428,9 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
             case: chunk.urgent=chunk.resident && i>=q.first[q.depth]
             }
             chunk.covers=!node.covered && !chunk.shown && chunk.resident && i>=q.first[1]
+            if owner.far {chunk.urgent=false}
             if !chunk.visible && !chunk.resident && (chunk.shown || chunk.mesh!={}) {source_pending(source,i)}
         }
-        // What stands for a section that is not loaded has no viewer on it: it waits for its jobs.
-        if owner.far {for i in owner.visit {source.chunks[i].urgent=false}}
     }
 }
 
@@ -475,7 +472,8 @@ lod_views_of :: proc(view:core.View,slots:core.Ref(camera.Camera_Views),app:^hos
 Lod_Place :: struct {
     s:^Source,
     q:^Quad,
-    chunks:[]Resident_Chunk,
+    chunks:^Slots(Resident_Chunk),
+    failed:bool,
     views:[LOD_VIEWS][3]f32,
     inverse:mm.Mat4,
     scale:f32,
@@ -494,11 +492,11 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
         places[o]={}
         entry:=data_find(data,owner.source)
         source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if source==nil || len(source.chunks)!=len(entry.dirty) || len(owner.nodes)!=len(source.chunks) {continue}
+        if source==nil || source.chunks.count!=len(entry.dirty) || owner.nodes.count!=source.chunks.count {continue}
         placed:=mm.MAT4_IDENTITY
         if world,known:=core.get(worlds,owner.entity);known {placed=mm.transform_matrix(world.transform)}
         inverse:=linalg.inverse(placed)
-        place:=Lod_Place{inverse=inverse,s=&entry.source,q=&source.quad,chunks=source.chunks}
+        place:=Lod_Place{inverse=inverse,s=&entry.source,q=&source.quad,chunks=&source.chunks}
         place.scale=max(linalg.length(placed[0].xyz),linalg.length(placed[1].xyz),linalg.length(placed[2].xyz))
         for view,v in views.items[:views.count] {
             place.views[v]=(inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz
@@ -515,7 +513,7 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
 // nearest view.
 @(private)
 node_measure :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i,count:int,stream:bool) {
-    node:=&owner.nodes[i]
+    node:=slot_at(&owner.nodes,i)
     s,q:=place.s,place.q
     low,high:=node_box(s,q,s.coarse.ranges,i)
     nearest:=max(f32)
@@ -523,31 +521,34 @@ node_measure :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i,cou
     node.distance=nearest*place.scale
     node.reach=stream?scene.box_near(&place.near,low,high):0
     node.ground=scene.box_near(&place.ground,low,high)
-    chunk:=&place.chunks[i]
+    chunk:=slot_at(place.chunks,i)
     chunk.distance,chunk.reach=node.distance,node.reach
 }
 
 @(private)
 owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
     q:=&owner.quad
-    nodes:=owner.nodes
+    nodes:=&owner.nodes
     chunks:=q.first[1]
     // The nodes the last evaluation looked at, by index: chunks first, then
     // each depth. What it did not look at holds no state.
     visit:=owner.visit[:]
     // What can cover a region now: what is wanted there, or a node that is
     // built standing in for it until then.
-    stands :: proc(source:^Resident_Source,nodes:[]Owner_Node,chunks,i:int) -> bool {return nodes[i].can || i>=chunks && source.chunks[i].shown}
+    stands :: proc(source:^Resident_Source,nodes:^Slots(Owner_Node),chunks,i:int) -> bool {
+        node:=slot_at(nodes,i)
+        return node!=nil && (node.can || i>=chunks && slot_at(&source.chunks,i).shown)
+    }
     // Whether what a node covers can show: a piece that is built, or children that stand.
     for at in visit {
         i:=int(at)
-        node:=&nodes[i]
+        node:=slot_at(nodes,i)
         node.can=false
-        if node.cut {node.can=source.chunks[i].shown;continue}
+        if node.cut {node.can=slot_at(&source.chunks,i).shown;continue}
         if i<chunks || !node.open {continue}
         // Branches beyond the first cut must be able to close immediately:
         // the parent stays built while its children use temporary origins.
-        if !node.initial && !source.chunks[i].shown {continue}
+        if !node.initial && !slot_at(&source.chunks,i).shown {continue}
         node.can=true
         for child in quad_children(q,i) {if child>=0 && !stands(source,nodes,chunks,child) {node.can=false;break}}
     }
@@ -556,37 +557,42 @@ owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
     // stays.
     #reverse for at in visit {
         i:=int(at)
-        node:=&nodes[i]
+        node:=slot_at(nodes,i)
         parent:=quad_parent(q,i)
         was:=node.visible
         // A root stands in for what it covers while that comes: its parent is the whole region.
-        opened:=parent<0 || !nodes[parent].covering && nodes[parent].can && !nodes[parent].cut
-        node.blocked=parent>=0 && (nodes[parent].blocked || nodes[parent].open && !nodes[parent].initial && !source.chunks[parent].shown)
+        over:=parent>=0?slot_at(nodes,parent):nil
+        opened:=over==nil || !over.covering && over.can && !over.cut
+        node.blocked=over!=nil && (over.blocked || over.open && !over.initial && !slot_at(&source.chunks,parent).shown)
         switch {
-        case parent>=0 && nodes[parent].covering: node.visible,node.covering=false,true
+        case over!=nil && over.covering: node.visible,node.covering=false,true
         case node.blocked:
             // A newly visited root may still be paging. No descendant may
             // spend a slot before the branch can give those slots back.
             node.can=false
             node.covering=node.visible
         case node.can: node.visible,node.covering=node.cut,node.cut
-        case !node.initial && !node.open && node.covered && !node.covering && source.chunks[i].shown:
+        case !node.initial && !node.open && node.covered && !node.covering && slot_at(&source.chunks,i).shown:
             node.visible,node.covering=true,true
-        case opened && i>=chunks && source.chunks[i].shown: node.visible,node.covering=true,true
+        case opened && i>=chunks && slot_at(&source.chunks,i).shown: node.visible,node.covering=true,true
         case: node.covering=node.visible
         }
         if node.visible!=was {append(&owner.changed,u32(i))}
-        if !stream && node.open && node.can && node.initial && source.chunks[i].wanted.preview {
-            source.chunks[i].resident=false
+        if !stream && node.open && node.can && node.initial && slot_at(&source.chunks,i).wanted.preview {
+            slot_at(&source.chunks,i).resident=false
         }
     }
     for at in visit {
         i:=int(at)
-        node:=&nodes[i]
+        node:=slot_at(nodes,i)
         node.covered=node.covering
         if node.covered || i<chunks {continue}
         node.covered=true
-        for child in quad_children(q,i) {if child>=0 && !nodes[child].covered {node.covered=false;break}}
+        for child in quad_children(q,i) {
+            if child<0 {continue}
+            under:=slot_at(nodes,child)
+            if under==nil || under.visit!=node.visit || !under.covered {node.covered=false;break}
+        }
     }
 }
 
@@ -616,7 +622,7 @@ resident_needed :: proc(resident:^Terrain_Resident,settings:Terrain_Settings,foc
         for at in owner.visit {
             i:=int(at)
             if i>=chunks {continue}
-            node:=&owner.nodes[i]
+            node:=slot_at(&owner.nodes,i)
             node.resident=!stream || scene.resident(node.reach,node.resident)
             // The chunks under the brush of the editor.
             if focus.radius>0 && owner.source==focus.source {

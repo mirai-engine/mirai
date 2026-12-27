@@ -62,7 +62,8 @@ coverage_keep :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,terrains:^cor
         owner:=core.entity_at(terrains,row)
         source:=resident_source_find(resident,core.at(terrains,row).source,owner)
         if source==nil {continue}
-        for &ground,i in source.grounds {
+        cursor:=0
+        for ground,i in slot_next(&source.grounds,&cursor) {
             if ground.entity==core.NONE && !ground.empty {continue}
             mesh:^Ground_Geometry
             if ground.mesh!={} {
@@ -88,8 +89,9 @@ coverage_restore :: proc(g:^Terrain_Ground,resident:^Terrain_Resident) {
     resident.marks=max(resident.marks,g.marks)+1
     for r in g.cover {
         source:=resident_source_find(resident,r.source,r.owner)
-        if source==nil || r.node>=len(source.grounds) {continue}
-        ground:=&source.grounds[r.node]
+        if source==nil || r.node>=source.grounds.count {continue}
+        if !slots_hold(&source.grounds,r.node) {continue}
+        ground:=slot_at(&source.grounds,r.node)
         if ground.mesh!={} {continue}
         source.collides=true
         ground.entity,ground.revision,ground.join,ground.empty,ground.exact=r.entity,r.revision,r.join,r.empty,r.exact

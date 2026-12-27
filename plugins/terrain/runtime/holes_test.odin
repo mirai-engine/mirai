@@ -105,9 +105,9 @@ bodies_fall_through_holes_cut_at_run_time_and_far_chunks_leave_out_their_triangl
     testing.expect(t,hit)
     dig(&w.terrain_requests,{kind=.Hole,center={28.5,0,28.5},radius=0.6},owner)
     terrain_test_update(&w,&resident,&app,view=view,settings=settings)
-    chunk:=resident.sources[0].chunks[far]
+    chunk:=slot_at(&resident.sources[0].chunks,far)^
     testing.expect(t,!chunk.shape.holed)
-    shown:=resident.owners[0].chunks[far]
+    shown:=slot_at(&resident.owners[0].nodes,far).entity
     if static,has:=render.mesh_of(&w.statics,&w.generated,shown);testing.expect(t,has) {testing.expect_value(t,static.material,LAYERS_MATERIAL)}
     testing.expect(t,w.data.entries[0].source.revision==2)
     _,hit=phys.raycast({&w.state},{28.5,10,28.5},{0,-1,0})
@@ -118,7 +118,7 @@ bodies_fall_through_holes_cut_at_run_time_and_far_chunks_leave_out_their_triangl
     terrain_test_update(&w,&resident,&app,view=view,settings=settings)
     _,hit=phys.raycast({&w.state},{28.5,10,28.5},{0,-1,0})
     testing.expect(t,hit)
-    testing.expect(t,!resident.sources[0].chunks[far].shape.holed)
+    testing.expect(t,!slot_at(&resident.sources[0].chunks,far).shape.holed)
     testing.expect_value(t,w.problems.count,0)
 }
 

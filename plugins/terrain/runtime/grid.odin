@@ -30,6 +30,7 @@ Page :: struct($T:typeid) {
     fill:T,
     values:[]T,
     altered:bool, // written since its source was read from its file (Source.origin)
+    returning:bool, // the block of a streamed Volume left without a dependent build
     kept:bool,    // scratch of source_pages_leave: a resident chunk reads it
 }
 
@@ -111,6 +112,8 @@ Grid :: struct($T:typeid) {
     size:[3]int,
     counts:[3]int, // pages along each axis
     side:[3]int,   // samples of a page along each axis
+    directory:^Grid_Directory `mirai:"transient"`,
+    cache:^Slots(Page(T)) `mirai:"transient"`,
     pages:[dynamic]Page(T) `mirai:"transient"`,        // those it holds, by slot
     blocks:[dynamic]Page_Block `mirai:"transient"`,    // of a grid read by pages (paged), one per page held
     encoded:[dynamic]Page_Encoded `mirai:"transient"`, // the blocks grid_put_document made, kept by a writer that asks for them
@@ -182,12 +185,39 @@ grid_init :: proc(g:^Grid($T),size:[3]int,fill:T,allocator:runtime.Allocator) ->
     return true
 }
 
+// A paged Volume shares the file directory until a writer needs to change it.
+// Loaded values and eviction marks belong to the World that requested them.
+Grid_Directory :: struct {holders:i32,allocator:runtime.Allocator}
+
+@(private)
+grid_at :: #force_inline proc "contextless" (g:^Grid($T),slot:int) -> ^Page(T) {
+    if g.directory!=nil && g.blocks[slot].size!=0 {
+        if block:=intrinsics.atomic_load(&g.cache.blocks[slot/SLOT_COUNT]);block!=nil {
+            page:=&block[slot%SLOT_COUNT]
+            if page.values!=nil || page.returning {return page}
+        }
+    }
+    return &g.pages[slot]
+}
+
 grid_destroy :: proc(g:^Grid($T),allocator:runtime.Allocator) {
+    for encoded in g.encoded {delete(encoded.block,allocator)}
+    delete(g.encoded)
+    allocator:=allocator
+    if d:=g.directory;d!=nil {
+        cursor:=0
+        for page,_ in slot_next(g.cache,&cursor) {shared_free(page.values)}
+        a:=g.cache.held.allocator
+        slots_free(g.cache)
+        free(g.cache,a)
+        if intrinsics.atomic_sub(&d.holders,1)!=1 {g^={};return}
+        allocator=d.allocator
+        free(d,allocator)
+    }
     for page in g.pages {shared_free(page.values)}
     for block in g.blocks {shared_free(block.own)}
-    for encoded in g.encoded {delete(encoded.block,allocator)}
     for table in g.tables {free(table,allocator)}
-    delete(g.pages);delete(g.blocks);delete(g.encoded);delete(g.tables);delete(g.slabs)
+    delete(g.pages);delete(g.blocks);delete(g.tables);delete(g.slabs)
     delete(g.top,allocator)
     g^={}
 }
@@ -243,14 +273,17 @@ grid_page :: proc "contextless" (g:^Grid($T),id:int) -> Page(T) {
     if grid_none(g) {return {}}
     slot,fill:=grid_find(g,grid_page_coord(g,id))
     if slot<0 {return {fill=fill}}
-    return g.pages[slot]
+    return grid_at(g,slot)^
 }
 
 // The block of a page of a grid read by pages, by its id; none for a page it does not hold.
 grid_block :: proc "contextless" (g:^Grid($T),id:int) -> Page_Block {
     if !g.paged {return {}}
     slot:=grid_slot(g,id)
-    return slot<0?{}:g.blocks[slot]
+    if slot<0 {return {}}
+    block:=g.blocks[slot]
+    if g.directory!=nil {block.returning=grid_at(g,slot).returning}
+    return block
 }
 
 // How many pages from page coordinates q along x read one value without
@@ -316,6 +349,7 @@ grid_hold :: proc(g:^Grid($T),q:[3]int,allocator:runtime.Allocator) -> int {
 // A page of a grid by its id, to write it: held from now on. nil without memory.
 grid_page_ref :: proc(g:^Grid($T),id:int,allocator:runtime.Allocator) -> ^Page(T) {
     if grid_none(g) || id<0 || id>=g.counts.x*g.counts.y*g.counts.z {return nil}
+    if !grid_private(g,allocator) {return nil}
     slot:=grid_hold(g,grid_page_coord(g,id),allocator)
     return slot<0?nil:&g.pages[slot]
 }
@@ -406,7 +440,7 @@ block_get :: #force_inline proc "contextless" (g:^Grid($T),p:[3]int) -> T #no_bo
     q:=p/BLOCK
     slot,fill:=grid_find(g,q)
     if slot<0 {return fill}
-    page:=&g.pages[slot]
+    page:=grid_at(g,slot)
     if page.values==nil {return page.fill}
     q*=BLOCK
     return page.values[p.x-q.x+min(BLOCK,g.size.x-q.x)*(p.y-q.y+min(BLOCK,g.size.y-q.y)*(p.z-q.z))]
@@ -459,7 +493,7 @@ grid_value :: proc "contextless" (g:^Grid($T),p:[3]int) -> T #no_bounds_check {
     _,at:=grid_page_at(g,p)
     slot,fill:=grid_find(g,p/g.side)
     if slot<0 {return fill}
-    page:=&g.pages[slot]
+    page:=grid_at(g,slot)
     if page.values==nil {return page.fill}
     return page.values[at]
 }
@@ -486,7 +520,7 @@ grid_pages :: proc "contextless" (g:^Grid($T),low,high:[3]int) -> (from,to:[3]in
 grid_absent :: #force_inline proc "contextless" (g:^Grid($T),id:int) -> bool {
     if !g.paged {return false}
     slot:=grid_slot(g,id)
-    return slot>=0 && g.pages[slot].values==nil && g.blocks[slot].size>0
+    return slot>=0 && grid_at(g,slot).values==nil && g.blocks[slot].size>0
 }
 
 // Whether a page of the inclusive region of samples of a grid read by pages
@@ -501,7 +535,7 @@ grid_region_absent :: proc "contextless" (g:^Grid($T),low,high:[3]int) -> bool {
             px+=max(span,1)
             continue
         }
-        if g.pages[slot].values==nil && g.blocks[slot].size>0 {return true}
+        if grid_at(g,slot).values==nil && g.blocks[slot].size>0 {return true}
         px+=1
     }}}
     return false
@@ -513,7 +547,7 @@ grid_region_absent :: proc "contextless" (g:^Grid($T),low,high:[3]int) -> bool {
 // reads the shared ones goes on reading. What fails leaves pages that read
 // the same. A page whose values are in its block fails: it is read first.
 grid_prepare :: proc(g:^Grid($T),low,high:[3]int,allocator:runtime.Allocator) -> bool {
-    if grid_none(g) {return false}
+    if grid_none(g) || !grid_private(g,allocator) {return false}
     from,to:=grid_pages(g,low,high)
     for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
         slot:=grid_hold(g,{px,py,pz},allocator)
@@ -556,7 +590,12 @@ grid_put :: proc(g:^Grid($T),p:[3]int,value:T,allocator:runtime.Allocator) -> bo
 
 // The values the pages hold in memory of their own, the memory the grid costs.
 grid_dense :: proc "contextless" (g:^Grid($T)) -> (count:int) {
-    for page in g.pages {count+=len(page.values)}
+    if g.directory==nil {
+        for page in g.pages {count+=len(page.values)}
+    } else {
+        cursor:=0
+        for page,_ in slot_next(g.cache,&cursor) {count+=len(page.values)}
+    }
     return
 }
 
@@ -570,7 +609,7 @@ page_uniform :: proc "contextless" (values:[]$T) -> bool {
 // The pages of the inclusive region that hold values of their own, all
 // equal, take them as their fill: a block all air or all solid stores none.
 grid_settle :: proc(g:^Grid($T),low,high:[3]int,allocator:runtime.Allocator) {
-    if grid_none(g) {return}
+    if grid_none(g) || g.directory!=nil {return}
     from,to:=grid_pages(g,low,high)
     for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
         slot,_:=grid_find(g,{px,py,pz})
@@ -584,10 +623,31 @@ grid_settle :: proc(g:^Grid($T),low,high:[3]int,allocator:runtime.Allocator) {
     }}}
 }
 
-// A copy of a grid holds the values of its pages and its own blocks with
-// src: it allocates only its tables, and a page is copied when one of them
-// writes it (grid_prepare).
+// A streamed Volume keeps its directory and copies only the sparse page cache.
+// Every grid shares the values until written (grid_prepare).
 grid_clone :: proc(dst,src:^Grid($T),allocator:runtime.Allocator) -> bool {
+    if src.directory==nil {return grid_duplicate(dst,src,allocator)}
+    next:=src^
+    next.encoded=make([dynamic]Page_Encoded,allocator)
+    cache,error:=new(Slots(Page(T)),allocator)
+    if error!=nil {return false}
+    if !slots_copy(cache,src.cache,allocator) {slots_free(cache);free(cache,allocator);return false}
+    next.cache=cache
+    cursor:=0
+    for page,_ in slot_next(next.cache,&cursor) {shared_hold(page.values);page.kept=false}
+    intrinsics.atomic_add(&src.directory.holders,1)
+    grid_destroy(dst,allocator)
+    dst^=next
+    return true
+}
+
+@(private)
+grid_private :: proc(g:^Grid($T),allocator:runtime.Allocator) -> bool {
+    return g.directory==nil || grid_duplicate(g,g,allocator)
+}
+
+@(private)
+grid_duplicate :: proc(dst,src:^Grid($T),allocator:runtime.Allocator) -> bool {
     if grid_none(src) {grid_destroy(dst,allocator);return true}
     next:Grid(T)
     if !grid_init(&next,src.size,T{},allocator) {return false}
@@ -602,7 +662,11 @@ grid_clone :: proc(dst,src:^Grid($T),allocator:runtime.Allocator) -> bool {
     copy(next.slabs[:],src.slabs[:])
     next.paged,next.filled=src.paged,src.filled
     for block,i in src.blocks {next.blocks[i]=block;shared_hold(block.own)}
-    for page,i in src.pages {next.pages[i]=page_share(page)}
+    for _,i in src.pages {
+        page:=grid_at(src,i)
+        next.pages[i]=page_share(page^)
+        if src.directory!=nil {next.blocks[i].returning=page.returning}
+    }
     grid_destroy(dst,allocator)
     dst^=next
     return true
@@ -626,7 +690,7 @@ grid_part :: proc(dst,src:^Grid($T),low,high:[3]int,allocator:runtime.Allocator)
         if at<0 {return false}
         for i in 0..<SLAB_PAGES {
             if first<0 {next.pages[at+i].fill=fill;continue}
-            next.pages[at+i]=page_share(src.pages[first+i])
+            next.pages[at+i]=page_share(grid_at(src,first+i)^)
             if !src.paged {continue}
             next.blocks[at+i]=src.blocks[first+i]
             shared_hold(next.blocks[at+i].own)
@@ -649,7 +713,21 @@ grid_same_layout :: proc "contextless" (a,b:^Grid($T)) -> bool {
 // as a copy of it made before does while src took no new slab: dst lets go
 // of the values it held that src does not, and holds those of src.
 grid_copy :: proc(dst,src:^Grid($T),allocator:runtime.Allocator) -> bool {
-    if grid_none(src) || !grid_same_layout(dst,src) {return grid_clone(dst,src,allocator)}
+    if dst.directory!=nil && dst.directory==src.directory {
+        for b in src.cache.held {if !slots_hold(dst.cache,b*SLOT_COUNT) {return false}}
+        cursor:=0
+        for page,i in slot_next(dst.cache,&cursor) {
+            from:=grid_at(src,i)
+            if raw_data(page.values)!=raw_data(from.values) {
+                shared_free(page.values)
+                shared_hold(from.values)
+            }
+            page^=from^
+            page.kept=false
+        }
+        return true
+    }
+    if src.directory!=nil || dst.directory!=nil || grid_none(src) || !grid_same_layout(dst,src) {return grid_clone(dst,src,allocator)}
     for &page,i in src.pages {
         target:=&dst.pages[i]
         if raw_data(target.values)!=raw_data(page.values) {
@@ -807,7 +885,7 @@ grid_put_document :: proc(document:^asset.Document,types:^asset.Types,g:^Grid($T
         }
         slot:=int(item.slot)
         id:=grid_id(g,slot)
-        page:=g.pages[slot]
+        page:=grid_at(g,slot)^
         if !valid(page.fill) {return .Invalid}
         values:=page.values
         block:[]u8
@@ -867,7 +945,7 @@ grid_put_document :: proc(document:^asset.Document,types:^asset.Types,g:^Grid($T
 // the box covers whole and that holds no pages takes the value itself; the
 // pages of the others are held. False without memory.
 grid_fill_box :: proc(g:^Grid($T),from,to:[3]int,fill:T,allocator:runtime.Allocator) -> bool {
-    if grid_none(g) {return false}
+    if grid_none(g) || !grid_private(g,allocator) {return false}
     from,to:=from,to
     for axis in 0..<3 {
         from[axis],to[axis]=max(from[axis],0),min(to[axis],g.counts[axis]-1)
@@ -1038,6 +1116,16 @@ grid_read_document :: proc(g:^Grid($T),file:^asset.Asset,types:^asset.Types,size
         }
     }
     if r.cursor.at!=len(runs) {return false}
+    if paged && next.sparse {
+        cache,err:=new(Slots(Page(T)),allocator)
+        if err!=nil {return false}
+        if !slots_init(cache,len(next.pages),allocator) {free(cache,allocator);return false}
+        next.cache=cache
+        directory,error:=new(Grid_Directory,allocator)
+        if error!=nil {slots_free(cache);free(cache,allocator);return false}
+        directory^={holders=1,allocator=allocator}
+        next.directory=directory
+    }
     grid_destroy(g,allocator)
     g^=next
     ok=true

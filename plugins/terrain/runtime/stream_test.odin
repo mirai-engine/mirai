@@ -128,13 +128,13 @@ roots_that_no_call_waits_for_are_built_in_the_background_a_few_at_a_time :: proc
         entry:=&s.v.data.entries[0]
         closed,opened:=0,0
         for i in q.first[q.depth]..<quad_total(q) {
-            testing.expect(t,source.chunks[i].shown)
-            if !piece_empty(entry,&source.chunks[i],i,true) {continue}
-            testing.expect(t,source.chunks[i].mesh=={})
-            if owner.nodes[i].open {opened+=1;continue}
+            testing.expect(t,slot_at(&source.chunks,i).shown)
+            if !piece_empty(entry,slot_at(&source.chunks,i),i,true) {continue}
+            testing.expect(t,slot_at(&source.chunks,i).mesh=={})
+            if slot_at(&owner.nodes,i).open {opened+=1;continue}
             closed+=1
-            testing.expect(t,owner.nodes[i].ground>GROUND_REACH && owner.nodes[i].visible)
-            for child in quad_children(q,i) {testing.expect(t,child<0 || owner.nodes[child].visit!=s.v.resident.lod_pass)}
+            testing.expect(t,slot_at(&owner.nodes,i).ground>GROUND_REACH && slot_at(&owner.nodes,i).visible)
+            for child in quad_children(q,i) {testing.expect(t,child<0 || slot_at(&owner.nodes,child)==nil || slot_at(&owner.nodes,child).visit!=s.v.resident.lod_pass)}
         }
         testing.expectf(t,closed>0,"%d threads: no empty root stays closed, %d open",threads,opened)
         // A dig in one of them is no more an empty root: it opens and shows it.
@@ -142,7 +142,7 @@ roots_that_no_call_waits_for_are_built_in_the_background_a_few_at_a_time :: proc
         dig(&s.w.terrain_requests,{kind=.Carve,center=at,radius=5,amount=1})
         stream_settle(t,s,{-90,70,-100})
         chunk:=chunk_index(&s.v.data.entries[0].source,{3,3,3})
-        testing.expectf(t,owner.nodes[chunk].visible && source.chunks[chunk].mesh!={},"%d threads: the dig in solid ground shows on its chunk",threads)
+        testing.expectf(t,slot_at(&owner.nodes,chunk).visible && slot_at(&source.chunks,chunk).mesh!={},"%d threads: the dig in solid ground shows on its chunk",threads)
         testing.expect_value(t,s.w.problems.count,0)
     }
 }
@@ -168,14 +168,15 @@ a_page_that_comes_or_goes_reaches_only_the_pieces_that_read_it :: proc(t:^testin
         low,high:=grid_page_region(g,grid_page_id(g,page))
         for &source in resident.sources {
             e:=data_find(data,source.id)
-            for &chunk in source.chunks {chunk.waits=coming_stamp(data,e)}
+            cursor:=0
+            for chunk,_ in slot_next(&source.chunks,&cursor) {chunk.waits=coming_stamp(data,e)}
         }
         pages_wake(resident,data,left,low,high)
         woken,beside:=0,0
         for &source in resident.sources {
             offset:=[3]int{source.id==left?0:-128,0,0}
             e:=data_find(data,source.id)
-            for chunk,i in source.chunks {
+            for chunk,i in test_rows(&source.chunks) {
                 a,b:=piece_pages_region(&e.source,&source.quad,i)
                 reads:=true
                 // Across the side the halo that goes past the source itself.
@@ -189,9 +190,9 @@ a_page_that_comes_or_goes_reaches_only_the_pieces_that_read_it :: proc(t:^testin
         testing.expectf(t,woken>0 && woken<=8*(entry.quad.depth+1),"page %v wakes %d pieces",page,woken)
         testing.expectf(t,(beside>0)==(low.x+VOLUME_HALO>=128 || high.x+VOLUME_HALO>=128),"page %v wakes %d pieces past the side",page,beside)
     }
-    for &source in resident.sources {for &chunk in source.chunks {chunk.waits=0}}
+    for &source in resident.sources {cursor:=0;for chunk,_ in slot_next(&source.chunks,&cursor) {chunk.waits=0}}
     // Everything is in memory: only what the resident chunks read stays, whichever region is let go first.
-    held :: proc(g:^Grid(f32),out:[]bool) {for page,slot in g.pages {out[slot]=page.values!=nil}}
+    held :: proc(g:^Grid(f32),out:[]bool) {for _,slot in g.pages {out[slot]=grid_at(g,slot).values!=nil}}
     before,after,whole:=make([]bool,len(g.pages)),make([]bool,len(g.pages)),make([]bool,len(g.pages))
     defer {delete(before);delete(after);delete(whole)}
     fill :: proc(t:^testing.T,data:^Terrain_Data,entry:^Data_Source) {
@@ -217,7 +218,8 @@ a_page_that_comes_or_goes_reaches_only_the_pieces_that_read_it :: proc(t:^testin
     held(g,after)
     low,high:=piece_pages_region(&entry.source,q,last)
     from,to:=grid_pages(g,low,high)
-    for page,slot in g.pages {
+    for _,slot in g.pages {
+        page:=grid_at(g,slot)
         id:=grid_id(g,slot)
         if id<0 {continue}
         p:=grid_page_coord(g,id)
@@ -249,7 +251,7 @@ the_draws_follow_only_the_pieces_that_change :: proc(t:^testing.T) {
     draws :: proc(t:^testing.T,s:^Stream,all:bool) -> (made:int,changed:bool) {
         context.allocator=runtime.heap_allocator()
         // No renderer took them: any handle stands for that of a mesh.
-        for &source in s.v.resident.sources {for chunk in source.chunks {if mesh:=host.assets_mesh(&s.assets,chunk.mesh);mesh!=nil {mesh.handle=1}}}
+        for &source in s.v.resident.sources {for chunk in test_rows(&source.chunks) {if mesh:=host.assets_mesh(&s.assets,chunk.mesh);mesh!=nil {mesh.handle=1}}}
         before:=s.v.resident.stats.visual.draws
         ok:bool
         changed,ok=visual_draws(&s.v,&s.assets,all,{},nil,core.read(&s.w.parents),core.read(&s.w.worlds),core.read(&s.w.transforms),nil,{})
@@ -261,9 +263,9 @@ the_draws_follow_only_the_pieces_that_change :: proc(t:^testing.T) {
         shown:=0
         for &owner in v.resident.owners {
             source:=resident_source_find(&v.resident,owner.source,owner.entity)
-            for node,i in owner.nodes {
+            for node,i in test_rows(&owner.nodes) {
                 at,held:=visual_drawn(v,owner.entity,u32(i),node.draw)
-                chunk:=&source.chunks[i]
+                chunk:=slot_at(&source.chunks,i)
                 testing.expectf(t,held==(node.visible && chunk.shown && chunk.mesh!={}),"%s: node %d draws %v",label,i,held)
                 if !held {continue}
                 shown+=1
@@ -294,7 +296,7 @@ the_draws_follow_only_the_pieces_that_change :: proc(t:^testing.T) {
         of:=&resident.owners[0]
         for &other in resident.owners {if u64(other.entity)==v.instances[draw].copy_owner {of=&other}}
         for shows in ([2]bool{false,true}) {
-            of.nodes[node].visible=shows
+            slot_at(&of.nodes,node).visible=shows
             clear(&of.changed);append(&of.changed,node)
             made,changed:=draws(t,s,false)
             testing.expect(t,changed && made==int(shows) && len(v.draws)==count-int(!shows))
@@ -304,11 +306,11 @@ the_draws_follow_only_the_pieces_that_change :: proc(t:^testing.T) {
     }
     // A piece built again is drawn in its place.
     node:=u32(0)
-    for each,i in owner.nodes {if _,held:=visual_drawn(v,owner.entity,u32(i),each.draw);held {node=u32(i);break}}
-    place:=owner.nodes[node].draw
-    source.chunks[node].revision+=1
+    for each,i in test_rows(&owner.nodes) {if _,held:=visual_drawn(v,owner.entity,u32(i),each.draw);held {node=u32(i);break}}
+    place:=slot_at(&owner.nodes,node).draw
+    slot_at(&source.chunks,node).revision+=1
     append(&source.changed,node)
     made,changed:=draws(t,s,false)
-    testing.expect(t,changed && made==1 && owner.nodes[node].draw==place)
+    testing.expect(t,changed && made==1 && slot_at(&owner.nodes,node).draw==place)
     check(t,v,"again")
 }

@@ -55,7 +55,7 @@ a_view_that_moves_over_a_heightfield_changes_no_mesh_of_it :: proc(t:^testing.T)
         view.position={-60,5,-60}
         view.size={1440,900}
         for _ in 0..<3 {terrain_test_update(&w,&resident,&app,view=view,settings={})}
-        chunks:=resident.sources[0].chunks[:64]
+        chunks:=test_rows(&resident.sources[0].chunks)[:64]
         meshes:[64]base.Asset_Id
         for &chunk,i in chunks {
             testing.expectf(t,chunk.shown && chunk.mesh!={} && !chunk.bare && chunk.built.lod==Chunk_Lod{},"solid %v: chunk %d shows %v",solid,i,chunk.built.lod)

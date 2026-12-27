@@ -340,6 +340,7 @@ source_layer_set :: proc(s:^Source,index:int,layer:Terrain_Layer) -> bool {
 source_layer_remove :: proc(s:^Source,index:int) -> bool {
     count:=int(s.layer_count)
     if index<0 || index>=count || count==1 {return false}
+    if !grid_private(&s.weights,s.allocator) {return false}
     // Each page takes values no other grid holds before they change.
     for &page in s.weights.pages {
         if page.values==nil || shared_alone(page.values) {continue}

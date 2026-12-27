@@ -267,20 +267,20 @@ joins_resident :: proc(resident:^Terrain_Resident,data:^Terrain_Data,pass:u32,co
         // What a Volume chunk brings, then what the ground brings back.
         for k in 0..<len(volume.visit) {
             i:=int(volume.visit[k])
-            if i>=volume.quad.first[1] || !volume.nodes[i].resident {continue}
+            if i>=volume.quad.first[1] || !slot_at(&volume.nodes,i).resident {continue}
             coord:=chunk_coord(v,i)
             low:=join.offset+[2]int{int(coord.x),int(coord.z)}*vc
             high:=low+vc
             for cz in max(low.y/hc,0)..=min((high.y-1)/hc,nh.z-1) {for cx in max(low.x/hc,0)..=min((high.x-1)/hc,nh.x-1) {
                 index:=chunk_index(h,{i32(cx),0,i32(cz)})
-                if index<0 || index>=len(ground.nodes) {continue}
+                if index<0 || index>=ground.nodes.count {continue}
                 visit_add_up(ground,ground_place,index,pass,count,stream)
-                ground.nodes[index].resident=true
+                if !ground_place.failed {slot_at(&ground.nodes,index).resident=true}
             }}
         }
         for k in 0..<len(ground.visit) {
             index:=int(ground.visit[k])
-            if index>=ground.quad.first[1] || !ground.nodes[index].resident {continue}
+            if index>=ground.quad.first[1] || !slot_at(&ground.nodes,index).resident {continue}
             coord:=chunk_coord(h,index)
             low:=[2]int{int(coord.x),int(coord.z)}*hc-join.offset
             high:=low+hc
@@ -288,9 +288,9 @@ joins_resident :: proc(resident:^Terrain_Resident,data:^Terrain_Data,pass:u32,co
                 if high.x<=0 || high.y<=0 {continue}
                 for cy in 0..<nv.y {
                     i:=chunk_index(v,{i32(cx),i32(cy),i32(cz)})
-                    if i<0 || i>=len(volume.nodes) {continue}
+                    if i<0 || i>=volume.nodes.count {continue}
                     visit_add_up(volume,volume_place,i,pass,count,stream)
-                    volume.nodes[i].resident=true
+                    if !volume_place.failed {slot_at(&volume.nodes,i).resident=true}
                 }
             }}
         }

@@ -204,7 +204,7 @@ owners_sync :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,data:^Terrain_Dat
         owner:=&resident.owners[i]
         marker,known:=core.get(terrains,owner.entity)
         entry:=data_find(data,marker.source)
-        if known && marker.source==owner.source && entry!=nil && owner.quad==entry.quad {continue}
+        if known && marker.source==owner.source && entry!=nil && owner.quad==entry.quad && owner.kind==entry.source.kind {continue}
         if gone:=data_find(data,owner.source);gone!=nil {source_let_go(gone)}
         resident_owner_remove(c,resident,i)
     }
@@ -228,7 +228,9 @@ owners_sync :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,data:^Terrain_Dat
 @(private)
 resident_owner_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,index:int) {
     owner:=&resident.owners[index]
-    for e in owner.chunks {
+    cursor:=0
+    for node,_ in slot_next(&owner.nodes,&cursor) {
+        e:=node.entity
         if e==core.NONE {continue}
         row:=core.raw_row(core.raw(c.chunks),e)
         if row<0 || core.entity_off(c.commands.entities,e) {continue}
@@ -239,7 +241,8 @@ resident_owner_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,index:i
     // Its pieces go with it, and what it collides with.
     for j:=len(resident.sources)-1;j>=0;j-=1 {
         if resident.sources[j].id!=owner.source || resident.sources[j].owner!=owner.entity {continue}
-        for i in 0..<len(resident.sources[j].grounds) {ground_remove(c,resident,&resident.sources[j],i)}
+        cursor:=0
+        for _,i in slot_next(&resident.sources[j].grounds,&cursor) {ground_remove(c,resident,&resident.sources[j],i)}
         resident_source_free(resident,&resident.sources[j])
         unordered_remove(&resident.sources,j)
     }
@@ -254,7 +257,7 @@ resident_owner_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,index:i
 @(private)
 chunk_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,slot:^Work_Slot,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> bool {
     index:=slot.index
-    chunk:=&source.chunks[index]
+    chunk:=slot_at(&source.chunks,index)
     s:=&entry.source
     mesh,ok:=chunk_publish(resident.assets,&slot.mesh,resident.picking,slot.patient)
     maps:Piece_Maps
@@ -305,7 +308,7 @@ pages_shared :: proc "contextless" (resident:^Terrain_Resident,id:base.Asset_Id)
 // Shows the build that waits in piece index.
 @(private)
 piece_show :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,index:int) {
-    chunk:=&source.chunks[index]
+    chunk:=slot_at(&source.chunks,index)
     next:=chunk.next
     chunk.next={}
     if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1}
@@ -360,9 +363,9 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
     start:=resident.group
     for &source in resident.sources {
         entry:=data_find(data,source.id)
-        if entry==nil || len(source.chunks)!=len(entry.dirty) {continue}
+        if entry==nil || source.chunks.count!=len(entry.dirty) {continue}
         owner:=resident_owner_find(resident,source.owner,source.id)
-        grouped:=entry.source.kind==.Heightfield && owner!=nil && len(owner.nodes)==len(source.chunks)
+        grouped:=entry.source.kind==.Heightfield && owner!=nil && owner.nodes.count==source.chunks.count
         // A carve spanning Volume chunks changes both sides of their shared
         // surface. Keep the previous cut until the edited pieces can swap together.
         waiting:=false
@@ -373,7 +376,7 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
         }
         for index in source.staged {
             i:=int(index)
-            chunk:=&source.chunks[i]
+            chunk:=slot_at(&source.chunks,i)
             if chunk.next.ready && !staged_fresh(entry,chunk,i) {
                 staged_release(resident,chunk)
                 source_pending(&source,i)
@@ -390,7 +393,7 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
         // What waits stays in the list; what showed, with its group or alone, leaves it.
         kept:=0
         for index in source.staged {
-            chunk:=&source.chunks[index]
+            chunk:=slot_at(&source.chunks,index)
             chunk.listed=chunk.next.ready
             if !chunk.listed {continue}
             source.staged[kept]=index
@@ -405,9 +408,9 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
 volume_waits :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner) -> bool {
     entry:=data_find(data,owner.source)
     source:=resident_source_find(resident,owner.source,owner.entity)
-    if entry==nil || source==nil || len(source.chunks)!=len(entry.dirty) {return false}
+    if entry==nil || source==nil || source.chunks.count!=len(entry.dirty) {return false}
     for i in owner.visit {
-        piece:=&source.chunks[i]
+        piece:=slot_at(&source.chunks,i)
         if !piece.visible || !piece.resident || !piece.shown || piece.edits==data_edits(entry,int(i)) {continue}
         if !staged_fresh(entry,piece,int(i)) {return true}
     }
@@ -429,12 +432,12 @@ group_gather :: proc(resident:^Terrain_Resident,data:^Terrain_Data,first:Draw_Me
     resident.group+=1
     pass:=resident.group
     clear(&resident.members)
-    first.source.chunks[first.index].group=pass
+    slot_at(&first.source.chunks,first.index).group=pass
     if append(&resident.members,first)!=1 {return false}
     for k:=0;k<len(resident.members);k+=1 {
         m:=resident.members[k]
         at:=m.index
-        chunk:=&m.source.chunks[at]
+        chunk:=slot_at(&m.source.chunks,at)
         if !staged_fresh(m.entry,chunk,at) {return false}
         q:=&m.source.quad
         edited:=chunk.shown && chunk.visible && chunk.edits!=data_edits(m.entry,at)
@@ -455,14 +458,14 @@ group_gather :: proc(resident:^Terrain_Resident,data:^Terrain_Data,first:Draw_Me
                 if next.owner.source!=side.source {continue}
                 next.source=resident_source_find(resident,side.source,next.owner.entity)
                 next.entry=data_find(data,side.source)
-                if next.source==nil || next.entry==nil || len(next.source.chunks)!=len(next.entry.dirty) || len(next.owner.nodes)!=len(next.source.chunks) {continue}
+                if next.source==nil || next.entry==nil || next.source.chunks.count!=len(next.entry.dirty) || next.owner.nodes.count!=next.source.chunks.count {continue}
                 p-=side_origin(side,side_index,counts,next.source.quad.counts[0])
             }
             neighbor:=&next.source.quad
             beside:=chunk_index(&next.entry.source,{i32(p.x),0,i32(p.y)})
-            for beside>=0 && !next.owner.nodes[beside].visible {beside=quad_parent(neighbor,beside)}
+            for beside>=0 && (slot_at(&next.owner.nodes,beside)==nil || !slot_at(&next.owner.nodes,beside).visible) {beside=quad_parent(neighbor,beside)}
             if beside<0 {continue}
-            other:=&next.source.chunks[beside]
+            other:=slot_at(&next.source.chunks,beside)
             if other.group==pass || !other.shown || !other.resident {continue}
             if next.source==m.source {
                 // A node over it gives way to it.
@@ -483,7 +486,7 @@ group_gather :: proc(resident:^Terrain_Resident,data:^Terrain_Data,first:Draw_Me
 // A piece whose region holds no surface shows nothing, as one built empty.
 @(private)
 piece_take_empty :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,index:int) {
-    chunk:=&source.chunks[index]
+    chunk:=slot_at(&source.chunks,index)
     if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1}
     if !chunk.shown {resident.cut=true}
     if (!chunk.shown || chunk.mesh!={}) && levels_follow(resident,entry.source.kind) {resident.marks+=1}
@@ -497,7 +500,7 @@ piece_take_empty :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^R
 // Lets go of the mesh of a piece no owner wants or shows.
 @(private)
 chunk_evict :: proc(resident:^Terrain_Resident,source:^Resident_Source,index:int) {
-    chunk:=&source.chunks[index]
+    chunk:=slot_at(&source.chunks,index)
     if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1} else if chunk.shown {resident.marks+=1}
     piece_release(resident,chunk)
     staged_release(resident,chunk)
@@ -529,16 +532,16 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
     case .Ground,.Solid:
     case .Build:
         source:=slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
-        if source!=nil && slot.index<len(source.chunks) {
-            source.chunks[slot.index].working=false
-            if fresh && len(source.chunks)==len(entry.dirty) && !(slot.index<source.quad.first[1] && source.chunks[slot.index].resident) {piece_let_go(entry,slot.index)}
+        chunk:=source!=nil && slot.index<source.chunks.count?slot_at(&source.chunks,slot.index):nil
+        if chunk!=nil {
+            chunk.working=false
+            if fresh && source.chunks.count==len(entry.dirty) && !(slot.index<source.quad.first[1] && chunk.resident) {piece_let_go(entry,slot.index)}
         }
-        if !fresh || source==nil || slot.index>=len(source.chunks) {
+        if !fresh || chunk==nil {
             resident.stats.stale+=1
-            if source!=nil && slot.index<len(source.dirty) {source_pending(source,slot.index)}
+            if chunk!=nil {source_pending(source,slot.index)}
             return
         }
-        chunk:=&source.chunks[slot.index]
         if !slot.ok {
             name:[base.ASSET_ID_TEXT]u8
             core.report(problems,source_owner(terrains,entry.id),"terrain.chunk_build","piece %v (depth %d) of terrain source %s has no mesh: out of memory, or the source is damaged; free memory, or save the source again from the editor",quad_place(&entry.source,&source.quad,slot.index),quad_depth(&source.quad,slot.index),host.assets_name(resident.assets,entry.id,&name))
@@ -571,7 +574,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         install :: proc(g:^Grid($T),slot:^Work_Slot,data:^Terrain_Data) -> (first,last:[3]int,ok:bool) {
             if !grid_absent(g,slot.index) || grid_block(g,slot.index).hash!=slot.block.hash {return}
             _,count:=grid_page_extent(g,slot.index)
-            grid_page_install(g,slot.index,slice.reinterpret([]T,slot.page)[:count])
+            if !grid_page_install(g,slot.index,slice.reinterpret([]T,slot.page)[:count]) {return}
             data.samples+=u32(count)
             first,last=grid_page_region(g,slot.index)
             return first,last,true
@@ -624,7 +627,9 @@ works_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
         // One whose piece is gone only lets go: first.
         source:=slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
         distance:=f32(-1)
-        if source!=nil && slot.index<len(source.chunks) {distance=piece_near(&source.chunks[slot.index],resident.lod_distances[1]>0)}
+        if source!=nil && slot.index<source.chunks.count {
+            if chunk:=slot_at(&source.chunks,slot.index);chunk!=nil {distance=piece_near(chunk,resident.lod_distances[1]>0)}
+        }
         held[count]={i,distance,slot.urgent}
         count+=1
     }
@@ -866,19 +871,16 @@ Pending_Piece :: struct {
 @(private)
 pieces_order :: proc(data:^Terrain_Data,resident:^Terrain_Resident,stream:bool) -> (covering,holding:bool) {
     clear(&resident.order)
-    waits:=false
-    for &source in resident.sources {waits||=len(source.pending)>0}
-    if !waits {return}
     for &source,at in resident.sources {
         q:=&source.quad
-        source.near,source.covering=max(f32),false
-        for &chunk in source.chunks[q.first[q.depth]:] {source.near=min(source.near,piece_near(&chunk,stream))}
+        if len(source.pending)==0 {continue}
+        source.covering=false
         entry:=data_find(data,source.id)
         if entry==nil {continue}
         field:=entry.source.kind==.Heightfield
         volume:=!field && source_paged(&entry.source)
         for index in source.pending {
-            chunk:=&source.chunks[index]
+            chunk:=slot_at(&source.chunks,index)
             near:=piece_near(chunk,stream)
             far:=volume && stream && near>scene.RESIDENT_KEEP
             rank:u32
@@ -902,7 +904,7 @@ pieces_order :: proc(data:^Terrain_Data,resident:^Terrain_Resident,stream:bool) 
         if a.depth!=b.depth {return a.depth>b.depth}
         return a.source!=b.source?a.source<b.source:a.index<b.index
     })
-    for piece in resident.order {clear(&resident.sources[piece.source].pending)}
+    for &source in resident.sources {clear(&source.pending)}
     return
 }
 
@@ -941,7 +943,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
         chunks:=q.first[1]
         index:=piece.index
         i:=int(index)
-        chunk:=&source.chunks[i]
+        chunk:=slot_at(&source.chunks,i)
         keep:=false
         if chunk.next.ready && !staged_fresh(entry,chunk,i) {staged_release(resident,chunk)}
         waiting:=&resident.stats.pending
@@ -1088,7 +1090,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
             chunk.paging=false
             if !chunk.working {piece_let_go(entry,i)}
         }
-        if keep {append(&source.pending,index)} else {source.dirty[index]=false}
+        if keep {append(&source.pending,index)} else {chunk.dirty=false}
     }
 }
 
@@ -1108,15 +1110,20 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
     shown:=false
     for region in regions {
         for &source in resident.sources {
-            if source.id!=entry.id || len(source.chunks)!=len(entry.dirty) {continue}
+            if source.id!=entry.id || source.chunks.count!=len(entry.dirty) {continue}
             shown=true
             q:=&source.quad
+            if s.kind==.Volume && region[0]=={} && region[1]==s.field.size-1 {
+                volume_pages_mark(resident,&source,s,true)
+                continue
+            }
             // A Volume node keeps blocks only while it pages, builds or is needed for a move.
             for depth in 0..=(s.kind==.Volume?q.depth:0) {
                 from,to:=pieces_reading(s,q,depth,region[0],region[1])
                 for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {
                     i:=quad_index3(q,depth,{x,y,z})
-                    if !(depth==0 && source.chunks[i].resident || piece_reads(resident,&source,i)) {continue}
+                    chunk:=slot_at(&source.chunks,i)
+                    if !(chunk!=nil && (depth==0 && chunk.resident || chunk.working || chunk.paging) || ground_reads(resident,slot_at(&source.grounds,i))) {continue}
                     low,high:=piece_pages_region(s,q,i)
                     region_pages_mark(s,linalg.max(low,region[0]),linalg.min(high,region[1]))
                 }}}
@@ -1169,7 +1176,7 @@ piece_release :: proc(resident:^Terrain_Resident,chunk:^Resident_Chunk) {
 visible_piece :: proc(s:^Source,q:^Quad,owner:^Resident_Owner,slot:int) -> int {
     coord:=quad_place(s,q,slot)
     for i:=slot;i>=0 && quad_place(s,q,i)==coord;i=quad_parent(q,i) {
-        if owner.nodes[i].visible {return i}
+        if n:=slot_at(&owner.nodes,i);n!=nil && n.visible {return i}
     }
     return -1
 }
@@ -1203,16 +1210,18 @@ owner_publish :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
         for index in list {
             coord:=quad_place(&entry.source,&source.quad,int(index))
             slot:=chunk_index(&entry.source,coord)
-            if owner.nodes[slot].pass==resident.pass {continue}
-            owner.nodes[slot].pass=resident.pass
+            if !slots_hold(&owner.nodes,slot) {owner.full=true;continue}
+            origin:=slot_at(&owner.nodes,slot)
+            if origin.pass==resident.pass {continue}
+            origin.pass=resident.pass
             piece:=visible_piece(&entry.source,&source.quad,owner,slot)
-            if piece>=0 && source.chunks[piece].shown {
+            if piece>=0 && slot_at(&source.chunks,piece).shown {
                 append(&owner.changed,u32(piece))
                 continue
             }
-            e:=owner.chunks[slot]
+            e:=origin.entity
             if e==core.NONE {continue}
-            owner.chunks[slot]=core.NONE
+            origin.entity=core.NONE
             if chunk_entity_matches(c,e,owner.entity,coord,0,true) {
                 core.destroy(c.commands.entities,e)
             }
@@ -1229,9 +1238,10 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
     s,q:=&entry.source,&source.quad
     coord:=quad_place(s,q,piece)
     slot:=chunk_index(s,coord)
-    chunk,node:=&source.chunks[piece],&owner.nodes[piece]
+    chunk,node:=slot_at(&source.chunks,piece),slot_at(&owner.nodes,piece)
     depth:=u8(quad_depth(q,piece))
-    e:=owner.chunks[slot]
+    origin:=slot_at(&owner.nodes,slot)
+    e:=origin.entity
     created:=false
     // Its entity stands where its mesh is relative to (chunk_place); one of a
     // piece at another place, of another size of the source, goes.
@@ -1248,7 +1258,7 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         e=core.commands_create(c.commands)
         core.commands_add(c.commands,e,place)
         core.commands_add(c.commands,e,core.Parent{entity=owner.entity})
-        owner.chunks[slot]=e
+        origin.entity=e
         created=true
     }
     old,has_old:=core.get(c.chunks,e)
@@ -1563,7 +1573,8 @@ terrain_update :: proc(
             slot:=chunk_index(&entry.source,chunk.coord)
             e:=chunks.entities[row]
             if slot<0 || !chunk_entity_matches(&c,e,owner.entity,chunk.coord,chunk.depth) {continue}
-            owner.chunks[slot]=e
+            if !slots_hold(&owner.nodes,slot) {source_memory(problems,owner.entity,app.assets,owner.source);continue}
+            slot_at(&owner.nodes,slot).entity=e
             append(&owner.changed,u32(slot))
         }
     }
@@ -1586,7 +1597,10 @@ terrain_update :: proc(
                 for index in entry.pending {entry.dirty[index]=false}
                 clear(&entry.pending)
             }
-            for &source in resident.sources {clear(&source.pending)}
+            for &source in resident.sources {
+                for i in source.pending {slot_at(&source.chunks,i).dirty=false}
+                clear(&source.pending)
+            }
         } else {data_pending_spread(data,resident)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
         owners_sides(resident,data,terrains,worlds,ids)
@@ -1708,14 +1722,11 @@ resident_owner :: proc(resident:^Terrain_Resident,e:core.Entity,entry:^Data_Sour
     for &owner in resident.owners {if owner.entity==e && owner.source==entry.id {return &owner}}
     allocator:=resident.assets.allocator
     count:=quad_total(&entry.quad)
-    owner:=Resident_Owner{entity=e,source=entry.id,quad=entry.quad,full=true}
-    e0,e1,e2:runtime.Allocator_Error
-    owner.chunks,e0=make([]core.Entity,count,allocator)
-    owner.nodes,e1=make([]Owner_Node,count,allocator)
-    owner.changed,e2=make([dynamic]u32,0,2*count,allocator)
+    owner:=Resident_Owner{entity=e,source=entry.id,quad=entry.quad,kind=entry.source.kind,full=true}
+    owner.changed=make([dynamic]u32,allocator)
     owner.visit,owner.kept=make([dynamic]u32,allocator),make([dynamic]u32,allocator)
     reserved:=reserve(&resident.places,len(resident.owners)+1)==nil
-    if e0!=nil || e1!=nil || e2!=nil || !reserved || append(&resident.owners,owner)!=1 {
+    if !slots_init(&owner.nodes,count,allocator) || !reserved || append(&resident.owners,owner)!=1 {
         resident_owner_free(&owner)
         source_memory(problems,e,resident.assets,entry.id)
         return nil
@@ -1745,7 +1756,8 @@ schedule_pieces :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Res
             // A build that became urgent while it ran is taken now too.
             if !slot.urgent {
                 source:=slot.kind==.Build && slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
-                if source==nil || slot.index>=len(source.chunks) || !source.chunks[slot.index].urgent {continue}
+                if source==nil || slot.index>=source.chunks.count {continue}
+                if chunk:=slot_at(&source.chunks,slot.index);chunk==nil || !chunk.urgent {continue}
             }
             if !took {zone=host.profile_part(app,"terrain urgent")}
             work_await(data,data.jobs,&slot.counter)

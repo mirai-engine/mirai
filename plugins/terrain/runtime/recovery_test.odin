@@ -42,9 +42,9 @@ incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors
         terrain_test_update(&w,&resident,&app)
         terrain_test_update(&w,&resident,&app)
         if !testing.expect(t,len(resident.owners)==1 && len(w.chunks.values)==4 && len(w.grounds.values)==4) {return}
-        stale:=resident.owners[0].chunks[0]
+        stale:=slot_at(&resident.owners[0].nodes,0).entity
         // What collides for chunk 0, an entity apart from the one that shows it.
-        ground:=resident.sources[0].grounds[0].entity
+        ground:=slot_at(&resident.sources[0].grounds,0).entity
         epoch,built,loads:=w.data.epoch,resident.stats.built,w.data.stats.loads
         switch damage {
         case .Local,.Local_Restored:
@@ -100,7 +100,7 @@ incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors
             hit,ok:=phys.raycast({&w.state},{-3,20,-3},{0,-1,0})
             testing.expectf(t,ok && abs(hit.point.y)<1e-4 && piece_depth(&w,hit)==0,"%v: the ground collides again",damage)
         }
-        if damage==.Local_Restored {testing.expect(t,core.alive(&w.entities,stale) && resident.owners[0].chunks[0]==stale)} else if damage!=.Author {testing.expect(t,!core.alive(&w.entities,stale))}
+        if damage==.Local_Restored {testing.expect(t,core.alive(&w.entities,stale) && slot_at(&resident.owners[0].nodes,0).entity==stale)} else if damage!=.Author {testing.expect(t,!core.alive(&w.entities,stale))}
         tables:=terrain_test_tables(&w)
         for chunk,row in w.chunks.values {
             e:=w.chunks.entities[row]

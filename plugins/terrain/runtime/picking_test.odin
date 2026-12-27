@@ -43,7 +43,7 @@ chunks_without_a_collider_keep_their_triangles_on_the_cpu_only_while_the_world_d
             defer terrain_visual_free(&visual)
             for _ in 0..<3 {testing.expect(t,test_visual(&visual,&w,&app,view=core.VIEW_DEFAULT))}
             testing.expect(t,core.count(&w.chunks)==0 && core.count(&w.generated)==0)
-            for &source in visual.resident.sources {for chunk in source.chunks {
+            for &source in visual.resident.sources {for chunk in test_rows(&source.chunks) {
                 if chunk.mesh=={} {continue}
                 geometry:geom.Mesh_Buffer
                 geom.mesh_buffer_init(&geometry,context.temp_allocator)

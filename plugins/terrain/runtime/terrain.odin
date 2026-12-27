@@ -373,6 +373,7 @@ Resident_Chunk :: struct {
     maps:Piece_Maps,        // the textures of the maps of its mesh (surface.odin)
     shape:Piece_Shape,
     next:Staged_Piece,      // a build published to the assets that waits to show (pieces_show)
+    dirty:bool,             // in Resident_Source.pending
     listed:bool,            // in Resident_Source.staged
     group:u64,              // Terrain_Resident.group when pieces_show last looked at it
     surface:u32,            // data_version when the directory of its Volume was last looked at there; 0: not yet
@@ -412,15 +413,14 @@ Resident_Source :: struct {
     id:base.Asset_Id,
     owner:core.Entity,       // the terrain whose pieces these are
     quad:Quad,
-    chunks:[]Resident_Chunk `mirai:"generated"`, // by node: the chunks, then the nodes of the quadtree
-    grounds:[]Ground_Piece `mirai:"generated"`,  // by node: what it collides with there
+    chunks:Slots(Resident_Chunk) `mirai:"generated"`, // by node: the chunks, then the nodes of the quadtree
+    grounds:Slots(Ground_Piece) `mirai:"generated"`,  // by node: what it collides with there
     collides:bool,           // a Volume: grounds may hold an entity or triangles (volumes_sweep)
     deep:[]bool,             // by chunk: it shows well within the reach of a viewer
     changed:[dynamic]u32,    // nodes published or let go since the owner last showed them
-    dirty:[]bool,            // by node: in pending
     pending:[dynamic]u32,    // nodes whose mesh may show something else than what is wanted
     staged:[dynamic]u32,     // nodes whose next build waits to show
-    near:f32,                // the nearest of its roots (piece_near), when pieces were last scheduled
+    near:f32,                // the nearest of its roots (piece_near), at the last evaluation
     covering:bool,           // a Volume: near a viewer a piece where nothing shows is still to be built then: its detail waits
     override:render.Material_Values, // of its layers
     override_info:Source_Info,         // the layers it was made from
@@ -436,8 +436,8 @@ Resident_Owner :: struct {
     entity:core.Entity,
     source:base.Asset_Id,
     quad:Quad,
-    chunks:[]core.Entity, // drawing entity by origin, shared by the pieces that start there
-    nodes:[]Owner_Node,   // by node: what this terrain wants and shows of it
+    kind:Source_Kind,
+    nodes:Slots(Owner_Node),   // by node: what this terrain wants and shows of it
     changed:[dynamic]u32, // nodes it began or stopped showing since it last published
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
     kept:[dynamic]u32,
@@ -470,6 +470,7 @@ Owner_Node :: struct {
     covering:bool,      // it or a node above it is shown
     covered:bool,       // what it covers is shown
     can:bool,           // what it covers can show as wanted
+    entity:core.Entity, // editor picking entity shared by pieces with this origin
     pass:u32,           // of the call that last showed it: once a call
     draw:u32,           // one more than its place in Terrain_Visual.draws, if it draws (visual_drawn)
     visit:u32,          // of the evaluation of levels that last looked at it (Terrain_Resident.lod_pass)
@@ -628,8 +629,8 @@ terrain_data_swap :: proc(a,b:^Terrain_Data) {
     slice.ptr_swap_non_overlapping(a,b,size_of(Terrain_Data))
     a.epoch,b.epoch=epoch,epoch
 }
-// The chunks and nodes of the quadtree of the source of entry, every one
-// pending. A Heightfield its file did not give its coarse data to (one made
+// The chunks and nodes of the quadtree of the source of entry.
+// A Heightfield its file did not give its coarse data to (one made
 // in memory) measures it reading every page once.
 @(private)
 data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^jobs.Job_System=nil,worker:=jobs.OWNER) -> bool {
@@ -649,7 +650,6 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     if error!=nil {return false}
     for &version in entry.versions {version=entry.change}
     for &version in entry.nodes {version=entry.change}
-    for i in 0..<total {entry.dirty[i]=true;append(&entry.pending,u32(i))}
     s:=&entry.source
     data_ground_mark(entry,{},{int(s.samples.x)-1,int(s.samples.y)-1,int(s.samples.z)-1})
     return entry.source.kind!=.Heightfield || coarse_ready(&entry.source) || source_coarse_build(&entry.source,js,worker)
@@ -959,19 +959,21 @@ resident_pieces_free :: proc(resident:^Terrain_Resident) {
 }
 @(private)
 resident_owner_free :: proc(owner:^Resident_Owner) {
-    delete(owner.chunks);delete(owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept)
+    slots_free(&owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept)
 }
 @(private)
 resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source) {
-    for &chunk in source.chunks {
+    cursor:=0
+    for chunk,_ in slot_next(&source.chunks,&cursor) {
         if resident.assets==nil {continue}
         if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1}
-        piece_release(resident,&chunk)
-        staged_release(resident,&chunk)
+        piece_release(resident,chunk)
+        staged_release(resident,chunk)
     }
-    for &ground in source.grounds {resident_mesh_release(resident,ground.mesh)}
+    cursor=0
+    for ground,_ in slot_next(&source.grounds,&cursor) {resident_mesh_release(resident,ground.mesh)}
     resident_texture_release(resident,source.table)
-    delete(source.chunks);delete(source.grounds);delete(source.deep);delete(source.changed);delete(source.dirty);delete(source.pending);delete(source.staged)
+    slots_free(&source.chunks);slots_free(&source.grounds);delete(source.deep);delete(source.changed);delete(source.pending);delete(source.staged)
     delete(source.join.cuts)
     source^={}
 }
@@ -981,24 +983,19 @@ resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source)
 resident_source :: proc(resident:^Terrain_Resident,entry:^Data_Source,e:core.Entity,problems:^core.Problems) -> ^Resident_Source {
     found:=resident_source_find(resident,entry.id,e)
     count,chunks:=quad_total(&entry.quad),entry.quad.first[1]
-    if found!=nil && found.quad==entry.quad && len(found.chunks)==count {return found}
+    if found!=nil && found.quad==entry.quad && found.chunks.count==count {return found}
     next:=Resident_Source{id=entry.id,owner=e,quad=entry.quad}
     allocator:=resident.assets.allocator
-    e0,e1,e2,e3,e4,e5,e6:runtime.Allocator_Error
-    next.chunks,e0=make([]Resident_Chunk,count,allocator)
-    next.grounds,e1=make([]Ground_Piece,count,allocator)
-    next.deep,e2=make([]bool,chunks,allocator)
-    next.changed,e3=make([dynamic]u32,0,count,allocator)
-    next.dirty,e4=make([]bool,count,allocator)
-    next.pending,e5=make([dynamic]u32,0,count,allocator)
-    next.staged,e6=make([dynamic]u32,0,count,allocator)
-    if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || found==nil && append(&resident.sources,Resident_Source{})!=1 {
-        delete(next.chunks,allocator);delete(next.grounds,allocator);delete(next.deep,allocator);delete(next.changed)
-        delete(next.dirty,allocator);delete(next.pending);delete(next.staged)
+    next.changed=make([dynamic]u32,allocator)
+    next.pending=make([dynamic]u32,allocator)
+    next.staged=make([dynamic]u32,allocator)
+    error:runtime.Allocator_Error
+    if entry.source.kind==.Heightfield {next.deep,error=make([]bool,chunks,allocator)}
+    if error!=nil || !slots_init(&next.chunks,count,allocator) || !slots_init(&next.grounds,count,allocator) || found==nil && append(&resident.sources,Resident_Source{})!=1 {
+        resident_source_free(resident,&next)
         source_memory(problems,e,resident.assets,entry.id)
         return nil
     }
-    for i in 0..<count {next.dirty[i]=true;append(&next.pending,u32(i))}
     if found==nil {found=&resident.sources[len(resident.sources)-1]} else {resident_source_free(resident,found)}
     found^=next
     // Its owner shows the pieces of the new count from the start.
@@ -1015,7 +1012,8 @@ resident_source_find :: proc(resident:^Terrain_Resident,id:base.Asset_Id,owner:c
 
 @(private)
 source_pending :: #force_inline proc(source:^Resident_Source,index:int) {
-    if !source.dirty[index] {source.dirty[index]=true;append(&source.pending,u32(index))}
+    chunk:=slot_at(&source.chunks,index)
+    if chunk!=nil && !chunk.dirty && append(&source.pending,u32(index))==1 {chunk.dirty=true}
 }
 
 // What changed of the data of each source, by chunk and node, goes to the
@@ -1025,8 +1023,10 @@ data_pending_spread :: proc(data:^Terrain_Data,resident:^Terrain_Resident) {
     for &entry in data.entries {
         if len(entry.pending)==0 {continue}
         for &source in resident.sources {
-            if source.id!=entry.id || len(source.dirty)!=len(entry.dirty) {continue}
-            for index in entry.pending {source_pending(&source,int(index))}
+            if source.id!=entry.id || source.chunks.count!=len(entry.dirty) {continue}
+            for index in entry.pending {
+                if chunk:=slot_at(&source.chunks,index);chunk!=nil && (chunk.resident || chunk.shown || chunk.working) {source_pending(&source,int(index))}
+            }
         }
         for index in entry.pending {entry.dirty[index]=false}
         clear(&entry.pending)

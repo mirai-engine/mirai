@@ -102,7 +102,7 @@ volume_region_sign :: proc "contextless" (s:^Source,low,high:[3]int,closed:=fals
         slot,value:=grid_find(g,{px,py,pz})
         step:=1
         if slot>=0 {
-            if g.pages[slot].values!=nil || g.paged && g.blocks[slot].size>0 {return 0}
+            if grid_at(g,slot).values!=nil || g.paged && g.blocks[slot].size>0 {return 0}
             value=g.pages[slot].fill
         } else {
             span,_:=grid_uniform_span(g,{px,py,pz})
@@ -182,7 +182,7 @@ grid_page_read :: proc(g:^Grid($T),id:int,file:string,valid:proc "contextless" (
     values,made:=shared_make(T,count,allocator)
     if !read_ok || !made {shared_free(values);return false}
     if !page_load(grid_block(g,id),file,&read,mem.slice_to_bytes(values)) || !page_valid(values,valid) {shared_free(values);return false}
-    grid_page_install(g,id,values)
+    if !grid_page_install(g,id,values) {shared_free(values);return false}
     return true
 }
 
@@ -201,10 +201,16 @@ page_valid :: proc(values:[]$T,valid:proc "contextless" (value:T) -> bool) -> bo
 
 // The values of a page a grid holds, read from its block, take its place in memory.
 @(private)
-grid_page_install :: proc(g:^Grid($T),id:int,values:[]T) {
+grid_page_install :: proc(g:^Grid($T),id:int,values:[]T) -> bool {
     slot:=grid_slot(g,id)
-    g.pages[slot].values=values
+    if g.directory!=nil {
+        if !slots_hold(g.cache,slot) {return false}
+        slot_at(g.cache,slot)^={fill=g.pages[slot].fill,values=values}
+        return true
+    }
+    grid_at(g,slot).values=values
     g.blocks[slot].edited,g.blocks[slot].returning=false,false
+    return true
 }
 
 // Reads every page of the grids of a source over the region that is in its
@@ -226,12 +232,12 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
             px+=1
             id:=grid_page_id(g,{px-1,py,pz})
             if !grid_absent(g,id) {continue}
-            returning:=g.blocks[slot].returning
+            returning:=grid_block(g,id).returning
             if !grid_page_read(g,id,file,valid,allocator) {return false}
             when T==f32 {
-                if limit>0 && !values_within(g.pages[slot].values,limit) {
-                    shared_free(g.pages[slot].values)
-                    g.pages[slot].values=nil
+                if limit>0 && !values_within(grid_at(g,slot).values,limit) {
+                    shared_free(grid_at(g,slot).values)
+                    grid_at(g,slot).values=nil
                     return false
                 }
             }
@@ -323,7 +329,7 @@ grid_away_free :: proc(away:[]Away_Page($T)) {for page in away {shared_free(page
 // block of its own first. False without memory, with the page as it was.
 @(private)
 grid_page_leave :: proc(g:^Grid($T),slot:int,allocator:runtime.Allocator) -> bool {
-    page,block:=&g.pages[slot],&g.blocks[slot]
+    page,block:=grid_at(g,slot),&g.blocks[slot]
     if page.values==nil {return true}
     if block.edited || block.size==0 {
         if page_uniform(page.values) {
@@ -357,6 +363,26 @@ source_pages_leave :: proc(s:^Source,need:=max(int),returning:=false,low:=[3]int
     leave :: proc(g:^Grid($T),allocator:runtime.Allocator,low,high:[3]int,need:int,returning:bool,left,freed:^int) {
         if !g.paged {return}
         from,to:=grid_pages(g,low,high)
+        release :: proc(g:^Grid($T),slot:int,allocator:runtime.Allocator,need:int,returning:bool,left,freed:^int) {
+            page:=grid_at(g,slot)
+            if page.values==nil {return}
+            kept:=page.kept
+            page.kept=false
+            if kept || freed^>=need {return}
+            n:=len(page.values)
+            if grid_page_leave(g,slot,allocator) {
+                if g.directory!=nil {page.returning=returning} else {g.blocks[slot].returning=returning}
+                left^+=1;freed^+=n
+            }
+        }
+        // Partial reclaim observes page order. A full release needs only the cache.
+        if g.directory!=nil && from=={} && to==g.counts-1 && need==max(int) {
+            cursor:=0
+            for page,slot in slot_next(g.cache,&cursor) {
+                if page.values!=nil {release(g,slot,allocator,need,returning,left,freed)}
+            }
+            return
+        }
         for pz in from.z..=to.z {for py in from.y..=to.y {for px:=from.x;px<=to.x; {
             slot,_:=grid_find(g,{px,py,pz})
             if slot<0 {
@@ -365,12 +391,7 @@ source_pages_leave :: proc(s:^Source,need:=max(int),returning:=false,low:=[3]int
                 continue
             }
             px+=1
-            page:=&g.pages[slot]
-            kept:=page.kept
-            page.kept=false
-            if kept || freed^>=need || page.values==nil {continue}
-            n:=len(page.values)
-            if grid_page_leave(g,slot,allocator) {g.blocks[slot].returning=returning;left^+=1;freed^+=n}
+            release(g,slot,allocator,need,returning,left,freed)
         }}}
     }
     leave(&s.field,s.allocator,low,high,need,returning,&left,&freed)
@@ -406,12 +427,14 @@ pages_wake :: proc(resident:^Terrain_Resident,data:^Terrain_Data,id:base.Asset_I
         q:=&source.quad
         for depth in 0..=q.depth {
             from,to:=pieces_reading(s,q,depth,low,high)
-            for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {source.chunks[quad_index3(q,depth,{x,y,z})].waits=0}}}
+            for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {
+                if chunk:=slot_at(&source.chunks,quad_index3(q,depth,{x,y,z}));chunk!=nil {chunk.waits=0}
+            }}}
         }
     }
     for &source in resident.sources {
         entry:=data_find(data,source.id)
-        if entry==nil || len(source.chunks)!=len(entry.dirty) {continue}
+        if entry==nil || source.chunks.count!=len(entry.dirty) {continue}
         if source.id==id {wake(&source,&entry.source,low,high)}
         owner:=resident_owner_find(resident,source.owner,source.id)
         if owner==nil {continue}
@@ -419,11 +442,28 @@ pages_wake :: proc(resident:^Terrain_Resident,data:^Terrain_Data,id:base.Asset_I
     }
 }
 
-// Whether a piece pages, builds or is to collide ahead of its turn: its pages stay.
 @(private)
-piece_reads :: proc "contextless" (resident:^Terrain_Resident,source:^Resident_Source,index:int) -> bool {
-    chunk:=&source.chunks[index]
-    return chunk.working || chunk.paging || index<len(source.grounds) && source.grounds[index].seen==resident.covered && .Reads in source.grounds[index].marks
+ground_reads :: #force_inline proc "contextless" (resident:^Terrain_Resident,ground:^Ground_Piece) -> bool {
+    return ground!=nil && ground.seen==resident.covered && .Reads in ground.marks
+}
+
+// A whole Volume can have readers in either cut. The simulation has no visual slots.
+@(private)
+volume_pages_mark :: proc(resident:^Terrain_Resident,source:^Resident_Source,s:^Source,keep_chunks:bool) {
+    q:=&source.quad
+    if owner:=resident_owner_find(resident,source.owner,source.id);owner!=nil {
+        for at in owner.visit {
+            i:=int(at)
+            chunk:=slot_at(&source.chunks,i)
+            if chunk.working || chunk.paging || keep_chunks && i<q.first[1] && chunk.resident {
+                region_pages_mark(s,piece_pages_region(s,q,i))
+            }
+        }
+    }
+    cursor:=0
+    for ground,i in slot_next(&source.grounds,&cursor) {
+        if ground_reads(resident,ground) {region_pages_mark(s,piece_pages_region(s,q,i))}
+    }
 }
 
 // Marks the pages of the grids of a source over an inclusive region of
@@ -435,7 +475,7 @@ region_pages_mark :: proc(s:^Source,low,high:[3]int) {
         from,to:=grid_pages(g,low,high)
         for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
             if px>=g.counts.x || py>=g.counts.y || pz>=g.counts.z {continue}
-            if slot,_:=grid_find(g,{px,py,pz});slot>=0 {g.pages[slot].kept=true}
+            if slot,_:=grid_find(g,{px,py,pz});slot>=0 && grid_at(g,slot).values!=nil {grid_at(g,slot).kept=true}
         }}}
     }
     mark(&s.field,low,high);mark(&s.weights,low,high);mark(&s.holes,low,high);mark(&s.paint,low,high)
@@ -449,7 +489,9 @@ region_pages_tell :: proc(s:^Source,low,high:[3]int) {
         if !g.paged {return}
         from,to:=grid_pages(g,low,high)
         for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
-            if slot,_:=grid_find(g,{px,py,pz});slot>=0 {g.blocks[slot].returning=false}
+            if slot,_:=grid_find(g,{px,py,pz});slot>=0 {
+                if g.directory==nil {g.blocks[slot].returning=false} else if page:=slot_at(g.cache,slot);page!=nil {page.returning=false}
+            }
         }}}
     }
     tell(&s.field,low,high);tell(&s.weights,low,high);tell(&s.holes,low,high);tell(&s.paint,low,high)
@@ -495,8 +537,7 @@ grid_take :: proc(next,g:^Grid($T),quantize:bool) -> (low,high:[3]int,changed:bo
                     same=base.hash64(page_code(old.values,extent,quantize,coded[:]))==block.hash
                 }
                 if same {
-                    next.pages[grid_slot(next,id)].values=old.values
-                    g.pages[grid_slot(g,id)].values=nil
+                    if grid_page_install(next,id,old.values) {grid_at(g,grid_slot(g,id)).values=nil} else {same=false}
                 }
             } else if old_absent {
                 same=old_block.hash==block.hash
@@ -566,7 +607,7 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
                 if len(keep)==0 {
                     for &source in resident.sources {
                         if source.id!=other.id {continue}
-                        for _,index in source.chunks {if piece_reads(resident,&source,index) {region_pages_mark(s,piece_pages_region(s,&source.quad,index))}}
+                        volume_pages_mark(resident,&source,s,false)
                     }
                 }
                 if pass==0 {

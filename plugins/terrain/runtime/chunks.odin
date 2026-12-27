@@ -589,13 +589,13 @@ volume_read :: proc "contextless" (g:^Grid(f32),low,high:[3]int,values:[]f32,ext
             q:=[3]int{x,y,z}/BLOCK
             slot,fill:=grid_find(g,q)
             run:=values[row:][:min(q.x*BLOCK+BLOCK-1,high.x)-x+1]
-            if slot<0 || g.pages[slot].values==nil {
+            if slot<0 || grid_at(g,slot).values==nil {
                 if slot>=0 {fill=g.pages[slot].fill}
                 for &value in run {value=fill}
             } else {
                 first:=q*BLOCK
                 width,height:=min(BLOCK,g.size.x-first.x),min(BLOCK,g.size.y-first.y)
-                copy(run,g.pages[slot].values[x-first.x+width*(y-first.y+height*(z-first.z)):])
+                copy(run,grid_at(g,slot).values[x-first.x+width*(y-first.y+height*(z-first.z)):])
             }
             row+=len(run)
             x+=len(run)

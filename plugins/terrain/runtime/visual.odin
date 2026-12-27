@@ -118,7 +118,7 @@ visual_draws :: proc(
         lists:=[2][]u32{owner.changed[:],source.changed[:]}
         if all {lists={owner.visit[:],nil}}
         for list in lists {for index in list {
-            node,chunk:=&owner.nodes[index],&source.chunks[index]
+            node,chunk:=slot_at(&owner.nodes,index),slot_at(&source.chunks,index)
             at,held:=visual_drawn(v,e,index,node.draw)
             instance:render.Instance_Desc
             mesh:render.Generated_Mesh
@@ -140,7 +140,7 @@ visual_draws :: proc(
                 unordered_remove(&v.draws,at);unordered_remove(&v.instances,at)
                 if at<len(v.instances) {
                     moved:=&v.instances[at]
-                    for &other in resident.owners {if u64(other.entity)==moved.copy_owner {other.nodes[moved.copy_variant-1].draw=u32(at)+1;break}}
+                    for &other in resident.owners {if u64(other.entity)==moved.copy_owner {slot_at(&other.nodes,moved.copy_variant-1).draw=u32(at)+1;break}}
                 }
                 continue
             }
@@ -264,15 +264,18 @@ visual_follow :: proc(data,input:^Terrain_Data) -> bool {
         shaped:=held.id==entry.id && held.quad==entry.quad && held.source.kind==entry.source.kind
         same:=shaped && held.source.origin==entry.source.origin
         if !same || held.content!=entry.content {
-            kept:=make([]u32,len(entry.edits),context.temp_allocator)
+            kept:[]u32
+            if shaped {kept=make([]u32,len(entry.edits),context.temp_allocator)}
             if same {for edit,k in entry.edits {if edit==held.edits[k] {kept[k]=data_version(held,k)}}}
             if shaped {work_wait(data,entry.id)} else {work_drop(data,entry.id)}
             if !entry_copy(held,&entry) {return false}
-            held.change=version
-            for &dirty,k in held.dirty {
-                mark:=kept[k]!=0?kept[k]:version
-                if k<len(held.versions) {held.versions[k]=mark} else {held.nodes[k-len(held.versions)]=mark}
-                if kept[k]==0 && !dirty {dirty=true;append(&held.pending,u32(k))}
+            if shaped {
+                held.change=version
+                for &dirty,k in held.dirty {
+                    mark:=kept[k]!=0?kept[k]:version
+                    if k<len(held.versions) {held.versions[k]=mark} else {held.nodes[k-len(held.versions)]=mark}
+                    if kept[k]==0 && !dirty {dirty=true;append(&held.pending,u32(k))}
+                }
             }
         }
         samples+=source_cost(&held.source)

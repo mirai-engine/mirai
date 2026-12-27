@@ -211,12 +211,12 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     e:=ground_entry(&w,{3,3},hill,{})
     resident:Terrain_Resident
     defer terrain_resident_free(&resident)
-    shown:=make([]Resident_Chunk,16)
-    grounds:=make([]Ground_Piece,16)
-    chunks:=make([]core.Entity,16)
-    append(&resident.sources,Resident_Source{id={3,3},owner=e,chunks=shown,grounds=grounds})
-    append(&resident.owners,Resident_Owner{entity=e,source={3,3},chunks=chunks,solid=true})
-    defer {delete(shown);delete(grounds);delete(chunks);clear(&resident.sources);clear(&resident.owners)}
+    append(&resident.sources,Resident_Source{id={3,3},owner=e})
+    append(&resident.owners,Resident_Owner{entity=e,source={3,3},solid=true})
+    source:=&resident.sources[0]
+    testing.expect(t,slots_init(&source.chunks,16,context.allocator) && slots_hold(&source.chunks,0))
+    testing.expect(t,slots_init(&source.grounds,16,context.allocator) && slots_hold(&source.grounds,0))
+    shown,grounds:=source.chunks.blocks[0],source.grounds.blocks[0]
     // What collides is apart from what shows: an entity of its own for each chunk that does.
     for x in 0..<4 {
         if x==2 {continue}

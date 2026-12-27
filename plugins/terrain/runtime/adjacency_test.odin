@@ -142,7 +142,7 @@ heightfields_edge_to_edge_meet_and_a_brush_over_their_edge_writes_both :: proc(t
     // Hold either side of a hole while the other builds. All four pieces
     // keep their old drawing until both banks of the stroke can show.
     for kind,side in ([2]Brush_Kind{.Hole,.Fill}) {
-        meshes:=[4]base.Asset_Id{sa.chunks[7].mesh,sa.chunks[11].mesh,sb.chunks[4].mesh,sb.chunks[8].mesh}
+        meshes:=[4]base.Asset_Id{slot_at(&sa.chunks,7).mesh,slot_at(&sa.chunks,11).mesh,slot_at(&sb.chunks,4).mesh,slot_at(&sb.chunks,8).mesh}
         dig(&w.terrain_requests,{kind=kind,center={32,0,0},radius=3,amount=1},owners[side])
         terrain_test_tick(&w,&resident,&app,{},view)
         for _ in 0..<6 {
@@ -151,9 +151,9 @@ heightfields_edge_to_edge_meet_and_a_brush_over_their_edge_writes_both :: proc(t
             for slot in w.data.work {slot.counter.pending=0}
         }
         testing.expect(t,len(sa.staged)+len(sb.staged)>0)
-        testing.expect_value(t,[4]base.Asset_Id{sa.chunks[7].mesh,sa.chunks[11].mesh,sb.chunks[4].mesh,sb.chunks[8].mesh},meshes)
+        testing.expect_value(t,[4]base.Asset_Id{slot_at(&sa.chunks,7).mesh,slot_at(&sa.chunks,11).mesh,slot_at(&sb.chunks,4).mesh,slot_at(&sb.chunks,8).mesh},meshes)
         terrain_test_update(&w,&resident,&app,view=view,settings={})
-        for m,i in ([4]base.Asset_Id{sa.chunks[7].mesh,sa.chunks[11].mesh,sb.chunks[4].mesh,sb.chunks[8].mesh}) {
+        for m,i in ([4]base.Asset_Id{slot_at(&sa.chunks,7).mesh,slot_at(&sa.chunks,11).mesh,slot_at(&sb.chunks,4).mesh,slot_at(&sb.chunks,8).mesh}) {
             testing.expect(t,m!={} && m!=meshes[i])
         }
     }
@@ -482,17 +482,17 @@ volumes_of_a_world_build_and_collide_across_the_side_they_share :: proc(t:^testi
             continue
         }
         if at==2 {
-            chunk,node:=&a.chunks[1],&b.chunks[b.quad.first[1]]
+            chunk,node:=slot_at(&a.chunks,1),slot_at(&b.chunks,b.quad.first[1])
             testing.expect(t,chunk.visible && chunk.built.join!=0 && node.visible && node.built.join!=0,"a chunk of the first beside a node of the second, and each reads the other")
             testing.expect_value(t,w.problems.count,0)
             continue
         }
-        before:=[2]Chunk_Key{a.chunks[beside].built,a.chunks[inside].built}
+        before:=[2]Chunk_Key{slot_at(&a.chunks,beside).built,slot_at(&a.chunks,inside).built}
         testing.expect(t,before[0].join!=0 && before[1].join==0,"the chunk on the side reads across it, and no other")
         dig(&w.terrain_requests,{kind=.Carve,center={27,0.3,-8},radius=1.5,amount=1},owners[1])
         for _ in 0..<3 {terrain_test_update(&w,&resident,&app,view=view,settings=settings)}
-        testing.expect(t,a.chunks[beside].built!=before[0] && a.chunks[beside].built==a.chunks[beside].wanted,"the chunk beside builds again")
-        testing.expect_value(t,a.chunks[inside].built,before[1])
+        testing.expect(t,slot_at(&a.chunks,beside).built!=before[0] && slot_at(&a.chunks,beside).built==slot_at(&a.chunks,beside).wanted,"the chunk beside builds again")
+        testing.expect_value(t,slot_at(&a.chunks,inside).built,before[1])
         testing.expect_value(t,w.problems.count,0)
     }
 }

@@ -137,7 +137,7 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
     }
     adoptable :: proc(data:^Terrain_Data,source:^Resident_Source) -> ^Data_Source {
         entry:=data_find(data,source.id)
-        if entry==nil || entry.quad!=source.quad || len(source.chunks)!=quad_total(&entry.quad) || len(source.chunks)!=len(entry.dirty) {return nil}
+        if entry==nil || entry.quad!=source.quad || source.chunks.count!=quad_total(&entry.quad) || source.chunks.count!=len(entry.dirty) {return nil}
         return entry
     }
     // Room first: what fails leaves nothing adopted.
@@ -145,8 +145,10 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
     for &source in donor.sources {
         if adoptable(data,&source)==nil {continue}
         count+=1
-        for &chunk in source.chunks {for id in held(&chunk) {if id!={} {count+=1}}}
-        for &ground in source.grounds {if ground.mesh!={} {count+=1}}
+        cursor:=0
+        for chunk,_ in slot_next(&source.chunks,&cursor) {for id in held(chunk) {if id!={} {count+=1}}}
+        cursor=0
+        for ground,_ in slot_next(&source.grounds,&cursor) {if ground.mesh!={} {count+=1}}
     }
     if count==0 {return}
     lists:=resident.assets.allocator // of the pieces and owners, as resident_source makes them
@@ -169,33 +171,32 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         entry:=adoptable(data,&from)
         if entry==nil {continue}
         source:=from
-        e0,e1,e2,e3,e4,e5,e6,e7:runtime.Allocator_Error
-        source.grounds,e7=make([]Ground_Piece,len(from.grounds),lists)
-        source.chunks,e0=make([]Resident_Chunk,len(from.chunks),lists)
-        source.deep,e1=make([]bool,len(from.deep),lists)
-        source.changed,e2=make([dynamic]u32,0,len(from.chunks),lists)
-        source.dirty,e3=make([]bool,len(from.chunks),lists)
-        source.pending,e4=make([dynamic]u32,0,len(from.chunks),lists)
-        source.staged,e5=make([dynamic]u32,0,len(from.chunks),lists)
-        source.join.cuts,e6=make([dynamic]Join_Cut,len(from.join.cuts),lists)
-        if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || e7!=nil || append(&resident.sources,source)!=1 {
-            delete(source.chunks,lists);delete(source.grounds,lists);delete(source.deep,lists);delete(source.changed)
-            delete(source.dirty,lists);delete(source.pending);delete(source.staged);delete(source.join.cuts)
+        deep_error,cuts_error:runtime.Allocator_Error
+        source.chunks,source.grounds={},{}
+        source.deep,deep_error=make([]bool,len(from.deep),lists)
+        source.changed=make([dynamic]u32,lists)
+        source.pending=make([dynamic]u32,lists)
+        source.staged=make([dynamic]u32,lists)
+        source.join.cuts,cuts_error=make([dynamic]Join_Cut,len(from.join.cuts),lists)
+        if deep_error!=nil || cuts_error!=nil || !slots_copy(&source.chunks,&from.chunks,lists) || !slots_copy(&source.grounds,&from.grounds,lists) || append(&resident.sources,source)!=1 {
+            slots_free(&source.chunks);slots_free(&source.grounds);delete(source.deep,lists);delete(source.join.cuts)
             continue
         }
         adopted:=&resident.sources[len(resident.sources)-1]
-        copy(adopted.chunks,from.chunks);copy(adopted.deep,from.deep);copy(adopted.join.cuts[:],from.join.cuts[:])
+        copy(adopted.deep,from.deep);copy(adopted.join.cuts[:],from.join.cuts[:])
         // What it collides with: the same entities, as the World was copied with them, and their heights.
-        copy(adopted.grounds,from.grounds)
-        for &ground in adopted.grounds {
+        cursor:=0
+        for ground,_ in slot_next(&adopted.grounds,&cursor) {
             hold(shares,ground.mesh)
             ground.seen,ground.marks=0,{}
         }
         if adopted.table!={} {hold(shares,adopted.table)}
-        for &chunk,i in adopted.chunks {
-            again:=from.dirty[i] || chunk.working || chunk.next.ready
+        cursor=0
+        for chunk,i in slot_next(&adopted.chunks,&cursor) {
+            again:=chunk.dirty || chunk.working || chunk.next.ready
             chunk.next,chunk.listed,chunk.paging,chunk.working,chunk.waits,chunk.group={},false,false,false,0,0
-            for id in held(&chunk) {hold(shares,id)}
+            chunk.dirty=false
+            for id in held(chunk) {hold(shares,id)}
             if chunk.mesh!={} {resident.stats.meshes+=1}
             // Built from a change of its chunk this data does not have: a version of another line.
             if chunk.shown && chunk.revision!=data_version(entry,i) {chunk.revision=0;again=true}
@@ -205,18 +206,17 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
     for &from in donor.owners {
         if resident_source_find(resident,from.source,from.entity)==nil {continue}
         owner:=from
-        e0,e1,e2,e3,e4:runtime.Allocator_Error
-        owner.chunks,e0=make([]core.Entity,len(from.chunks),lists)
-        owner.nodes,e1=make([]Owner_Node,len(from.nodes),lists)
-        owner.changed,e2=make([dynamic]u32,0,2*len(from.chunks),lists)
+        e2,e3,e4:runtime.Allocator_Error
+        owner.nodes={}
+        owner.changed,e2=make([dynamic]u32,0,len(from.visit),lists)
         owner.visit,e3=make([dynamic]u32,len(from.visit),lists)
         owner.kept,e4=make([dynamic]u32,0,len(from.kept),lists)
-        if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil || append(&resident.owners,owner)!=1 {
+        if e2!=nil || e3!=nil || e4!=nil || !slots_copy(&owner.nodes,&from.nodes,lists) || append(&resident.owners,owner)!=1 {
             resident_owner_free(&owner)
             continue
         }
         adopted:=&resident.owners[len(resident.owners)-1]
-        copy(adopted.chunks,from.chunks);copy(adopted.nodes,from.nodes);copy(adopted.visit[:],from.visit[:])
+        copy(adopted.visit[:],from.visit[:])
         adopted.full=true
         // The sides are found again, by the order of these owners.
         for &side in adopted.sides {side=OWNER_SIDE_NONE}

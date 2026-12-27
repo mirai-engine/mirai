@@ -45,11 +45,12 @@ quad_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.A
 }
 
 // How many chunks of an owner no piece it shows covers, and how many more than one does.
-@(private="file")
+@(private)
 quad_coverage :: proc(owner:^Resident_Owner,seen:[]bool=nil) -> (holes,overlaps:int) {
     q:=&owner.quad
     count:=make([]int,q.first[1],context.temp_allocator)
-    for node,i in owner.nodes {
+    cursor:=0
+    for node,i in slot_next(&owner.nodes,&cursor) {
         if !node.visible {continue}
         a,b:=quad_chunks3(q,i)
         for z in a.z..<b.z {for y in a.y..<b.y {for x in a.x..<b.x {
@@ -158,12 +159,12 @@ a_streamed_terrain_never_disappears_far_away_and_covers_itself_once_as_the_viewe
     holes,overlaps:=quad_coverage(o)
     testing.expect(t,holes==0 && overlaps==0,"the terrain covers its region once")
     nodes,chunks:=0,0
-    for node,i in o.nodes {
+    for node,i in test_rows(&o.nodes) {
         if !node.visible {continue}
         if i<o.quad.first[1] {chunks+=1} else {nodes+=1}
     }
     testing.expectf(t,nodes>0 && chunks>0 && chunks<64,"chunks near the viewer, nodes far from it: %d and %d",chunks,nodes)
-    testing.expect(t,resident.sources[0].chunks[quad_total(&o.quad)-1].shown,"the root of a streamed source stays built")
+    testing.expect(t,slot_at(&resident.sources[0].chunks,quad_total(&o.quad)-1).shown,"the root of a streamed source stays built")
     testing.expect_value(t,len(w.statics.values),nodes+chunks)
     s:=&w.data.entries[0].source
     testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE*PAGE/2,"the pages far from the viewer are not in memory")
@@ -216,7 +217,7 @@ an_elevated_chunk_becomes_resident_near_a_viewer_before_it_is_built :: proc(t:^t
     hit,ok:=phys.raycast({&w.state},{0,900,0},{0,-1,0})
     testing.expectf(t,ok && abs(hit.point.y-800)<1,"a viewer standing on it has ground: %v",hit.point)
     near:=0
-    for node in resident.owners[0].nodes[:64] {if node.cut {near+=1}}
+    for node in test_rows(&resident.owners[0].nodes)[:64] {if node.cut {near+=1}}
     testing.expect(t,near>0 && near<64)
 }
 
@@ -243,10 +244,10 @@ past_the_chunk_budget_far_chunks_show_as_nodes_by_distance_not_by_index :: proc(
     holes,overlaps:=quad_coverage(o)
     testing.expect(t,holes==0 && overlaps==0,"nothing goes")
     visible,chunks:=0,0
-    for node,i in o.nodes {if node.visible {visible+=1;if i<64 {chunks+=1}}}
+    for node,i in test_rows(&o.nodes) {if node.visible {visible+=1;if i<64 {chunks+=1}}}
     testing.expectf(t,visible<=20 && chunks>0,"%d pieces, %d chunks",visible,chunks)
-    testing.expect(t,o.nodes[63].visible,"the nearest chunk shows")
-    testing.expect(t,!o.nodes[0].visible,"the farthest shows in a node")
+    testing.expect(t,slot_at(&o.nodes,63).visible,"the nearest chunk shows")
+    testing.expect(t,!slot_at(&o.nodes,0).visible,"the farthest shows in a node")
     testing.expect_value(t,len(w.statics.values),visible)
     // What collides does not follow what shows: a long ray from the view stops on the chunk of the far corner.
     hit,ok:=phys.raycast({&w.state},view.position,linalg.normalize([3]f32{-57,0,-57}-view.position),400)
@@ -257,7 +258,7 @@ past_the_chunk_budget_far_chunks_show_as_nodes_by_distance_not_by_index :: proc(
     quad_settle(&w,&resident,&app,settings,view)
     holes,overlaps=quad_coverage(o)
     testing.expect(t,holes==0 && overlaps==0)
-    testing.expect(t,o.nodes[0].visible && !o.nodes[63].visible)
+    testing.expect(t,slot_at(&o.nodes,0).visible && !slot_at(&o.nodes,63).visible)
 }
 
 // The world of the plan in small: 64 terrains of one source, 8 by 8, streamed
@@ -290,8 +291,8 @@ sixty_four_terrains_of_one_source_stream_without_holes_caps_or_allocations :: pr
     for &o in resident.owners {
         holes,overlaps:=quad_coverage(&o)
         testing.expectf(t,holes==0 && overlaps==0,"terrain %v: %d chunks without a piece, %d with more",o.entity,holes,overlaps)
-        for node in o.nodes {if node.visible {pieces+=1}}
-        if o.nodes[quad_total(&o.quad)-1].visible {roots+=1}
+        for node in test_rows(&o.nodes) {if node.visible {pieces+=1}}
+        if slot_at(&o.nodes,quad_total(&o.quad)-1).visible {roots+=1}
     }
     testing.expectf(t,roots>32,"the far terrains show their roots: %d",roots)
     testing.expectf(t,pieces<64*64/4,"far from the viewer a terrain is a few pieces: %d",pieces)
@@ -349,7 +350,7 @@ choosing_the_pieces_of_a_large_terrain_looks_at_what_is_near_not_at_every_node :
         // Chosen again once what the corner before showed has gone.
         for _ in 0..<2 {resident.marks+=1;quad_tick(&w,&resident,&app,settings,view)}
         looked[k]=resident.stats.visited
-        nodes=len(resident.owners[0].nodes)
+        nodes=resident.owners[0].nodes.count
         holes,overlaps:=quad_coverage(&resident.owners[0])
         testing.expectf(t,holes==0 && overlaps==0,"%d chunks without a piece, %d with more",holes,overlaps)
     }
@@ -389,7 +390,7 @@ a_terrain_opens_around_the_view_and_body_then_shows_its_chunks_as_they_arrive ::
     testing.expectf(t,holes==0 && overlaps==0,"the first tick covers the region once: %d chunks without a piece, %d with more",holes,overlaps)
     opening:=[2]int{quad_index(&o.quad,1,{0,0}),quad_index(&o.quad,1,{3,3})}
     for i in opening {
-        testing.expect(t,o.nodes[i].visible && resident.sources[0].chunks[i].built.tiles!=0)
+        testing.expect(t,slot_at(&o.nodes,i).visible && slot_at(&resident.sources[0].chunks,i).built.tiles!=0)
     }
     hit,ok:=phys.raycast({&w.state},at+{0,20,0},{0,-1,0})
     testing.expect(t,ok && piece_depth(&w,hit)>=0 && abs(hit.point.y)<1,"the body has ground in the first tick")
@@ -405,7 +406,7 @@ a_terrain_opens_around_the_view_and_body_then_shows_its_chunks_as_they_arrive ::
         testing.expectf(t,holes==0 && overlaps==0,"every tick covers the region once: %d and %d",holes,overlaps)
     }
     testing.expect(t,resident.stats.built>first+16,"the pieces the view wants arrived")
-    for i in opening {testing.expect(t,!resident.owners[0].nodes[i].visible,"the chunks replaced the opening cut")}
+    for i in opening {testing.expect(t,!slot_at(&resident.owners[0].nodes,i).visible,"the chunks replaced the opening cut")}
     testing.expect_value(t,w.problems.count,0)
 }
 
@@ -491,7 +492,7 @@ the_first_visible_heightfield_matches_the_ground_near_each_view :: proc(t:^testi
 @(private="file")
 visible_height :: proc(s:^Source,resident:^Terrain_Resident,assets:^host.Assets,p:[2]f32) -> (height:f32,hits:int) {
     source:=&resident.sources[0]
-    for chunk,i in source.chunks {
+    for chunk,i in test_rows(&source.chunks) {
         if !chunk.visible || chunk.mesh=={} {continue}
         mesh:=host.assets_mesh(assets,chunk.mesh).collision
         origin:=chunk_origin(s,quad_place(s,&source.quad,i))
@@ -531,16 +532,16 @@ play_opens_on_the_edited_ground_even_if_the_editor_still_shows_its_old_mesh :: p
     testing.expect(t,change.changed)
     test_world_copy(&game.w,&w.w)
     i:=quad_index(&entry.quad,1,{2,2})
-    old:=edit.sources[0].chunks[i].mesh
+    old:=slot_at(&edit.sources[0].chunks,i).mesh
     testing.expect(t,old!={})
     test_step(&game.terrain,core.commands_of(test_world_ref(&game.w)),&play,&app,&game.problems,{},{playing=true,dt=1.0/60},view=view)
     test_world_settle(&game.w)
     visual:Terrain_Visual;defer terrain_visual_free(&visual)
     if !testing.expect(t,test_visual(&visual,game,&app,view=view)) {return}
-    shown:=visual.resident.sources[0].chunks[i]
+    shown:=slot_at(&visual.resident.sources[0].chunks,i)^
     testing.expect(t,shown.visible && shown.built.tiles!=0 && shown.mesh!=old)
     testing.expect_value(t,shown.revision,data_version(data_find(&visual.data,id),i))
-    testing.expect_value(t,edit.sources[0].chunks[i].mesh,old)
+    testing.expect_value(t,slot_at(&edit.sources[0].chunks,i).mesh,old)
     testing.expect_value(t,game.problems.count,0)
 }
 
@@ -672,7 +673,7 @@ check_draw_slots :: proc(t:^testing.T,kind:Source_Kind,cells:int) {
             owner:=&visual.resident.owners[0]
             testing.expect(t,core.count(&w.chunks)==0 && core.count(&w.generated)==0)
             shown:=0
-            for node in owner.nodes {if node.visible {shown+=1}}
+            for node in test_rows(&owner.nodes) {if node.visible {shown+=1}}
             testing.expectf(t,shown>0 && shown<=2*int(settings.chunks),"%d visible, %d budgeted",shown,settings.chunks)
             spawn:=core.create(&w.entities)
             if run==0 {reference[tick]=spawn;continue}
@@ -740,7 +741,7 @@ a_view_waits_for_its_terrain_only_when_it_opens_or_jumps :: proc(t:^testing.T) {
             source:=resident_source_find(&visual.resident,owner.source,owner.entity)
             at:=chunk_index(&visual.data.entries[0].source,{0,0,0})
             if step!=.Move {
-                testing.expectf(t,stats.urgent>before.urgent && owner.nodes[at].covered,"%v %v: the call shows what the view stands on",c,step)
+                testing.expectf(t,stats.urgent>before.urgent && slot_at(&owner.nodes,at).covered,"%v %v: the call shows what the view stands on",c,step)
                 view.cut=false
                 for _ in 0..<256 {
                     work_wait(&visual.data)
@@ -749,11 +750,11 @@ a_view_waits_for_its_terrain_only_when_it_opens_or_jumps :: proc(t:^testing.T) {
                 }
                 continue
             }
-            testing.expect(t,visual.resident.stats.built==0 || !owner.nodes[at].visible,"it arrives in the calls after")
-            for chunk,i in source.chunks[:owner.quad.first[1]] {testing.expectf(t,!chunk.urgent,"%v: chunk %d before what covers it",c,i)}
+            testing.expect(t,visual.resident.stats.built==0 || !slot_at(&owner.nodes,at).visible,"it arrives in the calls after")
+            for chunk,i in test_rows(&source.chunks)[:owner.quad.first[1]] {testing.expectf(t,!chunk.urgent,"%v: chunk %d before what covers it",c,i)}
             if c.kind==.Heightfield {
                 // The ground it moves to is asked for with the one it is on.
-                for x in 0..<2 {testing.expectf(t,source.chunks[quad_index(&owner.quad,1,{x,0})].wanted.tiles!=0,"%v: detail around node %d",c,x)}
+                for x in 0..<2 {testing.expectf(t,slot_at(&source.chunks,quad_index(&owner.quad,1,{x,0})).wanted.tiles!=0,"%v: detail around node %d",c,x)}
             }
             covered:=0
             for call in 1..=256 {
@@ -763,17 +764,17 @@ a_view_waits_for_its_terrain_only_when_it_opens_or_jumps :: proc(t:^testing.T) {
                 testing.expectf(t,overlaps==0 && (covered==0 || holes==0),"%v, call %d: %d chunks without a piece, %d with more",c,call,holes,overlaps)
                 if holes==0 && covered==0 {
                     covered=call
-                    if c.kind==.Volume {testing.expect(t,owner.nodes[quad_total(&owner.quad)-1].visible,"the coarsest covers first")}
+                    if c.kind==.Volume {testing.expect(t,slot_at(&owner.nodes,quad_total(&owner.quad)-1).visible,"the coarsest covers first")}
                 }
                 // What covers is not in a hurry as the view moves over it.
                 if covered>0 {
-                    for chunk in source.chunks {testing.expect(t,!chunk.urgent || !chunk.shown)}
+                    for chunk in test_rows(&source.chunks) {testing.expect(t,!chunk.urgent || !chunk.shown)}
                     if call<covered+8 {view.position.x+=2;w.streaming.items[0].position=view.position;w.streaming.revision+=1}
                     else if !work_busy(&visual.data) && visual.resident.stats.pending=={} {break}
                 }
             }
             testing.expectf(t,covered>0 && covered<=16,"%v: covered in %d calls",c,covered)
-            testing.expect(t,owner.nodes[at].visible,"its chunks replace what covered them")
+            testing.expect(t,slot_at(&owner.nodes,at).visible,"its chunks replace what covered them")
             testing.expect_value(t,[4]u64{stats.waited,stats.urgent,stats.rounds,stats.pages},[4]u64{before.waited,before.urgent,before.rounds,before.pages})
         }
         for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
@@ -860,7 +861,7 @@ a_source_that_changes_or_goes_leaves_the_jobs_of_the_others_alone :: proc(t:^tes
             holes,overlaps:=quad_coverage(&owner)
             testing.expect(t,holes==0 && overlaps==0)
             source:=resident_source_find(&visual.resident,owner.source,owner.entity)
-            for chunk in source.chunks {testing.expect(t,!chunk.resident || chunk.shown && chunk.built==chunk.wanted)}
+            for chunk in test_rows(&source.chunks) {testing.expect(t,!chunk.resident || chunk.shown && chunk.built==chunk.wanted)}
         }
         // One build at most read the source that changed: background builds share the workers.
         testing.expect(t,visual.resident.stats.stale<=stale+(goes?0:1))
