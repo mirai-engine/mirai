@@ -96,7 +96,9 @@ mesh_build :: proc(mesh:^Mesh,desc:Mesh_Desc,allocator:mem.Allocator) -> bool {
             edges[3*i+e]={u64(min(a,b))<<32|u64(max(a,b)),u32(i),u32(e)}
         }
     }
-    slice.sort_by(edges,proc(x,y:Edge) -> bool {return x.key<y.key || (x.key==y.key && (x.triangle<y.triangle || (x.triangle==y.triangle && x.edge<y.edge)))})
+    if !vertex_sort(edges,len(desc.vertices),proc(x:Edge) -> u32 {return u32(x.key>>32)},proc(x,y:Edge) -> bool {
+        return x.key<y.key || (x.key==y.key && (x.triangle<y.triangle || (x.triangle==y.triangle && x.edge<y.edge)))
+    },allocator) {mesh_release(mesh,allocator);return false}
     for first:=0;first<len(edges); {
         last:=first+1
         for last<len(edges) && edges[last].key==edges[first].key {last+=1}
@@ -124,6 +126,40 @@ mesh_build :: proc(mesh:^Mesh,desc:Mesh_Desc,allocator:mem.Allocator) -> bool {
     return true
 }
 
+// Sorts items by less, which puts those of a lower vertex first: one pass
+// spreads them by vertex, and only the few of each are compared. False without
+// memory.
+@(private="file")
+vertex_sort :: proc(items:[]$T,vertices:int,$vertex:proc(item:T) -> u32,$less:proc(x,y:T) -> bool,allocator:mem.Allocator) -> bool {
+    firsts,no_firsts:=make([]u32,vertices+1,allocator)
+    defer delete(firsts,allocator)
+    spread,no_spread:=make([]T,len(items),allocator)
+    defer delete(spread,allocator)
+    if no_firsts!=nil || no_spread!=nil {return false}
+    for item in items {firsts[vertex(item)+1]+=1}
+    for v in 1..=vertices {firsts[v]+=firsts[v-1]}
+    // Each first moves to the end of its vertex, where the next begins.
+    for item in items {
+        v:=vertex(item)
+        spread[firsts[v]]=item
+        firsts[v]+=1
+    }
+    copy(items,spread)
+    from:=0
+    for v in 0..<vertices {
+        own:=items[from:firsts[v]]
+        from=int(firsts[v])
+        if len(own)>16 {slice.sort_by(own,less);continue}
+        for i in 1..<len(own) {
+            item:=own[i]
+            at:=i
+            for at>0 && less(item,own[at-1]) {own[at]=own[at-1];at-=1}
+            own[at]=item
+        }
+    }
+    return true
+}
+
 // The triangles of a mesh that collide, in their input order, each turned as the mesh is and with its disabled
 // edges: those with area and the first of each repeat (the same corners in the same turn), as Jolt's
 // MeshShapeSettings::Sanitize keeps. A sliver along an edge would switch the edge off, and a repeat would
@@ -135,10 +171,14 @@ mesh_sanitize :: proc(desc:Mesh_Desc,allocator:mem.Allocator) -> (indices:[]u32,
         if desc.inside_out {t[1],t[2]=t[2],t[1]}
         return t
     }
-    Corners :: struct {key:[3]u32,triangle:int}
+    Corners :: struct {key:[3]u32,triangle:u32}
     corners,error:=make([]Corners,len(desc.indices)/3,allocator)
     if error!=nil {return}
     defer delete(corners,allocator)
+    kept,no_kept:=make([]bool,len(corners),allocator)
+    if no_kept!=nil {return}
+    defer delete(kept,allocator)
+    with_area:=0
     for i in 0..<len(corners) {
         t:=corners_of(desc,i)
         a,b,c:=desc.vertices[t[0]],desc.vertices[t[1]],desc.vertices[t[2]]
@@ -147,30 +187,33 @@ mesh_sanitize :: proc(desc:Mesh_Desc,allocator:mem.Allocator) -> (indices:[]u32,
         longest:=max(dot(b-a,b-a),dot(c-b,c-b),dot(a-c,a-c))
         if !(dot(n,n)>1e-12*longest*longest) {continue}
         first:=t[0]<t[1]?(t[0]<t[2]?0:2):(t[1]<t[2]?1:2)
-        corners[count]={{t[first],t[(first+1)%3],t[(first+2)%3]},i}
-        count+=1
+        corners[with_area]={{t[first],t[(first+1)%3],t[(first+2)%3]},u32(i)}
+        with_area+=1
     }
-    slice.sort_by(corners[:count],proc(x,y:Corners) -> bool {
+    sorted:=vertex_sort(corners[:with_area],len(desc.vertices),proc(x:Corners) -> u32 {return x.key[0]},proc(x,y:Corners) -> bool {
         for k in 0..<3 {if x.key[k]!=y.key[k] {return x.key[k]<y.key[k]}}
         return x.triangle<y.triangle
-    })
+    },allocator)
+    if !sorted {return}
     unique:=0
-    for c,at in corners[:count] {
+    for c,at in corners[:with_area] {
         if at>0 && c.key==corners[at-1].key {continue}
-        corners[unique]=c
+        kept[c.triangle]=true
         unique+=1
     }
     count=unique
-    slice.sort_by(corners[:count],proc(x,y:Corners) -> bool {return x.triangle<y.triangle})
     if indices,error=make([]u32,3*count,allocator);error!=nil {return nil,nil,0}
     if len(desc.disabled_edges)>0 {
         if disabled,error=make([]u8,count,allocator);error!=nil {delete(indices,allocator);return nil,nil,0}
     }
-    for c,at in corners[:count] {
-        t:=corners_of(desc,c.triangle)
+    at:=0
+    for keep,triangle in kept {
+        if !keep {continue}
+        defer at+=1
+        t:=corners_of(desc,triangle)
         copy(indices[3*at:],t[:])
         if len(disabled)==0 {continue}
-        mask:=desc.disabled_edges[c.triangle]
+        mask:=desc.disabled_edges[triangle]
         // Turned, its edge 0 is the old edge 2 and its edge 2 the old edge 0.
         if desc.inside_out {mask=mask&0b010|mask>>2&1|(mask&1)<<2}
         disabled[at]=mask
