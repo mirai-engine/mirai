@@ -148,7 +148,7 @@ a_place_query_asks_for_the_meshes_it_reads_and_waits_for_them :: proc(t:^testing
     }
     on_floor,to_island,off_world:=querier(f,{-4,0,0}),querier(f,{-6,0,2}),querier(f,{500,0,500})
     mesh_test_step(f,15)
-    testing.expect(t,f.navigation.ready && f.navigation.stats.built==0 && f.builds.demand=={} && f.navigation.classes[0].ready>0)
+    testing.expect(t,!f.navigation.ready && f.navigation.stats.built==0 && f.builds.demand=={})
 
     // place_pick waits and flags pending.want for places_run.
     Pick_Act :: enum u8 {Pick}
@@ -272,7 +272,8 @@ a_query_past_the_reach_of_the_sources_does_not_wait_for_what_builds_for_none :: 
         }
         here:=place_query(&f.place_requests,mesh_test_near(near,{-30,0,0}))
         there:=place_query(&f.place_requests,mesh_test_near(far,{30,0,0}))
-        mesh_test_step(f)
+        // Nothing asked until now: both wait for the tick that makes the meshes.
+        mesh_test_step(f,durable?1:2)
         r_near,_:=core.get(&f.results,near)
         r_far,_:=core.get(&f.results,far)
         testing.expectf(t,r_near.status==.Waiting,"durable=%v: inside reach must wait, got %v",durable,r_near.status)

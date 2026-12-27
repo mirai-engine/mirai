@@ -649,6 +649,28 @@ demand_update :: proc(
     return
 }
 
+// Whether nothing asks for the meshes of any space (Nav_Demand), nothing reads them (Nav_Path) and
+// no build is on its way: the step then neither makes them nor looks at the world. The tick in which
+// something asks looks at every tile it has again (Navigation.behind).
+@(private)
+navigation_idle :: proc(
+    b:^Navigation_Builds,requests:^Nav_Build_Requests,root:core.Ref(scene.Scene_Root),references:^core.Table(scene.Scene_Reference,.Read),app:^host.App,
+    agents:^core.Table(Nav_Agent,.Read),paths:^core.Table(Nav_Path,.Read),nav_sources:^core.Table(Nav_Source,.Read),
+    bounds:^core.Table(Nav_Bounds,.Read),areas:^core.Table(Nav_Area,.Read),links:^core.Table(Nav_Link,.Read),obstacles:^core.Table(Nav_Obstacle,.Read),
+) -> bool {
+    if len(agents.entities)+core.count(paths)+core.count(nav_sources)+core.count(bounds)+core.count(areas)+core.count(links)+core.count(obstacles)>0 {return false}
+    if len(requests.queue.items)>0 || b.tools || b.ticks<b.tools_until || len(b.bakes)>0 {return false}
+    for until in b.asked_until {if b.ticks<until {return false}}
+    if builds_busy(b) || b.replaying && len(b.replay.published)>0 {return false}
+    if app.assets==nil || !bakes_changed(b,root,references,&app.assets.registry) {return true}
+    for row in -1..<core.count(references) {
+        // bakes_update looks again.
+        if _,found:=bake_of(root,references,&app.assets.registry,row);found {b.bakes_waiting=true;return false}
+    }
+    b.bakes_waiting=false
+    return true
+}
+
 @(step="fixed",loops="game editor",stage="react",server)
 navigation_build :: proc(
     n:^Navigation,b:^Navigation_Builds,settings:core.Ref(Navigation_Settings),root:core.Ref(scene.Scene_Root),physics:core.Ref(phys.Physics_State),requests:^Nav_Build_Requests,
@@ -662,6 +684,12 @@ navigation_build :: proc(
     if !builds_begin(b,n,time,sync_check,problems) {return}
     if ground.ptr!=nil && len(ground.unloaded.items)>0 {b.unloaded+=1}
     if physics.ptr==nil || !physics.ready || settings.ptr==nil {return}
+    if navigation_idle(b,requests,root,references,app,agents,paths,nav_sources,bounds,areas,links,obstacles) {
+        b.demand={}
+        n.behind=n.ready
+        if !time.resimulating {host.load_report(app,.Navigation,false)}
+        return
+    }
     same:=n.uid==0 && b.uid!=0 && n.kept[0]==b.uid && n.build_tick==b.ticks
     // A replay can take the physics alone from its copy of the tick, when a load between ticks wrote it.
     if same || b.replaying && n.uid!=0 && n.uid==b.uid {
@@ -742,10 +770,14 @@ navigation_build :: proc(
     // A check leaves the live collision log intact. Resume its cursor,
     // not the cursor into the copy that was just replayed.
     if !time.resimulating && n.cursor.epoch==physics.epoch {b.cursor=n.cursor}
+    // A world the builds did not see, or stopped looking at, is looked at everywhere, but for a copy whose
+    // meshes are of its collision: the log says nothing more, and what it holds is not the same in a copy.
+    whole:=fresh && !copied || n.behind
+    n.behind=false
+    if whole {b.cursor,_,_=phys.static_changes(physics,{physics.epoch,max(u64)},nil)}
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
-    limits:=bounds_update(n,b,bounds,volumes,splines,transforms,parents,physics,gone,fresh,count>0 || overflow,problems)
-    // A world the builds did not see is built everywhere, but for a copy whose meshes are of its collision.
-    if fresh && !copied {
+    limits:=bounds_update(n,b,bounds,volumes,splines,transforms,parents,physics,gone,fresh,whole || count>0 || overflow,problems)
+    if whole {
         for limit in limits.surface {mark_box(n,limit,limits)}
         for limit in limits.air {mark_box(n,limit,limits)}
     }
@@ -761,7 +793,7 @@ navigation_build :: proc(
         } else {mark_box(n,asked.box,limits,true)}
     }
     // Where the static collision changed in this tick, for the arcs of the links over it.
-    changed:=mm.AABB_EMPTY
+    changed:=mm.Aabb{-max(f32),max(f32)} if whole else mm.AABB_EMPTY
     for {
         b.cursor=next
         if overflow {
@@ -1926,6 +1958,30 @@ paged_put :: proc(paged:^base.Hash_Map(u64),key,hash:u64) -> bool {
     return true
 }
 
+// Whether the scenes that may hold a sidecar, or the registry, changed since the last look, or it left one waiting.
+@(private)
+bakes_changed :: proc(b:^Navigation_Builds,root:core.Ref(scene.Scene_Root),references:^core.Table(scene.Scene_Reference,.Read),registry:^asset.Registry) -> bool {
+    scene_id:=root.scene if root.ptr!=nil else base.Asset_Id{}
+    changed:=core.touched(references,&b.bakes_seen) || b.bake_root!=scene_id || b.bake_registry!=registry.revision || b.bakes_waiting
+    b.bake_root,b.bake_registry=scene_id,registry.revision
+    return changed
+}
+
+// The sidecar of the root scene (row -1) or of the active section of a row, if the assets have it.
+@(private)
+bake_of :: proc(root:core.Ref(scene.Scene_Root),references:^core.Table(scene.Scene_Reference,.Read),registry:^asset.Registry,row:int) -> (id:base.Asset_Id,ok:bool) {
+    owner:=root.scene if root.ptr!=nil else base.Asset_Id{}
+    if row>=0 {
+        reference:=core.at(references,row)
+        if scene.section_state(reference)!=.Active {return}
+        owner=reference.loaded
+    }
+    if owner=={} {return}
+    id=navmesh_id(owner)
+    file,found:=asset.registry_find(registry,id)
+    return id,found && file.kind==NAVMESH_KIND
+}
+
 // Keep active sidecars in traversal order, moving each existing id into the
 // prefix once. A missing sidecar is a scene that builds from collision.
 @(private)
@@ -1934,23 +1990,11 @@ bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scen
     fresh,adopt:bool,
 ) {
     if app.assets==nil {clear(&b.bakes);b.bakes_waiting=true;return}
-    registry:=&app.assets.registry
-    scene_id:=root.scene if root.ptr!=nil else base.Asset_Id{}
-    if !core.touched(references,&b.bakes_seen) && b.bake_root==scene_id &&
-       b.bake_registry==registry.revision && !fresh && !b.bakes_waiting {return}
+    if !bakes_changed(b,root,references,&app.assets.registry) && !fresh {return}
     b.bakes_waiting=false
-    b.bake_root,b.bake_registry=scene_id,registry.revision
     kept:=0
     for row in -1..<core.count(references) {
-        owner:=scene_id
-        if row>=0 {
-            reference:=core.at(references,row)
-            if scene.section_state(reference)!=.Active {continue}
-            owner=reference.loaded
-        }
-        if owner=={} {continue}
-        id:=navmesh_id(owner)
-        if file,ok:=asset.registry_find(registry,id);!ok || file.kind!=NAVMESH_KIND {continue}
+        id:=bake_of(root,references,&app.assets.registry,row) or_continue
         at:=0
         for at<len(b.bakes) && b.bakes[at].id!=id {at+=1}
         if at<kept {continue}

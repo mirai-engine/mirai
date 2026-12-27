@@ -373,6 +373,12 @@ place_run :: proc(
     volume:^ai.Nav_Volume
     class:=0
     if p,found:=core.get(paths,query.querier);found && p.class>=0 {class=int(p.class)}
+    if navigation.ptr!=nil && builds.ptr!=nil && physics.ptr!=nil && physics.ready && (!navigation.ready || navigation.behind) {
+        // Nothing asked for the meshes until now: they are not made, or are of the world as it was before.
+        if pending!=nil {pending.want+={navigation.classes[class].class.space if class<navigation.count else .Surface}}
+        result.status=.Waiting
+        return
+    }
     if navigation.ptr!=nil && navigation.ready && class<navigation.count {
         if nav.class_in_volume(navigation.ptr,class) {volume=&navigation.ptr.classes[class].volume} else {mesh=&navigation.ptr.classes[class].mesh}
     }

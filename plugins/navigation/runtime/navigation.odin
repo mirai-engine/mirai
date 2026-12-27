@@ -206,6 +206,7 @@ Navigation :: struct {
     build_tick:u64, // publication clock, including editor ticks before Play
     stats:Build_Stats,
     ready:bool,
+    behind:bool, // nothing asked for its meshes: they are of the world as it was before (navigation_idle)
 }
 
 Class_Mesh :: struct {
@@ -399,7 +400,7 @@ navigation_copy_kept :: proc(dst,src:^Navigation) -> bool {
     if of[0]==0 || meshes_of(dst)!=of || dst.count!=src.count {return navigation_copy(dst,src)}
     dst.settings=src.settings
     dst.stats,dst.build_tick=src.stats,src.build_tick
-    dst.ready,dst.revision=src.ready,src.revision
+    dst.ready,dst.revision,dst.behind=src.ready,src.revision,src.behind
     dst.kept[2]=src.revision
     dst.cursor=src.cursor
     for i in 0..<src.count {

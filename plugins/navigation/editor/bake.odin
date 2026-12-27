@@ -113,8 +113,8 @@ bake_call :: proc(s:^editor.Session,call:^api.Call) {
     w:=editor.edited_world(s)
     n:=core.world_storage_of(w,nav.Navigation)
     if n==nil {api.call_fail(call,api.INVALID_PARAMS,"The scene has no navigation: activate the plugin navigation in project.mirai");return}
-    if !n.ready {api.call_fail(call,api.INVALID_PARAMS,"The navigation meshes are not made yet: the physics of the scene must be ready");return}
     want(s,w)
+    if !n.ready {api.call_fail(call,api.INVALID_PARAMS,"The navigation meshes are not made yet: they begin now, once the physics of the scene is ready; call again in a moment");return}
     if s.document==nil || editor.document_path(s.document)=="" {api.call_fail(call,api.INVALID_PARAMS,"The scene has no file, and its .navmesh goes beside it: give it one (File > Keep in a file, or scene.new with a path)");return}
     section:=editor.section_editing(s)
     id,path,file:=bake_path(s,section)

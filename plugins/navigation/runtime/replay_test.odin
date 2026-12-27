@@ -22,7 +22,7 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
     nav_test_box(f,{4,0,0},{2.5,0.5,3})
     nav_test_box(f,{20,-0.5,0},{8,0.5,4})
     nav_test_step(f,3)
-    testing.expect(t,f.nav.ready && f.nav.stats.built==0)
+    testing.expect(t,!f.nav.ready && f.nav.stats.built==0)
     f.sync_check.on=true
     f.tick=31
     builds_want(&f.builds)

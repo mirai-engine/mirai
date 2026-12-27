@@ -41,8 +41,8 @@ Demand_Asker :: enum {
     None,Walker,Walker_Off,Character,Flier,Flier_Walker,Swimmer,Bounds,Area,Link,Obstacle,Source,Bake,Want,Rebuild,Tool,
 }
 
-// Each space builds only while something asks for its meshes. With nothing asking,
-// tiles stay marked and none builds.
+// Each space builds only while something asks for its meshes. With nothing asking no mesh is
+// made and no tick looks at the world, and whatever asks has them from the tick that sees it.
 @(test)
 the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
     Case :: struct {
@@ -74,7 +74,7 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         nav_test_box(f,{0,-0.5,0},{10,0.5,10})
         nav_test_step(f,4)
         testing.expectf(t,demand_built(f)==0 && f.nav.stats.built==0,"%v: built with nothing asking",c.asker)
-        testing.expectf(t,f.nav.classes[0].pending-f.nav.classes[0].loading>0,"%v: no marks wait",c.asker)
+        testing.expectf(t,!f.nav.ready && f.nav.count==0 && f.builds.looked==0 && len(f.builds.builds)==0,"%v: looked at the world with nothing asking",c.asker)
         assets:host.Assets
         defer {if f.app.assets!=nil {host.assets_destroy(&assets)}}
         switch c.asker {
@@ -99,9 +99,12 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         case .Bake:
             if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"nav-demand"),capacity=8})) {return}
             f.root.scene={3,4}
+            settings:=f.nav_settings
+            testing.expect(t,navigation_configure(&f.nav,&settings,&f.state.collision,&f.problems))
             bytes,err:=bake_bytes(&f.nav,navmesh_id(f.root.scene),&assets.types,allocator=context.temp_allocator)
             testing.expect(t,err==.None)
             testing.expect(t,asset.registry_memory_set(&assets.registry,"root.navmesh",bytes)==.None)
+            navigation_free(&f.nav)
             f.app.assets=&assets
         case .Want: nav_want(&f.build_requests)
         case .Rebuild: nav_rebuild(&f.build_requests,{{-1,-1,-1},{1,1,1}})
@@ -109,7 +112,8 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         }
         nav_test_step(f,200 if c.build else 4)
         testing.expectf(t,f.builds.demand==c.demand,"%v: demand %v, expected %v",c.asker,f.builds.demand,c.demand)
-        if c.build {
+        testing.expectf(t,f.nav.ready==(c.asker!=.None),"%v: made %v",c.asker,f.nav.ready)
+        if c.build && f.nav.ready {
             surface:=demand_built(f)
             waiting:=f.nav.classes[0].pending-f.nav.classes[0].loading
             testing.expectf(t,(surface>0)==(c.demand[.Surface]!={}),"%v: %d surface tiles",c.asker,surface)
@@ -138,15 +142,15 @@ demand_walk :: proc(f:^Nav_Test,e:core.Entity,to:[3]f32,ticks:=60*30) -> (waited
     return
 }
 
-// Late agents walk the latest collision, changes while idle stay marked and
-// rebuild incrementally when demand returns, and reload re-asks automatically.
+// Late agents walk the latest collision, and reload re-asks automatically. While nothing asks no tick
+// looks at what changes; once something does every tile is looked at and those that changed build.
 @(test)
 agents_that_appear_late_walk_the_collision_as_it_is_and_only_what_changed_builds_again :: proc(t:^testing.T) {
     f:=nav_fixture(t)
     f.unasked=true
     nav_test_box(f,{0,-0.5,0},{12,0.5,6})
     for _ in 0..<10 {agents_test_step(f)}
-    testing.expect(t,f.nav.ready && f.nav.stats.built==0)
+    testing.expect(t,!f.nav.ready && f.builds.looked==0)
     nav_test_box(f,{0,1,-1},{0.5,1,5})
     for _ in 0..<10 {agents_test_step(f)}
     testing.expect(t,f.nav.stats.built==0 && f.builds.demand=={})
@@ -164,9 +168,10 @@ agents_that_appear_late_walk_the_collision_as_it_is_and_only_what_changed_builds
     core.destroy(&f.entities,first)
     for _ in 0..<4 {agents_test_step(f)}
     testing.expect_value(t,f.builds.demand[.Surface],Nav_Demands{})
+    looked:=f.builds.looked
     nav_test_box(f,{0,1,5.25},{0.5,1,0.75})
     for _ in 0..<20 {agents_test_step(f)}
-    testing.expect(t,f.nav.stats.built==whole && demand_ground(f,{0.5,0,5}) && f.nav.classes[0].pending-f.nav.classes[0].loading>0)
+    testing.expect(t,f.nav.stats.built==whole && demand_ground(f,{0.5,0,5}) && f.nav.behind && f.builds.looked==looked)
 
     second:=bodyless_walker(f,{-8,0,0})
     nav_test_settle(f)

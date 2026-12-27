@@ -66,7 +66,7 @@ navigation_view_modes :: proc(s:^editor.Session,view:^Nav_View) {
     n:^nav.Navigation
     if w.data!=nil {n=core.world_storage_of(w,nav.Navigation)}
     reason:=""
-    if n==nil {reason="The world shown has no navigation"} else if !n.ready || n.count==0 {reason="The navigation meshes are not made yet"}
+    if n==nil {reason="The world shown has no navigation"} else if n.ready && n.count==0 {reason="Navigation_Settings has no class"}
     view.shown={}
     editor.view_mode_declare(s,{name="navigation",label="Navigation",title="Navigation",
         group="Advanced",submenu="Navigation",icon=.Target,reason=reason,overlay=true})
@@ -150,8 +150,9 @@ NAVIGATION_CAPTURE_DEFAULT :: Navigation_Capture{provider={name="navigation",dra
 @(private)
 navigation_capture_draw :: proc(s:^editor.Session,w:core.World_Ref,lines:^erender.Debug_Lines) {
     n:=core.world_storage_of(w,nav.Navigation)
-    if n==nil || !n.ready || n.count==0 {return}
+    if n==nil {return}
     want(s,w)
+    if !n.ready || n.count==0 {return}
     paths:=core.world_table_of(w,nav.Nav_Path)
     run:^nav.Navigation_Agents
     if s.app!=nil {run=host.app_world_storage(s.app,w.data,nav.Navigation_Agents)}
