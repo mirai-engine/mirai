@@ -292,9 +292,10 @@ mesh_build_far :: proc(parts:[]Far_Part,error:f32,out:^Mesh_Geometry,allocator:=
 
     // Each cluster of its own vertices, which take the mean of what it covers.
     clusters:=make([dynamic]Cluster_Source,0,len(dag.clusters),scratch)
-    cluster_indices:=make([dynamic]u32,0,len(indices),scratch)
-    copies:=make([dynamic]Vertex,0,len(vertices),scratch)
-    surfaces:=make([dynamic]Surface_Vertex,0,len(vertices),scratch)
+    cluster_indices:=make([dynamic]u32,0,len(dag.triangles),scratch)
+    copies:=make([dynamic]Vertex,0,len(dag.vertices),scratch)
+    surfaces:=make([dynamic]Surface_Vertex,0,len(dag.vertices),scratch)
+    if clusters==nil || cluster_indices==nil || copies==nil || surfaces==nil {return false}
     for level in 0..<u32(max(dag.levels,1)) {
         for c in dag.clusters {
             if c.level!=level {continue}

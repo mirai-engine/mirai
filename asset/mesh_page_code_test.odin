@@ -90,6 +90,35 @@ page_coding_gives_back_any_words_bit_for_bit :: proc(t:^testing.T) {
     }
 }
 
+// The editor builds a section's far mesh and saves it in one job arena.
+// Every replaced allocation stays live until the job ends.
+@(test)
+packing_many_pages_keeps_linear_space_in_a_job_arena :: proc(t:^testing.T) {
+    state:=rand.create(7)
+    r:=rand.default_random_generator(&state)
+    g:=code_geometry({.Has_Colors,.Has_Surface},{256,256,256,256},32,&r)
+    page:=g.pages[0]
+    g.pages=make([]Mesh_Page,48,context.temp_allocator)
+    for &p in g.pages {p=page}
+    for codecs in ([2]Codecs{.None,.Compressed}) {
+        counted:=base.Counted{backing=context.allocator}
+        backing:=base.counted_allocator(&counted)
+        arena:mem.Dynamic_Arena
+        mem.dynamic_arena_init(&arena,backing,backing)
+        defer mem.dynamic_arena_destroy(&arena)
+        pages,data,error:=pages_compress(g,.Fast,codecs,mem.dynamic_arena_allocator(&arena))
+        if !testing.expect_value(t,error,Error.None) {continue}
+        held:=int(base.counted_bytes(&counted))
+        testing.expectf(t,held<=4*len(data)+2*MESH_PAGE_SCRATCH_BYTES,
+            "%v: %d pages of %d bytes held %d bytes",codecs,len(pages),len(data),held)
+        size:=int(pages[0].data_bytes)
+        for p,i in pages {
+            testing.expect(t,int(p.data_offset)==i*size && int(p.data_bytes)==size &&
+                string(data[i*size:][:size])==string(data[:size]))
+        }
+    }
+}
+
 // The coding of a page through LZ and mesh_page_decode.
 @(private="file")
 page_decode_coded :: proc(g:Mesh_Geometry,page:Mesh_Page,coded,packed,scratch:[]u8,out:[]u32,encoder:^Stream_Encoder,decoder:^Stream_Decoder) -> bool {

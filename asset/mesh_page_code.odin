@@ -543,7 +543,13 @@ page_pack :: proc(coder:^Page_Coder,encoder:^Stream_Encoder,g:Mesh_Geometry,page
     size,ok:=page_code(coder,g,page^,block,coded)
     at:=len(blocks)
     bound:=pack_bound(len(words))+(pack_bound(size) if ok else 0)
-    if at+bound>int(max(u32)) || resize(blocks,at+bound)!=nil {return .Out_Of_Memory}
+    // An arena keeps every old prefix. Growing by one page would retain quadratic space.
+    need:=at+bound
+    if need>int(max(u32)) {return .Out_Of_Memory}
+    if need>cap(blocks) && reserve(blocks,min(int(max(u32)),max(need,2*cap(blocks))))!=nil {
+        return .Out_Of_Memory
+    }
+    if resize(blocks,need)!=nil {return .Out_Of_Memory}
     packed:=pack(encoder,profile,codecs,words,blocks[at:]) or_return
     page.data_offset,page.data_bytes,page.coded_bytes=u32(at),u32(packed),0
     if ok {
