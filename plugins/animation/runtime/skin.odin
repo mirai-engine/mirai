@@ -22,6 +22,7 @@ Skin_Rig :: struct {
     checked,revision:u64,
     skeleton:base.Asset_Id,
     joints:[]asset.Rig_Joint,
+    reach:f32, // maximum distance of the bind box from any joint in bone space
     influences:[]erender.Skin_Influence,
     morphs:[]asset.Morph_Target,
     morph:erender.Morph_Data,
@@ -68,7 +69,12 @@ Skin_Instance :: struct {
 Skin_Update :: struct {slot:int,drawn,basis:mm.Transform,anchor:mm.Vec3,pose_version:u64,alpha:f32}
 Skin_Draw :: struct {work,slot:int}
 // One budget slot per root rig, shared by every skinned mesh following its pose.
-Skin_Rig_Budget :: struct {seen,work_frame:u64,candidate:i32}
+Skin_Rig_Budget :: struct {
+    seen,work_frame:u64,
+    candidate:i32,
+    measured:core.Entity,
+    length,scale:f32,
+}
 
 // The rigs of the meshes the application loaded, by asset: one per
 // application, which every world reads.
@@ -90,7 +96,6 @@ Skin_Instances :: struct {
     updates:[dynamic]Skin_Update,
     draws:[dynamic]Skin_Draw,
     candidates:[dynamic]Budget_Candidate,
-    work_group:[dynamic]u32,
     rig_groups:core.Entity_Map(Skin_Rig_Budget),
     workspace:Palette_Workspace,
     frame,pose_restore,morph_restore:u64,
@@ -115,7 +120,7 @@ animation_shown_pose :: proc(playback:core.Ref(Playback),instances:core.Ref(Skin
     tick=pose.finished
     if instances.ptr!=nil {
         drawn:=core.entity_map_get(&instances.ptr.instances,e)
-        if drawn!=nil && drawn.copied && drawn.seen==instances.ptr.frame && drawn.pose==rig && len(drawn.world)==pose.pose_count {
+        if drawn!=nil && drawn.copied && !drawn.reset && drawn.seen==instances.ptr.frame && drawn.pose==rig && len(drawn.world)==pose.pose_count {
             world=drawn.world
             tick=0
         }
@@ -194,7 +199,7 @@ skin_instances_free :: proc(state:^Skin_Instances) {
     for &instance,i in state.instances.values {skin_instance_free(nil,nil,state.instances.entities[i],&instance)}
     core.entity_map_destroy(&state.instances)
     core.entity_map_destroy(&state.rig_groups)
-    delete(state.work);delete(state.updates);delete(state.draws);delete(state.candidates);delete(state.work_group);palette_workspace_free(&state.workspace)
+    delete(state.work);delete(state.updates);delete(state.draws);delete(state.candidates);palette_workspace_free(&state.workspace)
     state^={}
 }
 
@@ -283,6 +288,7 @@ skin_rig_load :: proc(state:^Skin_Runtime,assets:^host.Assets,allocator:runtime.
     asset_problem(problems,e,assets,"animation.skin_mesh","Mesh_Renderer.mesh",id,error)
     skin_rig_free(rig)
     rig.skeleton,rig.joints,rig.influences,rig.morphs,rig.morph=loaded.skeleton,loaded.joints,loaded.influences,loaded.morphs,loaded.morph
+    rig.reach=0
     rig.stamp,rig.checked=stamp,assets_stamp(assets);rig.revision+=1
     return index
 }
@@ -334,6 +340,7 @@ animation_skin :: proc(
     sources:core.Ref(Source_Assets),view:core.Ref(core.View),app:^host.App,draws:core.Ref(erender.Draw_Transforms),rig_poses:core.Ref(Rig_Poses),
     synced:^core.Table(Synced_Rig,.Read),locals:^core.Table(core.Transform,.Read),
     cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
+    views:Skin_Views,
 ) {
     if state==nil || renderer==nil || assets==nil {return}
     context.allocator=allocator
@@ -346,8 +353,8 @@ animation_skin :: proc(
     morphing:=morphs.ptr.states[:] if morphs.ptr!=nil else nil
     posed:=len(rigs)+core.count(skins)
     capacity:=posed+len(morphing)
-    if reserve(&state.work,capacity)!=nil || reserve(&state.updates,capacity)!=nil || reserve(&state.draws,capacity)!=nil || reserve(&state.candidates,capacity)!=nil || reserve(&state.work_group,capacity)!=nil {memory_problem(problems,core.NONE,"the skinned meshes of the world, so none is drawn in this frame");return}
-    clear(&state.work);clear(&state.updates);clear(&state.draws);clear(&state.candidates);clear(&state.work_group)
+    if reserve(&state.work,capacity)!=nil || reserve(&state.updates,capacity)!=nil || reserve(&state.draws,capacity)!=nil || reserve(&state.candidates,capacity)!=nil {memory_problem(problems,core.NONE,"the skinned meshes of the world, so none is drawn in this frame");return}
+    clear(&state.work);clear(&state.updates);clear(&state.draws);clear(&state.candidates)
     alpha:=mm.saturate(frame.alpha)
     pose_restore:=playback.ptr.restore if playback.ptr!=nil else 0
     morph_restore:=morphs.ptr.restore if morphs.ptr!=nil else 0
@@ -357,6 +364,10 @@ animation_skin :: proc(
             instance.morph_version=0
         }
         state.pose_restore,state.morph_restore=pose_restore,morph_restore
+    }
+    visibility:Skin_Visibility
+    if time.playing && posed>0 {
+        visibility=skin_visibility(view.ptr,app,renderer,cameras,worlds,views)
     }
     for row in 0..<capacity {
         rigid:=row>=posed
@@ -456,7 +467,7 @@ animation_skin :: proc(
                 group_slot=core.entity_map_index(&state.rig_groups,rig_root)
             }
             group:=&state.rig_groups.values[group_slot]
-            group.seen=state.frame
+            if group.seen!=state.frame {group.measured=core.NONE;group.seen=state.frame}
             sample:=rig_draw_alpha(pose,playback.ptr.frame,alpha)
             owner_world,owner_placed:=core.get(worlds,owner)
             if !owner_placed {continue}
@@ -466,6 +477,20 @@ animation_skin :: proc(
                 worlds,locals,cameras,entity,draws)
             basis.position+=rig_anchor-anchor
             if skin_pose_changed(instance,pose.changed+1,sample,drawn,basis,anchor) {
+                driven:=rig_poses.ptr!=nil && core.entity_map_get(&rig_poses.draw_rigs,owner)!=nil
+                if visibility.enabled && !driven && len(rig.morphs)==0 && anchor=={} &&
+                    (views.viewmodels==nil || core.count(views.viewmodels)==0 ||
+                        core.ancestor_with(parents,views.viewmodels,entity)==core.NONE) &&
+                    (offsets==nil || core.count(offsets)==0 ||
+                        core.ancestor_with(parents,offsets,entity)==core.NONE) &&
+                    (poses==nil || !skin_deformed(poses,entity)) {
+                    frustum:=visibility.casters if static.shadows else visibility.eye
+                    if skin_outside(frustum,basis,pose,group,rig,source) {
+                        // Force the first visible sample through the budget and reset motion.
+                        instance.reset=true
+                        continue
+                    }
+                }
                 // Factor out the mesh's rigid motion before FK, so it cannot dirty its bones.
                 rigid_space:=drawn;rigid_space.scale=1
                 local_basis:=mm.Transform{rotation=1,scale=basis.scale}
@@ -484,17 +509,13 @@ animation_skin :: proc(
                         if value,present:=core.get(policies,owner);present {policy=budget_policy_merge(policy,value)}
                     }
                 }
-                work_index=len(state.work)
-                append(&state.work,Pose_Palette_Work{parents=playing_topology(pose).parents[:],previous=playing_pose(pose,.Previous),current=playing_pose(pose,.Local),world=instance.world,joints=rig.joints,palette=instance.palette,basis=local_basis,anchor=rigid_space,part=i32(instance.part),inverse=inverse,alpha=sample,bone_offset=1,enabled=true})
-                append(&state.updates,Skin_Update{slot=slot,drawn=drawn,basis=basis,anchor=anchor,pose_version=pose.changed+1,alpha=sample})
                 // How large its bounds show in the view of the frame: without a view, as large as it gets.
                 pixels:=math.INF_F32
                 if view.ptr!=nil {
                     radius:=.5*linalg.length(source.bounds_max-source.bounds_min)*max(abs(drawn.scale.x),abs(drawn.scale.y),abs(drawn.scale.z))
                     pixels=budget_pixels(view.ptr^,anchor+mm.transform_point(drawn,.5*(source.bounds_min+source.bounds_max)),radius)
                 }
-                force:=instance.reset || !instance.copied || !time.playing ||
-                    rig_poses.ptr!=nil && core.entity_map_get(&rig_poses.draw_rigs,owner)!=nil
+                force:=instance.reset || !instance.copied || !time.playing || driven
                 if group.work_frame!=state.frame {
                     group.work_frame=state.frame
                     group.candidate=i32(len(state.candidates))
@@ -505,15 +526,24 @@ animation_skin :: proc(
                     candidate.force ||= force
                     candidate.policy=budget_policy_merge(candidate.policy,policy)
                 }
-                append(&state.work_group,u32(group.candidate))
+                work_index=len(state.work)
+                append(&state.work,Pose_Palette_Work{
+                    parents=playing_topology(pose).parents[:],previous=playing_pose(pose,.Previous),
+                    current=playing_pose(pose,.Local),world=instance.world,joints=rig.joints,
+                    palette=instance.palette,basis=local_basis,anchor=rigid_space,
+                    part=i32(instance.part),inverse=inverse,alpha=sample,bone_offset=1,
+                    enabled=true,group=u32(group.candidate),
+                })
+                append(&state.updates,Skin_Update{slot=slot,drawn=drawn,basis=basis,
+                    anchor=anchor,pose_version=pose.changed+1,alpha=sample})
             }
         }
         append(&state.draws,Skin_Draw{work=work_index,slot=slot})
     }
-    if !palette_workspace_prepare(&state.workspace,len(state.work),allocator) {memory_problem(problems,core.NONE,"the skinned meshes of the world, so none is drawn in this frame");return}
+    if !palette_workspace_prepare(&state.workspace,posed,allocator) {memory_problem(problems,core.NONE,"the skinned meshes of the world, so none is drawn in this frame");return}
     if budget!=nil {
         if budget_prepare(budget,len(state.rig_groups.values),problems) && budget_select(budget,state.candidates[:],state.frame,frame.dt,config,problems) {
-            for &work,i in state.work {work.enabled=budget.selected[state.work_group[i]]}
+            for &work in state.work {work.enabled=budget.selected[work.group]}
         }
     }
     base.profile_end(zone)

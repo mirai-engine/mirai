@@ -165,6 +165,8 @@ Pose_Palette_Work :: struct {
     inverse:mm.Mat4,
     alpha:f32,
     bone_offset:u32, // 1: index 0 is the entity of the pose, at basis, its own place there unread
+    group:u32, // index of the presentation candidate shared by the rig
+    next:u32, // 1 + next mesh using this FK, within the same job
     enabled,ok:bool,
 }
 Palette_Range :: struct {start,end:uintptr,writes:bool}
@@ -224,10 +226,22 @@ palette_work_validate :: proc(works:[]Pose_Palette_Work,workspace:^Palette_Works
 }
 
 @(private)
-palette_work_evaluate :: proc(work:^Pose_Palette_Work) {
+palette_work_evaluate :: proc(work:^Pose_Palette_Work,works:[]Pose_Palette_Work=nil) {
     if !work.enabled {work.ok=true;return}
     if !lib.pose_world(work.parents,work.current,work.world,work.basis,
         work.previous,work.alpha,work.bone_offset>0) {return}
+    // Anchor the first mesh last so each sibling reads unanchored FK.
+    for next:=work.next;next!=0 && len(works)>0; {
+        mesh:=&works[next-1]
+        copy(mesh.world,work.world)
+        palette_mesh_evaluate(mesh)
+        next=mesh.next
+    }
+    palette_mesh_evaluate(work)
+}
+
+@(private)
+palette_mesh_evaluate :: proc(work:^Pose_Palette_Work) {
     for joint,i in work.joints {
         value:=lib.skin_matrix(work.inverse*mm.transform_matrix(work.world[u64(joint.node)+u64(work.bone_offset)]),joint.inverse_bind)
         for row in 0..<4 {for column in 0..<4 {if !finite(value[row,column]) {return}}}
@@ -246,9 +260,18 @@ palette_work_evaluate :: proc(work:^Pose_Palette_Work) {
 Palette_Batch :: struct {works:[]Pose_Palette_Work,indices:[]base.Sort_Key64}
 @(private)
 palette_range_evaluate :: proc(batch:^Palette_Batch,first,last,worker:int) {
-    if len(batch.indices)>0 {for index in batch.indices[first:last] {palette_work_evaluate(&batch.works[index.index])}} else {
-        for &work in batch.works[first:last] {palette_work_evaluate(&work)}
+    for index in batch.indices[first:last] {
+        head:=&batch.works[index.index]
+        palette_work_evaluate(head,batch.works)
     }
+}
+
+// Budget groups can also contain attached or synced rigs. Only identical FK inputs share.
+@(private)
+palette_same_pose :: proc "contextless" (a,b:^Pose_Palette_Work) -> bool {
+    return raw_data(a.current)==raw_data(b.current) && len(a.current)==len(b.current) &&
+        raw_data(a.previous)==raw_data(b.previous) && raw_data(a.parents)==raw_data(b.parents) &&
+        a.alpha==b.alpha && a.bone_offset==b.bone_offset && a.basis==b.basis
 }
 
 pose_palette_batch :: proc(system:^jobs.Job_System,works:[]Pose_Palette_Work,workspace:^Palette_Workspace,grain:int=4) -> bool {
@@ -256,15 +279,30 @@ pose_palette_batch :: proc(system:^jobs.Job_System,works:[]Pose_Palette_Work,wor
     active,ready:=palette_work_validate(works,workspace)
     if !ready {return false}
     if active==0 {for &work in works {work.ok=true};return true}
-    batch:=Palette_Batch{works=works}
-    if active>grain && system!=nil && jobs.worker_count(system)>1 {
-        if active<len(works) {
-            count:=0
-            for &work,i in works {if work.enabled {workspace.keys[count].index=u32(i);count+=1} else {work.ok=true}}
-            batch.indices=workspace.keys[:active]
+    // The sort scratch is free after validating every read and write range.
+    heads:=workspace.scratch[:2*active]
+    for &head in heads {head.index=0}
+    count:=0
+    for &work,i in works {
+        work.next=0
+        if !work.enabled {work.ok=true;continue}
+        slot:=int(base.hash_u64(u64(uintptr(raw_data(work.current))))%u64(len(heads)))
+        for heads[slot].index!=0 && !palette_same_pose(&works[heads[slot].index-1],&work) {
+            slot=(slot+1)%len(heads)
         }
-        jobs.parallel_for(system,jobs.OWNER,active,grain,palette_range_evaluate,&batch)
-    } else {palette_range_evaluate(&batch,0,len(works),jobs.OWNER)}
+        if heads[slot].index!=0 {
+            leader:=&works[heads[slot].index-1]
+            work.next,leader.next=leader.next,u32(i+1)
+            continue
+        }
+        heads[slot].index=u32(i+1)
+        workspace.keys[count].index=u32(i)
+        count+=1
+    }
+    batch:=Palette_Batch{works,workspace.keys[:count]}
+    if count>grain && system!=nil && jobs.worker_count(system)>1 {
+        jobs.parallel_for(system,jobs.OWNER,count,grain,palette_range_evaluate,&batch)
+    } else {palette_range_evaluate(&batch,0,count,jobs.OWNER)}
     for work in works {if !work.ok {workspace.checked_count=-1;return false}}
     return true
 }

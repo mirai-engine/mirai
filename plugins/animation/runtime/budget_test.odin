@@ -162,3 +162,41 @@ automatic_period_waits_by_size_on_screen_in_seconds_at_any_frame_rate :: proc(t:
         testing.expectf(t,made[0]==2*rate && made[2]==rate && (made[1]<made[0] if rate==60 else made[1]==made[0]) && gap<=interval+1e-9,"%d frames a second: made %v, longest wait %v of %v",rate,made,gap,interval)
     }
 }
+
+@(test)
+shared_fk_matches_independent_palettes_parts_and_world_anchors :: proc(t:^testing.T) {
+    parents:=[3]i32{-1,0,1}
+    previous:=[3]mm.Transform{mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY}
+    current:=previous
+    current[1].rotation=mm.quat_axis_angle({1,0,0},.82)
+    current[2].position={3,2,1}
+    joints:=[2]asset.Rig_Joint{{node=1,inverse_bind=1},{node=0,inverse_bind=1}}
+    joints[0].inverse_bind[0,3]=.5
+    world:[4][3]mm.Transform
+    palette:[4][2]mm.Mat4
+    works:[4]Pose_Palette_Work
+    for &work,i in works {
+        work={parents=parents[:],previous=previous[:],current=current[:],world=world[i][:],
+            joints=joints[:],palette=palette[i][:],basis=mm.TRANSFORM_IDENTITY,
+            anchor=mm.TRANSFORM_IDENTITY,inverse=1,alpha=.3,bone_offset=1,enabled=true}
+        work.anchor.position.x=f32(i)
+        work.part=i32(i%3)+1
+        work.inverse[1,1]=f32(i+1)
+        if i==1 {work.basis.position.z=3}
+        if i==2 {work.joints=joints[1:];work.palette=palette[i][:1]}
+    }
+    workspace:Palette_Workspace;defer palette_workspace_free(&workspace)
+    if !testing.expect(t,palette_workspace_prepare(&workspace,len(works))) {return}
+    if !testing.expect(t,pose_palette_batch(nil,works[:],&workspace)) {return}
+    testing.expect(t,works[0].next==4 && works[3].next==3 && works[1].next==0)
+    for work in works {
+        direct:=work
+        bones:[3]mm.Transform;matrices:[2]mm.Mat4
+        direct.world,direct.palette=bones[:],matrices[:len(work.joints)]
+        direct.ok,direct.collapsed,direct.next=false,{},0
+        palette_work_evaluate(&direct)
+        testing.expect(t,direct.ok && direct.collapsed==work.collapsed)
+        for bone,i in work.world {testing.expect_value(t,bone,bones[i])}
+        for joint,i in work.palette {testing.expect_value(t,joint,matrices[i])}
+    }
+}
