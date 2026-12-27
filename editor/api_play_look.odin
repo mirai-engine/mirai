@@ -11,7 +11,7 @@ import mm "mirai:std/math"
 // look_at of play.step: every tick it turns what the player sees through
 // toward an entity, followed where it moves, or a point, by the look its camera
 // takes: an Orbit camera is asked to turn (its turn is its own), and one that
-// looks where its body looks (Eyes, aiming) through the look action of the seat.
+// looks with its body (Eyes, aiming, mounted) through the look action of the seat.
 
 Api_Play_Look_At :: struct {
     entity:[API_ENTITY_TEXT]u8 `mirai:"optional,text,entity,label=What it looks at: the entity by its name or a path Parent/Child or its id or its handle followed where it moves (its middle); in place of position"`,
@@ -56,11 +56,14 @@ api_look_read :: proc(s:^Session,call:^api.Call,w:core.World_Ref,p:^Api_Play_Loo
 api_look_problem :: proc(s:^Session,w:core.World_Ref,look:^Api_Look) -> string {
     seen:=core.world_storage_of(w,core.View)
     if seen==nil {return "look_at turns what the player sees, and this game has no view"}
-    follows:=core.world_table_of(w,ecamera.Camera_Follow)
-    if follows==nil {return "look_at turns a camera with a Camera_Follow, and this game has none"}
-    follow,found:=core.get(follows,seen.camera)
-    if !found {return "look_at turns a camera with a Camera_Follow, and the player sees through one without it; move that one with the game"}
+    follow,found:=core.view(core.world_table_of(w,ecamera.Camera_Follow),seen.camera)
     switch {
+    case !found:
+        _,body:=play_focused(w)
+        parents:=core.world_table_of(w,core.Parent)
+        if parents==nil || !core.is_under(parents,seen.camera,body) {
+            return "look_at needs a Camera_Follow or a camera mounted on the focused player's body"
+        }
     case follow.mode==.Follow:
         return "look_at turns an Orbit or an Eyes camera, and the player sees through a Follow one, which looks as its target goes"
     case follow.mode==.Orbit && !follow.aim:
@@ -86,10 +89,9 @@ api_look_steer :: proc(s:^Session,r:^Run,look:^Api_Look) -> string {
     }
     if problem:=api_look_problem(s,w,look);problem!="" {return problem}
     seen:=core.world_storage_of(w,core.View)
-    follows:=core.world_table_of(w,ecamera.Camera_Follow)
-    follow,_:=core.get(follows,seen.camera)
+    follow,found:=core.view(core.world_table_of(w,ecamera.Camera_Follow),seen.camera)
     seat,body:=play_focused(w)
-    if follow.mode==.Orbit && !follow.aim {
+    if found && follow.mode==.Orbit && !follow.aim {
         up:=mm.QUAT_IDENTITY
         if verticals:=core.world_table_of(w,core.Vertical);verticals!=nil {
             seats:=core.world_table_of(w,input.Seat)
@@ -99,7 +101,7 @@ api_look_steer :: proc(s:^Session,r:^Run,look:^Api_Look) -> string {
         // Not started yet: it has no pivot to look from until its first frame.
         state,_:=core.get(core.world_table_of(w,ecamera.Camera_Follow_State),seen.camera)
         ecamera.camera_look_toward(
-            core.world_storage_of(w,ecamera.Camera_Input),seen.camera,follow,state,point,up,
+            core.world_storage_of(w,ecamera.Camera_Input),seen.camera,follow.ptr^,state,point,up,
         )
         return ""
     }

@@ -70,13 +70,13 @@ no closer (`describe play.step` gives the defaults):
 - An `entity` with a solid top raised off the floor, or out of reach above or below its feet
   (about the height of the player's body), arrives only standing on it; it climbs by itself and
   jumps again from farther if it fell short.
-- A `position` compares `y` within `within` plus about the height of the player's body: give the
-  ground's, not 0.
+- For a `position`, give ground `y`. Its tolerance is `within` plus about the player's height.
 - The answer says `drive.stopped`, where it ended (`drive.position`, `drive.distance`,
   `drive.height` of its feet over the target) and `ran`. In a scenario a drive that does not arrive
   (or end at `until`) fails.
 - A moving platform is not predicted: wait for it with `until` on its `world_position`, then drive.
-- `look_at` (an `entity` or `position`) turns the view; `play.view` says the live `follow.yaw_deg`.
+- `look_at` (`entity` or `position`) turns free orbits or sends Look for `Eyes`, aiming orbits
+  and cameras mounted on the focused body. `play.view` reports `follow.yaw_deg` for rigs.
 
 ## Run
 

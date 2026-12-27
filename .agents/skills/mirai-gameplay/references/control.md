@@ -156,7 +156,8 @@ spawn.respawn(requests, body)
 
 - `target=NONE` resolves to the driven ancestor, the root or the focused player. `frame` says
   whether offset and look follow the vertical of the target, also its heading (behind a hull that
-  turns) or its whole rotation (a turret).
+  turns) or its whole rotation (a turret). For `Eyes` with `Move_Input`, `Heading` turns the offset
+  and keeps the look relative to the vertical, since the look already includes yaw.
 - The arm ignores only the target: what carries it can shorten the arm.
 - **Modes:** `camera_mode(changes,camera,preset or Camera_Setup,blend)` can be asked every tick and
   keeps the target and the free look.

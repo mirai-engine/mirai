@@ -735,6 +735,30 @@ a_drive_steers_the_focused_player_to_its_target_and_says_where_and_why_it_stoppe
     })
 }
 
+@(test)
+look_at_turns_a_mounted_camera_through_the_focused_seat :: proc(t:^testing.T) {
+    f:=probe_open(t);if f==nil {return}
+    probe_drive(f)
+    w:=cast(^Probe_World)run_find(&f.s,0).world
+    LOOK :: input.Action(1)
+    f.info.actions=[]core.Actions_Info{{type=input.Look_Action,base=i64(LOOK)}}
+    input.input_map_action(&w.bindings,LOOK,.Axis2)
+    input.input_map_compile(&w.bindings)
+    mount,eye:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.parents,mount,core.Parent{entity=f.hero})
+    core.add(&w.parents,eye,core.Parent{entity=mount})
+    core.settle(&f.info,w,nil)
+    w.view.camera=eye
+    w.view.position={1,1,-2}
+    params:=`{"look_at":{"position":[2,1,-2]}}`
+    error,_:=probe_call(f,"play.step",params)
+    testing.expectf(t,error.code==0,"%v",error)
+    turn:=input.seat_action(core.ref(&w.seat_runtime),f.seat,LOOK).vector
+    testing.expectf(t,abs(turn.x*input.LOOK_SPEED-math.PI/2)<1e-4 && turn.y==0,"look: %v",turn)
+    w.view.camera=f.foe
+    probe_refused(t,f,"play.step",{{params,"Camera_Follow"}})
+}
+
 // With a way of a plugin it heads for the next point of it, not at the target.
 @(test)
 a_drive_heads_for_the_next_point_of_the_way_a_plugin_gives :: proc(t:^testing.T) {

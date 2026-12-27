@@ -507,6 +507,29 @@ a_vehicle_shows_its_active_camera_and_the_body_change_blends :: proc(t:^testing.
     testing.expect(t,follow_frame(.Rotation,mm.QUAT_IDENTITY,placed,1)==hull_turn && follow_frame(.Vertical,mm.QUAT_IDENTITY,placed,1)==mm.QUAT_IDENTITY)
 }
 
+@(test)
+the_heading_turns_the_eye_offset_once_even_when_the_body_faces_its_look :: proc(t:^testing.T) {
+    w:=new(Drive_World)
+    defer free(w)
+    if !drive_init(t,w) {return}
+    defer test_world_destroy(w)
+    _,body,eye:=drive_body(w,1,Camera_Follow{mode=.Eyes,frame=.Heading,offset={0,1,-2.2}})
+    yaw:=f32(math.PI/2)
+    turn:=mm.quat_axis_angle({0,1,0},yaw)
+    core.staged(&w.worlds,body).rotation=turn
+    core.add(&w.transforms,body,core.Transform{rotation=turn,scale=1})
+    core.add(&w.transforms,eye,core.Transform{rotation=1,scale=1})
+    problems:core.Problems
+    for look in ([2]f32{yaw,0}) {
+        core.staged(&w.moves,body).look_yaw=look
+        drive_follow(w,&problems,1.0/60)
+        pose,ok:=core.world_of(&w.transforms,&w.parents,eye)
+        testing.expectf(t,ok && linalg_close(pose.position,{-2.2,1,0}),"eye position: %v",pose.position)
+        forward:=mm.quat_forward(pose.rotation)
+        testing.expectf(t,linalg_close(forward,{-math.sin(look),0,-math.cos(look)}),"look %v: %v",look,forward)
+    }
+}
+
 // A seat whose look is held leaves the look of its body as it was under the look action, for Eyes,
 // an Orbit that aims and a camera on the body, while the game still reads all of that action; with
 // move, the body is asked to stay. The seat beside it, not held, turns. Released, the look goes on

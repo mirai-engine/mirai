@@ -1,16 +1,16 @@
 # Camera of a player
 
-The camera of a body is the entity with `render.Camera` under it (its first in the hierarchy),
-with a `cam.Camera_Follow`. `Camera_Follow` has no target by default: it follows the body it hangs
-from, so one prefab works for every player. What the camera does also says where the player walks:
-forward is where it looks.
+Mount `render.Camera` on or under the body to turn with it. Add `cam.Camera_Follow` for a rig
+that follows its driven ancestor by default, so one prefab works for every player.
 
 ## First person
 
-`Camera_Follow{mode=.Eyes,offset={0,1.6,0}}` on a child of the body (the prefab of
-[character](../character.md#body)). The look action turns the body's look within `min_pitch` and
-`max_pitch`, the camera looks where the body looks, and the body walks that way;
-`Camera.own_hidden` leaves the head of that body out of its view.
+On a [character](../character.md#body), use `Camera_Follow{mode=.Eyes,offset={0,1.6,0}}`.
+The look action steers the view and walk direction. `min_pitch` and `max_pitch` limit tilt.
+`Camera.own_hidden` hides the head in the body's own view.
+
+For a cockpit, `Camera_Follow{mode=.Eyes,frame=.Heading,offset={0,1,-2.2}}` keeps the eye
+2.2 m ahead as the body turns. The view follows `Move_Input` even when the player looks sideways.
 
 ### The weapon in view
 

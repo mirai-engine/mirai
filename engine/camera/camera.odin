@@ -27,7 +27,8 @@ import mm "mirai:std/math"
 // the vertical of the target (core.Vertical): around a planet the camera turns
 // with the up of the character it follows. With frame, they turn with the
 // heading of the target too (behind a boat), or with all of its rotation (on
-// a turret, a hull that rolls). The component owns the Transform
+// a turret, a hull that rolls). In Eyes the heading turns only the offset
+// when Move_Input supplies the look. The component owns the Transform
 // of its entity; what it is set to can change at run time (modes.odin).
 
 OVERRIDE_CAPACITY :: 64
@@ -448,9 +449,8 @@ camera_follow :: proc(
             }
         }
         vertical:=core.vertical_of(view.verticals,target)
-        if placed,ok:=core.get(view.worlds,target);ok {
-            if core.has(view.verticals,target) {vertical=vertical_between(vertical,placed,frame.alpha)}
-            vertical=follow_frame(follow.frame,vertical,placed,frame.alpha)
+        if core.has(view.verticals,target) {
+            if placed,ok:=core.get(view.worlds,target);ok {vertical=vertical_between(vertical,placed,frame.alpha)}
         }
         probe:=Arm_Probe{query,&sample,target}
         follow_one(e,follow,state,target,transforms,view.worlds,view.parents,view.moves,
@@ -639,13 +639,15 @@ follow_one :: proc(
     follow:=modifiers_on(setup^,add)
     position:=placed.position
     if frame.alpha<1 {position=mm.lerp(placed.previous.position,placed.position,frame.alpha)}
-    up:=mm.quat_rotate(vertical,{0,1,0})
+    axes:=follow_frame(follow.frame,vertical,placed,frame.alpha)
+    up:=mm.quat_rotate(axes,{0,1,0})
     ground:[3]f32
     if tick>0 {
         ground=(placed.position-placed.previous.position)/tick
         ground-=up*linalg.dot(ground,up)
     }
-    goal:=position+mm.quat_rotate(vertical,follow.offset)+follow_lead(follow,ground)
+    offset_position:=position+mm.quat_rotate(axes,follow.offset)
+    goal:=offset_position+follow_lead(follow,ground)
     if !s.ready {
         s.pivot=Follow{position=goal}
         s.zone=goal
@@ -687,7 +689,7 @@ follow_one :: proc(
                 // Only going away from the camera brings it behind, the more the straighter:
                 // walking toward it or across it keeps its yaw, since a walk relative to the
                 // camera turns with it and chasing it would spin the camera without end.
-                along:=mm.yaw_of_direction(mm.quat_rotate(conj(vertical),ground))
+                along:=mm.yaw_of_direction(mm.quat_rotate(conj(axes),ground))
                 if away:=math.cos(mm.angle_delta(s.looking.x,along));away>0 {
                     turned:=mm.damp_angle(s.looking.x,along,RECENTER_RATE*away,dt)
                     s.looking.x=mm.angle_wrap(turned)
@@ -695,7 +697,7 @@ follow_one :: proc(
             }
         }
         orbit:=orbit_make(pivot,follow.distance,s.looking.x,s.looking.y)
-        world_rotation=vertical*orbit_rotation(orbit)
+        world_rotation=axes*orbit_rotation(orbit)
         collide:=probe!=nil && follow.probe_radius>0?arm_query:nil
         origin:=pivot+mm.quat_rotate(world_rotation,look_offset(follow,s.looking.y))
         if side:=mm.quat_rotate(world_rotation,[3]f32{follow.shoulder.x,follow.shoulder.y,0});follow.shoulder!={} {
@@ -706,13 +708,14 @@ follow_one :: proc(
         }
         arm_tune(&s.arm,follow)
         s.arm.length=follow.distance
-        direction:=mm.quat_rotate(vertical,orbit_direction(orbit))
+        direction:=mm.quat_rotate(axes,orbit_direction(orbit))
         world_position=spring_arm_update(&s.arm,origin,direction,collide,probe,dt)
     case .Eyes:
         if aiming {s.looking={look.look_yaw,clamp(look.look_pitch,low,high)}}
-        world_position=position+mm.quat_rotate(vertical,follow.offset)
-        world_rotation=vertical*mm.quat_from_euler({s.looking.y,s.looking.x,0})
-
+        world_position=offset_position
+        // Move_Input yaw is already measured from the vertical frame.
+        look_frame:=aiming && follow.frame==.Heading?vertical:axes
+        world_rotation=look_frame*mm.quat_from_euler({s.looking.y,s.looking.x,0})
     }
     turn,widen:=shakes_advance(s,dt)
     world_rotation*=turn*mm.quat_from_euler({add.pitch,add.yaw,add.roll})
