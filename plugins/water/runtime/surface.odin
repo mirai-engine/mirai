@@ -10,6 +10,7 @@ import "mirai:std/base"
 import geom "mirai:std/geom"
 import mm "mirai:std/math"
 import phys "plugins:physics/runtime"
+import shaders "plugins:water/runtime/shaders"
 
 // The surface of a plane of water: a grid around the camera, finest at its
 // middle, whose rings double their cells outwards. The cells of a ring next
@@ -18,7 +19,8 @@ import phys "plugins:physics/runtime"
 
 SURFACE_CELL :: f32(0.5) // m, of the finest level
 SURFACE_HALF :: 32       // cells of a level from its middle to its edge
-SURFACE_LEVELS :: 9      // the last reaches SURFACE_CELL*SURFACE_HALF*2^(SURFACE_LEVELS-1) from the middle
+SURFACE_LEVELS :: 9
+SURFACE_RADIUS :: SURFACE_CELL*SURFACE_HALF*(1<<(SURFACE_LEVELS-1)) // m to any outer edge
 SURFACE_STEP :: SURFACE_CELL*8 // m the grid moves by as it follows the camera
 
 // The vertices and triangles of the grid, facing +Y, in metres around its middle.
@@ -79,18 +81,6 @@ surface_build :: proc(out:^geom.Mesh_Buffer) {
             }
         }
     }
-}
-
-// water_sheet.comp.slang Sheet_Params.
-@(private)
-Gpu_Sheet :: struct {
-    rest,written,count:u32,
-    _pad0:u32,
-    eye:[2]f32,     // x and z of the camera from the middle of the grid
-    cell:f32,
-    half_cells:f32,
-    loop:u32,       // points of the loop of a lake; 0 for a plane
-    _:[3]u32,
 }
 
 // The grid of a plane drawn through a deformable copy of it, which the stage
@@ -243,14 +233,19 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
         if !known {continue}
         relative:=bodies_relative(state,sheet.middle)
         plane:=relative[sheet.body]
-        params:=Gpu_Sheet{rest=rest,written=written,count=count,eye=sheet.eye,cell=SURFACE_CELL,half_cells=SURFACE_HALF,loop=u32(sheet.loop_count)}
+        params:=shaders.Sheet_Params{
+            rest=rest,written=written,count=count,eye=sheet.eye,loop=u32(sheet.loop_count),
+            cell=SURFACE_CELL,half_cells=SURFACE_HALF,radius=SURFACE_RADIUS,
+        }
         // The loop relative to the middle of the grid; one point for a plane, which reads none.
         loop:[phys.FLUID_PATH_POINTS][2]f32
         for p,i in sheet.loop[:sheet.loop_count] {loop[i]=p-sheet.middle.xz}
         // The ripples of its plane; another reads none.
         still:f32
         rippled:=sheet.body==state.ripple_body?render.pass_upload(pass,7,&state.ripples,RIPPLE_GRID*size_of(f32)):render.pass_upload(pass,7,&still,size_of(still))
-        if rippled && render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&plane,size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
+        if rippled && shaders.water_sheet_params(pass,params) &&
+           render.pass_upload(pass,4,&plane,size_of(Gpu_Body)) &&
+           shaders.water_sheet_upload_loop_points(pass,loop[:max(sheet.loop_count,1)]) {
             render.pass_dispatch(pass,(count+63)/64)
         }
 

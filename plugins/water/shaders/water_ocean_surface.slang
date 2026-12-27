@@ -14,6 +14,7 @@
 //! parameter foam_grid {"default":[256,0.4,20,2.5],"min":0}
 //! parameter ripple_map {"default":4294967295}
 //! parameter ripple_corner {"default":4294967295}
+#include "water_ocean.slang"
 #include "water_ripple_surface.slang"
 namespace Water_Ocean {
 // The maps of the cascades of the ocean (water_ocean_resolve.comp), as indices of the texture table: A and
@@ -69,21 +70,24 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     covariance.xy=max(covariance.xy,0.0);
     float limit=sqrt(covariance.x*covariance.y);
     covariance.z=clamp(covariance.z,-limit,limit);
-    // Where the map folds so far both tangents meet (a degenerate fold), their cross product is nought and
-    // has no direction: the vertex's normal stands in for it, not a NaN the history of the view would keep.
-    float3 n=cross(float3(a.w,b.y,1.0+b.w),float3(1.0+b.z,b.x,a.w));
-    if (!(dot(n,n)>1e-20)) n=ctx.vertex_normal;
+    // Match the sheet at its rim. Unresolved slopes still widen the reflection.
+    float weight=ocean_wave_weight(ctx.uv0,ctx.object_high.x);
+    a*=weight;
+    b*=weight;
+    float3 n=ocean_normal(a,b,ctx.vertex_normal);
     // The ripples the bodies make tilt it by their slope, of the place the water is (a.x, a.z: lambda D), as
     // the physics feels them.
     float3 ripple=water_ripple(p.ripple_map,p.ripple_corner,ctx.origin,rest+float2(a.x,a.z));
-    n=water_ripple_tilt(ripple.xy,n);
+    n=water_ripple_tilt(ripple.xy*weight,n);
     if (dot(n,ctx.vertex_normal)<0) n=-n;
-    s.normal=normalize(n);
+    // Keep a positive view cosine through normal packing at grazing incidence.
+    float facing=dot(n,ctx.view_direction);
+    s.normal=normalize(n+ctx.view_direction*max(1e-3-facing,0.0));
     s.base_color=p.tint;
     // Foam where the whole map folds (Tessendorf eq. 45): as much as stands where the surface keeps folding
     // as now (the steady foam of water_ocean_foam.comp), from the Jacobian of this pixel, and where the grid
     // reaches, the foam it kept after the folds passed.
-    float j=(1.0+b.z)*(1.0+b.w)-a.w*a.w;
+    float j=ocean_jacobian(a,b);
     // A wake of a body raises the Jacobian under which it is made: its foam has the pattern of the crests, and
     // breaks up as the wake fades.
     float foam=saturate(p.foam_grid.z*p.foam_grid.w*max(lerp(p.foam_grid.y,WAKE_JACOBIAN,ripple.z)-j,0.0));

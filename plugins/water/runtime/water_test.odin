@@ -42,7 +42,7 @@ the_surface_grid_faces_up_and_shares_every_edge_between_its_levels :: proc(t:^te
         area+=0.5*n.y
     }
     // The triangles cover the square of the last level once.
-    side:=2*SURFACE_CELL*SURFACE_HALF*f32(1<<u32(SURFACE_LEVELS-1))
+    side:=2*SURFACE_RADIUS
     testing.expectf(t,abs(area-side*side)<1e-3*side*side,"covers %v of %v",area,side*side)
     // An edge inside the grid belongs to two triangles, one each way: no level ends inside an edge of another.
     edges:=make(map[[2]u32]int,context.temp_allocator)
@@ -55,7 +55,12 @@ the_surface_grid_faces_up_and_shares_every_edge_between_its_levels :: proc(t:^te
     border:=0
     for edge,count in edges {
         testing.expect_value(t,count,1)
-        if edge.yx not_in edges {border+=1}
+        if edge.yx not_in edges {
+            p:=buffer.positions[edge.x]
+            testing.expect_value(t,max(abs(p.x),abs(p.z)),SURFACE_RADIUS)
+            testing.expect_value(t,buffer.uvs[edge.x],p.xz)
+            border+=1
+        }
     }
     testing.expect_value(t,border,8*SURFACE_HALF)
 }

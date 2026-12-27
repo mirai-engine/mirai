@@ -28,13 +28,14 @@ float caustic_plane(uint plane, uint2 at, float width) {
     float r = WATER_CAUSTIC_DEPTHS[plane] * width;
     float sum = light_at(plane, int2(at));
     if (r > 0.0) {
-        for (uint t = 0u; t < 12u; t++) {
-            uint ring = t / 6u;
-            float angle = (float(t % 6u) + 0.5 * float(ring)) * 1.0471976;
-            float2 off = float2(cos(angle), sin(angle)) * r * (ring == 0u ? 0.5 : 1.0);
+        // Photon splats and the receiver's bilinear read already soften the focus.
+        // Sample the inner half of the disc and keep the flat-sheet mean at one.
+        for (uint t = 0u; t < 6u; t++) {
+            float angle = float(t) * 1.0471976;
+            float2 off = float2(cos(angle), sin(angle)) * (0.5 * r);
             sum += light_sample(plane, float2(at) + off);
         }
-        sum /= 13.0;
+        sum /= 7.0;
     }
     return min(sum, 6.0);
 }

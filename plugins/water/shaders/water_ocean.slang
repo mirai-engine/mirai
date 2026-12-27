@@ -28,13 +28,19 @@ struct Ocean_Params {
 // A texel of a map as its RGBA16F texture keeps it: finite.
 float4 ocean_finite(float4 v) { return clamp(v, -65504.0, 65504.0); }
 
+// Fade across the last square ring, measured from the snapped grid centre.
+float ocean_wave_weight(float2 grid, float radius) {
+    if (!(radius > 0.0)) return 1.0; // previews without a mesh
+    return 1.0 - smoothstep(0.5 * radius, radius, max(abs(grid.x), abs(grid.y)));
+}
+
 // The surface from the summed maps: A = (lambda Dx, h, lambda Dz, lambda dDx/dz), B = (dh/dx, dh/dz,
 // lambda dDx/dx, lambda dDz/dz). Its tangents along x and z of the rest point and their normal.
-float3 ocean_normal(float4 a, float4 b) {
+float3 ocean_normal(float4 a, float4 b, float3 fallback = float3(0.0, 1.0, 0.0)) {
     float3 along_x = float3(1.0 + b.z, b.x, a.w);
     float3 along_z = float3(a.w, b.y, 1.0 + b.w);
     float3 n = cross(along_z, along_x);
-    return dot(n, n) > 1e-20 ? normalize(n) : float3(0.0, 1.0, 0.0);
+    return dot(n, n) > 1e-20 ? normalize(n) : fallback;
 }
 
 // The Jacobian of x -> x + lambda D of the summed maps (eq. 45).

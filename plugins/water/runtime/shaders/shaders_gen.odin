@@ -106,7 +106,7 @@ Sheet_Params :: struct {
     rest:u32,
     written:u32,
     count:u32,
-    pad0:u32,
+    radius:f32,
     eye:[2]f32,
     cell:f32,
     half_cells:f32,
@@ -116,7 +116,7 @@ Sheet_Params :: struct {
 #assert(offset_of(Sheet_Params,rest)==0)
 #assert(offset_of(Sheet_Params,written)==4)
 #assert(offset_of(Sheet_Params,count)==8)
-#assert(offset_of(Sheet_Params,pad0)==12)
+#assert(offset_of(Sheet_Params,radius)==12)
 #assert(offset_of(Sheet_Params,eye)==16)
 #assert(offset_of(Sheet_Params,cell)==24)
 #assert(offset_of(Sheet_Params,half_cells)==28)

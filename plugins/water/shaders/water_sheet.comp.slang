@@ -32,12 +32,11 @@ float sheet_ripple(Water_Body b, float2 p, out float2 slope) {
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
-// water.Gpu_Sheet.
 struct Sheet_Params {
     uint rest;    // words of the vertex pool where the vertices at rest are, and where those of now go
     uint written;
     uint count;
-    uint pad0;
+    float radius; // m from the middle to an outer edge of the grid
     float2 eye;   // x and z of the camera from the middle of the grid
     float cell;   // m, of the finest cells
     float half_cells; // cells of a level from its middle to its edge
@@ -86,12 +85,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     float far = max(abs(p.x - params.eye.x), abs(p.z - params.eye.y));
     float coarse = params.cell * max(1.0, 2.0 * far / (params.cell * params.half_cells));
     Water_Point w;
+    float weight = 1.0;
     if (water_is_ocean(plane)) {
         // Each cascade from the level of its maps whose texels are as wide as the cells of the ring, so no
         // wave shorter than two cells reaches the vertices (a band holds waves of 6 to ~35 steps of its patch).
         float lods[OCEAN_CASCADES];
         for (uint c = 0u; c < OCEAN_CASCADES; c++) lods[c] = log2(max(coarse * float(OCEAN_SIZE) / max(plane.waves[c].x, 1e-6), 1e-6));
-        w = water_ocean_point(plane, p.xz, lods);
+        weight = ocean_wave_weight(p.xz, params.radius);
+        w = water_ocean_point(plane, p.xz, lods, weight);
     } else {
         float weights[WATER_WAVES];
         for (uint i = 0u; i < WATER_WAVES; i++) {
@@ -105,8 +106,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Over the waves, the ripples the bodies make: their height, and their slope tilts the normal. They are of
     // the place the water is (the physics feels them at the place it asks), not where it rests.
     float2 slope;
-    moved.y += sheet_ripple(plane, moved.xz, slope);
-    n = normalize(float3(n.x - slope.x * n.y, n.y, n.z - slope.y * n.y));
+    moved.y += sheet_ripple(plane, moved.xz, slope) * weight;
+    n.xz -= slope * (n.y * weight);
+    n = normalize(n);
     float4 tangent = unpack_tangent(rest.tangent);
     float3 along = float3(1.0, 0.0, 0.0) - n * n.x;
     if (dot(along, along) > 1e-12) tangent.xyz = normalize(along);

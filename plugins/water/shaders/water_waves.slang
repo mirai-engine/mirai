@@ -83,9 +83,9 @@ float4 water_ocean_map(Water_Body b, uint cascade, uint map, float2 uv, float lo
         uv + 0.5 / float(OCEAN_SIZE), max(lod, 0.0));
 }
 
-// Where the water of an ocean that rests at p (x and z of the place of the frame) is, with each cascade
-// scaled by its weight: its maps A and B summed (physics.spectrum_point).
-Water_Point water_ocean_point(Water_Body b, float2 p, float lods[OCEAN_CASCADES]) {
+// The ocean at rest point p (physics.spectrum_point). Fade the displacements
+// and their derivatives together before forming the normal at the sheet's rim.
+Water_Point water_ocean_point(Water_Body b, float2 p, float lods[OCEAN_CASCADES], float weight) {
     float4 a = float4(0.0), m = float4(0.0);
     for (uint c = 0u; c < OCEAN_CASCADES; c++) {
         float4 cascade = b.waves[c];
@@ -94,6 +94,8 @@ Water_Point water_ocean_point(Water_Body b, float2 p, float lods[OCEAN_CASCADES]
         a += water_ocean_map(b, c, 0u, uv, lods[c]);
         m += water_ocean_map(b, c, 1u, uv, lods[c]);
     }
+    a *= weight;
+    m *= weight;
     Water_Point w;
     w.offset = a.xyz;
     w.j = float2x2(1.0 + m.z, a.w, a.w, 1.0 + m.w);
@@ -103,7 +105,7 @@ Water_Point water_ocean_point(Water_Body b, float2 p, float lods[OCEAN_CASCADES]
 
 Water_Point water_ocean_point(Water_Body b, float2 p) {
     float lods[OCEAN_CASCADES] = { 0.0, 0.0, 0.0, 0.0 };
-    return water_ocean_point(b, p, lods);
+    return water_ocean_point(b, p, lods, 1.0);
 }
 
 // The height of the surface of a body over x and z of the place of the frame,

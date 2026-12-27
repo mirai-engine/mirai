@@ -293,7 +293,9 @@ float3 sun_radiance(Shading s, float share, float3 sunlight) {
 }
 float3 sun_radiance(Shading s, float share = 1.0, bool patterned = true) {
     if (frame.sun_direction.w < 0.5 || !(share > 0.0)) return float3(0.0);
-    return sun_radiance(s, share, sun_light(s.position) * sun_through(s.position, patterned).beam);
+    float up = dot(s.normal, s.normal) > 0.5 ? s.normal.y : 1.0;
+    Sun_Through light = sun_through(s.position, patterned, true, true, up);
+    return sun_radiance(s, share, sun_light(s.position) * light.beam);
 }
 
 // The illuminance of the sun above the air, render units: sun_color is the

@@ -381,7 +381,9 @@ struct Sun_Through {
 // patterned: with the pattern. surface: of a surface, not of a medium.
 // beam: with the beam; without it, only what comes down, so the pattern goes
 // unread and a point in a dry room walks no way to the sun.
-Sun_Through sun_through(float3 position, bool patterned = true, bool surface = true, bool beam = true) {
+// receiver_up: Y of the surface normal, or 1 for light sampled without a surface.
+Sun_Through sun_through(float3 position, bool patterned = true, bool surface = true,
+                        bool beam = true, float receiver_up = 1.0) {
     Sun_Through r;
     float3 sun = frame.sun_direction.xyz;
     r.beam = float3(1.0);
@@ -479,9 +481,12 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
         r.beam *= w.light.x;
         r.down *= w.light.x;
     }
-    if (patterned && last >= 0 && last == patterned_body) {
+    if (patterned && receiver_up > 0.0 && last >= 0 && last == patterned_body) {
         float under = (last == band ? crossing_top : frame.media.bodies[last].surface.x) - position.y;
-        r.beam *= media_pattern(position.xz + toward.xz * (under / rise), under, strength);
+        // The horizontal projection stretches on steep faces. Fade both the bright
+        // and dark parts back to the unpatterned beam, even at strengths above one.
+        float pattern = media_pattern(position.xz + toward.xz * (under / rise), under, strength);
+        r.beam *= lerp(1.0, pattern, smoothstep(0.0, 1.0, receiver_up));
     }
     // From the surface down MEDIA_SURFACE_FADE, from all of it to what the
     // way lets through: the sheet of the water, a little off the surface the

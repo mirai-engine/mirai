@@ -113,7 +113,10 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     // What reaches the pixel of the sun through the bodies of media: of its beam, and what water scatters
     // ahead of it that comes down around the pixel, which no shadow takes (on a surface facing up).
     Sun_Through through_media = (Sun_Through)0;
-    if (sun_on) through_media = sun_through(pixel.position, true, true, visible > 0.0 || through);
+    if (sun_on) {
+        bool beam = visible > 0.0 || through;
+        through_media = sun_through(pixel.position, true, true, beam, s.normal.y);
+    }
     float3 down = sunlight * (max(frame.sun_direction.y, 0.0) * through_media.down);
     light += s.diffuse * down;
     lambert += down;

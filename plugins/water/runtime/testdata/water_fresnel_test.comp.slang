@@ -24,8 +24,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     reflected[id.x] = fresnel_dielectric(c.x, c.y);
     Shading s = (Shading)0;
     float r = (c.y - 1.0) / (c.y + 1.0);
-    s.f0 = float3(r * r);
-    s.f90 = float3(1.0);
+    s.f0 = mhalf3(r * r);
+    s.f90 = mhalf3(1.0);
     s.eta = c.y;
     reflected[params.count + id.x] = shading_fresnel(s, c.x).x;
 }
