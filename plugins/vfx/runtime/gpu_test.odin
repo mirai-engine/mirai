@@ -4131,7 +4131,10 @@ cover_texture :: proc(t: ^testing.T, f: ^Gpu_Fixture, cover: Cover, side: int, t
 
 // Sprites drawn by their outline show what their quads show, at any size, turn and
 // stretch, also computed from their age or listed for each view, for every
-// frame of a flipbook and without a texture.
+// frame of a flipbook and without a texture. Other triangles interpolate the uv
+// with another rounding, which tips the filter of a few pixels: on an RTX 3070
+// the whole quad cut along its other diagonal is up to 5 off, and an outline
+// has 27 channels more than 1 off. One that grows by no filter has over 490.
 @(test)
 sprites_drawn_by_their_outline_show_the_same_image :: proc(t: ^testing.T) {
 	SIDE :: 256
@@ -4154,6 +4157,7 @@ sprites_drawn_by_their_outline_show_the_same_image :: proc(t: ^testing.T) {
 		{"kelp", 2, kelp_outline, {2, 2}, .Velocity, 200, true, false, {}},
 		{"puff", 0, outline_puff(), {1, 1}, .Billboard, 200, true, false, {}},
 	}
+	rounded := 0 if rhi.device_info(r.device).backend == .Metal else SIDE / 4
 	for c, k in cases {
 		if !testing.expectf(t, c.outline.count > 4, "%s has an outline", c.name) {continue}
 		images: [2][]u8
@@ -4178,13 +4182,15 @@ sprites_drawn_by_their_outline_show_the_same_image :: proc(t: ^testing.T) {
 			if !testing.expect(t, ok, r.error) {return}
 			images[outlined] = pixels
 		}
-		most, bright := 0, 0
+		most, off, bright := 0, 0, 0
 		for value, i in images[0] {
-			most = max(most, abs(int(value) - int(images[1][i])))
+			apart := abs(int(value) - int(images[1][i]))
+			most = max(most, apart)
+			off += int(apart > 1)
 			if value > 40 && i % 4 != 3 {bright += 1}
 		}
 		testing.expectf(t, bright > SIDE, "%s shows: %d", c.name, bright)
-		testing.expectf(t, most <= 1, "%s: a channel differs by %d", c.name, most)
+		testing.expectf(t, off <= rounded, "%s: %d channels differ by more than 1, up to %d", c.name, off, most)
 	}
 }
 

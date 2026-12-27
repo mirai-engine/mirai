@@ -399,7 +399,8 @@ pane_given :: proc(t: ^testing.T, f: ^Fixture, programmed := false) {
 // The records of the glass asked for after `before`, into records: how many,
 // how many of them the thread of the frames made where it asked (its wait
 // began as it asked; one it only waited for later, as a test does, began
-// after), and how many trace rays for the points or per-pixel lighting.
+// after), and how many trace rays: the points and the light of the glass, and
+// the light and the shading of the water, which come with it.
 @(private = "file")
 pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (glass, waited, traced: int) {
 	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
@@ -409,10 +410,11 @@ pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (
 		glass += 1
 		waited += int(record.waited != {} && record.waited == record.asked)
 		name := pipeline_record_name(&record)
-		traced += int(strings.has_prefix(name, r.shader_codes[.Glass_Light_Hw_Comp].name) ||
-		              strings.has_prefix(name, r.shader_codes[.Glass_Light_Comp].name) ||
-		              strings.has_prefix(name, r.shader_codes[.Glass_Points_Hw_Comp].name) ||
-		              strings.has_prefix(name, r.shader_codes[.Glass_Points_Comp].name))
+		// The name of a compute pipeline says its tracer; that which shades the water has one of each.
+		if name == "water" {traced += 1}
+		for stage in ([]Shader_Id{.Glass_Light_Hw_Comp, .Glass_Light_Comp, .Glass_Points_Hw_Comp, .Glass_Points_Comp, .Water_Light_Hw_Comp, .Water_Light_Comp}) {
+			traced += int(strings.has_prefix(name, r.shader_codes[stage].name))
+		}
 	}
 	return
 }
@@ -541,7 +543,7 @@ glass_asked_of_the_threads_follows_a_change_of_tracer :: proc(t: ^testing.T) {
 	pane_given(t, &game)
 	testing.expect(t, renderer_frame(r, {camera = above}), r.error)
 	glass, waited, traced := pane_records(r, before, records)
-	testing.expectf(t, .Glass in r.features_making && glass > traced && traced == 2 && waited == 0, "the threads were asked for %d pipelines of the glass, %d of them of the hardware tracer", glass, traced)
+	testing.expectf(t, .Glass in r.features_making && glass > traced && traced == 4 && waited == 0, "the threads were asked for %d pipelines of the glass, %d of them of the hardware tracer", glass, traced)
 	// With the pipelines of the hardware tracer taken for refused, a change
 	// of settings would wait for every compile: the test would not end.
 	if !testing.expectf(t, tracer_missing(r, .Hardware) == "", "%s, which the threads still make, counts as one the device did not make", tracer_missing(r, .Hardware)) {return}
