@@ -528,6 +528,15 @@ MATERIAL_CLEAR_EXIT           :: u32(1) << 11 // a view that leaves the solid fr
 // and from MATERIAL_DECAL_ORDER_SHIFT its order (asset.Material_Decal.order, 16 bits).
 MATERIAL_DECAL_SHIFT       :: 2
 MATERIAL_DECAL_ORDER_SHIFT :: 16
+// The decals projected into a box (render/projected_decals.odin): the pixels
+// across a tile that lists those that reach it, the most a view draws and the
+// words of a row of one (render.Gpu_Projected_Decal).
+PROJECTED_DECAL_TILE  :: 16
+PROJECTED_DECALS_MAX  :: 2048
+PROJECTED_DECAL_WORDS :: 28
+// What the mesh decals keep of a normal that stays (decal_normal.slang): the
+// light of the byte 188 of an sRGB target, which holds it exactly.
+DECAL_NORMAL_STILL :: f32(0.50288646)
 
 // The limits of a program of the catalog.
 PROGRAM_PARAMETER_BYTES  :: 256

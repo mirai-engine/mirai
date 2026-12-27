@@ -39,6 +39,7 @@ Glass_Side :: gpu.Glass_Side
 Node_Desc :: gpu.Node_Desc
 Media_Visibility :: gpu.Media_Visibility
 Decal_Targets :: gpu.Decal_Targets
+Projected_Decal :: gpu.Projected_Decal
 Blend_Mode :: rhi.Blend_Mode
 Cull_Mode :: rhi.Cull_Mode
 Program :: gpu.Program
@@ -224,6 +225,13 @@ frame_media :: proc(renderer:^Renderer,bodies:[]Media_Body,pattern:Media_Pattern
 // Each dry opening maps the world to a unit box centred at zero. A ray can cross several.
 frame_solid_top :: proc(renderer:^Renderer,object,owner:u64,eye:[3]f32,top:f32,openings:[]Media_Body=nil) {
     if renderer!=nil {gpu.frame_solid_top(renderer,object,owner,eye,top,openings)}
+}
+
+// The decals the next frame projects into their boxes, the lower ones first,
+// over the mesh decals: each view evaluates those it sees on the surfaces it
+// shades, before their light. Ask in each frame they last.
+frame_projected_decals :: proc(renderer:^Renderer,decals:[]Projected_Decal) {
+    if renderer!=nil {gpu.frame_projected_decals(renderer,decals)}
 }
 
 // Tells the next frame that its Decal stage draws decals that emit: every

@@ -345,6 +345,7 @@ transient_placement_shares_only_disjoint_lifetimes :: proc(t: ^testing.T) {
 			case .Resolved: pixels = u64(key.resolved_width) * u64(key.resolved_height)
 			case .Output:   pixels = u64(key.output_width) * u64(key.output_height)
 			}
+			if target == .Decals {pixels *= u64(key.decal_layers)}
 			length[target], alignment[target] = (pixels * u64(rhi.format_size(transient_format(key, target))) + ALIGN - 1) / ALIGN * ALIGN, ALIGN
 		}
 		return

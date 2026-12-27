@@ -59,11 +59,12 @@ omit or interleave stages.
    of BVH/TLAS).
 10. **translucent:** Each glass or lit blend peel clears private reverse Z. Its fragment
     rejects a depth at or behind opaque D32 before texture feedback. Only a split peel
-    stores and reloads private Z. Additive blends and overflow draw back-to-front past
-    the layers. Additive draws feed `Targets.reactive`. The first
-    forward pass clears Composition independently of Reactive. Without draws only an explicit
-    custom reader needs a clear. Temporal passes ignore retained coverage from earlier frames.
-    A surface of [water](materials.md#water) takes no peel. Its depth pass comes first.
+    stores and reloads private Z, which is otherwise a transient target (`glass_depth_target`).
+    Additive blends and overflow draw back-to-front past the layers. Additive draws feed
+    `Targets.reactive`. The first forward pass clears Composition independently of Reactive. Without
+    draws only an explicit custom reader needs a clear. Temporal passes ignore retained coverage
+    from earlier frames. A surface of [water](materials.md#water) takes no peel. Its depth pass
+    comes first.
 11. Shade [glass](materials.md#glass) layers back-to-front, those behind the water, the water and
     then those in front of it. Pixels without a layer belong
     to front `Blend`. Each layer runs rear `Blend` over its interval before its snapshot.

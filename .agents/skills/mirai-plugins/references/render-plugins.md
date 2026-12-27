@@ -8,7 +8,7 @@ shifted to `Pass.origin`. Shared includes live in `engine/render/shaders`. Their
 
 | Plugin | Component or setting | Renderer hooks |
 | --- | --- | --- |
-| `decals` | `Decal` | `Decal` stage |
+| `decals` | `Decal` | Projected decals (`frame_projected_decals`) |
 | `deform` | `Deform` | Deformable meshes and `Geometry` stage |
 | `cloth` | `Cloth`, `Cloth_Colliders` | Deform stack over the posed mesh |
 | `hair_fiber` | `Hair_Fiber` (Surface program) | None |
@@ -20,9 +20,10 @@ shifted to `Pass.origin`. Shared includes live in `engine/render/shaders`. Their
 
 ## Decals
 
-`Decal` projects along local `+Y` onto what is inside its entity's scale box, in the decal targets
-of the view, so the surface is lit, shadowed and seen by GI with it
-([materials](../../mirai-rendering/references/materials.md#decals)).
+`Decal` projects along local `+Y` onto what is inside its entity's scale box, so the surface is lit
+and shadowed with it. The plugin gives the renderer the boxes in order; each view evaluates those it
+sees while it shades ([materials](../../mirai-rendering/references/materials.md#decals)), so one out
+of the frustum costs nothing and none takes a target.
 
 - `writes` chooses the channels; without any, those its fields give a value to (`decal_writes`).
   `Normal` needs a `normal_map`, and `Emission` is in nits. `order` sorts them, after the scene's

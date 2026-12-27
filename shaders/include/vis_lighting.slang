@@ -19,6 +19,9 @@ struct Params_Block {
     float sun_radius;
     uint scatter, direct, meter;
     uint output, marks, decals, view;
+    // Of projected_decals.slang, words of the bins: the rows of the decals and
+    // the word of each tile; and those tiles, x under y << 16, none without decals.
+    uint projected_rows, projected_lists, projected_low, projected_size;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);

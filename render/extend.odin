@@ -1129,7 +1129,7 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 			made.depth_format, made.depth_test, made.depth_compare = .D32_Float, true, .Greater
 		} else {
 			for target in desc.targets {
-				made.color_formats[made.color_count], made.blend[made.color_count] = .RGBA16_Float, desc.blend
+				made.color_formats[made.color_count], made.blend[made.color_count] = decal_format(.Emission in desc.targets), desc.blend
 				made.color_count += 1
 			}
 		}
@@ -1249,8 +1249,8 @@ pass_mask_begin :: proc(s: ^Stage_Pass, name := "nested view mask") -> bool {
 // The decal targets of a view (decals.odin): what the decals give the
 // surface of each pixel, premultiplied, their coverage in alpha. Color: the
 // base color; Normal: the difference of the shading normal of a decal from
-// the normal of the surface under it; Surface: roughness, metallic and
-// occlusion; Emission: in render units, while a decal of the frame emits.
+// the normal of the surface under it, as decal_turn_encode of
+// decal_normal.slang writes it; Surface: roughness, metallic and occlusion; Emission: in render units, while a decal of the frame emits.
 Decal_Target :: enum u8 {Color, Normal, Surface, Emission}
 Decal_Targets :: bit_set[Decal_Target;u8]
 
@@ -1370,7 +1370,7 @@ pass_blend_begin :: proc(s: ^Stage_Pass, name := "blended") {
 pass_decal_begin :: proc(s: ^Stage_Pass, name := "decals") {
 	p := s.pass
 	rhi.cmd_timestamp(p.cmd, name)
-	pass := decal_pass(p, name, .Load)
+	pass := decal_pass(p, name)
 	rhi.cmd_begin_render_pass(p.cmd, &pass)
 }
 

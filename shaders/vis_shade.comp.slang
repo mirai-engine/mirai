@@ -36,10 +36,9 @@
 #else
 #define MIRAI_SIMPLE_INPUTS false
 #endif
-#include "vis_surface.slang"
-
 #define VIS_BIN_SLOT SLOT_PASS3
 #include "vis_work.slang"
+#include "vis_surface.slang"
 
 // What a pixel shows the others of its quad; no plane where it holds no
 // surface, and no coat normal where it holds no coat.

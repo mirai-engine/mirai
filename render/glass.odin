@@ -86,7 +86,20 @@ ensure_glass_targets :: proc(p: ^Pass) -> bool {
 		}
 	}
 	if (p.glass_refracts || p.glass_medium != 0) && !scene_copy_target(r, t) {return false}
-	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "glass z")
+	return glass_depth_target(p, false)
+}
+
+// The private Z of the peels lives within one render pass, in tile memory.
+// stored: a peel may split and load it again, so it takes memory of its own,
+// which the view then keeps.
+@(private)
+glass_depth_target :: proc(p: ^Pass, stored: bool) -> bool {
+	r, t := p.r, p.t
+	if stored && t.glass_zbuffer != 0 && .Transient in rhi.texture_desc(r.device, t.glass_zbuffer).usage {
+		rhi.texture_destroy(r.device, t.glass_zbuffer)
+		t.glass_zbuffer = 0
+	}
+	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target} if stored else {.Depth_Target, .Transient}, "glass z")
 }
 
 // Room for one word for each tile of the view. The layers use the list in turn.
@@ -378,9 +391,14 @@ translucent_entry_draw :: proc(p: ^Pass, run: ^Translucent_Run, stage: ^rhi.Pipe
 // record can flush at most one run. Reserve the next entry and a pending run
 // as in glass_raster, even though draw_cursor includes earlier passes too.
 @(private)
-glass_depth_attachment :: proc "contextless" (p: ^Pass) -> rhi.Depth_Attachment {
+glass_can_split :: proc "contextless" (p: ^Pass) -> bool {
 	UNSPLIT :: rhi.MAX_RENDER_PASS_COMMANDS / RUN_COMMANDS - asset.MESH_MAX_SLOTS - 1
-	return {texture = p.t.glass_zbuffer, load = .Clear, store = .Dont_Care if p.draw_cursor <= UNSPLIT else .Store}
+	return p.draw_cursor > UNSPLIT
+}
+
+@(private)
+glass_depth_attachment :: proc "contextless" (p: ^Pass) -> rhi.Depth_Attachment {
+	return {texture = p.t.glass_zbuffer, load = .Clear, store = .Store if glass_can_split(p) else .Dont_Care}
 }
 
 // Split between complete instances so the command count stays within the pass bound.
@@ -427,7 +445,7 @@ glass_can_exit :: proc "contextless" (p: ^Pass) -> bool {
 glass_layers :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "glass layers")
-	if !translucent_draws_record(p) {
+	if !translucent_draws_record(p) || p.draw_glass && glass_can_split(p) && !glass_depth_target(p, true) {
 		// While the lists grow, no stage may sample unwritten layers.
 		p.draw_glass, p.draw_water, p.draw_forward = false, false, false
 		return

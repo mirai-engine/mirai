@@ -1,6 +1,5 @@
 package decals
 
-import "core:math/linalg"
 import "core:mem"
 import "core:testing"
 import render "mirai:engine/render"
@@ -14,10 +13,8 @@ import mm "mirai:std/math"
 
 @(test)
 decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
-    shaders,problem:=gpu.shader_assets_load(#directory+"/../../../.mirai/test-shaders/decals")
-    if !testing.expect(t,problem=="",problem) {return}
     device:=shared_device.take_or_skip(t)
-    if device==nil {gpu.shader_assets_destroy(&shaders);return}
+    if device==nil {return}
     tracker:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracker,context.allocator)
     defer mem.tracking_allocator_destroy(&tracker)
@@ -28,7 +25,7 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
     settings:=gpu.DEFAULT_SETTINGS
     settings.taa=false
     if !testing.expect(t,gpu.renderer_init(r,{
-        device=device,width=64,height=64,settings=settings,shaders=&shaders,allocator=allocator,
+        device=device,width=64,height=64,settings=settings,allocator=allocator,
     }),r.error) {return}
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{
@@ -46,20 +43,17 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
         pixels={255,255,255,128},width=1,height=1,name="decal test opacity",
     })
     if !testing.expect(t,masked,r.error) {return}
-    state:=new(Decals_Gpu)
-    defer {decals_gpu_free(state);free(state)}
-    box:=mm.transform_matrix({scale={2,1,2},rotation=mm.TRANSFORM_IDENTITY.rotation})
+    box:=mm.Transform{scale={2,1,2},rotation=mm.TRANSFORM_IDENTITY.rotation}
     // Red over half of what is under it, with its normal map, roughness and
     // metallic; then blue over half of that, its color alone.
-    lower:=Gpu_Decal{
-        to_box=mm.mat4_rows(linalg.inverse(box)),to_world=mm.mat4_rows(box),
-        color={1,0,0,1},texture=render.texture_index(mask),
-        normal_map=render.texture_index(normal_map),
-        normal_density=1,roughness=0.2,metallic=1,writes=u32(transmute(u8)asset.Decal_Writes{.Color,.Normal,.Surface}),
+    given:=[2]Decal{
+        {color={1,0,0,1},roughness=0.2,metallic=1,writes={.Color,.Normal,.Surface}},
+        {color={0,0,1,0.5},writes={.Color}},
     }
-    upper:=lower
-    upper.color,upper.texture,upper.normal_map,upper.writes={0,0,1,0.5},max(u32),max(u32),u32(transmute(u8)asset.Decal_Writes{.Color})
-    append(&state.items,lower,upper)
+    decals:=[2]render.Projected_Decal{
+        decal_projected(given[0],box,render.texture_index(mask),render.texture_index(normal_map)),
+        decal_projected(given[1],box,max(u32),max(u32)),
+    }
     camera:=gpu.Camera{position={0,3,0},forward={0,-1,0},up={0,0,-1},height=4,
                        projection=.Orthographic,near=0.1,far=10}
     floor:=mm.transform_matrix({
@@ -78,7 +72,7 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
         normal:=make([][4]f16,w*h,context.temp_allocator)
         reflectance:=make([][4]f16,w*h,context.temp_allocator)
         for mode,i in ([3]gpu.Debug_View{.Albedo,.Normal,.Specular}) {
-            decals_submit(state,r)
+            render.frame_projected_decals(r,decals[:])
             if !testing.expect(t,gpu.renderer_frame(r,{camera=camera,inspection={mode=mode}}),r.error) {return}
             rhi.device_wait_idle(device)
             values:=([3][][4]f16{albedo,normal,reflectance})[i]
@@ -105,16 +99,16 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
         }
     }
     for _ in 0..<3 {
-        decals_submit(state,r)
+        render.frame_projected_decals(r,decals[:])
         if !testing.expect(t,gpu.renderer_frame(r,{camera=camera}),r.error) {return}
     }
     rhi.device_wait_idle(device)
-    testing.expect(t,r.targets.normal==0)
+    testing.expect(t,r.targets.normal==0 && r.targets.decals==0)
     before:=rhi.device_stats(device)
     allocations:=tracker.total_allocation_count
     {
         context.allocator=allocator
-        decals_submit(state,r)
+        render.frame_projected_decals(r,decals[:])
         testing.expect(t,gpu.renderer_frame(r,{camera=camera}),r.error)
     }
     testing.expect_value(t,tracker.total_allocation_count,allocations)

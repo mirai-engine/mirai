@@ -6,7 +6,9 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:render/abi"
 import "mirai:rhi"
+import mm "mirai:std/math"
 
 @(private = "file")
 decal_settings :: proc() -> Settings {
@@ -347,6 +349,256 @@ a_scene_without_decals_draws_no_decal_pass_and_the_same_image :: proc(t: ^testin
 	after, drawn_after := image(t, &f)
 	testing.expect(t, !drawn_after && r.targets.decals == 0 &&
 	               slice.equal(after, before), "removing the last decal releases the targets and restores the original image")
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+@(private = "file")
+projected_red :: proc(position, scale: Vec3, color: Vec4, writes := asset.Decal_Writes{.Color}) -> Projected_Decal {
+	return {to_world = decal_placed(position, scale), color = color, texture = max(u32), normal_map = max(u32), writes = writes}
+}
+
+// The base color and normal inspections, as read_albedo and read_normal give
+// them, of the points of the world with what each frame projects on them.
+@(private = "file")
+projected_seen :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, at: []Vec3, decals: []Projected_Decal) -> (seen: [2]Decal_Seen) {
+	r := f.renderer
+	pixels := make([][4]f16, int(r.targets.width * r.targets.height), context.temp_allocator)
+	for mode in ([2]Debug_View{.Albedo, .Normal}) {
+		frame_projected_decals(r, decals)
+		testing.expect(t, fixture_frame(f, {camera = camera, inspection = {mode = mode}}), r.error)
+		rhi.device_wait_idle(f.device)
+		testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, pixels)), rhi.device_error(f.device))
+		for point, i in at {
+			p := decal_pixel(r, camera, point)
+			c := pixels[p.y * int(r.targets.width) + p.x]
+			v := Vec4{f32(c.x), f32(c.y), f32(c.z), f32(c.w)}
+			if mode == .Albedo {
+				seen[i].albedo = {srgb_byte(v.x), srgb_byte(v.y), srgb_byte(v.z), int(math.round(v.w * 255))}
+			} else {
+				seen[i].normal = {v.x * 2 - 1, v.y * 2 - 1, v.z * 2 - 1, v.w}
+			}
+		}
+	}
+	return
+}
+
+// Decals projected into a box go over each other in the order given and over
+// the mesh decals, by what each writes, on the surfaces inside their box
+// alone, without a decal target of the view.
+@(test)
+projected_decals_compose_in_order_over_the_mesh_decals :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, decal_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	floor := DEFAULT_MATERIAL
+	floor.base_color, floor.roughness = {0, 0, 0}, 0.8
+	materials_set(r, {floor, decal_material({1, 1, 1}, 1, {.Color})})
+	quad := decal_quad(r)
+	ground := Instance_Desc{object_id = 1, mesh = quad, transform = decal_placed({}, {20, 1, 20}), material = 1, tint = 1}
+	mesh := Instance_Desc{object_id = 2, mesh = quad, transform = decal_placed({}, {1, 1, 1}), material = 2, tint = 1}
+	under, beside := Vec3{0.1, 0, 0.1}, Vec3{1.2, 0, 0}
+	at := []Vec3{under, beside}
+	red, blue := projected_red({}, {1, 1, 1}, {1, 0, 0, 0.5}), projected_red({}, {1, 1, 1}, {0, 0, 1, 0.5})
+	wet := projected_red({}, {1, 1, 1}, {0, 1, 0, 0.5}, {.Surface})
+	wet.roughness, wet.metallic = 0.2, 1
+	over := projected_red({0, 1, 0}, {1, 1, 1}, {0, 1, 0, 1}) // its box ends half a metre over the floor
+	Case :: struct {name: string, mesh: bool, decals: []Projected_Decal, linear: Vec3, roughness: f32}
+	for c in ([]Case{
+		{"none", false, {}, {0, 0, 0}, 0.8},
+		{"red then blue", false, {red, blue}, {0.25, 0, 0.5}, 0.8},
+		{"blue then red", false, {blue, red}, {0.5, 0, 0.25}, 0.8},
+		{"a polish", false, {wet}, {0, 0, 0}, 0.5},
+		{"over the floor", false, {over}, {0, 0, 0}, 0.8},
+		{"a mesh decal", true, {}, {1, 1, 1}, 0.8},
+		{"red then blue over a mesh decal", true, {red, blue}, {0.5, 0.25, 0.75}, 0.8},
+	}) {
+		instances := []Instance_Desc{ground, mesh}
+		testing.expect(t, scene_given(r, instances[:2 if c.mesh else 1], nil, {}, {}), r.error)
+		seen := projected_seen(t, &f, DECAL_ABOVE, at, c.decals)
+		want := [3]int{srgb_byte(c.linear.x), srgb_byte(c.linear.y), srgb_byte(c.linear.z)}
+		got := seen[0].albedo
+		testing.expectf(t, abs(got.r - want.r) <= 3 && abs(got.g - want.g) <= 3 && abs(got.b - want.b) <= 3, "%s: %v, not %v", c.name, got, want)
+		testing.expectf(t, abs(seen[0].normal.w - c.roughness) < 0.01, "%s: roughness %f", c.name, seen[0].normal.w)
+		testing.expectf(t, seen[1].albedo.rgb == {} && abs(seen[1].normal.w - 0.8) < 0.01, "%s: beside it the floor is as it was: %v", c.name, seen[1])
+		testing.expectf(t, (r.targets.decals != 0) == c.mesh, "%s: only a mesh decal takes targets", c.name)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A decal on a step stays on it up to the silhouette: the pixels of the floor
+// far under its edge show the floor alone, those of the step the decal whole.
+// Its sides, which the projection runs along, fade.
+@(test)
+a_projected_decal_ends_at_the_silhouette_of_its_surface :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 128, 128, decal_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	floor := DEFAULT_MATERIAL
+	floor.base_color = {0, 0, 0}
+	materials_set(r, {floor})
+	quad := decal_quad(r)
+	ground := Instance_Desc{object_id = 1, mesh = quad, transform = decal_placed({0, -4, 0}, {20, 1, 20}), material = 1, tint = 1}
+	step := Instance_Desc{object_id = 2, mesh = quad, transform = decal_placed({}, {1, 1, 1}), material = 1, tint = 1}
+	testing.expect(t, scene_given(r, {ground, step}, nil, {}, {}), r.error)
+	decal := projected_red({}, {3, 1, 3}, {1, 0, 0, 1})
+	decal.fade = 0.3
+	frame_projected_decals(r, {decal})
+	testing.expect(t, fixture_frame(&f, {camera = DECAL_ABOVE, inspection = {mode = .Albedo}}), r.error)
+	rhi.device_wait_idle(f.device)
+	w, h := int(r.targets.width), int(r.targets.height)
+	pixels := make([][4]f16, w * h, context.temp_allocator)
+	testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, pixels)), rhi.device_error(f.device))
+	low, high := decal_pixel(r, DECAL_ABOVE, {-0.5, 0, -0.5}), decal_pixel(r, DECAL_ABOVE, {0.5, 0, 0.5})
+	red, mixed, stray := 0, 0, 0
+	for y in 0 ..< h {
+		for x in 0 ..< w {
+			c := f32(pixels[y * w + x].x)
+			inside := x > low.x && x < high.x && y > low.y && y < high.y
+			outside := x < low.x - 1 || x > high.x + 1 || y < low.y - 1 || y > high.y + 1
+			if c > 0.99 {red += 1} else if c > 0.01 {mixed += 1}
+			if inside && c < 0.99 || outside && c > 0.01 {stray += 1}
+		}
+	}
+	testing.expectf(t, red > 100 && mixed == 0 && stray == 0, "%d pixels red, %d in between, %d on the wrong surface", red, mixed, stray)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A surface on the very face of the box takes the decal whole from every side: rounding leaves no hole in it.
+@(test)
+a_projected_decal_covers_a_surface_on_the_face_of_its_box :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 128, 128, decal_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	floor := DEFAULT_MATERIAL
+	floor.base_color = {0, 0, 0}
+	materials_set(r, {floor})
+	turned := mm.transform_matrix({position = {3.5, 1.2, -3}, rotation = mm.quat_axis_angle({0, 1, 0}, 0.7), scale = {1.2, 1, 1.2}})
+	top := Instance_Desc{object_id = 1, mesh = decal_quad(r), transform = turned, material = 1, tint = 1}
+	testing.expect(t, scene_given(r, {top}, nil, {}, {}), r.error)
+	decal := projected_red({3.5, 0, -3}, {3.4, 2.4, 3.4}, {1, 0, 0, 1})
+	pixels := make([][4]f16, int(r.targets.width * r.targets.height), context.temp_allocator)
+	for angle in 0 ..< 5 {
+		a := f32(angle) * 1.3
+		away := Vec3{1.1 * math.cos(a), 0.9, 1.1 * math.sin(a)}
+		camera := Camera{position = Vec3{3.5, 1.2, -3} + away, forward = -away, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		frame_projected_decals(r, {decal})
+		testing.expect(t, fixture_frame(&f, {camera = camera, inspection = {mode = .Albedo}}), r.error)
+		rhi.device_wait_idle(f.device)
+		testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, pixels)), rhi.device_error(f.device))
+		holes, shown := 0, 0
+		for y in 44 ..< 84 {
+			for x in 44 ..< 84 {
+				shown += 1
+				if f32(pixels[y * int(r.targets.width) + x].x) < 0.99 {holes += 1}
+			}
+		}
+		testing.expectf(t, holes == 0, "from the side %d, %d of %d pixels show the surface alone", angle, holes, shown)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// More decals than a thread of a tile tests keep their order, and past what a view draws the lower ones go.
+@(test)
+many_projected_decals_keep_their_order :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, decal_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	materials_set(r, {DEFAULT_MATERIAL})
+	ground := Instance_Desc{object_id = 1, mesh = decal_quad(r), transform = decal_placed({}, {20, 1, 20}), material = 1, tint = 1}
+	testing.expect(t, scene_given(r, {ground}, nil, {}, {}), r.error)
+	decals := make([]Projected_Decal, abi.PROJECTED_DECALS_MAX + 5, context.temp_allocator)
+	for count in ([]int{40, 100, len(decals)}) {
+		for &d, i in decals[:count] {d = projected_red({}, {1, 1, 1}, {1, 0, 0, 1} if i < count - 1 else {0, 0, 1, 1})}
+		seen := projected_seen(t, &f, DECAL_ABOVE, {{0.1, 0, 0.1}}, decals[:count])
+		testing.expectf(t, seen[0].albedo.rgb == {0, 0, 255}, "%d decals: the last one is on top: %v", count, seen[0].albedo)
+		testing.expect_value(t, r.stats.projected_decals_dropped, u32(max(count - abi.PROJECTED_DECALS_MAX, 0)))
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A decal behind the camera runs no pass, takes no target and leaves the image
+// as it was, byte for byte; one that shows takes no memory of a target. The
+// frames after the first of each make nothing.
+@(test)
+projected_decals_cost_nothing_out_of_sight :: proc(t: ^testing.T) {
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, decal_settings(), desc = {allocator = mem.tracking_allocator(&tracker)}) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	materials_set(r, {DEFAULT_MATERIAL})
+	ground := Instance_Desc{object_id = 1, mesh = decal_quad(r), transform = decal_placed({}, {20, 1, 20}), material = 1, tint = 1}
+	sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, {ground}, nil, sun, {}), r.error)
+	rhi.timestamps_want(f.device, true)
+	defer rhi.timestamps_want(f.device, false)
+	image :: proc(t: ^testing.T, f: ^Fixture, decals: []Projected_Decal) -> (pixels: []u8, pass: bool) {
+		r := f.renderer
+		for _ in 0 ..< 4 {
+			frame_projected_decals(r, decals)
+			testing.expect(t, fixture_frame(f, {camera = DECAL_ABOVE}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		for timing in renderer_stats(r).timings {pass ||= timing.name == "decal tiles" || timing.name == "decals"}
+		ok: bool
+		pixels, _, _, ok = renderer_capture(r, context.temp_allocator)
+		testing.expect(t, ok)
+		return
+	}
+	before, _ := image(t, &f, nil)
+	glow := projected_red({}, {1, 1, 1}, {1, 0, 0, 1}, {.Color, .Emission})
+	glow.emission = 1000
+	behind := glow
+	behind.to_world = decal_placed({0, 6, 0}, {1, 1, 1})
+	away, ran := image(t, &f, {behind})
+	testing.expect(t, !ran && slice.equal(away, before) && r.targets.decals == 0 && r.main.targets.decals == 0, "a decal out of the frustum changes nothing")
+	with, drawn := image(t, &f, {behind, glow})
+	testing.expect(t, drawn && !slice.equal(with, before) && r.targets.decals == 0, "a decal that shows and emits needs no target")
+	device, allocations := rhi.device_stats(f.device), tracker.total_allocation_count
+	for k in 0 ..< 4 {
+		decals := [2]Projected_Decal{behind, glow}
+		decals[1].to_world = decal_placed({0.05 * f32(k), 0, 0}, {1, 1, 1})
+		frame_projected_decals(r, decals[:])
+		testing.expect(t, fixture_frame(&f, {camera = DECAL_ABOVE}), r.error)
+	}
+	testing.expect_value(t, tracker.total_allocation_count, allocations)
+	testing.expect_value(t, rhi.device_stats(f.device), device)
+	after, _ := image(t, &f, nil)
+	testing.expect(t, slice.equal(after, before))
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The bytes of the decal targets keep the dark colors and the still normals of mesh decals at any coverage.
+@(test)
+the_decal_targets_keep_dark_colors_and_still_normals :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, decal_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	floor := DEFAULT_MATERIAL
+	floor.base_color = {0, 0, 0}
+	quad := decal_quad(r)
+	ground := Instance_Desc{object_id = 1, mesh = quad, transform = decal_placed({}, {20, 1, 20}), material = 1, tint = 1}
+	top := Instance_Desc{object_id = 2, mesh = quad, transform = decal_placed({}, {1, 1, 1}), material = 2, tint = 1}
+	under := Vec3{0.1, 0, 0.1}
+	bare: Decal_Seen
+	for opacity, i in ([]f32{0, 0.2, 0.37, 0.5, 0.83, 1}) {
+		materials_set(r, {floor, decal_material({0.01, 0.02, 0.04}, opacity, {.Color, .Normal})})
+		testing.expect(t, scene_given(r, {ground, top}, nil, {}, {}), r.error)
+		seen := decal_seen(t, &f, DECAL_ABOVE, under)
+		if i == 0 {bare = seen; continue}
+		testing.expect_value(t, rhi.texture_desc(f.device, r.targets.decals).format, rhi.Format.RGBA8_Srgb)
+		for linear, k in ([3]f32{0.01, 0.02, 0.04}) {
+			testing.expectf(t, abs(seen.albedo[k] - srgb_byte(linear * opacity)) <= 1, "opacity %f: %v", opacity, seen.albedo)
+		}
+		testing.expectf(t, seen.normal.xyz == bare.normal.xyz, "opacity %f turned a still normal: %v, %v", opacity, seen.normal, bare.normal)
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

@@ -5,7 +5,7 @@
 // its material is evaluated and never lit. Each target blends premultiplied
 // with the coverage (opacity times alpha) of what the decal writes there, and
 // zero where it writes nothing (asset.Decal_Writes): its base color; the
-// difference of its shading normal from its smooth normal; its roughness,
+// difference of its shading normal from its smooth normal (decal_normal.slang); its roughness,
 // metallic and occlusion; its emission, in render units.
 //
 // emissive: the view has the emission target, while a decal emits.
@@ -15,6 +15,7 @@
 #define MIRAI_MATERIAL_NO_LAYERS true
 #define MIRAI_TEXTURE_FEEDBACK
 #include "raster.slang"
+#include "decal_normal.slang"
 
 struct Stage_Output {
     [[vk::location(0)]] float4 color : SV_Target0;
@@ -48,7 +49,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Stage_Output output = (Stage_Output)0;
     covered = decal_snapped(covered).x;
     if ((writes & DECAL_WRITE_COLOR) != 0u) output.color = decal_snapped(float4(saturate(f.values.base_color), 1.0)) * covered;
-    if ((writes & DECAL_WRITE_NORMAL) != 0u) output.normal = decal_snapped(float4(f.normal - smooth, 1.0)) * covered;
+    if ((writes & DECAL_WRITE_NORMAL) != 0u) output.normal = decal_snapped(float4(decal_turn_encode(f.normal - smooth), 1.0)) * covered;
     if ((writes & DECAL_WRITE_SURFACE) != 0u) output.surface = decal_snapped(float4(f.material_roughness, f.values.metallic, f.values.occlusion, 1.0)) * covered;
 #ifdef MIRAI_DECAL_EMISSIVE
     if ((writes & DECAL_WRITE_EMISSION) != 0u) output.emission = float4(finite_or_zero(f.values.emission), 1.0) * covered;

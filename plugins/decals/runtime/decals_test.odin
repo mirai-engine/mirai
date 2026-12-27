@@ -1,24 +1,25 @@
 package decals
 
-import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
-import render "mirai:engine/render"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
-// A decal goes to the shaders relative to the origin the renderer draws from:
-// its box from where its place is, and its place by the origin.
+// The renderer takes a decal where its entity is, with what it can write: no normal
+// without its map, and nothing in a box without volume.
 @(test)
-decals_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
-    pose:=mm.Transform{position={-20000.25,12,15000.5},rotation=mm.quat_axis_angle({0,1,0},0.6),scale={2,1,3}}
-    to_world:=mm.transform_matrix(pose)
-    d:=Gpu_Decal{to_box=mm.mat4_rows(linalg.inverse(to_world)),to_world=mm.mat4_rows(to_world),color=1}
-    origin:=[3]f32{-19456,0,15360}
-    relative:=decal_relative(d,origin)
-    testing.expect_value(t,relative.to_box,render.origin_from_place(d.to_box,pose.position,origin))
-    testing.expect_value(t,relative.to_world,render.origin_to_world(d.to_world,origin))
-    testing.expect_value(t,relative.color,d.color)
+a_decal_goes_to_the_renderer_with_its_box :: proc(t:^testing.T) {
+    none:=max(u32)
+    place:=mm.Transform{position={-20000.25,12,15000.5},rotation=mm.quat_axis_angle({0,1,0},0.6),scale={2,1,3}}
+    d:=DECAL_DEFAULT
+    d.writes,d.roughness,d.metallic,d.emission={.Color,.Normal,.Emission},2,-1,{1,2,3}
+    p:=decal_projected(d,place,7,none)
+    testing.expect(t,p.to_world==mm.transform_matrix(place) && p.color==d.color && p.fade==d.fade && p.emission==d.emission)
+    testing.expect(t,p.texture==7 && p.normal_map==none && p.roughness==1 && p.metallic==0)
+    testing.expect_value(t,p.writes,asset.Decal_Writes{.Color,.Emission})
+    testing.expect_value(t,decal_projected(d,place,none,9).writes,d.writes)
+    place.scale.y=0
+    testing.expect_value(t,decal_projected(d,place,7,9).writes,asset.Decal_Writes{})
 }
 
 // Without writes a decal changes what its fields give a value to; with them, that alone.

@@ -1302,6 +1302,51 @@ glass_cost_counts_only_forward_fragments_by_mesh_and_material :: proc(t: ^testin
 	testing.expect_value(t, cost.meshes[sheet].translucent_fragments, 2 * pixels)
 }
 
+// The private Z of the peel lives in tile memory while no pass of it can
+// split. With panes enough to split one it takes memory of its own, and they
+// make the same sheet as one pane of their size.
+@(test)
+glass_private_depth_takes_memory_only_when_the_peel_can_split :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := glass_settings()
+	settings.sun_shadows = false
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r, d := f.renderer, f.device
+	camera := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+	                 fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	center :: proc(t: ^testing.T, f: ^Fixture, camera: Camera) -> Vec3 {
+		r := f.renderer
+		// The lists of the draws grow the frame after they ask.
+		for _ in 0 ..< 4 {testing.expect(t, fixture_frame(f, {camera = camera}), r.error)}
+		rhi.device_wait_idle(f.device)
+		pixels := make([][4]f16, int(r.targets.width * r.targets.height), context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, pixels)), rhi.device_error(f.device))
+		c := pixels[(r.targets.height / 2 + 3) * r.targets.width + r.targets.width / 2 + 3]
+		return {f32(c.x), f32(c.y), f32(c.z)}
+	}
+	pane_given(t, &f)
+	one := center(t, &f, camera)
+	testing.expect(t, .Transient in rhi.texture_desc(d, r.targets.glass_zbuffer).usage)
+	if rhi.device_info(d).backend == .Metal {testing.expect_value(t, rhi.texture_bytes(d, r.targets.glass_zbuffer), u64(0))}
+
+	SIDE :: 75
+	#assert(SIDE * SIDE > rhi.MAX_RENDER_PASS_COMMANDS / 3)
+	sheet := sheet_mesh(r)
+	instances := make([]Instance_Desc, SIDE * SIDE + 1, context.temp_allocator)
+	instances[0] = {object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}}
+	size := f32(2) / SIDE
+	for &pane, i in instances[1:] {
+		at := Vec3{(f32(i % SIDE) + 0.5) * size - 1, 1, (f32(i / SIDE) + 0.5) * size - 1}
+		pane = {object_id = u64(i + 2), mesh = sheet, transform = placed(at, {size, 1, size}), material = 1, tint = {1, 1, 1}}
+	}
+	testing.expect(t, scene_given(r, instances, nil, SUN, {}), r.error)
+	many := center(t, &f, camera)
+	testing.expect(t, .Transient not_in rhi.texture_desc(d, r.targets.glass_zbuffer).usage)
+	testing.expectf(t, linalg.length(one - many) < 0.01, "one pane %v, many %v", one, many)
+	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation: %s", rhi.device_validation_message(d))
+}
+
 @(test)
 glass_targets_follow_the_first_draw_of_each_view :: proc(t: ^testing.T) {
 	f: Fixture

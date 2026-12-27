@@ -85,6 +85,8 @@ Pass :: struct {
 	surface_needs:  Surface_Needs,
 	decals:         bool, // the view can see a decal or an extension requests the Decal stage
 	decal_emission: bool, // and one of them emits: the view has the emission target
+	decal_cleared:  bool, // a pass of this view cleared the decal targets
+	projected:      Projected_View, // the decals projected into a box it sees (projected_decals.odin)
 	nested_constants: [NESTED_VIEW_CAPACITY]rhi.Transient,
 	export_normal: bool, // a postprocess reads the normal after shading
 	maps:           bool, // the view drew the maps of the sun this frame (shadow_atlas_pass)
@@ -446,7 +448,7 @@ Kept_View :: struct {
     display:Display_Transform,
     indirect:f32,
     highlight,outlines:Highlight_Style,
-    debug,pipelines:u64,
+    debug,pipelines,decals:u64,
 }
 
 @(private)
@@ -490,7 +492,8 @@ frame_work :: proc(r:^Renderer,f:Frame_Desc) -> Frame_Work {
        v.carried!={} || postprocess_list(r,v.camera).count>0 {return .Draw}
     key:=Kept_View{camera=v.camera,rect=v.rect,settings=r.settings,sun=s.sun,environment=s.environment,
         exposure=s.exposure,display=s.display,indirect=s.indirect,highlight=r.highlight,
-        outlines=r.outlines,pipelines=renderer_pipelines_made(r)}
+        outlines=r.outlines,pipelines=renderer_pipelines_made(r),
+        decals=base.hash64(mem.slice_to_bytes(r.projected_decals[:]))}
     for lines in f.debug {
         if lines.count<0 || lines.count>len(lines.vertices) {return .Draw}
         flags:=u64(lines.triangles)*2+u64(lines.depth_test)
@@ -592,6 +595,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         r.blend_reads_depth=false
         r.blend_reads_opaque=false
         r.main_pipeline=0;r.decal_emission_asked=false;r.eye_medium_count=0;r.solid_top_count=0
+        clear(&r.projected_decals)
         r.media_count=0;r.media_zone_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
@@ -712,7 +716,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     depth_probes_begin(r,cmd,slot,frame.probes)
     extension_readbacks_take(r,slot)
     r.stats.counters=r.counters.counters[:r.counters.count]
-    r.stats.ui_vertices_dropped,r.stats.debug_vertices_dropped=0,0
+    r.stats.ui_vertices_dropped,r.stats.debug_vertices_dropped,r.stats.projected_decals_dropped=0,0,0
     r.stats.ui_shapes_dropped,r.stats.ui_layers_dropped=0,0
     r.ui_shape_written,r.ui_shape_cache_count,r.ui_vertex_cache_count=0,0,0
     ui_written:=0
@@ -1232,6 +1236,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	p.surface_needs = view_surface_needs(p, &f)
 	p.decals = (p.draw && .Decals in p.surface_needs || stage_asked(r, .Decal)) && renderer_feature(r, .Decals)
 	p.decal_emission = p.decals && (p.draw && .Decal_Emission in p.surface_needs || r.decal_emission_asked)
+	projected_decals_view(p, &f)
 	if !opaque_targets_prepare(p) || !transient_targets(p) {return false}
 	if t.rest != 0 {f.flags |= FRAME_FLAG_SWAY}
 	// The function vertex of each program of the batches drawn moves them once its stages are made.
@@ -1621,6 +1626,7 @@ pass_visibility :: proc(p: ^Pass) -> bool {
 	}
 	if p.cost != 0 && p.draw {cost_pixels(p)}
 	if p.decals {pass_decals(p)}
+	if p.projected.count > 0 {projected_decals_pass(p)}
 	cull_stats_fold(r, cmd, false)
 	rest_pass(p)
 	if p.first && stage_asked(r, .Simulate) {

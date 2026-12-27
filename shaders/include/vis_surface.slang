@@ -1,5 +1,8 @@
 #include "visibility.slang"
 #include "decal_buffer.slang"
+#ifdef VIS_BIN_SLOT
+#include "projected_decals.slang"
+#endif
 
 // The visible clusters (cull_bins.comp).
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Visible_Cluster> visible : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
@@ -73,7 +76,7 @@ Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input, out f
     input.in_world = position;
     float3 wx = visibility_barycentrics(at + float3(edges.a.x, edges.b.x, edges.c.x) * (2.0 * frame.inv_resolution.x));
     float3 wy = visibility_barycentrics(at - float3(edges.a.y, edges.b.y, edges.c.y) * (2.0 * frame.inv_resolution.y));
-    if (mirai_program_position_gradients) {
+    if (mirai_program_position_gradients || MIRAI_DECALS) {
         material_world_gradients[0] =
             world[0] * wx.x + world[1] * wx.y + world[2] * wx.z - position;
         material_world_gradients[1] =
@@ -163,7 +166,12 @@ Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input, out f
     Mirai_Surface_Context ctx = fragment_context(input, inst, m, to_camera, n);
     Fragment f = fragment_evaluate(input, m, to_camera, ctx, n, given);
     if (MIRAI_DECALS) {
-        decal_apply(f, int2(pixel), fragment_turned(input, to_camera) ? -interpolated : interpolated);
+        float3 smooth = fragment_turned(input, to_camera) ? -interpolated : interpolated;
+        Decal_Layers layers = decal_layers(int2(pixel));
+#ifdef VIS_BIN_SLOT
+        projected_decals_blend(layers, uint2(pixel), input.in_world, smooth, to_camera);
+#endif
+        decal_apply(f, layers, smooth);
     }
     return f;
 }

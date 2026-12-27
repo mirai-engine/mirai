@@ -1,6 +1,5 @@
 package decals
 
-import "core:math/linalg"
 import "core:slice"
 import "mirai:asset"
 import "mirai:core"
@@ -40,33 +39,15 @@ decal_writes :: proc "contextless" (d:Decal) -> (writes:asset.Decal_Writes) {
     return writes!={}?writes:{.Color}
 }
 
-// decal_box.slang
-@(private)
-Gpu_Decal :: struct {
-    to_box:[3][4]f32,   // from the world to its box
-    to_world:[3][4]f32, // from its box to the world
-    color:[4]f32,
-    emission:[4]f32,    // rgb nits, a the fade
-    texture:u32,
-    normal_map:u32,
-    density:f32,
-    normal_density:f32,
-    roughness,metallic:f32,
-    writes:u32,         // asset.Decal_Writes; Normal only with a normal map
-    pad:u32,
-}
-#assert(size_of(Gpu_Decal)==160)
-
 @(private)
 Sorted :: struct {order:i32,entity:core.Entity,row:int}
 
-// What the renderer draws the decals of the frame with: as many as the world
+// The decals of the frame as the renderer takes them: as many as the world
 // has, the lower ones first.
 @(storage,life="host")
 Decals_Gpu :: struct {
-    items:[dynamic]Gpu_Decal,
+    items:[dynamic]render.Projected_Decal,
     sorted:[dynamic]Sorted,
-    emission:bool, // one of them writes emission
 }
 
 decals_gpu_free :: proc(state:^Decals_Gpu) {
@@ -76,7 +57,8 @@ decals_gpu_free :: proc(state:^Decals_Gpu) {
     state^={}
 }
 
-// The decals of the world into the frame, the lower ones first.
+// The decals of the world into the frame, the lower ones first. Each view of
+// it draws those its frustum meets.
 @(step="render",loops="game editor",after="render_sync")
 decals_render :: proc(
     state:^Decals_Gpu,decals:^core.Table(Decal,.Read),
@@ -85,7 +67,6 @@ decals_render :: proc(
 ) {
     clear(&state.items)
     clear(&state.sorted)
-    state.emission=false
     if assets==nil || core.count(decals)==0 {return}
     for row in 0..<core.count(decals) {
         e:=core.entity_at(decals,row)
@@ -99,78 +80,32 @@ decals_render :: proc(
     for item in state.sorted {
         decal:=core.at(decals,item.row)
         world,_:=core.get(worlds,item.entity)
-        if !(abs(world.scale.x*world.scale.y*world.scale.z)>=1e-12) {continue}
-        to_world:=mm.transform_matrix(world.transform)
-        entry:=Gpu_Decal{
-            to_box=mm.mat4_rows(linalg.inverse(to_world)),to_world=mm.mat4_rows(to_world),
-            color=decal.color,
-            emission={decal.emission.x,decal.emission.y,decal.emission.z,decal.fade},
-            texture=max(u32),normal_map=max(u32),
-            roughness=clamp(decal.roughness,0,1),metallic=clamp(decal.metallic,0,1),
-        }
-        entry.texture,entry.density=decal_texture(assets,decal.texture,world.scale)
-        entry.normal_map,entry.normal_density=decal_texture(assets,decal.normal_map,world.scale)
-        writes:=decal_writes(decal)
-        if entry.normal_map==max(u32) {writes-={.Normal}}
-        if writes=={} {continue}
-        entry.writes=u32(transmute(u8)writes)
-        state.emission||=.Emission in writes
+        entry:=decal_projected(decal,world.transform,decal_texture(assets,decal.texture),decal_texture(assets,decal.normal_map))
+        if entry.writes=={} {continue}
         if _,error:=append(&state.items,entry);error!=nil {break}
     }
     host.assets_commit(assets)
-    decals_submit(state,renderer)
+    render.frame_projected_decals(renderer,state.items[:])
 }
 
-// The Decal stage of the next frame draws the decals of state.
+// A decal where it is, with its images in the texture table (max(u32): none). It writes
+// nothing in a box without volume, nor a normal without its map.
 @(private)
-decals_submit :: proc(state:^Decals_Gpu,renderer:^render.Renderer) {
-    if len(state.items)==0 {return}
-    if state.emission {render.frame_decal_emission(renderer)}
-    render.frame_node(renderer,{stage=.Decal,name="decals",uses={{resource=.Depth}},record=decals_record,user=state})
+decal_projected :: proc(d:Decal,place:mm.Transform,texture,normal_map:u32) -> (p:render.Projected_Decal) {
+    writes:=decal_writes(d)
+    if normal_map==max(u32) {writes-={.Normal}}
+    if !(abs(place.scale.x*place.scale.y*place.scale.z)>=1e-12) {writes={}}
+    return {
+        to_world=mm.transform_matrix(place),color=d.color,emission=d.emission,fade=d.fade,
+        texture=texture,normal_map=normal_map,
+        roughness=clamp(d.roughness,0,1),metallic=clamp(d.metallic,0,1),writes=writes,
+    }
 }
 
 @(private)
-decal_texture :: proc(assets:^host.Assets,id:base.Asset_Id,scale:[3]f32) -> (u32,f32) {
-    if id=={} {return max(u32),0}
+decal_texture :: proc(assets:^host.Assets,id:base.Asset_Id) -> u32 {
+    if id=={} {return max(u32)}
     texture:=host.assets_texture_image(assets,id)
-    if texture==nil || texture.handle==0 || texture.failed {return max(u32),0}
-    return render.texture_index(texture.handle),
-           max(f32(texture.width)/max(abs(scale.x),1e-4),
-               f32(texture.height)/max(abs(scale.z),1e-4))
-}
-
-// A decal for shaders whose places are relative to origin (the origin the
-// renderer draws from): its place moves by it, and its box is found from there.
-@(private)
-decal_relative :: proc "contextless" (d:Gpu_Decal,origin:[3]f32) -> Gpu_Decal {
-    d:=d
-    place:=[3]f32{d.to_world[0].w,d.to_world[1].w,d.to_world[2].w}
-    d.to_box=render.origin_from_place(d.to_box,place,origin)
-    d.to_world=render.origin_to_world(d.to_world,origin)
-    return d
-}
-
-// The box of each decal into the decal targets of the view, after the decals
-// of the scene: the pixels it covers find the surface under them from the
-// depth of the view.
-@(private)
-decals_record :: proc(pass:^render.Pass,user:rawptr) {
-    state:=cast(^Decals_Gpu)user
-    count:=len(state.items)
-    targets:=render.pass_decal_targets(pass)
-    pipeline:=render.pass_stage_pipeline(pass,{
-        stage=.Decal,shader="decal_box",fragment="decal_box_emissive" if .Emission in targets else "",
-        targets=targets,blend=.Premultiplied,name="projected decals",
-    })
-    if pipeline==0 || count==0 {return}
-    rows,ok:=render.pass_rows_upload(pass,raw_data(state.items),count*size_of(Gpu_Decal))
-    if !ok {return}
-    placed:=([^]Gpu_Decal)(rows.ptr)[:count]
-    for item,i in state.items {placed[i]=decal_relative(item,pass.origin)}
-    render.pass_decal_begin(pass,"projected decals")
-    render.pass_pipeline(pass,pipeline)
-    render.pass_resource(pass,1,.Depth)
-    render.pass_rows(pass,0,rows)
-    render.pass_draw(pass,36,u32(count))
-    render.pass_end(pass)
+    if texture==nil || texture.handle==0 || texture.failed {return max(u32)}
+    return render.texture_index(texture.handle)
 }

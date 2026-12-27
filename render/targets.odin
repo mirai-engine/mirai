@@ -44,7 +44,7 @@ TRANSIENT_WRITTEN :: rhi.Texture_Usage{.Sampled, .Storage}
 
 TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Visibility        = {.Visibility, .Scene, .R32_Uint, TRANSIENT_DRAWN, "visibility"},
-	.Decals            = {.Decals, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "decal layers"},
+	.Decals            = {.Decals, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "decal layers"},
 	.Direct_Blockers   = {.Direct_Work, .Points, .R32_Uint, TRANSIENT_WRITTEN, "direct blockers"},
 	.Direct_Samples    = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct samples"},
 	.Direct_Sun        = {.Direct_Work, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun"},
@@ -215,9 +215,11 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 
 // The format of a target of a key. The metadata of the glass widens to hold
 // emission beside its ids: a binding more would not fit glass_light.comp.
+// The decal layers widen for the emission of a decal (decal_format).
 @(private)
 transient_format :: proc "contextless" (key: Transient_Key, target: Transient_Target) -> rhi.Format {
 	if key.glass_emission && (target == .Glass_Meta || target == .Glass_Meta_2) {return .RGBA32_Uint}
+	if target == .Decals {return decal_format(key.decal_layers == 4)}
 	descs := TRANSIENT_TARGETS
 	return descs[target].format
 }

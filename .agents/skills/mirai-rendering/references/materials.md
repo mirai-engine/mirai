@@ -210,12 +210,22 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   views; each view lists the clusters of the decal slot that show, `Cluster_Pick.Decal`, into
   multi-draws per program).
 - Draws against `t.depth` after the depth pyramid (`Greater_Equal`, no write, vertex bias
-  `DECAL_SLACK` px). `Targets.decals` holds premultiplied color, normal and surface slices,
-  with a fourth slice for emission when needed. `decal_apply` runs during visibility
-  shading. Nested views skip decals.
+  `DECAL_SLACK` px). `Targets.decals` holds premultiplied color, normal and surface slices of
+  `RGBA8_Srgb` (`decal_normal.slang` encodes the turn of the normal), or four of `RGBA16_Float`
+  while a visible decal emits: `vis_shade.comp` has one slot for them, so they share a format.
+  The first pass of a view clears them. `decal_apply` runs during visibility shading. Nested
+  views skip decals.
 - Without a potential writer in the camera frustum or a `Decal` stage, skip the pass and
   specialize compute shading without `decals`. The heap retains space across camera moves
   until the last corresponding writer leaves the scene.
+- **Projected into a box** (`render/projected_decals.odin`): `frame_projected_decals` gives the
+  boxes of a frame in order. Each view keeps those in its frustum (none: no pass) and
+  `decal_tiles.comp` lists them for each 16x16 tile by its nearest and farthest depth.
+  `projected_decals.slang` blends them over the mesh decals inside `vis_shade.comp`, with the
+  position, normal and gradients of the triangle and no target. Rows and lists go after the bins
+  in `Visibility_Shading.list`, since the stage uses 31 of its 32 slots and a vertex hook the
+  other. A view draws `PROJECTED_DECALS_MAX`; the lower ones past it go
+  (`Stats.projected_decals_dropped`).
 - **Limits:** invisible to rays, probes, glass, and forward surfaces (impostors, mesh
   particles); omitted from far meshes (`mirai scene check` warns).
 

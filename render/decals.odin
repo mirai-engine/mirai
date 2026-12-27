@@ -8,6 +8,7 @@ import "mirai:rhi"
 // Draw scene and extension decals against final depth. Premultiplied slices
 // blend in material order. Visibility shading and explicit surface exports
 // sample them before lighting. Only emitting decals need the fourth slice.
+// Those projected into a box take none of this (projected_decals.odin).
 //
 // The decals of the scene are a list of its instances, and of the instances
 // of the batches drawn, and the slots of their meshes that are decals,
@@ -106,36 +107,41 @@ decals_order :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
-// One array binding, with independent blending into each slice.
+// The format of every slice, as one binding holds them all: bytes, whose
+// sRGB curve keeps the dark base colors that linear ones lose, or halves for
+// the emission of a view that has it.
 @(private)
-decal_pass :: proc(p: ^Pass, name: string, load: rhi.Load_Op) -> (pass: rhi.Render_Pass_Desc) {
+decal_format :: proc "contextless" (emission: bool) -> rhi.Format {return .RGBA16_Float if emission else .RGBA8_Srgb}
+
+// One array binding, with independent blending into each slice. The first pass of the view clears them.
+@(private)
+decal_pass :: proc(p: ^Pass, name: string) -> (pass: rhi.Render_Pass_Desc) {
 	pass = {name = name, area = {p.t.width, p.t.height}, color_count = 3 + int(p.decal_emission)}
 	for &color, i in pass.colors[:pass.color_count] {
-		color = {texture = p.t.decals, layer = u32(i), load = load, store = .Store}
+		color = {texture = p.t.decals, layer = u32(i), load = .Load if p.decal_cleared else .Clear, store = .Store}
 	}
+	p.decal_cleared = true
 	return
 }
 
 // The pass of the decals of a view, against the depth its raster left: the
 // draws of the decals of the scene, culled, a draw of many for each run of
-// one program, then the Decal stage of extensions over them.
+// one program, then the Decal stage of extensions over them. Where neither
+// drew, the view shades without decal targets.
 @(private)
 pass_decals :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	render_zone(r, "decals")
 	rhi.cmd_timestamp(cmd, "decals")
-	pass := decal_pass(p, "decals", .Clear)
 	first, listed := u32(0), false
 	if p.draw && .Decals in p.surface_needs && len(s.decals) > 0 {
 		rows := cluster_rows(p, len(s.decals))
 		for entry in s.decals {cluster_entry_add(&rows, entry.instance, entry.slot, cluster_room(s, entry.mesh))}
 		first, listed = cluster_draws_record(p, rows, .Decal, true)
 	}
-	if !listed {
-		rhi.cmd_begin_render_pass(cmd, &pass)
-		rhi.cmd_end_render_pass(cmd)
-	} else {
+	if listed {
+		pass := decal_pass(p, "decals")
 		pass.depth = {texture = t.depth, load = .Load, store = .Store}
 		id := Pipeline_Id.Decal_Emissive if p.decal_emission else .Decal
 		target := &r.pipelines[id]
@@ -151,4 +157,5 @@ pass_decals :: proc(p: ^Pass) {
 		rhi.cmd_end_render_pass(cmd)
 	}
 	if stage_asked(r, .Decal) {stage_run(p, .Decal)}
+	p.decals = p.decal_cleared
 }

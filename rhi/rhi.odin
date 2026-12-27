@@ -1244,11 +1244,12 @@ texture_desc_bytes :: proc(desc: Texture_Desc) -> (bytes: u64) {
 }
 
 // What a texture holds of the memory of the device, less what its driver
-// pads: texture_desc_bytes of it. 0 for one that is not there, and for one
-// in a heap, whose memory heap_size counts.
+// pads: texture_desc_bytes of it. 0 for one that is not there, for one in a
+// heap, whose memory heap_size counts, and for a transient one on Metal, which
+// lives in tile memory.
 texture_bytes :: proc(d: ^Device, texture: Texture) -> u64 {
 	desc := texture_desc(d, texture)
-	return 0 if desc.heap != 0 else texture_desc_bytes(desc)
+	return 0 if desc.heap != 0 || .Transient in desc.usage && d.info.backend == .Metal else texture_desc_bytes(desc)
 }
 
 // The format that holds the same bytes without the sRGB encoding.

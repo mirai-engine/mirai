@@ -335,6 +335,7 @@ Stats :: struct {
 	ui_shapes_dropped:      u32,
 	ui_layers_dropped:      u32,
 	debug_vertices_dropped: u32, // of the last frame: debug line vertices beyond the capacity
+	projected_decals_dropped: u32, // of the last frame: projected decals past PROJECTED_DECALS_MAX of a view
 	counters:               []Extension_Counter, // what the passes of extensions counted two frames ago (pass_counters)
 	// What the renderer could not do in the last frame and why, and how to
 	// avoid it; empty when nothing failed.
@@ -359,6 +360,7 @@ Pipeline_Id :: enum {
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent,
 	Decal, Decal_Emissive, // the decals of the scene (decals.odin): their pass without and with the emission target
+	Decal_Tiles, // of the decals projected into a box (projected_decals.odin)
 	Shadow_Receivers, Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // what the receivers of a view read of the maps of the sun, the cull of the maps by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
 	Glass_Layer, Glass_Layer_Layers, Glass_Layer_Dark, Glass_Layer_Layers_Dark, // the peel, with the layers of its materials and, dark, without emission (glass_layer_pipeline)
 	Glass_Filter, Glass, Glass_Light, Glass_Mapped, Glass_Points, Glass_Levels,
@@ -834,6 +836,7 @@ Renderer :: struct {
 	counters:        Extension_Counters, // of pass_counters
 	readbacks:       [EXTENSION_READBACK_CAPACITY]Extension_Readback, // of pass_readback, by world
 	decal_emission_asked: bool, // of frame_decal_emission for the next frame
+	projected_decals: [dynamic]Projected_Decal, // of frame_projected_decals for the next frame
 	dynamic_lights:  Dynamic_Lights, // of frame_dynamic_lights and pass_dynamic_lights_copy
 	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_quad_indices
 	scene:           Scene_State,
@@ -877,6 +880,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	device, width, height, settings, assets := desc.device, desc.width, desc.height, desc.settings, desc.shaders
 	r.device = device
 	r.allocator = desc.allocator if desc.allocator.procedure != nil else context.allocator
+	r.projected_decals = make([dynamic]Projected_Decal, r.allocator)
 	scene_ready := scene_init(r)
 	r.scene.pages.jobs = desc.jobs
 	r.profile = desc.profile
@@ -1000,7 +1004,8 @@ renderer_destroy :: proc(r: ^Renderer) {
 	rhi.device_wait_idle(d)
 	pipeline_thread_destroy(r)
 	delete(r.pipeline_keys)
-	r.pipeline_keys = nil
+	delete(r.projected_decals)
+	r.pipeline_keys, r.projected_decals = nil, nil
 	scene_destroy(r)
 	extension_buffers_destroy(r)
 	extension_counters_destroy(r)
@@ -1157,6 +1162,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Cull_Stats_Fold, .Cull_Stats_Fold_Comp)
 	compute(list, r, .Bc_Reassemble, .Bc_Reassemble_Comp)
 	compute(list, r, .Cluster_Draws, .Cluster_Draws_Comp)
+	compute(list, r, .Decal_Tiles, .Decal_Tiles_Comp)
 	compute(list, r, .Raster_Round, .Raster_Round_Comp)
 	compute(list, r, .Raster_Programs, .Raster_Programs_Comp)
 	compute(list, r, .Raster_Vertices, .Raster_Vertices_Comp)
@@ -1278,14 +1284,14 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	graphics(list, r, .Translucent_Cost, translucent, required = false)
 	decal := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Decal_Vert], fragment = &r.shader_codes[.Decal_Frag],
-		color_formats = {0 = .RGBA16_Float, 1 = .RGBA16_Float, 2 = .RGBA16_Float}, color_count = 3,
-		blend = {0 = .Premultiplied, 1 = .Premultiplied, 2 = .Premultiplied},
+		color_formats = {0 ..= 2 = decal_format(false)}, color_count = 3,
+		blend = {0 ..= 2 = .Premultiplied},
 		depth_format = .D32_Float, depth_test = true, depth_compare = .Greater_Equal, cull = .None,
 		name = "decals",
 	}
 	graphics(list, r, .Decal, decal)
 	decal.fragment, decal.name = &r.shader_codes[.Decal_Emissive_Frag], "decals with emission"
-	decal.color_formats[3], decal.blend[3], decal.color_count = .RGBA16_Float, .Premultiplied, 4
+	decal.color_formats, decal.blend, decal.color_count = {0 ..= 3 = decal_format(true)}, {0 ..= 3 = .Premultiplied}, 4
 	graphics(list, r, .Decal_Emissive, decal)
 	graphics(list, r, .Highlight, {
 		vertex = &r.shader_codes[.Cluster_Draw_Vert], vertex_constants = {CLUSTER_DRAW_VERT_HIGHLIGHT}, fragment = &r.shader_codes[.Highlight_Frag],
@@ -1804,7 +1810,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Layer_Dark, .Glass_Layer_Layers_Dark, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels, .Glass_Overflow,
 	     .Water_Depth, .Water_Points, .Water_Light, .Water, .Water_Mapped, .Layer_Split:
 		return .Glass, true
-	case .Decal, .Decal_Emissive:
+	case .Decal, .Decal_Emissive, .Decal_Tiles:
 		return .Decals, true
 	case .Nested_Prime, .Opaque_Copy:
 		return .Nested, true

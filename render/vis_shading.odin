@@ -27,7 +27,7 @@ VISIBILITY_LIGHTS_FEW :: abi.LIGHT_LIST_WORDS - 1 // DIRECT_FEW of light_weight.
 
 @(private)
 Visibility_Shading :: struct {
-	list, args: rhi.Buffer,
+	list, args: rhi.Buffer, // list: the pixels of the bins, then the projected decals of the view (Projected_View)
 	tiles: rhi.Buffer, // the bin of each 8x8 tile and the list of the mixed ones (vis_bin.comp)
 	stages: Program_Computes,
 	nested: [NESTED_VIEW_CAPACITY]Visibility_Lists,
@@ -99,14 +99,16 @@ visibility_tiles :: proc "contextless" (width, height: u32) -> u32 {return group
 @(private)
 visibility_shade_prepare :: proc(p: ^Pass) -> bool {
 	r, t := p.r, p.t
-	if !visibility_binned(p) {return true}
+	binned := visibility_binned(p)
 	capacity :: VISIBILITY_BIN_CAPACITY * len(Visibility_Lights)
 	work := &r.visibility_shading
 	pixels := u64(t.full_width) * u64(t.full_height)
 	tiles := u64(visibility_tiles(t.full_width, t.full_height))
-	return visibility_buffer(r, &work.args, (1 + capacity * 3) * 3 * size_of(u32), "visibility dispatches", true) &&
-	       visibility_buffer(r, &work.tiles, (1 + tiles * 2) * size_of(u32), "visibility tiles") &&
-	       visibility_buffer(r, &work.list, (pixels + capacity * 5) * size_of(u32), "visibility by program")
+	words := pixels + capacity * 5 if binned else 0
+	words += projected_words(&p.projected, words)
+	if binned && !(visibility_buffer(r, &work.args, (1 + capacity * 3) * 3 * size_of(u32), "visibility dispatches", true) &&
+	   visibility_buffer(r, &work.tiles, (1 + tiles * 2) * size_of(u32), "visibility tiles")) {return false}
+	return words == 0 || visibility_buffer(r, &work.list, words * size_of(u32), "visibility by program")
 }
 
 @(private)
@@ -176,6 +178,7 @@ visibility_parameters :: proc(p: ^Pass, id, bin, programs, view: u32, output: Vi
 		sun_radius: f32,
 		scatter, direct, meter: u32,
 		output, marks, decals, view: u32,
+		projected_rows, projected_lists, projected_low, projected_size: u32,
 	}
 	feedback := id if id < r.points.programs else 0
 	values := Params{
@@ -188,6 +191,10 @@ visibility_parameters :: proc(p: ^Pass, id, bin, programs, view: u32, output: Vi
 		meter = u32(exposure_of_camera(r, p.camera).mode == .Auto),
 		decals = decal_count(p, view), view = view,
 		output = u32(output), marks = u32(t.direct_marks != 0),
+	}
+	if v := &p.projected; v.count > 0 && view == 0 {
+		values.projected_rows, values.projected_lists = v.first, projected_lists(v)
+		values.projected_low, values.projected_size = v.low.x | v.low.y << 16, v.size.x | v.size.y << 16
 	}
 	set_params(p.cmd, &values)
 }
@@ -349,7 +356,7 @@ visibility_flags :: proc(
 	if modes.lit && (.Subsurface not_in p.surface_needs || modes.count != 0 && .Subsurface not_in layers) {
 		flags += {VIS_SHADE_COMP_LIT}
 	}
-	if decal_count(p, view) != 0 {flags += {VIS_SHADE_COMP_DECALS}}
+	if decal_count(p, view) != 0 || p.projected.count > 0 && view == 0 {flags += {VIS_SHADE_COMP_DECALS}}
 	if modes.classes > 1 {
 		flags += VISIBILITY_LIGHT_CONSTANTS[lights]
 	} else if modes.unsampled != {} && (!p.direct_points || view == 0) {
@@ -427,7 +434,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
 	rhi.cmd_bind_texture(cmd, SLOT_BLAS_NODES, t.normal if p.export_normal else r.dummy_uint)
 	rhi.cmd_bind_texture(cmd, SLOT_MOTION, t.motion if lighting && p.motion else r.dummy_motion)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, w.list if binned else r.dummy_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, w.list if binned || p.projected.count > 0 else r.dummy_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, or_dummy(r, lists.moved))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.decals if p.decals && view == 0 else r.dummy_decals)
 	textures_feedback_bind(r, cmd)
