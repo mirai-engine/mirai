@@ -361,11 +361,12 @@ volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     }
     // Of the rest the nearest: in Play in the tick of its turn, built or not; out of it once it was built.
     ahead:[1+GROUND_AHEAD]Volume_Move
-    rest:=make([dynamic]Volume_Move,0,len(moves),context.temp_allocator)
+    rest:=&resident.rest
+    clear(rest)
     waiting:=0
     for move in moves {
         if move.now {continue}
-        append(&rest,move)
+        if resident.looks {append(rest,move)}
         if move.soon {continue}
         waits:=move
         for k in 0..<len(ahead) {
@@ -381,7 +382,7 @@ volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     if resident.looks {
         resident.left=false
         slice.sort_by(rest[:],proc(a,b:Volume_Move) -> bool {return a.far<b.far || a.far==b.far && volume_move_before(a,b)})
-        for move in rest {
+        for move in rest^ {
             if !move.soon && !volume_move_live(&v,move) {continue}
             // Also the children that come within the distance after it is made.
             all:=move

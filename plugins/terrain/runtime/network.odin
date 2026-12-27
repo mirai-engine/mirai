@@ -460,6 +460,7 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
     grid:=[6]u32{u32(s.kind),s.samples.x,s.samples.y,s.samples.z,s.chunk_cells,transmute(u32)s.cell}
     next.content=base.hash64(mem.ptr_to_bytes(&grid),layers_check(s))
     for &edit in next.edits {edit=next.content}
+    borders_seed(&next,next.content)
     if entry!=nil {
         work_wait(data,entry.id)
         data.samples=u32(max(int(data.samples)-source_cost(&entry.source),0))

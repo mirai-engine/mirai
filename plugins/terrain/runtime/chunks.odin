@@ -12,8 +12,11 @@ Chunk_Mesh :: struct {
     geometry:geom.Mesh_Buffer,
     welded:geom.Mesh_Buffer,
     halo:geom.Mesh_Buffer,
-    halo_edges:map[[2]geom.Vec3]geom.Vec3,
     disabled_edges:[dynamic]u8,
+    // Of a chunk of a Volume, as its disabled_edges are found (chunk_volume_edges).
+    sides:[dynamic]Side_Set, // by vertex: the faces it lies on that something goes on from
+    face_edges:[dynamic]Face_Edge,
+    face_heads:[dynamic]i32, // a table of them by their points
     disabled_borders:[dynamic]u8,
     uv1s:[dynamic][2]f32,
     heights:[dynamic]f32,
@@ -41,8 +44,10 @@ chunk_mesh_init :: proc(mesh:^Chunk_Mesh,allocator:=context.allocator) {
     geom.mesh_buffer_init(&mesh.geometry,allocator)
     geom.mesh_buffer_init(&mesh.welded,allocator)
     geom.mesh_buffer_init(&mesh.halo,allocator)
-    mesh.halo_edges=make(map[[2]geom.Vec3]geom.Vec3,allocator)
     mesh.disabled_edges=make([dynamic]u8,allocator)
+    mesh.sides=make([dynamic]Side_Set,allocator)
+    mesh.face_edges=make([dynamic]Face_Edge,allocator)
+    mesh.face_heads=make([dynamic]i32,allocator)
     mesh.disabled_borders=make([dynamic]u8,allocator)
     mesh.uv1s=make([dynamic][2]f32,allocator)
     mesh.heights=make([dynamic]f32,allocator)
@@ -65,7 +70,7 @@ chunk_mesh_destroy :: proc(mesh:^Chunk_Mesh) {
     geom.mesh_buffer_destroy(&mesh.geometry)
     geom.mesh_buffer_destroy(&mesh.welded)
     geom.mesh_buffer_destroy(&mesh.halo)
-    delete(mesh.halo_edges);delete(mesh.disabled_edges);delete(mesh.disabled_borders)
+    delete(mesh.sides);delete(mesh.face_edges);delete(mesh.face_heads);delete(mesh.disabled_edges);delete(mesh.disabled_borders)
     delete(mesh.uv1s);delete(mesh.heights)
     delete(mesh.remap)
     delete(mesh.holes);delete(mesh.samples)
@@ -92,7 +97,7 @@ CHUNK_RENDER_ROOM :: 4<<20
 chunk_mesh_bytes :: proc(mesh:^Chunk_Mesh) -> (bytes:int) {
     room :: #force_inline proc "contextless" (list:[dynamic]$T) -> int {return cap(list)*size_of(T)}
     for b in ([]^geom.Mesh_Buffer{&mesh.geometry,&mesh.welded,&mesh.halo}) {bytes+=geom.mesh_buffer_bytes(b)}
-    bytes+=cap(mesh.halo_edges)*size_of([3]geom.Vec3)
+    bytes+=room(mesh.sides)+room(mesh.face_edges)+room(mesh.face_heads)
     bytes+=room(mesh.disabled_edges)+room(mesh.disabled_borders)+room(mesh.uv1s)+room(mesh.heights)+room(mesh.remap)
     bytes+=room(mesh.holes)+room(mesh.materials)+room(mesh.surfaces)+room(mesh.samples)+room(mesh.locked)
     for i in 0..<4 {bytes+=room(mesh.border.sides[i])+room(mesh.border.corners[i])}
@@ -603,38 +608,107 @@ volume_read :: proc "contextless" (g:^Grid(f32),low,high:[3]int,values:[]f32,ext
     }}
 }
 
+// An edge of a triangle of a chunk on one of its faces, and what goes on from
+// it across that face.
+@(private)
+Face_Edge :: struct {
+    a,b,opposite:geom.Vec3, // in samples; opposite: the other point of the triangle across
+    triangle:u32,
+    next:i32, // in the table of Chunk_Mesh.face_heads; -1: none
+    side,edge:u8,
+    found:bool,
+}
+
+@(private="file")
+face_edge_slot :: #force_inline proc "contextless" (side:int,a,b:geom.Vec3,slots:int) -> int {
+    words:=transmute([3]u64)[2]geom.Vec3{a,b}
+    return int(base.hash_mix(base.hash_mix(base.hash_mix(u64(side)+1,words[0]),words[1]),words[2])&u64(slots-1))
+}
+
+// The edges of the triangles of a chunk that cannot be hit across its faces.
+// One pass over the triangles finds those on a face, of any of them; then the
+// cells across each face with some, as far as those reach, are extracted
+// without normals to find what goes on from each; and last each is told apart
+// once, with one normal by triangle.
 @(private)
 chunk_volume_edges :: proc(s:^Source,grid:geom.Scalar_Grid,shift,low,high:[3]int,mesh:^Chunk_Mesh,m:^geom.Mesh_Buffer,join:Chunk_Join) -> bool {
-    if resize(&mesh.disabled_edges,len(m.indices)/3)!=nil {return false}
+    if resize(&mesh.disabled_edges,len(m.indices)/3)!=nil || resize(&mesh.sides,len(m.positions))!=nil {return false}
     for &mask in mesh.disabled_edges {mask=0}
-    for axis in 0..<3 {for side in 0..<2 {
-        cut:=side==0?low[axis]:high[axis]
+    faces:[SIDES]f32
+    asked:Side_Set
+    for side in 0..<SIDES {
+        axis:=side_axis(side)
+        cut:=side&1==0?low[axis]:high[axis]
+        faces[side]=f32(cut)
         // The end of the source stays an edge, but where a Volume is beside it.
-        if (cut==0 || cut==int(s.samples[axis])-1) && join.edges[axis_side(axis,side==1)].s==nil {continue}
-        from,to:=low,high
-        from[axis]=cut-(side==0?1:0);to[axis]=from[axis]+1
-        if geom.isosurface(grid,from+shift,to+shift,&mesh.halo)!=.None {return false}
-        clear(&mesh.halo_edges)
-        if reserve(&mesh.halo_edges,len(mesh.halo.indices))!=nil {return false}
-        face:=f32(cut)
-        for triangle:=0;triangle<len(mesh.halo.indices);triangle+=3 {
-            p:=[3]geom.Vec3{mesh.halo.positions[mesh.halo.indices[triangle]],mesh.halo.positions[mesh.halo.indices[triangle+1]],mesh.halo.positions[mesh.halo.indices[triangle+2]]}
-            for edge in 0..<3 {
-                a,b:=p[edge],p[(edge+1)%3]
-                if a[axis]==face && b[axis]==face {mesh.halo_edges[{a,b}]=p[(edge+2)%3]}
+        if cut!=0 && cut!=int(s.samples[axis])-1 || join.edges[side].s!=nil {asked+={side}}
+    }
+    for p,i in m.positions {
+        on:Side_Set
+        if p.x==faces[0] {on+={0}} else if p.x==faces[1] {on+={1}}
+        if p.z==faces[2] {on+={2}} else if p.z==faces[3] {on+={3}}
+        if p.y==faces[4] {on+={4}} else if p.y==faces[5] {on+={5}}
+        mesh.sides[i]=on&asked
+    }
+    edges:=&mesh.face_edges
+    clear(edges)
+    from,to:[SIDES]geom.Vec3
+    for &corner in from {corner=max(f32)}
+    for &corner in to {corner=min(f32)}
+    for triangle:=0;triangle<len(m.indices);triangle+=3 {
+        corners:=[3]u32{m.indices[triangle],m.indices[triangle+1],m.indices[triangle+2]}
+        on:=[3]Side_Set{mesh.sides[corners[0]],mesh.sides[corners[1]],mesh.sides[corners[2]]}
+        if on[0]&on[1]|on[1]&on[2]|on[2]&on[0]=={} {continue}
+        for edge in 0..<3 {
+            shared:=on[edge]&on[(edge+1)%3]
+            if shared=={} {continue}
+            a,b:=m.positions[corners[edge]],m.positions[corners[(edge+1)%3]]
+            for side in shared {
+                from[side],to[side]=linalg.min(from[side],a,b),linalg.max(to[side],a,b)
+                if append(edges,Face_Edge{a=a,b=b,triangle=u32(triangle/3),side=u8(side),edge=u8(edge)})!=1 {return false}
             }
         }
-        for triangle:=0;triangle<len(m.indices);triangle+=3 {
-            p:=[3]geom.Vec3{m.positions[m.indices[triangle]],m.positions[m.indices[triangle+1]],m.positions[m.indices[triangle+2]]}
-            normal:=linalg.normalize0(linalg.cross(p[1]-p[0],p[2]-p[0]))
+    }
+    if len(edges)==0 {return true}
+    slots:=math.next_power_of_two(2*len(edges))
+    if resize(&mesh.face_heads,slots)!=nil {return false}
+    for &head in mesh.face_heads {head=-1}
+    for &e,i in edges {
+        head:=&mesh.face_heads[face_edge_slot(int(e.side),e.a,e.b,slots)]
+        e.next,head^=head^,i32(i)
+    }
+    for side in 0..<SIDES {
+        if from[side].x>to[side].x {continue}
+        axis:=side_axis(side)
+        first,last:[3]int
+        for a in 0..<3 {first[a],last[a]=max(int(from[side][a])-1,low[a]),min(int(math.ceil(to[side][a]))+1,high[a])}
+        first[axis]=int(faces[side])-(side&1==0?1:0);last[axis]=first[axis]+1
+        if geom.isosurface(grid,first+shift,last+shift,&mesh.halo,bare=true)!=.None {return false}
+        beyond:=mesh.halo.positions[:]
+        for triangle:=0;triangle<len(beyond);triangle+=3 {
+            p:=beyond[triangle:][:3]
             for edge in 0..<3 {
                 a,b:=p[edge],p[(edge+1)%3]
-                if a[axis]!=face || b[axis]!=face {continue}
-                opposite,found:=mesh.halo_edges[{b,a}]
-                if found && !phys.collision_edge_active(normal,a,b,opposite) {mesh.disabled_edges[triangle/3]|=u8(1<<uint(edge))}
+                if a[axis]!=faces[side] || b[axis]!=faces[side] {continue}
+                for at:=mesh.face_heads[face_edge_slot(side,b,a,slots)];at>=0; {
+                    e:=&edges[at]
+                    if int(e.side)==side && e.a==b && e.b==a {e.opposite,e.found=p[(edge+2)%3],true}
+                    at=e.next
+                }
             }
         }
-    }}
+    }
+    normal:geom.Vec3
+    of:=-1
+    for e in edges {
+        if !e.found {continue}
+        if int(e.triangle)!=of {
+            of=int(e.triangle)
+            p:=[3]geom.Vec3{m.positions[m.indices[3*of]],m.positions[m.indices[3*of+1]],m.positions[m.indices[3*of+2]]}
+            normal=linalg.normalize0(linalg.cross(p[1]-p[0],p[2]-p[0]))
+        }
+        if !phys.collision_edge_active(normal,e.a,e.b,e.opposite) {mesh.disabled_edges[of]|=u8(1<<e.edge)}
+    }
     return true
 }
 

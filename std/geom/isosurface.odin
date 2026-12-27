@@ -56,6 +56,7 @@ Iso_Region :: struct {
     edges:[12]int,
     isolevel:f32,
     out:^Mesh_Buffer,
+    bare:bool,
     error:Iso_Error,
 }
 
@@ -134,7 +135,7 @@ iso_grade :: proc "contextless" (r:^Iso_Region,v:^Iso_Vertex) -> bool {
     gradient:Vec3
     for dz in 0..=v.at.z&1 {for dy in 0..=v.at.y&1 {for dx in 0..=v.at.x&1 {
         p:=v.at/2+{dx,dy,dz}
-        gradient+=scalar_gradient(g,p,r.level==0?1:1<<uint(iso_part_level(r,p-r.low))) or_return
+        if !r.bare {gradient+=scalar_gradient(g,p,r.level==0?1:1<<uint(iso_part_level(r,p-r.low))) or_return}
         count+=1
     }}}
     v.point=g.origin+(count==1?[3]f32{f32(v.at.x/2),f32(v.at.y/2),f32(v.at.z/2)}:[3]f32{f32(v.at.x),f32(v.at.y),f32(v.at.z)}*0.5)*g.cell
@@ -163,12 +164,12 @@ iso_tetrahedron :: #force_inline proc(r:^Iso_Region,corners:[4]^Iso_Vertex) #no_
     for v in inside[:ni] {sum_inside+=dvec(v.point)}
     for v in outside[:no] {sum_outside+=dvec(v.point)}
     toward:=sum_outside/f64(no)-sum_inside/f64(ni)
-    edge :: proc(a,b:^Iso_Vertex,isolevel:f32) -> (point,normal:Vec3) {
+    edge :: proc(a,b:^Iso_Vertex,isolevel:f32,bare:bool) -> (point,normal:Vec3) {
         a,b:=a,b
         if iso_before(b.at,a.at) {a,b=b,a}
         t:=f32(clamp((f64(isolevel)-f64(a.value))/(f64(b.value)-f64(a.value)),0,1))
         point=a.point+(b.point-a.point)*t
-        normal=fnormalize(a.gradient+(b.gradient-a.gradient)*t,{0,1,0})
+        if !bare {normal=fnormalize(a.gradient+(b.gradient-a.gradient)*t,{0,1,0})}
         return
     }
     emit :: proc(r:^Iso_Region,positions,normals:[3]Vec3,toward:DVec3) {
@@ -177,16 +178,16 @@ iso_tetrahedron :: #force_inline proc(r:^Iso_Region,corners:[4]^Iso_Vertex) #no_
         if ddot(cross,cross)==0 {return}
         if ddot(cross,toward)<0 {positions[1],positions[2]=positions[2],positions[1];normals[1],normals[2]=normals[2],normals[1]}
         first:=u32(len(out.positions))
-        if append(&out.positions,..positions[:])!=3 || append(&out.normals,..normals[:])!=3 || append(&out.indices,first,first+1,first+2)!=3 {r.error=.Out_Of_Memory}
+        if append(&out.positions,..positions[:])!=3 || !r.bare && append(&out.normals,..normals[:])!=3 || append(&out.indices,first,first+1,first+2)!=3 {r.error=.Out_Of_Memory}
     }
     p,n:[4]Vec3
     if ni==1 || no==1 {
         root:=ni==1?inside[0]:outside[0]
         others:=ni==1?outside:inside
-        for i in 0..<3 {p[i],n[i]=edge(root,others[i],r.isolevel)}
+        for i in 0..<3 {p[i],n[i]=edge(root,others[i],r.isolevel,r.bare)}
         emit(r,{p[0],p[1],p[2]},{n[0],n[1],n[2]},toward)
     } else {
-        for a in 0..<2 {for b in 0..<2 {i:=a*2+b;p[i],n[i]=edge(inside[a],outside[b],r.isolevel)}}
+        for a in 0..<2 {for b in 0..<2 {i:=a*2+b;p[i],n[i]=edge(inside[a],outside[b],r.isolevel,r.bare)}}
         emit(r,{p[0],p[1],p[3]},{n[0],n[1],n[3]},toward)
         emit(r,{p[0],p[3],p[2]},{n[0],n[3],n[2]},toward)
     }
@@ -315,7 +316,8 @@ iso_cell_uniform :: proc "contextless" (r:^Iso_Region,lo,hi:[3]int) -> bool #no_
 // lod: the level of the region, and of its faces and edges; what a face or
 // an edge shares takes the finer of its level and those around it. joined:
 // adds to what out holds, else in its place; an error leaves out empty.
-isosurface :: proc(g:Scalar_Grid,low,high:[3]int,out:^Mesh_Buffer,isolevel:f32=0,lod:=Iso_Lod{},joined:=false) -> (error:Iso_Error) {
+// bare: without normals, whose gradients it does not read; the same triangles.
+isosurface :: proc(g:Scalar_Grid,low,high:[3]int,out:^Mesh_Buffer,isolevel:f32=0,lod:=Iso_Lod{},joined:=false,bare:=false) -> (error:Iso_Error) {
     if !joined {mesh_buffer_clear(out)}
     defer if error!=.None {mesh_buffer_clear(out)}
     if isolevel-isolevel!=0 {return .Invalid_Grid}
@@ -335,7 +337,7 @@ isosurface :: proc(g:Scalar_Grid,low,high:[3]int,out:^Mesh_Buffer,isolevel:f32=0
         if max(low[axis]-reach,0)<first || min(high[axis]+reach,n-1)>first+extent-1 {return .Invalid_Region}
     }
     if len(g.values)!=count {return .Invalid_Grid}
-    r:=Iso_Region{g=g,low=low,size=high-low,level=int(lod.level),isolevel=isolevel,out=out}
+    r:=Iso_Region{g=g,low=low,size=high-low,level=int(lod.level),isolevel=isolevel,out=out,bare=bare}
     for &face,i in r.faces {face=min(int(lod.faces[i]),r.level)}
     for &edge,i in r.edges {
         axis:=i/4

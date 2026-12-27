@@ -12,6 +12,7 @@ import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
+import "mirai:std/spatial"
 
 @(component,far)
 Terrain :: struct {
@@ -103,6 +104,7 @@ Data_Source :: struct {
     nodes:[]u32,     // of each node of the quadtree above the chunks: the last change of a chunk it covers
     roots:[]u64, // bits from the first Volume root: a possible surface or an edit
     edits:[]u64, // fingerprints of the changes affecting each piece, independent of page residency
+    borders:[]u32, // and of those a terrain beside it reads, by zone of each chunk on a side (border_first)
     content:u64, // the same changes over the whole source
     dirty:[]bool,    // by chunk and node
     pending:[dynamic]u32,
@@ -110,7 +112,7 @@ Data_Source :: struct {
     leaving_count:int `mirai:"transient"`,
     whole:bool `mirai:"transient"`, // pages came that no piece asked for, as those of the World it was copied from: the next look is at all of it
     ground:Ground_Marks, // where the ground it gives changed since terrain_update last announced it
-    allocator:runtime.Allocator, // of versions, nodes, edits and dirty
+    allocator:runtime.Allocator, // of versions, nodes, edits, borders and dirty
 }
 
 // Where the editor brushes a source, in its space: the chunks of its terrains
@@ -289,9 +291,12 @@ Terrain_Resident :: struct {
     turn:bool,              // a piece waits for others to give back pages: those after it take none in this call
     splits:[dynamic]Split,  // the nodes an evaluation looks at: the order of the budget and of the colliders
     places:[dynamic]Lod_Place, // of each owner: what resident_lod sees it from, empty outside it, whose sources may go after it
+    placed:int,             // the owners there were when their sides were found (owners_sides); -1: one of them went
+    around:spatial.Dynamic_Tree, // the boxes of those that may meet another, by owner
     lod_pass:u32,           // the evaluations of levels so far: the one that last looked at a node (Owner_Node.visit)
     stack:[dynamic]u32,     // the nodes an owner's walk is still to look at
     moves:[dynamic]Volume_Move, // what takes the Volumes to what the simulation wants of them, in the call that chose it (volume_cover)
+    rest:[dynamic]Volume_Move, // those of them not of this call, by what comes first
     targets:[dynamic]u32,   // the nodes one of them builds
     built:[dynamic]Volume_Built, // what was built ahead for the moves to come (volume_keep)
     looks,left:bool,        // this call looks at what to build ahead; the last look found no job for all of it (volume_looks)
@@ -442,6 +447,8 @@ Resident_Owner :: struct {
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
     kept:[dynamic]u32,
     sides:[SIDES]Owner_Side, // the terrains beside it (adjacency.odin)
+    place:Owner_Place, // what they were found from
+    entry_at,source_at:u32, // where its source was last among those of the data and of the resident (owner_entry, owner_source)
     material:base.Asset_Id,          // its chunks without holes show, piece_material
     tint:render.Material_Values,     // the color and the light of its entity, which its chunks take
     override:render.Material_Values, // of its layers: what its chunks show over them
@@ -549,7 +556,7 @@ data_find :: proc(data:^Terrain_Data,id:base.Asset_Id) -> ^Data_Source {
 data_entry_free :: proc(entry:^Data_Source) {
     source_destroy(&entry.source)
     allocator:=entry.allocator if entry.allocator.procedure!=nil else context.allocator
-    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.roots,allocator);delete(entry.edits,allocator);delete(entry.dirty,allocator);delete(entry.pending)
+    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.roots,allocator);delete(entry.edits,allocator);delete(entry.borders,allocator);delete(entry.dirty,allocator);delete(entry.pending)
     entry^={}
 }
 terrain_data_free :: proc(data:^Terrain_Data) {
@@ -643,6 +650,8 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     if error!=nil {return false}
     entry.edits,error=make([]u64,total,allocator)
     if error!=nil {return false}
+    entry.borders,error=make([]u32,border_first(&entry.source,entry.source.kind==.Volume?SIDES:4),allocator)
+    if error!=nil {return false}
     entry.dirty,error=make([]bool,total,allocator)
     if error!=nil {return false}
     entry.pending,error=make([dynamic]u32,0,total,allocator)
@@ -650,6 +659,8 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     for &version in entry.versions {version=entry.change}
     for &version in entry.nodes {version=entry.change}
     s:=&entry.source
+    // A source read again in another shape has no edits either.
+    borders_seed(entry,u64(s.samples.x)|u64(s.samples.y)<<20|u64(s.samples.z)<<40)
     if s.kind==.Volume {
         first:=entry.quad.first[entry.quad.depth]
         entry.roots,error=make([]u64,base.bits_words(total-first),allocator)
@@ -778,7 +789,10 @@ data_mark :: proc(entry:^Data_Source,change:Change,digest:u64=0) {
     fingerprint:=base.hash64(([^]byte)(&bounds)[:size_of(bounds)],digest)
     entry.content=base.hash_mix(entry.content,fingerprint)
     entry.change+=1
-    if change.changed {data_ground_mark(entry,change.low,change.high)}
+    if change.changed {
+        data_ground_mark(entry,change.low,change.high)
+        borders_mark(entry,change,fingerprint)
+    }
     low,high:=chunk_range(&entry.source,change)
     for z in low.z..=high.z {for y in low.y..=high.y {for x in low.x..=high.x {
         if index:=chunk_index(&entry.source,{i32(x),i32(y),i32(z)});index>=0 {
@@ -963,8 +977,9 @@ resident_pieces_free :: proc(resident:^Terrain_Resident) {
     if resident.assets!=nil {for built in resident.built {resident_mesh_release(resident,built.mesh)}}
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
-    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.order);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.targets);delete(resident.built);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
+    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.order);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.rest);delete(resident.targets);delete(resident.built);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
     piece_border_destroy(&resident.border)
+    spatial.dynamic_tree_destroy(&resident.around)
 }
 @(private)
 resident_owner_free :: proc(owner:^Resident_Owner) {

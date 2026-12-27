@@ -5,6 +5,7 @@ import "core:math/linalg"
 import "mirai:core"
 import "mirai:std/base"
 import mm "mirai:std/math"
+import "mirai:std/spatial"
 
 // Terrains side by side meet by themselves: two Heightfields, or two Volumes,
 // of the same cell and cells per chunk, placed with the same turn and scale,
@@ -65,37 +66,118 @@ Edge_Read :: struct {
     id:base.Asset_Id, // of s
 }
 
-// The terrains beside each owner. A side of a Heightfield takes the first
-// terrain that meets it whole. One of a Volume takes, of those that meet it,
-// the one that starts lowest, whatever the order of the owners, as what
-// collides is built from it; and only one that takes this one back, so both
-// build the side they share alike.
+// What the sides of an owner are found from: while no owner has another they
+// stay as they are. Zero: it meets no terrain.
+Owner_Place :: struct {
+    source:base.Asset_Id,
+    id:u64, // owner_id
+    kind:Source_Kind,
+    samples:[3]u32,
+    chunk_cells:u32,
+    cell:f32,
+    transform:mm.Transform,
+}
+
+// The source of an owner in the data, looked for where it was last.
+@(private)
+owner_entry :: proc(data:^Terrain_Data,owner:^Resident_Owner) -> ^Data_Source {
+    if int(owner.entry_at)<len(data.entries) && data.entries[owner.entry_at].id==owner.source {return &data.entries[owner.entry_at]}
+    for &entry,i in data.entries {if entry.id==owner.source {owner.entry_at=u32(i);return &entry}}
+    return nil
+}
+
+// What an owner shows of its source, looked for where it was last.
+@(private)
+owner_source :: proc(resident:^Terrain_Resident,owner:^Resident_Owner) -> ^Resident_Source {
+    if int(owner.source_at)<len(resident.sources) {
+        if source:=&resident.sources[owner.source_at];source.id==owner.source && source.owner==owner.entity {return source}
+    }
+    for &source,i in resident.sources {if source.id==owner.source && source.owner==owner.entity {owner.source_at=u32(i);return &source}}
+    return nil
+}
+
+// Finds the terrains beside each owner, when one of them changed. A side of a
+// Heightfield takes the first terrain that meets it whole. One of a Volume
+// takes, of those that meet it, the one that starts lowest, whatever the order
+// of the owners, as what collides is built from it; and only one that takes
+// this one back, so both build the side they share alike. Each owner looks
+// only at those its box reaches.
 @(private)
 owners_sides :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrains:^core.Table(Terrain,$A),worlds:^core.Table(core.World_Transform,.Read),ids:^core.Table(core.Id,.Read)) {
-    for &owner in resident.owners {for &side in owner.sides {side=OWNER_SIDE_NONE}}
+    changed:=resident.placed!=len(resident.owners)
+    for &owner in resident.owners {
+        place:Owner_Place
+        entry:=owner_entry(data,&owner)
+        world,placed:=core.get(worlds,owner.entity)
+        if entry!=nil && placed && !owner.far && side_shared(terrains,owner.entity,&entry.source) {
+            s:=&entry.source
+            place={owner.source,owner_id(ids,owner.entity),s.kind,s.samples,s.chunk_cells,s.cell,world.transform}
+        }
+        if place!=owner.place {owner.place,changed=place,true}
+    }
+    if !changed {return}
+    resident.placed=len(resident.owners)
+    tree:=&resident.around
+    if tree.nodes==nil {spatial.dynamic_tree_init(tree,{proxy_capacity=max(cap(resident.owners),1),allocator=resident.assets!=nil?resident.assets.allocator:context.allocator})}
+    indexed:=tree.nodes!=nil && spatial.dynamic_tree_reserve(tree,max(len(resident.owners),1))
+    spatial.dynamic_tree_clear(tree)
+    for &owner,i in resident.owners {
+        for &side in owner.sides {side=OWNER_SIDE_NONE}
+        if !indexed || owner.place=={} {continue}
+        if box:=owner_box(&data.entries[owner.entry_at].source,owner.place.transform);spatial.aabb_valid(box) {spatial.dynamic_tree_insert(tree,box,u64(i))}
+    }
     for &a,i in resident.owners {
-        ea:=data_find(data,a.source)
-        wa,placed_a:=core.get(worlds,a.entity)
-        if ea==nil || !placed_a || a.far || !side_shared(terrains,a.entity,&ea.source) {continue}
-        sa:=&ea.source
-        for &b,j in resident.owners {
-            if j==i {continue}
-            eb:=data_find(data,b.source)
-            wb,placed_b:=core.get(worlds,b.entity)
-            if eb==nil || !placed_b || b.far || !side_shared(terrains,b.entity,&eb.source) {continue}
-            side,d,dy,meets:=side_of(sa,wa.transform,&eb.source,wb.transform)
-            if !meets {continue}
-            held:=&a.sides[side]
-            if held.owner>=0 && (sa.kind==.Heightfield || !offset_before(d,held.offset)) {continue}
-            held^={owner=j,source=b.source,offset=d,dy=dy,owns=owner_id(ids,b.entity)<owner_id(ids,a.entity)}
-            if sa.kind==.Heightfield {held.shift=d[side<2?2:0]/int(sa.chunk_cells)}
+        if a.place=={} {continue}
+        // Without memory for the tree, every other.
+        if !indexed {for j in 0..<len(resident.owners) {owner_meet(resident,data,i,j)};continue}
+        box:=owner_box(&data.entries[a.entry_at].source,a.place.transform)
+        if !spatial.aabb_valid(box) {continue}
+        near:=spatial.dynamic_tree_query(tree,box)
+        for {
+            _,j,more:=spatial.tree_query_next(&near)
+            if !more {break}
+            owner_meet(resident,data,i,int(j))
         }
     }
     for &a,i in resident.owners {
-        entry:=data_find(data,a.source)
-        if entry==nil || entry.source.kind!=.Volume {continue}
+        if a.place.kind!=.Volume {continue}
         for &side,k in a.sides {if side.owner>=0 && resident.owners[side.owner].sides[k~1].owner!=i {side=OWNER_SIDE_NONE}}
     }
+}
+
+// Gives owner i the side it shares with owner j, if they meet there and it is
+// not of one that goes before: whatever the order they are asked in.
+@(private="file")
+owner_meet :: proc(resident:^Terrain_Resident,data:^Terrain_Data,i,j:int) {
+    a,b:=&resident.owners[i],&resident.owners[j]
+    if i==j || b.place=={} {return}
+    sa:=&data.entries[a.entry_at].source
+    side,d,dy,meets:=side_of(sa,a.place.transform,&data.entries[b.entry_at].source,b.place.transform)
+    if !meets {return}
+    held:=&a.sides[side]
+    if held.owner>=0 {
+        same:=sa.kind==.Heightfield || d==held.offset
+        if same && held.owner<j || !same && !offset_before(d,held.offset) {return}
+    }
+    held^={owner=j,source=b.source,offset=d,dy=dy,owns=b.place.id<a.place.id}
+    if sa.kind==.Heightfield {held.shift=d[side<2?2:0]/int(sa.chunk_cells)}
+}
+
+// Where a terrain meets another, in the world: past its box as far as the
+// turn and the scale side_of takes for the same may carry it. A Heightfield
+// meets one at any height, so its box is flat; one that leans is everywhere.
+@(private="file")
+owner_box :: proc "contextless" (s:^Source,place:mm.Transform) -> (box:mm.Aabb) {
+    EVERYWHERE :: 1e12
+    SLACK :: 0.01 // of its size: side_of allows 0.009 rad
+    low,high:=source_box(s,{},grid_size(s,.Field)-1)
+    if s.kind==.Heightfield {low.y,high.y=0,0}
+    box=mm.aabb_transform({low,high},mm.transform_matrix(place))
+    if s.kind==.Heightfield {
+        box.min.y,box.max.y=0,0
+        if place.rotation.x!=0 || place.rotation.z!=0 {box={-EVERYWHERE,EVERYWHERE}}
+    }
+    return mm.aabb_expand(box,SLACK*linalg.length(box.max-box.min)+s.cell*linalg.length(place.scale))
 }
 
 @(private="file")
@@ -209,7 +291,8 @@ owner_id :: proc(ids:^core.Table(core.Id,.Read),e:core.Entity) -> u64 {
 owner_edges :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner) -> (edges:[SIDES]Edge_Read) {
     for side,i in owner.sides {
         if side.owner<0 {continue}
-        if entry:=data_find(data,side.source);entry!=nil {edges[i]={&entry.source,side.offset,side.dy,side.owns,owner_open(&resident.owners[side.owner]),entry.id}}
+        beside:=&resident.owners[side.owner]
+        if entry:=owner_entry(data,beside);entry!=nil && entry.id==side.source {edges[i]={&entry.source,side.offset,side.dy,side.owns,owner_open(beside),entry.id}}
     }
     return
 }
@@ -329,11 +412,81 @@ edge_cover :: proc "contextless" (s:^Source,e:^Edge_Read,side:int) -> (low,high:
     return
 }
 
+// What a terrain beside another reads of it past the side they share, and
+// along it past the piece that reads: samples. The gradients of a Volume and
+// the cells its collider looks at, and those of the collider of a Heightfield.
+@(private) SIDE_HALO :: VOLUME_HALO
+
+// The parts of a chunk on a side of its source that changes are told apart by,
+// along each axis of the side: its first SIDE_HALO samples, all of
+// it, and its last ones. A piece reads the whole of the chunks it faces and
+// of those next to them only the part towards it.
+@(private) BORDER_ZONES :: 3
+@(private) BORDER_WHOLE :: 1
+
+// The axes along a side.
+@(private="file")
+side_along :: #force_inline proc "contextless" (side:int) -> (u,v:int) {
+    axis:=side_axis(side)
+    return (axis+1)%3,(axis+2)%3
+}
+
+// Where the zones of a side begin in Data_Source.borders: those of chunk cu,cv
+// along it from BORDER_ZONES^2*(cu+n[u]*cv) on.
+@(private)
+border_first :: proc "contextless" (s:^Source,side:int) -> (first:int) {
+    n:=chunk_counts(s)
+    for before in 0..<side {
+        u,v:=side_along(before)
+        first+=n[u]*n[v]*BORDER_ZONES*BORDER_ZONES
+    }
+    return
+}
+
+@(private)
+borders_seed :: proc "contextless" (entry:^Data_Source,seed:u64) {
+    mixed:=base.hash_mix(seed,1)
+    for &border in entry.borders {border=u32(mixed~mixed>>32)}
+}
+
+// The zones on the sides of a source a change reaches take it. A change away
+// from its sides reaches none: no terrain beside it reads it.
+@(private)
+borders_mark :: proc(entry:^Data_Source,change:Change,fingerprint:u64) {
+    if len(entry.borders)==0 {return}
+    s:=&entry.source
+    cells:=int(s.chunk_cells)
+    n:=chunk_counts(s)
+    for side in 0..<(s.kind==.Volume?SIDES:4) {
+        axis:=side_axis(side)
+        face:=side&1==0?0:int(s.samples[axis])-1
+        if change.low[axis]>face+SIDE_HALO || change.high[axis]<face-SIDE_HALO {continue}
+        u,v:=side_along(side)
+        borders:=entry.borders[border_first(s,side):]
+        // Of chunk c along an axis, whether the change reaches each zone. Two chunks share the sample between them.
+        reached :: proc "contextless" (change:Change,axis,c,cells:int) -> [BORDER_ZONES]bool {
+            low,high:=change.low[axis]-c*cells,change.high[axis]-c*cells
+            return {low<=SIDE_HALO,true,high>=cells-SIDE_HALO}
+        }
+        for cv in max(change.low[v]-1,0)/cells..=min(change.high[v]/cells,n[v]-1) {for cu in max(change.low[u]-1,0)/cells..=min(change.high[u]/cells,n[u]-1) {
+            on_u,on_v:=reached(change,u,cu,cells),reached(change,v,cv,cells)
+            zones:=borders[BORDER_ZONES*BORDER_ZONES*(cu+n[u]*cv):][:BORDER_ZONES*BORDER_ZONES]
+            for &border,zone in zones {
+                if !on_u[zone%BORDER_ZONES] || !on_v[zone/BORDER_ZONES] {continue}
+                mixed:=base.hash_mix(u64(border),fingerprint)
+                border=u32(mixed~mixed>>32)
+            }
+        }}
+    }
+}
+
 // A key of what a piece of samples low to high reads across the sides it
-// reaches: the versions of the chunks of the other side along it. A piece
-// whose neighbor changes there is built again. edits: by how many times their
-// samples changed instead, which a page that comes leaves as it was: what
-// collides there is read by it.
+// reaches. A piece whose neighbor changes there is built again: by the edits
+// of the part of the side it reads (Data_Source.borders), which a page that
+// comes and an edit away from the side leave as they were. What shows of a
+// Heightfield reads farther at its coarser levels, and samples whose page may
+// not be in memory: by the versions of the chunks along it. edits: of what
+// collides, which reads neither.
 @(private)
 edge_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,s:^Source,low,high:[3]int,edits:=false) -> (key:u64) {
     cells:=int(s.chunk_cells)
@@ -342,20 +495,38 @@ edge_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_O
     for side,i in owner.sides {
         axis:=side_axis(i)
         if side.owner<0 || (i&1==0?low[axis]-reach>0:high[axis]+reach<int(s.samples[axis])-1) {continue}
-        entry:=data_find(data,side.source)
-        if entry==nil {continue}
+        beside:=&resident.owners[side.owner]
+        entry:=owner_entry(data,beside)
+        if entry==nil || entry.id!=side.source {continue}
         o:=&entry.source
         key=base.hash_mix(key|1,u64(i)+u64(side.offset.x)*7+u64(side.offset.z)*131+u64(side.offset.y)*8191+u64(side.owns))
-        if s.kind==.Volume {key=base.hash_mix(key,u64(transmute(u8)owner_open(&resident.owners[side.owner])))}
-        // The chunks of the other along this piece, and one more each way for its normals.
-        a:=low-side.offset-2
-        b:=high-side.offset+2
-        if b.x<0 || b.y<0 || b.z<0 {continue}
+        if s.kind==.Volume {key=base.hash_mix(key,u64(transmute(u8)owner_open(beside)))}
         n:=chunk_counts(o)
-        for cz in max(a.z/cells,0)..=min(b.z/cells,n.z-1) {for cy in max(a.y/cells,0)..=min(b.y/cells,n.y-1) {for cx in max(a.x/cells,0)..=min(b.x/cells,n.x-1) {
-            index:=chunk_index(o,{i32(cx),i32(cy),i32(cz)})
-            if index>=0 && index<len(entry.versions) {key=base.hash_mix(key,u64(edits?data_edits(entry,index):entry.versions[index]))}
-        }}}
+        a,b:=low-side.offset,high-side.offset
+        if s.kind==.Heightfield && !edits {
+            // The chunks of the other along this piece, and one more each way for its normals.
+            a-=2;b+=2
+            if b.x<0 || b.z<0 {continue}
+            for cz in max(a.z/cells,0)..=min(b.z/cells,n.z-1) {for cx in max(a.x/cells,0)..=min(b.x/cells,n.x-1) {
+                index:=chunk_index(o,{i32(cx),0,i32(cz)})
+                if index>=0 && index<len(entry.versions) {key=base.hash_mix(key,u64(entry.versions[index]))}
+            }}
+            continue
+        }
+        if len(entry.borders)==0 {continue}
+        // The chunks of the other this piece faces, and those next to them: along a side both begin at a whole chunk.
+        u,v:=side_along(i)
+        from,to:[3]int
+        for along in ([2]int{u,v}) {
+            from[along]=math.floor_div(a[along],cells)
+            to[along]=max(math.floor_div(b[along]-1,cells),from[along])
+        }
+        zone :: #force_inline proc "contextless" (c,from,to:int) -> int {return c<from?2:c>to?0:BORDER_WHOLE}
+        borders:=entry.borders[border_first(o,i~1):]
+        for cv in max(from[v]-1,0)..=min(to[v]+1,n[v]-1) {for cu in max(from[u]-1,0)..=min(to[u]+1,n[u]-1) {
+            at:=zone(cu,from[u],to[u])+BORDER_ZONES*zone(cv,from[v],to[v])
+            key=base.hash_mix(key,u64(borders[BORDER_ZONES*BORDER_ZONES*(cu+n[u]*cv)+at]))
+        }}
     }
     return
 }
@@ -374,15 +545,14 @@ side_origin :: proc "contextless" (side:Owner_Side,i:int,here,there:[2]int) -> [
 // What the borders of the pieces of a source are built from, for its owner:
 // its chunks and those of the terrains beside it.
 @(private)
-resident_border :: proc(resident:^Terrain_Resident,source:^Resident_Source) -> (b:Border_Levels) {
+resident_border :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,source:^Resident_Source) -> (b:Border_Levels) {
     q:=&source.quad
     b={counts=q.counts[0],deep=source.deep}
-    owner:=resident_owner_find(resident,source.owner,source.id)
     if owner==nil {return}
     for side,i in owner.sides {
         if side.owner<0 || side.owner>=len(resident.owners) {continue}
         other:=&resident.owners[side.owner]
-        beside:=resident_source_find(resident,other.source,other.entity)
+        beside:=owner_source(resident,other)
         if beside==nil || len(beside.deep)==0 {continue}
         counts:=beside.quad.counts[0]
         shift:=side_origin(side,i,b.counts,counts)

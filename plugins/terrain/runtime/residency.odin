@@ -248,7 +248,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         s,q:=place.s,&place.source.quad
         chunks:=q.first[1]
         border:Border_Levels
-        if s.kind==.Heightfield {border=resident_border(resident,source)}
+        if s.kind==.Heightfield {border=resident_border(resident,&owner,source)}
         // A Volume that meets no other terrain builds each piece from its own samples alone.
         alone:=s.kind==.Volume && source.join.ground=={}
         for &side in owner.sides {alone&&=side.owner<0}
@@ -588,8 +588,8 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
     if resize(places,len(resident.owners))!=nil {return false}
     for &owner,o in resident.owners {
         places[o]={}
-        entry:=data_find(data,owner.source)
-        source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
+        entry:=owner_entry(data,&owner)
+        source:=entry!=nil?owner_source(resident,&owner):nil
         if source==nil || source.chunks.count!=len(entry.dirty) || owner.nodes.count!=source.chunks.count {continue}
         placed:=mm.MAT4_IDENTITY
         if world,known:=core.get(worlds,owner.entity);known {placed=mm.transform_matrix(world.transform)}

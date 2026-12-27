@@ -249,6 +249,8 @@ resident_owner_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,index:i
     }
     resident_owner_free(owner)
     unordered_remove(&resident.owners,index)
+    // Another may come in its place before the sides are found again.
+    resident.placed=-1
     resident.cut=true
     resident.marks+=1
 }
@@ -1004,7 +1006,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
                 }
             } else {
                 border=&resident.border
-                levels:=resident_border(resident,source)
+                levels:=resident_border(resident,owner,source)
                 a,b:=quad_chunks(q,i)
                 piece_border(&levels,a,b,border)
                 if state:=node_pages_ready(data,resident,entry,i,border,chunk.wanted.tiles,urgent,phase,problems,terrains);state!=.Ready {
@@ -1688,6 +1690,7 @@ resident_owner :: proc(resident:^Terrain_Resident,e:core.Entity,entry:^Data_Sour
     allocator:=resident.assets.allocator
     count:=quad_total(&entry.quad)
     owner:=Resident_Owner{entity=e,source=entry.id,quad=entry.quad,kind=entry.source.kind,full=true}
+    for &side in owner.sides {side=OWNER_SIDE_NONE}
     owner.changed=make([dynamic]u32,allocator)
     owner.visit,owner.kept=make([dynamic]u32,allocator),make([dynamic]u32,allocator)
     reserved:=reserve(&resident.places,len(resident.owners)+1)==nil

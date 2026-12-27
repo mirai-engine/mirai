@@ -3,6 +3,7 @@ package geom
 import "base:runtime"
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:testing"
 
 @(private)
@@ -48,13 +49,15 @@ isosurface_edges_weld_exactly_and_bound_an_outward_closed_volume :: proc(t:^test
 isosurface_chunk_faces_match_positions_normals_and_the_complete_surface :: proc(t:^testing.T) {
     values:[9*9*9]f32
     grid:=iso_sphere(values[:],9)
-    whole,part,combined,welded:Mesh_Buffer
-    for b in ([]^Mesh_Buffer{&whole,&part,&combined,&welded}) {mesh_buffer_init(b)}
-    defer for b in ([]^Mesh_Buffer{&whole,&part,&combined,&welded}) {mesh_buffer_destroy(b)}
+    whole,part,bare,combined,welded:Mesh_Buffer
+    for b in ([]^Mesh_Buffer{&whole,&part,&bare,&combined,&welded}) {mesh_buffer_init(b)}
+    defer for b in ([]^Mesh_Buffer{&whole,&part,&bare,&combined,&welded}) {mesh_buffer_destroy(b)}
     testing.expect_value(t,isosurface(grid,{},{8,8,8},&whole),Iso_Error.None)
     shared:=make(map[Vec3]Vec3);defer delete(shared)
     for x in 0..<2 {
         testing.expect_value(t,isosurface(grid,{x*4,0,0},{(x+1)*4,8,8},&part),Iso_Error.None)
+        testing.expect_value(t,isosurface(grid,{x*4,0,0},{(x+1)*4,8,8},&bare,bare=true),Iso_Error.None)
+        testing.expect(t,slice.equal(bare.positions[:],part.positions[:]) && slice.equal(bare.indices[:],part.indices[:]) && len(bare.normals)==0,"without normals, the same triangles")
         offset:=u32(len(combined.positions))
         for p,i in part.positions {
             if p.x==0 {
