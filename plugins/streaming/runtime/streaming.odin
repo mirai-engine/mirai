@@ -3,7 +3,9 @@ package streaming
 import "core:math/linalg"
 import "mirai:core"
 import scene "mirai:engine/scene"
+import "mirai:std/base"
 import mm "mirai:std/math"
+import "mirai:std/spatial"
 
 // The sections whose rule is Spatial load by where the players of this end
 // are, with the residency of the sources (scene.resident): a section loads off
@@ -13,8 +15,8 @@ import mm "mirai:std/math"
 // that active is of load, and turns off or drops once every source is
 // scene.RESIDENT_KEEP times either away. Each end
 // streams its own: the state of a Spatial section does not travel. Only what
-// moved is looked at again: all of them when the sources moved, one whose
-// box moved otherwise.
+// moved is looked at again. When sources move, include current residents
+// even if the new positions and predictions are far from their boxes.
 
 @(storage,life="setting")
 Streaming_Settings :: struct {
@@ -25,12 +27,43 @@ Streaming_Settings :: struct {
 STREAMING_SETTINGS_DEFAULT :: Streaming_Settings{active=40,load=80}
 
 // What streaming_sections last looked at.
-@(storage)
+@(storage,life="world_host")
 Streaming_Seen :: struct {
     sources:u64,    // Streaming_Sources.revision
     references:core.Seen, // the table of Scene_Reference
     worlds:core.Seen,
     settings:Streaming_Settings,
+    shape:core.Shape,
+    tree:spatial.Dynamic_Tree, // by reference row, with each section's own keep distance
+    proxies:[dynamic]i32,
+    residents,dirty:[dynamic]u64, // bits in reference order, including pending unloads
+    ready:bool,
+}
+
+streaming_seen_free :: proc(seen:^Streaming_Seen) {
+    spatial.dynamic_tree_destroy(&seen.tree)
+    delete(seen.proxies)
+    delete(seen.dirty)
+    delete(seen.residents)
+    seen^={}
+}
+
+@(private)
+section_index :: proc(seen:^Streaming_Seen,n:int) -> bool {
+    if n>0 {
+        if len(seen.tree.nodes)==0 {
+            if !spatial.dynamic_tree_init(&seen.tree,{proxy_capacity=n}) {return false}
+        } else if !spatial.dynamic_tree_reserve(&seen.tree,n) {return false}
+    }
+    spatial.dynamic_tree_clear(&seen.tree)
+    words:=base.bits_words(n)
+    if resize(&seen.proxies,n)!=nil || resize(&seen.residents,words)!=nil ||
+        resize(&seen.dirty,words)!=nil {return false}
+    for &proxy in seen.proxies {proxy=spatial.NULL_NODE}
+    base.bits_clear_all(seen.residents[:])
+    base.bits_clear_all(seen.dirty[:])
+    base.bits_set_range(seen.dirty[:],0,n)
+    return true
 }
 
 @(step="frame",loops="game editor",after="scene_sources",before="scene_sections")
@@ -39,17 +72,78 @@ streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:
     if sources.ptr==nil || s.load<=0 {return}
     moved:=core.changes(worlds,&seen.worlds)
     edited:=core.changes(references,&seen.references)
-    all:=edited.all || moved.all || sources.ptr.revision!=seen.sources || s!=seen.settings
-    if !all && !moved.written && !edited.written {return}
+    n:=core.count(references)
+    reshape:=core.reshaped(references,&seen.shape)
+    rebuild:=!seen.ready || reshape || edited.all || moved.all || s!=seen.settings
+    travel:=sources.ptr.revision!=seen.sources
+    if !rebuild && !travel && !moved.written && !edited.written && len(moved.gone)==0 {return}
     keep:=scene.RESIDENT_KEEP*max(1,s.active/s.load)
     seen.sources,seen.settings=sources.ptr.revision,s
-    for row in 0..<core.count(references) {
+    if rebuild {seen.ready=section_index(seen,n)}
+    if !rebuild {
+        base.bits_clear_all(seen.dirty[:])
+        for row in core.each_changed(references,&edited) {base.bits_set(seen.dirty[:],row)}
+        for e in moved.gone {
+            if row:=core.row_of(references,e);row>=0 {base.bits_set(seen.dirty[:],row)}
+        }
+        for at in core.each_changed(worlds,&moved) {
+            row:=core.row_of(references,core.entity_at(worlds,at))
+            if row>=0 {base.bits_set(seen.dirty[:],row)}
+        }
+    }
+    // Refit changed rows before querying the new sources. A streamed-state
+    // edit alone leaves the proxy where it is.
+    changed:=base.bits_iterator(seen.dirty[:])
+    for row in base.bits_iterate(&changed) {
+        if !seen.ready {break}
+        ref:=core.at(references,row)
+        world,placed:=core.get(worlds,core.entity_at(references,row))
+        proxy:=&seen.proxies[row]
+        base.bits_clear(seen.residents[:],row)
+        if !placed || ref.rule!=.Spatial {
+            spatial.dynamic_tree_remove(&seen.tree,proxy^)
+            proxy^=spatial.NULL_NODE
+            continue
+        }
+        if ref.streamed!=.Unloaded {base.bits_set(seen.residents[:],row)}
+        radius:=linalg.length(ref.extents*linalg.abs(world.scale))
+        load:=ref.distance>0?ref.distance:s.load
+        // Round out at large coordinates too, where SOURCE_MOVE may be below one ulp.
+        reach:=radius+scene.SOURCE_MOVE+keep*load
+        extent:=[3]f32{reach,reach,reach}+linalg.abs(world.position)*1e-6+reach*1e-6
+        box:=mm.Aabb{world.position-extent,world.position+extent}
+        if proxy^==spatial.NULL_NODE {
+            proxy^,_=spatial.dynamic_tree_insert(&seen.tree,box,u64(row))
+        } else if seen.tree.nodes[proxy^].aabb!=box {
+            spatial.dynamic_tree_move(&seen.tree,proxy^,box)
+        }
+    }
+    if travel && !rebuild {
+        base.bits_or(seen.dirty[:],seen.dirty[:],seen.residents[:])
+        for source in sources.items[:clamp(sources.ptr.count,0,scene.SOURCES_MAX)] {
+            // A source override may exceed any individual section distance.
+            r:=max(source.distance,0)*keep*1.000001
+            for point,i in ([2][3]f32{source.position,source.ahead}) {
+                if i==1 && point==source.position {continue}
+                query:=spatial.dynamic_tree_query(&seen.tree,{point-r,point+r})
+                for _,row in spatial.tree_query_next(&query) {base.bits_set(seen.dirty[:],int(row))}
+            }
+        }
+    }
+    // Without memory, evaluate the full table and retry the index next frame.
+    candidates:=base.bits_iterator(seen.dirty[:])
+    for row:=0;row<n;row+=1 {
+        if seen.ready {
+            next,ok:=base.bits_iterate(&candidates)
+            if !ok {break}
+            row=next
+        }
         reference:=core.at(references,row)
         if reference.rule!=.Spatial {continue}
         e:=core.entity_at(references,row)
-        at:=core.row_of(worlds,e)
-        if at<0 || !all && !core.changed(references,edited,row) && !core.changed(worlds,moved,at) {continue}
-        pose:=core.at(worlds,at).transform
+        world,placed:=core.get(worlds,e)
+        if !placed {continue}
+        pose:=world.transform
         load:=reference.distance>0?reference.distance:s.load
         half:=reference.extents*linalg.abs(pose.scale)
         want:=scene.Section_State.Unloaded

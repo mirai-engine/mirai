@@ -478,6 +478,9 @@ a_pose_change_only_invalidates_the_mix_for_a_value_or_section :: proc(t:^testing
     _=poses_changed(&f.worlds,&f.levels,&f.sections,&seen)
     testing.expect(t,!poses_changed(&f.worlds,&f.levels,&f.sections,&seen))
     core.edit(&f.worlds,other).position.x=1
+    without_sections:=seen
+    none:^core.Table(scene.Scene_Reference)
+    testing.expect(t,!poses_changed(&f.worlds,&f.levels,none,&without_sections))
     testing.expect(t,!poses_changed(&f.worlds,&f.levels,&f.sections,&seen))
     for e in ([2]core.Entity{region,section}) {
         core.edit(&f.worlds,e).position.x=1

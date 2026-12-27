@@ -325,7 +325,7 @@ pcg_ground :: proc(
     exclusions:=make([dynamic]Exclusion,context.temp_allocator)
     changes:=make([dynamic]mm.Aabb,context.temp_allocator)
     if queries.ptr!=nil {append(&changes,..queries.changed.items[:])}
-    zones_moved:=core.touched(zones,&ground.zone_seen[0]) | core.touched(at.volumes,&ground.zone_seen[1]) | core.touched(at.splines,&ground.zone_seen[2])
+    zones_moved:=zones_changed(&ground.zone_seen,zones,at)
     if zones_moved {
         exclusions_gather(zones,at,&exclusions,problems)
         exclusions_changed(exclusions[:],&ground.zones,&changes)

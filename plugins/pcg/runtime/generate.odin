@@ -88,6 +88,7 @@ Pcg_Cell_Input :: struct {
     frame:mm.Mat4,    // from the frame of the cells to the world
     domain:Pcg_Region,
     zones:[]Pcg_Zone_Placed, // in the order they apply: by priority, then the bigger first
+    zone_rows:^[MASKS_MAX][]u32, // by channel, in blend order, for this cell
     spans:[]Pcg_Span,
     suppressed:[]u64, // in order
     share:f32,        // generated_share of the source
@@ -305,9 +306,19 @@ region_holds :: proc "contextless" (r:Pcg_Region,p:[3]f32) -> bool {
 
 // The mask of a channel at a point of the world: each zone of it that holds
 // the point, in their order, replaces or adds its weight by its blend.
-zone_mask :: proc "contextless" (zones:[]Pcg_Zone_Placed,channel:u32,p:[3]f32) -> f32 {
+zone_mask :: proc "contextless" (
+    zones:[]Pcg_Zone_Placed,channel:u32,p:[3]f32,rows:^[MASKS_MAX][]u32=nil,
+) -> f32 {
     value:=f32(0)
-    for &z in zones {
+    n:=len(zones)
+    if rows!=nil {
+        if channel>=MASKS_MAX {return 0}
+        n=len(rows[channel])
+    }
+    for i in 0..<n {
+        at:=rows!=nil?int(rows[channel][i]):i
+        if at>=len(zones) {continue}
+        z:=&zones[at]
         if z.channel!=channel || !mm.aabb_contains_point(z.box,p) {continue}
         w:=volume.weight(z.region.volume,z.region.pose,p,z.zone.blend,z.region.outline)
         if !(w>0) {continue}
@@ -378,7 +389,10 @@ field_values :: proc(cin:^Pcg_Cell_Input,scratch:^Pcg_Scratch,layer:int,points:[
             t.occupancy[k]=p.occupancy
             if c.masks!=0 {
                 world:=frame_point(cin,p.at,p.height)
-                for ch in 0..<MASKS_MAX {if c.masks&(1<<u8(ch))!=0 {t.masks[ch][k]=zone_mask(cin.zones,u32(ch),world)}}
+                for ch in 0..<MASKS_MAX {
+                    if c.masks&(1<<u8(ch))==0 {continue}
+                    t.masks[ch][k]=zone_mask(cin.zones,u32(ch),world,cin.zone_rows)
+                }
             }
             for e in 0..<ecotopes {t.ecotopes[e][k]=paint_at(cin.paint,e,cell,p.at.x,p.at.y,true)}
         }
@@ -599,8 +613,7 @@ grammar_place :: proc(cin:^Pcg_Cell_Input,scratch:^Pcg_Scratch,layer:int,out:^[d
         length:=linalg.length(dir)
         if !(length>1e-4) || length>4*POSITION_MAX {continue}
         // The span only reaches this cell when its middle may fall in it.
-        low,high:=linalg.min(span.a.xz,span.b.xz),linalg.max(span.a.xz,span.b.xz)
-        if high.x<corner.x || high.y<corner.z || low.x>corner.x+cell || low.y>corner.z+cell {continue}
+        if !span_reaches(span,corner,cell) {continue}
         key:=base.hash_mix(span.entity,u64(l.id))
         count,error:=pcg_lib.grammar_subdivide(c.grammar,length,pcg_lib.grammar_span_id(key,span.span,0)~u64(cin.seed),&frames,scratch.modules)
         if error!=.None && error!=.Capacity_Exceeded {continue}
@@ -637,6 +650,19 @@ points_place :: proc(cin:^Pcg_Cell_Input,out:^[dynamic]Placed) -> bool {
     return true
 }
 
+@(private)
+scatter_margin :: proc(s:^Pcg_Source) -> (margin:f32) {
+    for u in s.units {margin=max(margin,2*u.reach)}
+    for l in s.layers {if l.kind==.Cascade {margin=max(margin,2*l.radius*l.scale[1])}}
+    return
+}
+
+@(private)
+span_reaches :: proc(span:Pcg_Span,corner:[3]f32,cell:f32) -> bool {
+    low,high:=linalg.min(span.a.xz,span.b.xz),linalg.max(span.a.xz,span.b.xz)
+    return high.x>=corner.x && high.y>=corner.z && low.x<=corner.x+cell && low.y<=corner.z+cell
+}
+
 // What a cell places, appended to out: Macro then Meso units and cascades,
 // then grammars (all gated on ground), then authored points of the cell
 // regardless of ground, without what is suppressed; with Micro layers, the
@@ -652,9 +678,7 @@ cell_generate :: proc(cin:^Pcg_Cell_Input,scratch:^Pcg_Scratch,out:^[dynamic]Pla
     has_ground:=!cin.ground.absent && cin.ground.samples>=2
     ok:=true
     if has_ground {
-        margin:=f32(0)
-        for u in s.units {margin=max(margin,2*u.reach)}
-        for l in s.layers {if l.kind==.Cascade {margin=max(margin,2*l.radius*l.scale[1])}}
+        margin:=scatter_margin(s)
         if !pcg_lib.spacing_grid_reset(&scratch.stood_grid,s.info.cell_size,max(margin,2*OCCUPANCY_REACH)) {return false}
         for tier in Pcg_Tier.Macro..=Pcg_Tier.Meso {
             for u in s.units {if ok && u.tier==tier {ok=unit_place(cin,scratch,u,margin)}}

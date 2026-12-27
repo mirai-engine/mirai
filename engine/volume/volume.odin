@@ -530,11 +530,11 @@ poses_changed :: proc(
     moved:=core.changes(worlds,seen)
     if moved.all {return true}
     for e in moved.gone {
-        if core.has(values,e) || core.has(sections,e) {return true}
+        if core.has(values,e) || sections!=nil && core.has(sections,e) {return true}
     }
     for row in core.each_changed(worlds,&moved) {
         e:=core.entity_at(worlds,row)
-        if core.has(values,e) || core.has(sections,e) {return true}
+        if core.has(values,e) || sections!=nil && core.has(sections,e) {return true}
     }
     return false
 }

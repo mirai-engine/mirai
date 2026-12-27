@@ -8,6 +8,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import scene "mirai:engine/scene"
@@ -563,6 +564,12 @@ the_ground_is_read_by_a_count_and_coarse_tiles_turn_fine :: proc(t:^testing.T) {
     testing.expect_value(t,len(inside),0)
     outside,_,_:=pcg_cell(&f.generated,graph,{2,2})
     testing.expect(t,len(outside)>0)
+    core.edit(&f.worlds,keep).position.x=80
+    for _ in 0..<3 {test_step(&f)}
+    restored,_,_:=pcg_cell(&f.generated,graph,{0,0})
+    testing.expect(t,len(restored)>0)
+    excluded,_,_:=pcg_cell(&f.generated,graph,{2,0})
+    testing.expect_value(t,len(excluded),0)
 }
 
 // Promoting a point takes it out of its graph and spawns the prefab of its
@@ -1221,4 +1228,107 @@ moving_sources_reorder_work_without_changing_cell_membership :: proc(t:^testing.
         for want in wants {if want.near<nearest.near {nearest=want}}
         testing.expect_value(t,nearest.coord.x,c.nearest)
     }
+}
+
+@(test)
+bench_moving_zone :: proc(t:^testing.T) {
+    if !#config(SPATIAL_CPU_BENCH,false) {return}
+    f:Pcg_Test
+    if !test_init(t,&f) {return}
+    defer test_destroy(&f)
+    s:Pcg_Source
+    source_init(&s)
+    l:=source_layer_add(&s,.Scatter)
+    l.density,l.radius=0.125,0
+    testing.expect(t,source_layer_texts(&s,l.id,"mask(0)"))
+    if !testing.expect(t,source_compile(&s).kind==.None) {source_destroy(&s);return}
+    graph:=test_graph(&f,&s,{9,9})
+    core.add(&f.volumes,graph,volume.box({127,8,127}))
+    moving:core.Entity
+    for i in 0..<500 {
+        e:=core.create(&f.entities)
+        if i==0 {moving=e}
+        core.add(&f.zones,e,Pcg_Zone{weight=1})
+        core.add(&f.volumes,e,volume.box({12,4,12}))
+        p:=[3]f32{16+32*f32(i%25),0,16+32*f32(i/25)}
+        core.add(&f.worlds,e,core.World_Transform{transform={position=p,rotation=1,scale=1}})
+    }
+    test_world_settle(&f.w)
+    for _ in 0..<4 {test_step(&f)}
+    testing.expect_value(t,len(f.generated.graphs[0].cells),64)
+    samples:[31]f64
+    before:=f.generated.stats.builds
+    for &sample,i in samples {
+        core.edit(&f.worlds,moving).position.x=16-32*f32((i+1)%2)
+        _=core.edit(&f.zones,moving) // a no-op edit settles away
+        start:=time.tick_now()
+        test_step(&f)
+        sample=time.duration_milliseconds(time.tick_since(start))
+    }
+    slice.sort(samples[:])
+    fmt.printfln("BENCH PCG 1/500 zones %.4f ms, %d builds",samples[len(samples)/2],
+        f.generated.stats.builds-before)
+}
+
+@(test)
+moving_a_mask_rebuilds_only_its_old_and_new_cells_in_blend_order :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    f:Pcg_Test
+    if !test_init(t,&f) {return}
+    defer test_destroy(&f)
+    s:Pcg_Source
+    source_init(&s)
+    l:=source_layer_add(&s,.Scatter)
+    l.density,l.radius=0.25,0
+    testing.expect(t,source_layer_texts(&s,l.id,"mask(0) + mask(2)"))
+    if !testing.expect(t,source_compile(&s).kind==.None) {source_destroy(&s);return}
+    graph:=test_graph(&f,&s,{3,8})
+    core.add(&f.volumes,graph,volume.box({90,10,90}))
+    moving:core.Entity
+    for zone,i in ([]Pcg_Zone{
+        {zone={priority=1,blend=3},weight=0.2},
+        {zone={priority=2,blend=2,mode=.Add},weight=0.7},
+        {channel=2,weight=0.1},
+        {channel=7,weight=1},
+        {zone={priority=-1},weight=0.15},
+    }) {
+        e:=core.create(&f.entities)
+        if i==1 {moving=e}
+        core.add(&f.zones,e,zone)
+        if i==4 {continue}
+        core.add(&f.volumes,e,volume.box({12,5,12}))
+        pose:=mm.Transform{position={16,0,16},rotation=1,scale=1}
+        core.add(&f.worlds,e,core.World_Transform{transform=pose})
+    }
+    test_world_settle(&f.w)
+    test_step(&f)
+    test_step(&f)
+    for expected,stage in ([4]u64{2,1,1,0}) {
+        before:=f.generated.stats.builds
+        switch stage {
+        case 0: core.edit(&f.worlds,moving).position.x=-16
+        case 1: core.edit(&f.volumes,moving).extents.x=9
+        case 2: core.edit(&f.zones,moving).channel=7
+        case 3: core.remove(&f.zones,moving)
+        }
+        test_step(&f)
+        testing.expect_value(t,f.generated.stats.builds-before,expected)
+        z:=zone_inputs(&f.zones,test_where(&f.w),&f.ids,&f.problems)
+        for coord in ([3][2]i32{{0,0},{-1,0},{1,1}}) {
+            want:=place(t,&f.data.entries[0].source,coord,zones=z.zones[:])
+            got,_,ok:=pcg_cell(&f.generated,graph,coord)
+            testing.expect(t,ok && slice.equal(got,want[:]))
+        }
+    }
+    before:=tracker.total_allocation_count
+    {
+        context.temp_allocator=context.allocator
+        pcg_update(&f.generated,&f.selection,core.ref(&f.data),core.ref(&f.ground),
+            core.ref(&f.suppressions),core.read(&f.graphs),core.read(&f.zones),core.read(&f.ids),
+            test_where(&f.w),{},{},nil,context.allocator,&f.problems)
+    }
+    testing.expect_value(t,tracker.total_allocation_count,before)
 }

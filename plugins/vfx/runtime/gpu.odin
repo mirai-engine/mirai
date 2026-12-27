@@ -11,6 +11,7 @@ import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
 import mm "mirai:std/math"
+import "mirai:std/spatial"
 import "plugins:vfx/runtime/effect"
 
 // The pool belongs to a renderer world. Emitters own ranges of particles and
@@ -274,6 +275,7 @@ Pool_Slot :: struct {
     stateful_reason:effect.Particle_Stateful_Reason,
     uid:u64,
     bounds_min,bounds_max:[3]f32,
+    proxy:i32,
     unbounded:bool,
     bound_scale:[3]f32,
     program_dirty,look_dirty:bool,
@@ -354,6 +356,7 @@ Pool :: struct {
     order:[]u16,             // live slots
     by_id:base.Hash_Map(u16),
     order_count:int,
+    cull:Pool_Cull,
     stateful_count:u32,
     stateful_allocated:bool,
     free:base.Ranges,           // the slots of the pool the emitters' ranges take
@@ -420,6 +423,8 @@ pool_make :: proc(pool:^Pool,capacity:u32,allocator:=context.allocator) -> bool 
     pool.meshed,errors[4]=make([]u16,EMITTER_CAPACITY,allocator)
     pool.frame_slots,errors[5]=make([]u32,EMITTER_CAPACITY,allocator)
     indexed:=base.hash_map_init(&pool.by_id,EMITTER_CAPACITY,allocator)
+    indexed&&=spatial.dynamic_tree_init(&pool.cull.tree,
+        {proxy_capacity=EMITTER_CAPACITY,allocator=allocator})
     starved:=!indexed || !base.ranges_reset(&pool.free,u64(capacity),EMITTER_CAPACITY,allocator) || !base.ranges_reset(&pool.attribute_free,0,2*EMITTER_CAPACITY,allocator)
     for error in errors {starved||=error!=nil}
     if starved {
@@ -433,6 +438,7 @@ pool_free :: proc(pool:^Pool,allocator:=context.allocator) {
     for at in pool.order[:pool.order_count] {emitter_info_drop(pool.slots[at].desc.spec)}
     delete(pool.slots,allocator);delete(pool.order,allocator);delete(pool.gpu,allocator);delete(pool.draws,allocator);delete(pool.meshed,allocator)
     delete(pool.frame_slots,allocator)
+    spatial.dynamic_tree_destroy(&pool.cull.tree)
     base.hash_map_destroy(&pool.by_id)
     base.ranges_free(&pool.free);base.ranges_free(&pool.attribute_free)
     delete(pool.frame_bytes)
@@ -690,7 +696,10 @@ pool_slot_take :: proc(p:^Pool,id:u64,capacity:u32,stride:u32=0,stateless:=false
         return -1
     }
     p.next_uid+=1
-    p.slots[at]={order_at=p.order_count,id=id,uid=p.next_uid,offset=u32(offset),capacity=capacity,attributes=u32(attributes),stride=stride,live=true,fresh=true}
+    p.slots[at]={
+        order_at=p.order_count,proxy=spatial.NULL_NODE,id=id,uid=p.next_uid,offset=u32(offset),
+        capacity=capacity,attributes=u32(attributes),stride=stride,live=true,fresh=true,
+    }
     p.slots[at].stateless=stateless
     if !stateless {p.stateful_count+=1}
     p.pool_end=max(p.pool_end,u32(offset)+capacity)
@@ -707,6 +716,15 @@ pool_slot_release :: proc(p:^Pool,at:int) {
     base.hash_map_remove(&p.by_id,slot.id)
     p.order_count-=1
     swapped:=p.order[p.order_count]
+    spatial.dynamic_tree_remove(&p.cull.tree,slot.proxy)
+    p.cull.valid=false
+    for mask in ([3]^Slot_Bits{&p.cull.unbounded,&p.cull.mesh,&p.cull.blend}) {
+        base.bits_assign(mask[:],slot.order_at,bits_has(mask,p.order_count))
+        base.bits_clear(mask[:],p.order_count)
+    }
+    if moved:=p.slots[swapped].proxy;swapped!=u16(at) && moved!=spatial.NULL_NODE {
+        spatial.dynamic_tree_set_user(&p.cull.tree,moved,u64(slot.order_at))
+    }
     p.order[slot.order_at]=swapped
     p.slots[swapped].order_at=slot.order_at
     base.ranges_give(&p.free,u64(slot.offset),u64(slot.capacity))
@@ -1181,6 +1199,7 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
         if target:=pool_slot_find(pool,s.desc.event_target);target>=0 {
             slot:=&pool.slots[target]
             slot.unbounded=true
+            emitter_index(&pool.cull,slot)
             p.groups[p.by_program[slot.desc.program.id]].events=true
         }
     }
@@ -1570,6 +1589,7 @@ emitter_reach :: proc(d:^Emitter_Desc,gravity,wind,motion:f32) -> f32 {
 // births of a channel, the events of another).
 @(private)
 emitter_bounds :: proc(pool:^Pool,s:^Pool_Slot) {
+    defer {if s.live {emitter_index(&pool.cull,s)}}
     d,m:=&s.desc,&s.desc.info
     if s.unbounded {return}
     s.unbounded=d.external_positions || d.births.y>0 || d.program.id!=0 || m.shape==.Surface ||
@@ -1601,24 +1621,98 @@ emitter_bounds :: proc(pool:^Pool,s:^Pool_Slot) {
     }
 }
 
+// Masks use dense order, preserving the input of the transparency sort even
+// when two emitters have the same depth or a removal swapped the last slot.
+@(private)
+Pool_Cull :: struct {
+    tree:spatial.Dynamic_Tree,
+    unbounded,mesh,blend,visible:Slot_Bits,
+    projection:mm.Mat4,
+    origin,eye:[3]f32,
+    valid:bool,
+}
+
+@(private)
+emitter_index :: proc(c:^Pool_Cull,s:^Pool_Slot) {
+    at:=s.order_at
+    base.bits_clear(c.mesh[:],at)
+    base.bits_clear(c.blend[:],at)
+    d:=&s.desc
+    if d.info.render!=.Light {
+        opaque:=d.info.render==.Mesh && !d.blended && !emitter_distorts(d)
+        if opaque {bits_add(&c.mesh,at)}
+        if !opaque || d.mixed {bits_add(&c.blend,at)}
+    }
+    box:=mm.Aabb{s.bounds_min,s.bounds_max}
+    if s.unbounded || !spatial.aabb_valid(box) {
+        spatial.dynamic_tree_remove(&c.tree,s.proxy)
+        s.proxy=spatial.NULL_NODE
+        bits_add(&c.unbounded,at)
+    } else if s.proxy==spatial.NULL_NODE {
+        base.bits_clear(c.unbounded[:],at)
+        s.proxy,_=spatial.dynamic_tree_insert(&c.tree,box,u64(at))
+    } else if c.tree.nodes[s.proxy].aabb!=box {
+        spatial.dynamic_tree_move(&c.tree,s.proxy,box)
+    } else {return}
+    c.valid=false
+}
+
+// Both draw categories share a query. Negative stack entries denote whole
+// subtrees inside all six planes. A skewed tree can defer at most one entry
+// per leaf.
+@(private)
+draw_candidates :: proc(c:^Pool_Cull,projection:mm.Mat4,origin,eye:[3]f32) {
+    if c.valid && c.projection==projection && c.origin==origin && c.eye==eye {return}
+    c.valid,c.projection,c.origin,c.eye=true,projection,origin,eye
+    c.visible=c.unbounded
+    if c.tree.proxy_count==0 {return}
+    frustum:=mm.frustum_from_matrix(projection)
+    stack:[EMITTER_CAPACITY]i32=---
+    stack[0]=c.tree.root
+    for top:=1;top>0; {
+        top-=1
+        index:=stack[top]
+        inside:=index<0
+        if inside {index=~index}
+        node:=&c.tree.nodes[index]
+        if !inside {
+            low:=erender.origin_point(node.aabb.min,origin)-eye
+            high:=erender.origin_point(node.aabb.max,origin)-eye
+            if !mm.frustum_overlaps_aabb(frustum,{low,high}) {continue}
+            // Reversing the box tests the least positive corner of each plane.
+            if node.child1!=spatial.NULL_NODE && mm.frustum_overlaps_aabb(frustum,{high,low}) {
+                if index==c.tree.root {
+                    for &word in c.visible {word=max(u64)}
+                    return
+                }
+                inside=true
+            }
+        }
+        if node.child1==spatial.NULL_NODE {
+            bits_add(&c.visible,int(node.user))
+        } else {
+            stack[top]=inside?~node.child1:node.child1
+            stack[top+1]=inside?~node.child2:node.child2
+            top+=2
+        }
+    }
+}
+
 // The emitters this view draws, back to front where they blend.
 @(private)
 draw_list :: proc(pool:^Pool,pass:^erender.Pass,meshes:bool,view:erender.Texture_Handle=0) -> []Pool_Draw {
     count:=0
-    frustum:=mm.frustum_from_matrix(pass.view_projection)
-    for at in pool.order[:pool.order_count] {
+    origin:=pass.origin if view==0 else [3]f32{}
+    c:=&pool.cull
+    draw_candidates(c,pass.view_projection,origin,pass.camera.position)
+    candidates:=meshes?c.mesh:c.blend
+    for &word,i in candidates {word&=c.visible[i]}
+    next:=0
+    for row in bits_next(&candidates,&next,pool.order_count) {
+        at:=pool.order[row]
         s:=&pool.slots[at]
-        if s.desc.view!=view || s.desc.culled || s.desc.info.render==.Light || s.desc.owner==pool.left_out && pool.left_out!=core.NONE {continue}
-        mesh:=s.desc.info.render==.Mesh
-        distorts:=emitter_distorts(&s.desc)
-        if meshes && (!mesh || s.desc.blended || distorts) ||
-            !meshes && mesh && !s.desc.blended && !s.desc.mixed && !distorts {continue}
-        origin:=pass.origin if view==0 else [3]f32{}
-        if !s.unbounded {
-            low:=erender.origin_point(s.bounds_min,origin)-pass.camera.position
-            high:=erender.origin_point(s.bounds_max,origin)-pass.camera.position
-            if !mm.frustum_overlaps_aabb(frustum,{low,high}) {continue}
-        }
+        if s.desc.view!=view || s.desc.culled ||
+            s.desc.owner==pool.left_out && pool.left_out!=core.NONE {continue}
         place:=erender.origin_point({s.desc.transform[0,3],s.desc.transform[1,3],s.desc.transform[2,3]},origin)
         pool.draws[count]={u32(at),linalg.dot(place-pass.camera.position,pass.camera.forward)}
         count+=1

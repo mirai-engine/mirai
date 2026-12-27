@@ -2,7 +2,10 @@ package streaming
 
 import "core:fmt"
 import "core:math/linalg"
+import "core:mem"
+import "core:slice"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import render "mirai:engine/render"
@@ -50,6 +53,7 @@ a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
     test_world_settle(&w)
     settings:=Streaming_Settings{active=20,load=50}
     seen:Streaming_Seen
+    defer streaming_seen_free(&seen)
     sources:scene.Streaming_Sources
     want :: proc(w:^Streaming_World,x:f32,settings:^Streaming_Settings,seen:^Streaming_Seen,sources:^scene.Streaming_Sources) -> scene.Section_State {
         references,worlds,requests:=&w.references,&w.worlds,&w.requests
@@ -100,6 +104,7 @@ the_sphere_does_not_drop_a_point_on_the_keep_boundary :: proc(t:^testing.T) {
     p:=[3]f32{4.5,0.001,0}
     sources.items[0]={position=p,ahead=p,distance=3}
     seen:Streaming_Seen
+    defer streaming_seen_free(&seen)
     testing.expect_value(t,scene.box_distance({},{},p)/3,scene.RESIDENT_KEEP)
     streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),{},&seen,&w.requests)
     testing.expect_value(t,len(w.requests.queue.items),0)
@@ -339,36 +344,42 @@ a_rider_that_mounts_as_it_would_cross_keeps_its_mount :: proc(t:^testing.T) {
 SECTION_COUNT :: 5000
 
 @(private)
-section_grid :: proc(t:^testing.T,w:^Streaming_World) {
+section_grid :: proc(t:^testing.T,w:^Streaming_World,count:=SECTION_COUNT) {
     ROOM :: base.Asset_Id{7,1}
-    for i in 0..<SECTION_COUNT {
+    for i in 0..<count {
         e:=core.create(&w.entities)
         core.add(&w.references,e,scene.Scene_Reference{scene=ROOM,far=ROOM,extents={15,6,15},rule=.Spatial,streamed=.Unloaded})
         p:=[3]f32{32*f32(i%100),0,32*f32(i/100)}
         core.add(&w.worlds,e,core.World_Transform{transform={position=p,rotation=1,scale=1}})
     }
     test_world_settle(w)
-    testing.expect_value(t,core.count(&w.references),SECTION_COUNT)
+    testing.expect_value(t,core.count(&w.references),count)
 }
 
 // Compare every request with residency computed directly on the oriented boxes.
 // Unloads are requests too, even for sections far behind every source.
 @(test)
 moving_sources_and_edited_sections_keep_the_same_residents_as_all_boxes :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
     w:Streaming_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     section_grid(t,&w)
+    testing.expect(t,reserve(&w.requests.queue.items,SECTION_COUNT)==nil)
     settings:=STREAMING_SETTINGS_DEFAULT
     sources:=scene.Streaming_Sources{count=4}
     seen:Streaming_Seen
+    defer streaming_seen_free(&seen)
     for &source,j in sources.items[:sources.count] {
         source.position={500*f32(j),0,320*f32(j+1)}
         source.ahead=source.position+{80,0,0}
     }
     sources.items[1].distance=180
     e:=core.entity_at(&w.references,1010)
-    for stage in 0..<10 {
+    for stage in 0..<14 {
         switch stage {
         case 0: sources.revision+=1
         case 1:
@@ -389,14 +400,31 @@ moving_sources_and_edited_sections_keep_the_same_residents_as_all_boxes :: proc(
             sources.revision+=1
         case 8: settings.active=0
         case 9: sources.count=0;sources.revision+=1
+        case 10:
+            sources.count=1
+            sources.items[0]={position={0,0,320},ahead={2432,0,320},distance=128}
+            sources.revision+=1
+            core.edit(&w.references,e).rule=.Manual
+        case 11: core.edit(&w.references,e).rule=.Spatial
+        case 12: core.remove(&w.references,e)
+        case 13:
+            sources.items[0].position={2100,0,3100}
+            sources.revision+=1
         }
         test_world_settle(&w)
-        streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests)
+        before:=tracker.total_allocation_count
+        {
+            context.temp_allocator=context.allocator
+            streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),
+                core.ref(&settings),&seen,&w.requests)
+        }
+        if stage>0 {testing.expect_value(t,tracker.total_allocation_count,before)}
         requests:=core.take(&w.requests.queue)
         next:=0
-        for row in 0..<SECTION_COUNT {
+        for row in 0..<core.count(&w.references) {
             entity:=core.entity_at(&w.references,row)
             r:=core.at(&w.references,row)
+            if r.rule!=.Spatial {continue}
             pose,_:=core.get(&w.worlds,entity)
             reach:=r.distance>0?r.distance:settings.load
             near:=scene.sources_near(&sources,mm.transform_matrix({pose.position,pose.rotation,{1,1,1}}),reach)
@@ -436,4 +464,37 @@ crossings_ignore_motion_until_the_first_section_arrives :: proc(t:^testing.T) {
     run(&w)
     testing.expect(t,len(w.crossings.homes)>core.entity_index(mover) &&
         w.crossings.homes[core.entity_index(mover)].entity==mover)
+}
+
+@(test)
+bench_section_sources :: proc(t:^testing.T) {
+    if !#config(SPATIAL_CPU_BENCH,false) {return}
+    w:Streaming_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    section_grid(t,&w,10_000)
+    seen:Streaming_Seen
+    defer streaming_seen_free(&seen)
+    sources:=scene.Streaming_Sources{count=1}
+    for teleport in ([?]bool{false,true}) {
+        samples:[151]f64
+        requests:=0
+        for i in -5..<len(samples) {
+            x:=f32(i+5)*8+256
+            if teleport {x=f32((i+5)%2)*2400+256}
+            sources.revision+=1
+            sources.items[0]={position={x,0,1600},ahead={x+64,0,1600}}
+            start:=time.tick_now()
+            streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),
+                {},&seen,&w.requests)
+            if i>=0 {samples[i]=time.duration_milliseconds(time.tick_since(start))}
+            for request in core.take(&w.requests.queue) {
+                core.edit(&w.references,request.entity).streamed=request.state
+                requests+=1
+            }
+        }
+        slice.sort(samples[:])
+        fmt.printfln("BENCH 10000 sections teleport=%v %.4f ms, %d requests",teleport,
+            samples[len(samples)/2],requests)
+    }
 }

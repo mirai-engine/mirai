@@ -2693,3 +2693,124 @@ bench_sleeping_emitters :: proc(t:^testing.T) {
     fmt.printfln("BENCH 10000 emitters, 95%% culled, 30/120 Hz: %.4f ms median per 4 frames",
         samples[len(samples)/2])
 }
+
+@(test)
+bench_draw_candidates :: proc(t:^testing.T) {
+    if !#config(SPATIAL_CPU_BENCH,false) {return}
+    pools:[20]Pool
+    defer {for &p in pools {pool_free(&p)}}
+    info:Emitter_Info
+    for &p in pools {
+        if !testing.expect(t,pool_make(&p,1024)) {return}
+        for i in 0..<1000 {
+            d:=Emitter_Desc{id=u64(i+1),spec=&info,capacity=1,transform=1}
+            d.transform[0,3]=f32((i*37)%1000)-499.5
+            d.transform[2,3]=-1-f32(i%23)
+            d.previous=d.transform
+            if !testing.expect(t,pool_put(&p,&d)) {return}
+        }
+    }
+    for percent in ([?]int{5,50,100}) {
+        pass:=erender.Pass{view_projection=mm.orthographic(10*f32(percent),10,0,30)}
+        pass.camera.forward={0,0,-1}
+        samples:[101]f64
+        for i in -5..<len(samples) {
+            pass.camera.position.x=f32(i%3)*0.1
+            count:=0
+            start:=time.tick_now()
+            for &p in pools {
+                count+=len(draw_list(&p,&pass,true))
+                count+=len(draw_list(&p,&pass,false))
+            }
+            if i>=0 {samples[i]=time.duration_milliseconds(time.tick_since(start))}
+            if !testing.expect_value(t,count,200*percent) {return}
+        }
+        slice.sort(samples[:])
+        fmt.printfln("BENCH 20000 emitters %d%% visible %.4f ms",percent,samples[len(samples)/2])
+    }
+}
+
+// Compare the complete lists, including ties, with direct tests in live order.
+@(test)
+draw_candidates_follow_bounds_views_and_swapped_slots :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    pool:Pool
+    if !testing.expect(t,pool_make(&pool,1024)) {return}
+    defer pool_free(&pool)
+    info:[5]Emitter_Info
+    info[1].info.render=.Mesh
+    info[2].info.render=.Light
+    info[3].info.render=.Mesh
+    info[3].info.blend=.Distort
+    info[4].info.local_space=true
+    for i in 0..<257 {
+        d:=Emitter_Desc{spec=&info[i%5],id=u64(i+1),owner=core.Entity(i+1),capacity=1,
+            transform=1,mesh_extent=1,blended=i%11==1,mixed=i%7==0,culled=i%13==2,
+            external_positions=i%17==1}
+        if i%3==0 {d.view=1}
+        d.transform[0,3],d.transform[2,3]=f32(i%37)-18,-f32(i%7)-1
+        d.previous=d.transform
+        if !testing.expect(t,pool_put(&pool,&d)) {return}
+    }
+    pass:=erender.Pass{view_projection=mm.orthographic(12,10,0,10)}
+    pass.camera.forward={0,0,-1}
+    before:=tracker.total_allocation_count
+    for stage in 0..<8 {
+        switch stage {
+        case 0:
+        case 1:
+            pool_remove(&pool,11)
+            pool_remove(&pool,2)
+            pool.left_out=15
+        case 2:
+            d:=pool.slots[pool_slot_find(&pool,5)].desc
+            d.transform[0,3]=0
+            d.previous=d.transform
+            testing.expect(t,pool_put(&pool,&d))
+            d.id=500
+            testing.expect(t,pool_put(&pool,&d))
+        case 3:
+            d:=pool.slots[pool_slot_find(&pool,9)].desc
+            d.external_positions=true
+            testing.expect(t,pool_put(&pool,&d))
+        case 4: pass.origin.x=4096
+        case 5: pass.camera.position.x=-4087
+        case 6: pass.view_projection=mm.perspective(1.3,1.7,0.1,100)
+        case 7: pass.view_projection=mm.orthographic(20000,1000,0,100)
+        }
+        for view in ([2]erender.Texture_Handle{0,1}) {
+            for meshes in ([2]bool{true,false}) {
+                expected:[EMITTER_CAPACITY]Pool_Draw
+                n:=0
+                origin:=pass.origin if view==0 else [3]f32{}
+                frustum:=mm.frustum_from_matrix(pass.view_projection)
+                for at in pool.order[:pool.order_count] {
+                    s:=&pool.slots[at]
+                    d:=&s.desc
+                    if d.view!=view || d.culled || d.info.render==.Light {continue}
+                    if pool.left_out!=core.NONE && d.owner==pool.left_out {continue}
+                    mesh:=d.info.render==.Mesh
+                    if meshes && (!mesh || d.blended || emitter_distorts(d)) {continue}
+                    if !meshes && mesh && !d.blended && !d.mixed && !emitter_distorts(d) {continue}
+                    lo:=erender.origin_point(s.bounds_min,origin)-pass.camera.position
+                    hi:=erender.origin_point(s.bounds_max,origin)-pass.camera.position
+                    if !s.unbounded && !mm.frustum_overlaps_aabb(frustum,{lo,hi}) {continue}
+                    expected[n]={u32(at),-d.transform[2,3]}
+                    n+=1
+                }
+                if !meshes {
+                    slice.sort_by(expected[:n],proc(a,b:Pool_Draw) -> bool {
+                        return a.distance>b.distance
+                    })
+                }
+                got:=draw_list(&pool,&pass,meshes,view)
+                testing.expectf(t,slice.equal(got,expected[:n]),"stage %d view %v mesh %v",
+                    stage,view,meshes)
+            }
+        }
+    }
+    testing.expect_value(t,tracker.total_allocation_count,before)
+}

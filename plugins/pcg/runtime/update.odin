@@ -7,6 +7,7 @@ import volume "mirai:engine/volume"
 import "mirai:std/base"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
+import "mirai:std/spatial"
 
 // Generate the nearest changed cells within one deterministic budget per tick.
 // Results are immutable. Restored selections bind to them before gameplay.
@@ -19,8 +20,10 @@ Pcg_Generated :: struct {
     epoch:u64,
     graphs:[dynamic]Generated_Graph,
     workers:[dynamic]Pcg_Scratch, // by job worker
-    seen:[4]core.Seen,            // the tables of Pcg_Zone, Volume, Spline and Id the zones and spans are made of
-    zones_hash:u64,               // of what they were
+    seen:Zone_Changes,
+    ids:core.Seen,
+    zones_hash:u64, // change detector only, never part of a cell's cache key
+    index:Zone_Index,
     allocator:runtime.Allocator,
     stats:Pcg_Generated_Stats,
 }
@@ -28,7 +31,8 @@ Pcg_Generated_Stats :: struct {builds,cells,placed:u64}
 Generated_Graph :: struct {using state:Graph_State,cells:[dynamic]Generated_Cell}
 Graph_State :: struct {
     entity:core.Entity,
-    key:u64,        // of what all its cells are built from: its source, seed, frame, zones and Volume
+    key:u64,        // of what all its cells are built from: its source, seed, frame and Volume
+    zones:u64,      // the inputs last compared against the cells
     ground:u32,     // the revision of its ground owner, and of the cells it wants, when its cells were last compared
     wants:u32,      // membership only; ground_wants supplies current build priorities
     suppressed:u64, // the hash of what was taken out of it then
@@ -37,7 +41,7 @@ Graph_State :: struct {
 }
 Cell_State :: struct {
     coord:[2]i32,
-    key:u64,        // that of its graph when it was built
+    key:u64,        // graph key and the zones and spline spans that reach this cell
     ground:u32,     // the revision of its tile then
     suppressed:u64, // the hash of what was taken out of it then
     built:bool,
@@ -55,6 +59,12 @@ pcg_generated_free :: proc(g:^Pcg_Generated) {
     for &graph in g.graphs {graph_cells_free(&graph)}
     for _,r in g.cache {release(r)}
     delete(g.cache)
+    for &ch in g.index.channels {
+        spatial.dynamic_tree_destroy(&ch.tree)
+        delete(ch.proxies)
+    }
+    delete(g.index.hashes)
+    delete(g.index.rows)
     for &w in g.workers {scratch_destroy(&w)}
     delete(g.graphs);delete(g.workers)
     g^={}
@@ -127,14 +137,66 @@ zone_inputs :: proc(zones:^core.Table(Pcg_Zone,$A),at:volume.Where,ids:^core.Tab
     return
 }
 
+Zone_Changes :: struct {zones,volumes,splines,sections,parents,worlds:core.Seen}
+
 @(private)
-zone_inputs_hash :: proc(z:^Zone_Inputs) -> u64 {
+zones_changed :: proc(
+    seen:^Zone_Changes,zones:^core.Table(Pcg_Zone,.Read),at:volume.Where,
+) -> bool {
+    return core.touched(zones,&seen.zones) | core.touched(at.volumes,&seen.volumes) |
+        core.touched(at.splines,&seen.splines) | core.touched(at.sections,&seen.sections) |
+        core.touched(at.parents,&seen.parents) |
+        volume.poses_changed(at.worlds,zones,at.sections,&seen.worlds)
+}
+
+// Leaves name rows in blend order. Only values and boxes persist, never
+// borrowed spline points. A changed pose normally moves just one leaf.
+Zone_Index :: struct {
+    channels:[MASKS_MAX]struct {tree:spatial.Dynamic_Tree,proxies:[dynamic]i32},
+    hashes:[dynamic]u64,
+    rows:[dynamic]u32, // scratch for one cell
+}
+
+@(private)
+zone_index :: proc(ix:^Zone_Index,z:^Zone_Inputs) -> (hash:u64,ok:bool) {
+    n:=len(z.zones)
+    if resize(&ix.hashes,n)!=nil || reserve(&ix.rows,n)!=nil {return}
+    counts:[MASKS_MAX]int
+    for &zone in z.zones {if zone.channel<MASKS_MAX {counts[zone.channel]+=1}}
+    for &ch,i in ix.channels {
+        count:=counts[i]
+        for len(ch.proxies)>count {spatial.dynamic_tree_remove(&ch.tree,pop(&ch.proxies))}
+        if len(ch.proxies)>=count {continue}
+        if len(ch.tree.nodes)==0 {
+            if !spatial.dynamic_tree_init(&ch.tree,{proxy_capacity=count}) {return}
+        } else if !spatial.dynamic_tree_reserve(&ch.tree,count) {return}
+        if reserve(&ch.proxies,count)!=nil {return}
+    }
+    counts={}
     h:=base.HASH_SEED
-    for &zone in z.zones {
+    for &zone,row in z.zones {
+        if zone.channel>=MASKS_MAX {continue}
+        ch:=&ix.channels[zone.channel]
+        i:=counts[zone.channel]
+        counts[zone.channel]+=1
+        if i==len(ch.proxies) {
+            proxy,inserted:=spatial.dynamic_tree_insert(&ch.tree,zone.box,u64(row))
+            if !inserted {return}
+            append(&ch.proxies,proxy)
+        } else {
+            proxy:=ch.proxies[i]
+            if ch.tree.nodes[proxy].aabb!=zone.box {
+                spatial.dynamic_tree_move(&ch.tree,proxy,zone.box)
+            }
+            spatial.dynamic_tree_set_user(&ch.tree,proxy,u64(row))
+        }
         Fixed :: struct {v:volume.Volume,pose:mm.Transform,zone:volume.Zone,channel:u32,weight:f32}
         fixed:=Fixed{zone.region.volume,zone.region.pose,zone.zone,zone.channel,zone.weight}
-        h=base.hash64(([^]byte)(&fixed)[:size_of(fixed)],h)
-        h=base.hash64(([^]byte)(raw_data(zone.region.outline))[:len(zone.region.outline)*size_of(mm.Path_Point)],h)
+        stamp:=base.hash64(([^]byte)(&fixed)[:size_of(fixed)])
+        outline:=zone.region.outline
+        bytes:=([^]byte)(raw_data(outline))[:len(outline)*size_of(mm.Path_Point)]
+        ix.hashes[row]=base.hash64(bytes,stamp)
+        h=base.hash_mix(h,ix.hashes[row])
     }
     for &sp in z.splines {
         Fixed :: struct {entity:u64,channel:u32,pose:mm.Transform}
@@ -142,7 +204,69 @@ zone_inputs_hash :: proc(z:^Zone_Inputs) -> u64 {
         h=base.hash64(([^]byte)(&fixed)[:size_of(fixed)],h)
         h=base.hash64(([^]byte)(raw_data(sp.points))[:len(sp.points)*size_of(mm.Path_Point)],h)
     }
-    return h
+    return h,true
+}
+
+@(private)
+Zone_Use :: struct {masks,grammar:u8,margin:f32}
+
+@(private)
+zone_use :: proc(s:^Pcg_Source) -> (use:Zone_Use) {
+    for &c,i in s.compiled {
+        l:=&s.layers[i]
+        if l.tier==.Micro {continue}
+        use.masks|=c.masks
+        if c.has_grammar {use.grammar|=1<<u8(l.channel)}
+        if l.kind==.Cascade && c.masks!=0 {
+            // Children of a middle-cell scatter point can reach beyond its spacing margin.
+            parent,_:=source_layer(s,l.parent_layer)
+            a,b:=parent.radius*parent.scale[1],l.radius*l.scale[1]
+            use.margin=max(use.margin,a+b+2*max(a,b,0.5))
+        }
+    }
+    use.margin=max(use.margin,scatter_margin(s))
+    return
+}
+
+// Recompute the ordered local key. A zone that left a cell is absent from
+// its new key, one that arrived is absent from its old key.
+@(private)
+cell_zones :: proc(
+    ix:^Zone_Index,use:Zone_Use,cin:^Pcg_Cell_Input,key:u64,
+) -> (h:u64,ends:[MASKS_MAX]int) {
+    h=key
+    clear(&ix.rows)
+    if cin.ground.absent {return}
+    size:=cin.source.info.cell_size
+    corner:=cell_corner(size,cin.coord)
+    if use.grammar!=0 {
+        for &span in cin.spans {
+            if span.channel>=MASKS_MAX || use.grammar&(1<<u8(span.channel))==0 {continue}
+            if span_reaches(span,corner,size) {h=base.hash64(([^]byte)(&span)[:size_of(span)],h)}
+        }
+    }
+    if use.masks==0 {return}
+    lo:=corner+[3]f32{-use.margin,cin.ground.low,-use.margin}
+    hi:=corner+[3]f32{size+use.margin,cin.ground.high,size+use.margin}
+    box:=mm.aabb_transform({lo,hi},cin.frame)
+    // Include rounding of the bilinear heights and the frame transform at the boundary.
+    for axis in 0..<3 {
+        pad:=abs(cin.frame[axis,3])+1
+        for k in 0..<3 {pad+=abs(cin.frame[axis,k])*max(abs(lo[k]),abs(hi[k]))}
+        box.min[axis]-=pad*4e-6
+        box.max[axis]+=pad*4e-6
+    }
+    for &ch,i in ix.channels {
+        if use.masks&(1<<u8(i))!=0 {
+            first:=len(ix.rows)
+            query:=spatial.dynamic_tree_query(&ch.tree,box)
+            for _,row in spatial.tree_query_next(&query) {append(&ix.rows,u32(row))}
+            slice.sort(ix.rows[first:])
+            for row in ix.rows[first:] {h=base.hash_mix(h,ix.hashes[row])}
+        }
+        ends[i]=len(ix.rows)
+    }
+    return
 }
 
 // The spans of the zone splines in the frame of a graph.
@@ -181,7 +305,7 @@ Build :: struct {
     suppressed:u64, // the hash of what is taken out of it
     near:f32,
     result:^Result,
-    key:u64,
+    cell_key,key:u64,
     ok:bool,
 }
 
@@ -215,9 +339,15 @@ pcg_update :: proc(
     inputs_made:=false
     z:Zone_Inputs
     // A table they are made of changed: they changed when what they hold did.
-    if core.touched(zones,&g.seen[0]) | core.touched(at.volumes,&g.seen[1]) | core.touched(at.splines,&g.seen[2]) | core.touched(ids,&g.seen[3]) {
+    if zones_changed(&g.seen,zones,at) | core.touched(ids,&g.ids) {
         z,inputs_made=zone_inputs(zones,at,ids,problems),true
-        g.zones_hash=zone_inputs_hash(&z)
+        hash,ok:=zone_index(&g.index,&z)
+        if !ok {
+            g.seen,g.ids={},{}
+            core.report(problems,core.NONE,"pcg.memory","out of memory indexing placement zones")
+            return
+        }
+        g.zones_hash=hash
     }
     if data.ptr==nil || grounds.ptr==nil {return}
     builds:=make([dynamic]Build,context.temp_allocator)
@@ -235,7 +365,7 @@ pcg_update :: proc(
         if !inverted {continue}
         _,_,domain,domain_hash:=graph_domain(at,e,frame_local)
         seed:=graph_seed(s.info.seed,graph_value.seed)
-        key:=base.hash_mix(base.hash_mix(base.hash_mix(base.HASH_SEED,entry.epoch),u64(entry.loads)|u64(seed)<<32),g.zones_hash)
+        key:=base.hash_mix(base.hash_mix(base.HASH_SEED,entry.epoch),u64(entry.loads)|u64(seed)<<32)
         key=base.hash64(([^]byte)(&entry.id)[:size_of(entry.id)],base.hash_mix(key,domain_hash))
         key=base.hash_mix(base.hash_mix(key,u64(entry.stamp.time)),u64(entry.stamp.size))
         key=base.hash64(([^]byte)(&frame_pose)[:size_of(frame_pose)],key)
@@ -250,7 +380,9 @@ pcg_update :: proc(
             graph=&g.graphs[len(g.graphs)-1]
             graph.pending=true
         }
-        if !graph.pending && graph.key==key && graph.ground==owner.revision && graph.wants==owner.cells_revision && graph.suppressed==gone_hash {continue}
+        if !graph.pending && graph.key==key && graph.zones==g.zones_hash &&
+            graph.ground==owner.revision && graph.wants==owner.cells_revision &&
+            graph.suppressed==gone_hash {continue}
         changed=true
         // The cells it wants, each kept with what it placed.
         if graph.wants!=owner.cells_revision || len(graph.cells)!=len(ground_wanted(owner)) {
@@ -268,26 +400,53 @@ pcg_update :: proc(
         graph.key,graph.ground,graph.wants,graph.suppressed=key,owner.revision,owner.cells_revision,gone_hash
         graph.pending=false
         if !inputs_made {z=zone_inputs(zones,at,ids,problems);inputs_made=true}
-        spans:=frame_spans(&z,frame_local)
+        graph.zones=g.zones_hash
+        use:=zone_use(s)
+        spans:[]Pcg_Span
+        if use.grammar!=0 {spans=frame_spans(&z,frame_local)}
         share:=generated_share(s)
         frame_world:=mm.transform_matrix(frame_pose)
         index:=int(uintptr(graph)-uintptr(raw_data(g.graphs)))/size_of(Generated_Graph)
         for &cell,k in graph.cells {
             tile,revision:=ground_cell(owner,cell.coord)
             ids_gone,hash:=suppressed_cell(gone,cell.coord)
-            if cell.built && cell.key==key && cell.ground==revision && cell.suppressed==hash {continue}
             paint:=source_cell(s,cell.coord)
+            input:=Pcg_Cell_Input{
+                source=s,seed=seed,coord=cell.coord,ground=tile,paint=paint,frame=frame_world,
+                domain=domain,zones=z.zones[:],spans=spans,suppressed=ids_gone,share=share,
+            }
+            local_key,ends:=cell_zones(&g.index,use,&input,key)
+            if cell.built && cell.key==local_key && cell.ground==revision &&
+                cell.suppressed==hash {continue}
             has_points:=paint!=nil && len(paint.points)>0
             if tile.absent && !has_points {
                 // No ground known yet and no authored points: it waits for its tile, and places nothing.
                 if cell.built && (len(cell.placed)>0 || cell.occupied_hash!=0) {cell.revision+=1;graph.revision+=1}
                 cell_bind(&cell,0,nil)
-                cell.built,cell.key,cell.ground,cell.suppressed=true,key,revision,hash
+                cell.built,cell.key,cell.ground,cell.suppressed=true,local_key,revision,hash
                 continue
             }
-            input:=Pcg_Cell_Input{source=s,seed=seed,coord=cell.coord,ground=tile,paint=paint,frame=frame_world,domain=domain,zones=z.zones[:],spans=spans,suppressed=ids_gone,share=share}
+            if len(g.index.rows)>0 {
+                rows,err:=make([]u32,len(g.index.rows),context.temp_allocator)
+                groups,alloc:=new([MASKS_MAX][]u32,context.temp_allocator)
+                if err!=nil || alloc!=nil {
+                    core.report(problems,e,"pcg.memory","out of memory keeping cell zones")
+                    graph.pending=true
+                    continue
+                }
+                copy(rows,g.index.rows[:])
+                start:=0
+                for end,i in ends {groups[i]=rows[start:end];start=end}
+                input.zone_rows=groups
+            } else {input.zones=nil}
             near,_:=ground_wants(owner,cell.coord)
-            append(&builds,Build{graph=index,cell=k,input=input,ground=revision,suppressed=hash,near=near})
+            build:=Build{graph=index,cell=k,cell_key=local_key,input=input,
+                ground=revision,suppressed=hash,near=near}
+            if _,err:=append(&builds,build);err!=nil {
+                core.report(problems,e,"pcg.memory","out of memory queuing cells")
+                graph.pending=true
+                break
+            }
         }
         if share<1 {
             core.report(problems,e,"pcg.cell_points","the densities of the layers of the source of this Pcg_Graph give a cell more than CELL_GENERATED_MAX (%d) points, so each layer places %d%% of its own; lower the densities of its layers",CELL_GENERATED_MAX,int(share*100))
@@ -318,7 +477,7 @@ pcg_update :: proc(
         append(&g.workers,w)
     }
     for &b in builds_now {
-        b.key=build_key(g.graphs[b.graph].key,&b)
+        b.key=build_key(b.cell_key,&b)
         b.result=g.cache[b.key]
         if b.result!=nil {b.ok=true;continue}
         allocation:runtime.Allocator_Error
@@ -358,7 +517,7 @@ pcg_update :: proc(
         }
         cell_bind(cell,b.key,g.cache[b.key])
         cell.built=true
-        cell.key,cell.ground,cell.suppressed=graph.key,b.ground,b.suppressed
+        cell.key,cell.ground,cell.suppressed=b.cell_key,b.ground,b.suppressed
         cell.revision+=1
         graph.revision+=1
         g.stats.placed+=u64(len(cell.placed))
