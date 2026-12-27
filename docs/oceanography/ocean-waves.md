@@ -212,7 +212,8 @@ P_3 = \widetilde{\partial_zD_z} + i\,\widetilde{\partial_zD_x} .
 $$
 
 The Nyquist mode $n=-N/2$ has no partner at $+N/2$, so it is zeroed. The FFT is radix-2/4: from
-`std/math/fft.odin` on the CPU, and in group-shared memory on the GPU.
+`std/math/fft.odin` on the CPU. On the GPU it is radix-4 (`water_ocean_line.slang`): a group takes
+a line of the four transforms of a cascade at once, with its turns in a table.
 
 ## Cascades [E]
 

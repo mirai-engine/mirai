@@ -22,7 +22,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 source = uv * float(WATER_CAUSTIC_TEXELS);
     float2 slope;
     if (water.caustic_body < 0) slope = water_detail_slope(uv * WATER_DETAIL_SIZE, water.caustic_pace * frame.time.x);
-    else slope = water_ocean_map(bodies[water.caustic_body], water.caustic_cascade, 1u, uv, 0.0).xy;
+    else slope = water_ocean_slope(bodies[water.caustic_body], water.caustic_cascade, uv);
     float3 normal = normalize(float3(-slope.x, 1.0, -slope.y));
     float3 ray = refract(-frame.sun_direction.xyz, normal, 1.0 / water.ior);
     // sun_through reads the pattern at the crossing of the flat ray.

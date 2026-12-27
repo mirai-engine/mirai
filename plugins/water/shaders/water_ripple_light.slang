@@ -35,7 +35,7 @@ float2 ripple_slope(float2 at, float cell) {
 float2 pattern_slope(float2 crossed) {
     if (water.caustic_body >= 0) {
         float4 cascade = bodies[water.caustic_body].waves[water.caustic_cascade];
-        return water_ocean_map(bodies[water.caustic_body], water.caustic_cascade, 1u, cascade.yz + crossed / water.caustic_side, 0.0).xy;
+        return water_ocean_slope(bodies[water.caustic_body], water.caustic_cascade, cascade.yz + crossed / water.caustic_side);
     }
     float2 place = crossed + origin_wrap(frame.origin.xyz, float3(water.caustic_side * WATER_CAUSTIC_TURNS)).xz;
     return water_detail_slope(place * (WATER_DETAIL_SIZE / water.caustic_side), water.caustic_pace * frame.time.x);

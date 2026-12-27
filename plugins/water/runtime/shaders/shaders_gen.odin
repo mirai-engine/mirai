@@ -62,6 +62,14 @@ Ocean_Params :: struct {
 #assert(offset_of(Ocean_Params,step)==8)
 #assert(offset_of(Ocean_Params,gain)==12)
 
+Ocean_Fields :: struct {
+    re:[4]f32,
+    im:[4]f32,
+}
+#assert(size_of(Ocean_Fields)==32)
+#assert(offset_of(Ocean_Fields,re)==0)
+#assert(offset_of(Ocean_Fields,im)==16)
+
 Foam_Params :: struct {
     low:[2]i32,
     moved:[2]i32,
@@ -75,10 +83,9 @@ Foam_Params :: struct {
     decay:f32,
     fresh:u32,
     corner:[2]i32,
-    maps_a:[4]u32,
-    maps_b:[4]u32,
+    maps:[4]u32,
 }
-#assert(size_of(Foam_Params)==128)
+#assert(size_of(Foam_Params)==112)
 #assert(offset_of(Foam_Params,low)==0)
 #assert(offset_of(Foam_Params,moved)==8)
 #assert(offset_of(Foam_Params,phase_x)==16)
@@ -91,8 +98,7 @@ Foam_Params :: struct {
 #assert(offset_of(Foam_Params,decay)==80)
 #assert(offset_of(Foam_Params,fresh)==84)
 #assert(offset_of(Foam_Params,corner)==88)
-#assert(offset_of(Foam_Params,maps_a)==96)
-#assert(offset_of(Foam_Params,maps_b)==112)
+#assert(offset_of(Foam_Params,maps)==96)
 
 Ocean_Mode :: struct {
     h:[4]f32,
@@ -233,12 +239,16 @@ water_caustics_upload_flux :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {
 SLOT_WATER_CAUSTICS_BODIES :: 4 // StructuredBuffer
 water_caustics_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_CAUSTICS_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
 
-// water_ocean_fft.comp.slang
-water_ocean_fft_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
+// water_ocean_columns.comp.slang
+water_ocean_columns_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
     params:=params
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
-SLOT_WATER_OCEAN_FFT_SPECTRA :: 1 // RWStructuredBuffer
+SLOT_WATER_OCEAN_COLUMNS_SPECTRA :: 1 // StructuredBuffer
+water_ocean_columns_upload_spectra :: proc(pass:^mirai_render.Pass,rows:[]Ocean_Fields) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OCEAN_COLUMNS_SPECTRA,raw_data(rows),len(rows)*size_of(Ocean_Fields))}
+SLOT_WATER_OCEAN_COLUMNS_MAP_A :: 2 // RWTexture2D
+SLOT_WATER_OCEAN_COLUMNS_MAP_B :: 3 // RWTexture2D
+SLOT_WATER_OCEAN_COLUMNS_MOMENTS :: 4 // RWTexture2D
 
 // water_ocean_foam.comp.slang
 water_ocean_foam_params :: proc(pass:^mirai_render.Pass,params:Foam_Params) -> bool {
@@ -264,25 +274,14 @@ SLOT_WATER_OCEAN_MIPS_SECOND_A :: 6 // RWTexture2D
 SLOT_WATER_OCEAN_MIPS_SECOND_B :: 7 // RWTexture2D
 SLOT_WATER_OCEAN_MIPS_SECOND_M :: 8 // RWTexture2D
 
-// water_ocean_resolve.comp.slang
-water_ocean_resolve_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
+// water_ocean_rows.comp.slang
+water_ocean_rows_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
     params:=params
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
-SLOT_WATER_OCEAN_RESOLVE_SPECTRA :: 1 // StructuredBuffer
-water_ocean_resolve_upload_spectra :: proc(pass:^mirai_render.Pass,rows:[][2]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OCEAN_RESOLVE_SPECTRA,raw_data(rows),len(rows)*size_of([2]f32))}
-SLOT_WATER_OCEAN_RESOLVE_MAP_A :: 2 // RWTexture2D
-SLOT_WATER_OCEAN_RESOLVE_MAP_B :: 3 // RWTexture2D
-SLOT_WATER_OCEAN_RESOLVE_MOMENTS :: 4 // RWTexture2D
-
-// water_ocean_spectrum.comp.slang
-water_ocean_spectrum_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
-    params:=params
-    return mirai_render.pass_params(pass,&params,size_of(params))
-}
-SLOT_WATER_OCEAN_SPECTRUM_MODES :: 0 // StructuredBuffer
-water_ocean_spectrum_upload_modes :: proc(pass:^mirai_render.Pass,rows:[]Ocean_Mode) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OCEAN_SPECTRUM_MODES,raw_data(rows),len(rows)*size_of(Ocean_Mode))}
-SLOT_WATER_OCEAN_SPECTRUM_SPECTRA :: 1 // RWStructuredBuffer
+SLOT_WATER_OCEAN_ROWS_MODES :: 0 // StructuredBuffer
+water_ocean_rows_upload_modes :: proc(pass:^mirai_render.Pass,rows:[]Ocean_Mode) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OCEAN_ROWS_MODES,raw_data(rows),len(rows)*size_of(Ocean_Mode))}
+SLOT_WATER_OCEAN_ROWS_SPECTRA :: 1 // RWStructuredBuffer
 
 // water_over.frag.slang
 water_over_frag_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
@@ -291,6 +290,14 @@ water_over_frag_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> b
 }
 SLOT_WATER_OVER_FRAG_BODIES :: 4 // StructuredBuffer
 water_over_frag_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OVER_FRAG_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
+
+// water_over.vert.slang
+water_over_vert_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_OVER_VERT_BODIES :: 4 // StructuredBuffer
+water_over_vert_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OVER_VERT_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
 
 // water_photons.comp.slang
 water_photons_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {

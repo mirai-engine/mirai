@@ -40,6 +40,7 @@ SURFACE_PROGRAM :: "Water_Surface"
 WATER_IOR :: f32(1.333)
 CAUSTIC_TEXELS :: 256 // across one repeat of the pattern where the light lands, water.slang WATER_CAUSTIC_TEXELS
 CAUSTIC_SAMPLES :: 2*CAUSTIC_TEXELS // of the surface across it, water.slang WATER_CAUSTIC_SAMPLES: light that spreads up to twice as wide still reaches every texel
+OVER_CELLS :: [2]u32{48,27} // the view is drawn in to find where that line shows, water_over.vert OVER_CELLS
 LENS_WIDTH :: f32(0.01) // m of the surface over and under the near plane where its line shows on the lens
 
 @(component,description="How the water of the Fluid of this entity looks: the material of its surface, and of its solid what it absorbs and scatters. A Fluid without it looks as the default. On an entity with a Volume and no Fluid, a zone where the water it lies in absorbs, scatters and takes the sun as it says.")
@@ -1195,7 +1196,7 @@ over_record :: proc(pass:^render.Pass,user:rawptr) {
     if pass.glass==.Behind {return}
     render.pass_blend_begin(pass,"water over")
     render.pass_pipeline(pass,state.pipelines.over)
-    if bodies_bind(pass,state) {render.pass_draw(pass,3)}
+    if bodies_bind(pass,state) {render.pass_draw(pass,6*OVER_CELLS.x*OVER_CELLS.y)}
     render.pass_end(pass)
 }
 

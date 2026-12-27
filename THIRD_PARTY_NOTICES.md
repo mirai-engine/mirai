@@ -96,7 +96,7 @@ are kept here and, where the license asks for it, in the header of the file.
   `plugins/physics/runtime/sim/fluid_spectrum.odin` (`Distant_Sea`). Game.
 - **dj_brdf.h** (public domain, Jonathan Dupuy), <https://github.com/jdupuy/dj_brdf>.
   The five slope moments of `beckmann::lrep` and their covariance, adapted to the mipmaps of
-  `plugins/water/shaders/water_ocean_resolve.comp.slang` and `water_ocean_surface.slang`.
+  `plugins/water/shaders/water_ocean_columns.comp.slang` and `water_ocean_surface.slang`.
   Mirai diagonalizes the covariance for its GGX material. Game.
 - **Crest** (MIT, © 2019 Wave Harmonic and contributors),
   <https://github.com/wave-harmonic/crest>. The volume entry and exit tests in

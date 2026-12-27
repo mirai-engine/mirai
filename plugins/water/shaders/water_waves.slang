@@ -83,6 +83,11 @@ float4 water_ocean_map(Water_Body b, uint cascade, uint map, float2 uv, float lo
         uv + 0.5 / float(OCEAN_SIZE), max(lod, 0.0));
 }
 
+// The slope along x and z of the waves of a cascade.
+float2 water_ocean_slope(Water_Body b, uint cascade, float2 uv) {
+    return float2(water_ocean_map(b, cascade, 1u, uv, 0.0).x, water_ocean_map(b, cascade, 0u, uv, 0.0).w);
+}
+
 // The ocean at rest point p (physics.spectrum_point). Fade the displacements
 // and their derivatives together before forming the normal at the sheet's rim.
 Water_Point water_ocean_point(Water_Body b, float2 p, float lods[OCEAN_CASCADES], float weight) {
@@ -98,7 +103,7 @@ Water_Point water_ocean_point(Water_Body b, float2 p, float lods[OCEAN_CASCADES]
     m *= weight;
     Water_Point w;
     w.offset = a.xyz;
-    w.j = float2x2(1.0 + m.z, a.w, a.w, 1.0 + m.w);
+    w.j = float2x2(1.0 + m.z, m.y, m.y, 1.0 + m.w);
     w.normal = ocean_normal(a, m);
     return w;
 }
@@ -110,9 +115,11 @@ Water_Point water_ocean_point(Water_Body b, float2 p) {
 
 // The height of the surface of a body over x and z of the place of the frame,
 // and its normal: its still surface, and its waves found back by Newton to
-// where the water rests (wave_surface).
-float water_surface_at(Water_Body b, float2 xz, out float3 normal) {
+// where the water rests (wave_surface). least: the least Jacobian of the map on that way, 0 where it is not
+// found back: near 0 the map folds, and places side by side may find other sheets of it.
+float water_surface_at(Water_Body b, float2 xz, out float3 normal, out float least) {
     normal = float3(0.0, 1.0, 0.0);
+    least = 1.0;
     if (water_is_ocean(b)) {
         // Newton from the place: where the map folds at it, the water over it; else the unfolded iterate that
         // misses least (physics.spectrum_surface).
@@ -122,6 +129,7 @@ float water_surface_at(Water_Body b, float2 xz, out float3 normal) {
         float best = 3.4e38;
         for (int k = 0; k <= 8; k++) {
             float det = w.j[0][0] * w.j[1][1] - w.j[0][1] * w.j[1][0];
+            least = min(least, det);
             if (!(det > 1e-3)) break;
             float2 miss = p + w.offset.xz - xz;
             float far = dot(miss, miss);
@@ -130,6 +138,7 @@ float water_surface_at(Water_Body b, float2 xz, out float3 normal) {
             p -= float2(w.j[1][1] * miss.x - w.j[0][1] * miss.y, w.j[0][0] * miss.y - w.j[1][0] * miss.x) / det;
             w = water_ocean_point(b, p);
         }
+        if (!(best < 1e-6)) least = 0.0;
         normal = kept.normal;
         return b.surface.x + kept.offset.y;
     }
@@ -151,9 +160,32 @@ float water_surface_at(Water_Body b, float2 xz, out float3 normal) {
     return b.surface.x + height;
 }
 
+float water_surface_at(Water_Body b, float2 xz, out float3 normal) {
+    float least;
+    return water_surface_at(b, xz, normal, least);
+}
+
 float water_surface_at(Water_Body b, float2 xz) {
     float3 normal;
     return water_surface_at(b, xz, normal);
+}
+
+// Whether a surface, with its waves or still, may cross a cell of the lens of a view, from its corners: they
+// are not all on one side of it by more than their height over it changes across the cell, or it folds by one.
+static const float WATER_FOLDS = 0.3;    // the Jacobian under which it may
+static const float WATER_STRAYS = 0.002; // m the heights Newton finds side by side stray at the edges of the texels of the maps
+bool water_crosses(Water_Body b, bool waves, float3 lens[4]) {
+    float low = 3.4e38, high = -3.4e38;
+    for (uint i = 0u; i < 4u; i++) {
+        float3 normal;
+        float least = 1.0;
+        float over = lens[i].y - (waves ? water_surface_at(b, lens[i].xz, normal, least) : b.surface.x);
+        if (least < WATER_FOLDS) return true;
+        low = min(low, over);
+        high = max(high, over);
+    }
+    float margin = high - low + WATER_STRAYS;
+    return low <= margin && high >= -margin;
 }
 
 // How far the waves of a body reach over and under its still surface.

@@ -17,8 +17,8 @@
 #include "water_ocean.slang"
 #include "water_ripple_surface.slang"
 namespace Water_Ocean {
-// The maps of the cascades of the ocean (water_ocean_resolve.comp), as indices of the texture table: A and
-// B of each and the moments of B.xy. Each map has a full chain of averages.
+// The maps of the cascades of the ocean (water_ocean_columns.comp), as indices of the texture table: A and
+// B of each and the moments of their slopes. Each map has a full chain of averages.
 // sides, metres of each patch.
 // foam_map: the grid of foam around the camera (water_ocean_foam.comp); foam_grid: x metres a side of it,
 // y the Jacobian under which foam is made, z how fast a second, w seconds it decays by 1/e in (the Water).
@@ -52,9 +52,11 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         // Texel i holds the field at i/256 of the patch and is sampled at its centre, (i + 0.5)/256.
         float2 uv=shift+rest/side+0.5/256.0;
         float2 dx=grid.dx/side, dy=grid.dy/side;
-        a+=mirai_sample_texture_grad(p.maps_a[c],uv,dx,dy);
-        float4 first=mirai_sample_texture_grad(p.maps_b[c],uv,dx,dy);
-        b+=first;
+        float4 moved=mirai_sample_texture_grad(p.maps_a[c],uv,dx,dy);
+        float4 folded=mirai_sample_texture_grad(p.maps_b[c],uv,dx,dy);
+        float2 slope=float2(folded.x,moved.w);
+        a+=moved;
+        b+=folded;
         // Below a texel, filtering s^2 and subtracting filtered(s)^2 measures
         // interpolation between taps, not variation within the pixel. That
         // variance vanishes on every grid line and stripes the sun's reflection.
@@ -63,7 +65,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         if (span>0.5) {
             float3 second=mirai_sample_texture_grad(p.moments[c],uv,dx,dy).xyz;
             covariance+=smoothstep(0.5,2.0,span)*
-                        (second-float3(first.xy*first.xy,first.x*first.y));
+                        (second-float3(slope*slope,slope.x*slope.y));
         }
     }
     // Half precision can put a rank-one covariance just outside its domain.
@@ -87,7 +89,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     // Foam where the whole map folds (Tessendorf eq. 45): as much as stands where the surface keeps folding
     // as now (the steady foam of water_ocean_foam.comp), from the Jacobian of this pixel, and where the grid
     // reaches, the foam it kept after the folds passed.
-    float j=ocean_jacobian(a,b);
+    float j=ocean_jacobian(b);
     // A wake of a body raises the Jacobian under which it is made: its foam has the pattern of the crests, and
     // breaks up as the wake fades.
     float foam=saturate(p.foam_grid.z*p.foam_grid.w*max(lerp(p.foam_grid.y,WAKE_JACOBIAN,ripple.z)-j,0.0));

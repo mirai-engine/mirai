@@ -26,6 +26,9 @@ Simulated fluids are the external plugin `fluids`
   does.
 - **Spectral ocean:** one per world draws, the first `Fourier` plane, on the GPU with the modes of
   the CPU. Out of view it stops, except the light under the water while the eye is in it.
+- **Line on the lens** (`water_over`): the vertex stage finds the surface at the corners of 48 x 27
+  cells of the near plane and drops those it cannot cross (`water_crosses`); pixels find it only in
+  the rest. A cell near a fold always draws, since Newton jumps between sheets there.
 - **Light under the water** is one: `render.frame_media` gives the engine the bodies, the caustics
   and the waves, and it refracts and dims the sun and lamps for everything
   ([hooks](../../mirai-rendering/references/views.md#extension-hooks-and-constants)). The scattering

@@ -10,9 +10,9 @@ import phys "plugins:physics/runtime"
 // model Fourier (.agents/skills/mirai-world/references/oceanography.md). Its modes come from the
 // generator of the physics (phys.spectrum_mode), made on the CPU when its
 // spectrum changes and uploaded once; every frame the Geometry stage takes
-// them to the time of the frame (water_ocean_spectrum.comp), transforms them
-// (water_ocean_fft.comp), resolves the maps of each cascade into level 0 of
-// their textures (water_ocean_resolve.comp) and averages their levels in place
+// them to the time of the frame and transforms their rows (water_ocean_rows.comp),
+// then their columns, into level 0 of the textures of the maps of each cascade
+// (water_ocean_columns.comp), and averages their levels in place
 // (water_ocean_mips.comp). The sheet, foam, surface material and lighting all
 // sample those textures. A frame whose view holds none of the surface's band
 // writes only what the light under the water reads (level 0, ocean_record);
@@ -32,6 +32,7 @@ OCEAN_MAPS :: 3 // displacement, derivatives and slope moments (water_ocean.slan
 OCEAN_LEVELS :: 9 // of each map: the map, then each the average of 2 x 2 texels of the one before
 OCEAN_FOAM_SIDE :: 1024       // texels a side of the grid of foam
 OCEAN_FOAM_TEXEL :: f32(0.25) // m
+OCEAN_FOAM_REPEAT :: 20       // texels nearest a repeat of the finest cascade, water_ocean_foam.comp FOAM_REPEAT
 @(private) OCEAN_GRID :: phys.SPECTRUM_SIZE*phys.SPECTRUM_SIZE
 @(private) OCEAN_TEXTURES :: phys.SPECTRUM_CASCADES*OCEAN_MAPS
 @(private) OCEAN_DT_MAX :: f32(0.1) // s of foam a frame writes at most, after a pause
@@ -67,7 +68,7 @@ Gpu_Ocean_Foam :: struct {
     decay:f32,
     fresh:u32, // 1: every texel starts without foam
     corner:[2]i32, // the texel of the world of the lowest corner, as i32 wrap it
-    maps_a,maps_b:[4]u32,
+    maps:[4]u32, // B of each cascade
 }
 
 // How foam gathers on the ocean: the values of its Water.
@@ -87,7 +88,7 @@ Ocean_Textures :: struct {
     focus:[2]render.Texture_Handle,             // RGBA16F RIPPLE_FOCUS_TEXELS^2: the focus of the ripples at the depths of those planes
     band:render.Texture_Handle,                 // RGBA16F BAND_TEXELS^2: the band of the waves around the camera (render.Media_Band)
     renderer:^render.Renderer,                  // the textures are of
-    pipelines:[5]render.Pipeline,               // spectrum, transform, resolve, foam, levels
+    pipelines:[4]render.Pipeline,               // rows, columns, foam, levels
 }
 
 OCEAN_WORLDS :: 4 // worlds with a spectral ocean of their own at once; another draws its ocean flat
@@ -299,30 +300,23 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     turn-=math.floor(turn)
     params:=Gpu_Ocean_Params{turn=f32(turn),choppiness=s.choppiness,gain=phys.spectrum_gain(s)}
     size:=u32(phys.SPECTRUM_SIZE)
-    render.pass_timestamp(pass,"water ocean")
+    render.pass_timestamp(pass,"water ocean rows")
     render.pass_pipeline(pass,t.pipelines[0])
     if !render.pass_params(pass,&params,size_of(params)) {return}
-    render.pass_dispatch(pass,size/8,size/8,phys.SPECTRUM_CASCADES)
-    render.pass_timestamp(pass,"water fft")
+    render.pass_dispatch(pass,size,phys.SPECTRUM_CASCADES)
+    render.pass_timestamp(pass,"water ocean columns")
     render.pass_pipeline(pass,t.pipelines[1])
-    for step in u32(0)..<2 {
-        params.step=step
-        if !render.pass_params(pass,&params,size_of(params)) {return}
-        render.pass_dispatch(pass,size,phys.SPECTRUM_CASCADES*4)
-    }
-    render.pass_timestamp(pass,"water resolve")
-    render.pass_pipeline(pass,t.pipelines[2])
     for c in 0..<phys.SPECTRUM_CASCADES {
         params.step=u32(c)
         for m in 0..<OCEAN_MAPS {if !render.pass_texture_bind(pass,u32(2+m),t.maps[c*OCEAN_MAPS+m],0) {return}}
         if !render.pass_params(pass,&params,size_of(params)) {return}
-        render.pass_dispatch(pass,size/8,size/8)
+        render.pass_dispatch(pass,size)
     }
     // The sheet reads by cell size, the material by projected pixel footprint: two levels a dispatch, of the
     // one before them. The light under the water reads level 0 alone.
     if o.drawn {
         render.pass_timestamp(pass,"water mips")
-        render.pass_pipeline(pass,t.pipelines[4])
+        render.pass_pipeline(pass,t.pipelines[3])
         for c in 0..<phys.SPECTRUM_CASCADES {
             for level:=u32(1);level<OCEAN_LEVELS;level+=2 {
                 params.step=level
@@ -359,13 +353,14 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     for c in 0..<phys.SPECTRUM_CASCADES {
         x,z:=f64(low.x)*f64(OCEAN_FOAM_TEXEL)/f64(sides[c]),f64(low.y)*f64(OCEAN_FOAM_TEXEL)/f64(sides[c])
         grid.phase_x[c],grid.phase_z[c]=f32(x-math.floor(x)),f32(z-math.floor(z))
-        grid.maps_a[c]=render.texture_index(t.maps[c*OCEAN_MAPS])
-        grid.maps_b[c]=render.texture_index(t.maps[c*OCEAN_MAPS+1])
+        grid.maps[c]=render.texture_index(t.maps[c*OCEAN_MAPS+1])
     }
     render.pass_timestamp(pass,"water ocean foam")
-    render.pass_pipeline(pass,t.pipelines[3])
+    render.pass_pipeline(pass,t.pipelines[2])
     if !render.pass_texture_bind(pass,4,t.foam,0) || !render.pass_texture_bind(pass,5,t.corner,0) || !render.pass_params(pass,&grid,size_of(grid)) {return}
-    render.pass_dispatch(pass,OCEAN_FOAM_SIDE/8,OCEAN_FOAM_SIDE/8)
+    // Groups of 8 x 8 fill blocks of two repeats a side, the last past the edge of the grid.
+    blocks:=u32(OCEAN_FOAM_SIDE+2*OCEAN_FOAM_REPEAT-1)/(2*OCEAN_FOAM_REPEAT)
+    render.pass_dispatch(pass,blocks*OCEAN_FOAM_REPEAT/4,blocks*OCEAN_FOAM_REPEAT/4)
     render.pass_texture_settle(pass,t.foam)
     render.pass_texture_settle(pass,t.corner)
 }
@@ -375,9 +370,8 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
 ocean_draw :: proc(o:^Water_Ocean,renderer:^render.Renderer) -> bool {
     t:=o.shared
     t.pipelines={
-        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_spectrum",name="water ocean spectrum"}),
-        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_fft",name="water ocean fft"}),
-        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_resolve",name="water ocean resolve"}),
+        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_rows",name="water ocean rows"}),
+        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_columns",name="water ocean columns"}),
         render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_foam",name="water ocean foam"}),
         render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_mips",name="water ocean mips"}),
     }

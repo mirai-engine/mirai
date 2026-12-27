@@ -1445,7 +1445,7 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 			}
 			first := (c * OCEAN_MAPS) * OCEAN_GRID + texel.y * N + texel.x
 			a, b := words[2 * first:][:2], words[2 * (first + OCEAN_GRID):][:2]
-			got := [8]f64{half(a[0] & 0xffff), half(a[0] >> 16), half(a[1] & 0xffff), half(a[1] >> 16), half(b[0] & 0xffff), half(b[0] >> 16), half(b[1] & 0xffff), half(b[1] >> 16)}
+			got := [8]f64{half(a[0] & 0xffff), half(a[0] >> 16), half(a[1] & 0xffff), half(b[0] >> 16), half(b[0] & 0xffff), half(a[1] >> 16), half(b[1] & 0xffff), half(b[1] >> 16)}
 			moments := words[2 * (first + 2 * OCEAN_GRID):][:2]
 			second := [3]f64{half(moments[0] & 0xffff), half(moments[0] >> 16), half(moments[1] & 0xffff)}
 			for v, i in ([3]f64{want[4] * want[4], want[5] * want[5], want[4] * want[5]}) {
@@ -1493,8 +1493,8 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 			} else {
 				squares: [3]f64
 				for i in 0 ..< OCEAN_GRID {
-					b := unpack(words, level_first(c, 1, 0) + i)
-					squares += {b.x * b.x, b.y * b.y, b.x * b.y}
+					x, z := unpack(words, level_first(c, 1, 0) + i).x, unpack(words, level_first(c, 0, 0) + i).w
+					squares += {x * x, z * z, x * z}
 				}
 				for v, i in squares / OCEAN_GRID {
 					testing.expectf(t, abs(last[i] - v) < 2e-7 + 3e-3 * max(abs(v), last.x + last.y), "cascade %v moment %v: got %v, want mean %v", c, i, last[i], v)
@@ -1551,9 +1551,8 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 				u := (f32(x) * 0.37 / sides[c]) * f32(phys.SPECTRUM_SIZE)
 				v := (f32(z) * 0.41 / sides[c]) * f32(phys.SPECTRUM_SIZE)
 				texel := (int(v) % phys.SPECTRUM_SIZE) * phys.SPECTRUM_SIZE + int(u) % phys.SPECTRUM_SIZE
-				a := words[2 * ((c * OCEAN_MAPS) * OCEAN_GRID + texel):][:2]
 				b := words[2 * ((c * OCEAN_MAPS + 1) * OCEAN_GRID + texel):][:2]
-				sum += {half(b[1] & 0xffff), half(b[1] >> 16), half(a[1] >> 16)}
+				sum += {half(b[1] & 0xffff), half(b[1] >> 16), half(b[0] >> 16)}
 			}
 			combined = min(combined, (1 + sum[0]) * (1 + sum[1]) - sum[2] * sum[2])
 		}
@@ -1651,6 +1650,92 @@ surface_heights :: proc(t: ^testing.T, f: ^Gpu_Fixture, desc: phys.Fluid_Desc, r
 	if !testing.expect(t, run.asked && read && len(data) == SURFACE_POINTS * size_of(f32), "the heights come back") {return}
 	copy(heights[:], ([^]f32)(raw_data(data))[:SURFACE_POINTS])
 	return heights, true
+}
+
+@(private = "file")
+LINE_RUNS :: 24
+
+// water_line_test.comp Test_Params.
+@(private = "file")
+Line_Params :: struct {
+	size, cells:                   [2]u32,
+	eye:                           [2]f32,
+	over, near, pitch, half, width: f32,
+	run:                           u32,
+}
+
+@(private = "file")
+Line_Run :: struct {
+	state:    ^Water_Gpu,
+	pipeline: erender.Pipeline,
+	world:    u64,
+	asked:    bool,
+}
+
+@(private = "file")
+line_run_record :: proc(pass: ^erender.Pass, user: rawptr) {
+	run := cast(^Line_Run)user
+	if run.pipeline == 0 {return}
+	body := bodies_relative(run.state, {})[0]
+	results := erender.Buffer_Desc{name = "test line", size = 3 * LINE_RUNS * size_of(u32)}
+	erender.pass_pipeline(pass, run.pipeline)
+	if bound, _ := erender.pass_buffer(pass, 1, results); !bound || !erender.pass_buffer_fill(pass, results, 0, results.size) {return}
+	erender.pass_pipeline(pass, run.pipeline)
+	for i in 0 ..< LINE_RUNS {
+		params := Line_Params {
+			size = {1920, 1080}, cells = OVER_CELLS, eye = {f32(i) * 7.3 - 60, f32(i % 5) * 11.9 - 20}, over = f32(i % 3 - 1) * 0.02,
+			near = i % 2 == 0 ? 0.05 : 0.3, pitch = f32(i % 4) * 0.3 - 0.45, half = 0.57735, width = LENS_WIDTH, run = u32(i),
+		}
+		if !erender.pass_params(pass, &params, size_of(params)) || !erender.pass_upload(pass, 0, &body, size_of(body)) {return}
+		if bound, _ := erender.pass_buffer(pass, 1, results); !bound {return}
+		erender.pass_dispatch(pass, 1920 / 8, 1080 / 8)
+	}
+	run.world = pass.world
+	run.asked = erender.pass_readback(pass, results, 0, {name = "test line", size = results.size})
+}
+
+// The cells the line on the lens is drawn in (water_over.vert) hold every pixel that shows it over a sea of
+// Gerstner, and over the crests of a storm that folds all but one in ten thousand, and leave out most of the view.
+@(test)
+the_cells_of_the_line_on_the_lens_hold_all_of_it :: proc(t: ^testing.T) {
+	storm := phys.Fluid_Spectrum{wind = {32, 0}, amplitude = 1, fetch = 1.5e5, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 2, seed = 3}
+	storm.sigma = phys.spectrum_measure(&storm)
+	for sea in ([]phys.Fluid_Desc{{waves = {model = .Fourier, spectrum = storm}}, {waves = {model = .Gerstner, count = 1, waves = {0 = {direction = {1, 0.3}, length = 9, amplitude = 0.6}}, steepness = 0.9}}}) {
+		f := new(Gpu_Fixture)
+		defer free(f)
+		if !gpu_fixture_init(t, f, indirect = false) {return}
+		defer gpu_fixture_destroy(f)
+		first, first_ok := water_frame(t, f)
+		if !first_ok {return}
+		delete(first)
+		if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = sea.waves})) {return}
+		camera := gpu.Camera{position = {0, 6, 0}, forward = {0, -0.3, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}
+		if !ocean_frames(t, f, camera, 4) {return}
+		run := Line_Run{state = &f.state}
+		line_test := erender.Stage_Pipeline_Desc{stage = .Geometry, shader = "water_line_test", name = "water line test"}
+		if erender.stage_pipeline(&f.renderer, line_test) == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
+		shown, lost, drawn: int
+		for _ in 0 ..< 6 {
+			run.pipeline = erender.stage_pipeline(&f.renderer, line_test)
+			run.asked = false
+			f.app.seconds += 1.7
+			if !ocean_frames(t, f, camera, rhi.MAX_FRAMES_IN_FLIGHT + 1, node = {stage = .Geometry, name = "line run", record = line_run_record, user = &run}) {return}
+			rhi.device_wait_idle(f.device)
+			data, _, read := gpu.readback(&f.renderer, run.world, "test line")
+			if !testing.expect(t, run.asked && read && len(data) == 3 * LINE_RUNS * size_of(u32), "the counts come back") {return}
+			counts := ([^][3]u32)(raw_data(data))[:LINE_RUNS]
+			for c in counts {
+				shown += int(c[0])
+				lost += int(c[1])
+				drawn += int(c[2])
+			}
+		}
+		share := f64(drawn) / (6 * LINE_RUNS * 1920 * 1080)
+		fmt.printfln("%v: %d pixels of the line, %d in cells left out, the cells drawn are %.3f of the view", sea.waves.model, shown, lost, share)
+		testing.expectf(t, sea.waves.model == .Gerstner ? lost == 0 : 10_000 * lost < shown, "%v: %d of the %d pixels of the line are in cells left out", sea.waves.model, lost, shown)
+		testing.expectf(t, shown > 100_000 && share < 0.4, "%v: %d pixels show the line and %.3f of the view is drawn", sea.waves.model, shown, share)
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+	}
 }
 
 // What the water draws over a place is the surface of the physics there, at the time of the frame: of Gerstner
@@ -1970,7 +2055,7 @@ ocean_glints_only_use_moments_for_unresolved_waves :: proc(t: ^testing.T) {
 
 // The passes of the spectral ocean, as their timestamps name them.
 @(private = "file")
-OCEAN_PASSES :: [?]string{"water ocean", "water fft", "water resolve", "water mips", "water copy", "water ocean foam", "water sheet"}
+OCEAN_PASSES :: [?]string{"water ocean rows", "water ocean columns", "water mips", "water ocean foam", "water sheet"}
 
 // The view of the water of a camera of a test.
 @(private = "file")
@@ -1981,7 +2066,7 @@ view_of :: proc(camera: gpu.Camera) -> core.View {
 // Frames of the water of the world seen by a camera, the clock a 30th of a second further each; with timings,
 // the GPU ms of each pass of the ocean summed over them.
 @(private = "file")
-ocean_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: int, timings: ^[len(OCEAN_PASSES)]f64 = nil) -> bool {
+ocean_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: int, timings: ^[len(OCEAN_PASSES)]f64 = nil, node: erender.Node_Desc = {}) -> bool {
 	view := view_of(camera)
 	if timings != nil {rhi.timestamps_want(f.device, true)}
 	defer if timings != nil {rhi.timestamps_want(f.device, false)}
@@ -1991,6 +2076,7 @@ ocean_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames:
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
 		waters_render(f, view)
+		if node.record != nil {erender.frame_node(&f.renderer, node)}
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, ..f.app.extras.instances[:])
@@ -2096,10 +2182,9 @@ the_ocean_writes_only_what_its_views_read :: proc(t: ^testing.T) {
 		for ms, i in timings {if ms > 0 {passes += {i}}}
 		return
 	}
-	// 0 water ocean, 1 fft, 2 resolve, 3 mips, 4 copy, 5 foam, 6 sheet: no frame copies anything.
 	for c in ([]struct {name: string, camera: gpu.Camera, drawn, read: bool, passes: bit_set[0 ..< len(OCEAN_PASSES)]}{
-		{"across", across, true, true, {0, 1, 2, 3, 5, 6}},
-		{"deep", deep, false, true, {0, 1, 2}},
+		{"across", across, true, true, {0, 1, 2, 3, 4}},
+		{"deep", deep, false, true, {0, 1}},
 		{"sky", sky, false, false, {}},
 	}) {
 		if !ocean_frames(t, f, c.camera, 6) {return}

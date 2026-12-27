@@ -51,10 +51,13 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
   $N_{cpu} = 128$: every band but the last whole. A height query inverts
   $x_0 + \lambda D(x_0) = x$ by Newton with the Jacobian ([T] 45), sampling the grids bilinearly;
   [E] Newton keeps, among the iterates where the map does not fold, the one that misses least.
-- **GPU, `Geometry` stage, once a frame.** `water_ocean_spectrum.comp` writes the four complex
-  fields at the frame time; `water_ocean_fft.comp` transforms rows then columns in group memory;
-  `water_ocean_resolve.comp` adds $\lambda$ and writes maps A, B and C of each cascade. Their
-  mip chains go to dynamic RGBA16F textures and `water_ocean_foam.comp` accumulates foam.
+- **GPU, `Geometry` stage, once a frame.** `water_ocean_rows.comp` makes the four complex
+  fields at the frame time and transforms their rows; `water_ocean_columns.comp` transforms the
+  columns, adds $\lambda$ and writes maps A, B and C of each cascade. Their mip chains go to
+  dynamic RGBA16F textures and `water_ocean_foam.comp` accumulates foam.
+- **Maps.** A $= (\lambda D_x, h, \lambda D_z, \partial_zh)$ and
+  B $= (\partial_xh, \lambda\partial_zD_x, \lambda\partial_xD_x, \lambda\partial_zD_z)$: the
+  Jacobian is of B alone, so the foam samples one map a cascade.
 - **Readers.** `water_sheet.comp` moves each vertex from its rest point $x_0$ to
   $x_0 + \lambda D(x_0)$, height $h(x_0)$. The surface program `Water_Ocean` reads slopes,
   Jacobian and foam at $x_0$. `water_surface_at` in the shaders inverts the map as the physics does.
