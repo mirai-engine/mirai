@@ -359,3 +359,24 @@ outputs_that_cannot_build_a_module_say_why :: proc(t:^testing.T) {
     _,error=pcg_shapes_child(fence_output(),&l,pcg.Placed{asset=POST,rotation=1,scale={1,math.nan_f32(),math.inf_f32(1)}},mm.TRANSFORM_IDENTITY)
     testing.expect_value(t,error,Module_Error.Symbol)
 }
+
+// An entry that leaves its size at 0 builds the module across and as high as
+// the mesh its symbol places; what it gives stays, and without a measured mesh
+// it says why.
+@(test)
+an_entry_without_a_size_takes_that_of_the_mesh_of_its_symbol :: proc(t:^testing.T) {
+    l:pcg.Pcg_Layer
+    symbols:=[1]pcg.Grammar_Symbol_Def{pcg.grammar_symbol("Post",2,false,POST)}
+    l.grammar_symbols=symbols[:]
+    Case :: struct {form:Pcg_Shapes_Form,size,mesh,want:[2]f32,error:Module_Error}
+    for c in ([?]Case{
+        {.Shape,{},{0.3,1.5},{0.3,1.5},.None},{.Shape,{0,3},{0.3,1.5},{0.3,3},.None},{.Shape,{0.2,1},{0.3,1.5},{0.2,1},.None},
+        {.Ribbon,{},{4,0.1},{4,0},.None},{.Bend,{},{4,1},{},.None},{.Shape,{},{},{},.Size},{.Ribbon,{},{},{},.Size},{.Shape,{-1,0},{0.3,1.5},{},.Size},
+    }) {
+        symbols[0].size=c.mesh
+        out:Pcg_Shapes_Output
+        out.modules[0]={asset=POST,form=c.form,size=c.size}
+        child,error:=pcg_shapes_child(out,&l,pcg.Placed{asset=POST,rotation=1,scale={1,1,1}},mm.TRANSFORM_IDENTITY)
+        testing.expectf(t,error==c.error && (error!=.None || child.size==c.want),"%v: %v %v",c,error,child.size)
+    }
+}

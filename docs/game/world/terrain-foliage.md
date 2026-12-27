@@ -59,15 +59,17 @@ $P foliage.query '{"entity":"Woods"}'
 
 - The `.pcg` says what grows where: a list of layers, each one mesh or prefab with its density,
   `radius` (trees kept off each other and off rocks), scale, turn and lean, a `ground_rule` of
-  slope, height and terrain layers, a field expression of how viable it is where, its distances
-  (`impostor_distance` turns it into impostors far away), whether it `collides` and whether it is
-  `filler` (what a lower detail thins first). It is an asset a
+  slope, height and terrain layers, a field expression of how viable it is where and whether it
+  `collides`. `pcg.layer` chooses the rest by the size of the mesh unless you give it: `tier`,
+  `cull_distance` (0: never gone), `impostor_distance` (0: none) and `filler` (what a lower detail
+  thins first); `"auto":["Cull"]` gives one back. It is an asset a
   [content tool](../assets/content-tool.md) writes, as a generated mesh is; the demo's
   `forest/Woods.pcg` is one.
 - The `Pcg_Graph` places its layers around the players in cells, again from its seed; a `Volume`
   on its entity bounds where. `Foliage` draws and collides them: `wind`, `flutter`, `shadows` and
   `rays` for the layers that place a mesh; a prefab draws, sways (`Foliage_Sway` on its root) and
-  collides as it is.
+  collides as it is. Its `automatic` keeps small plants out of the shadows and the rays by the
+  quality; take `Shadows` or `Rays` out of it to have them always.
 - Foliage stands on the terrain by itself and follows it when it is sculpted.
 - A `Pcg_Zone` (`pcg "plugins:pcg/runtime"`) with `exclude` on a house with a `Volume`, or on a
   road's `Spline`, keeps the graph out of it, also when it moves.
@@ -81,6 +83,7 @@ $P foliage.query '{"entity":"Woods"}'
 - A `Foliage` without a `Pcg_Graph` on its entity draws nothing (`foliage.graph` says so), and a
   graph without a `Foliage` places but nothing draws it.
 - Foliage placed away from the terrain or over a hole has no ground and generates nothing.
-- A `ground_rule` with `slope` but no `enabled` is ignored; `layers` none means any layer.
+- A `ground_rule` written by code with `slope` but no `enabled` is ignored (`pcg.layer` turns it
+  on); `layers` none means any layer.
 - Past its `weight`, a layer stands as densely as its `layers` weigh there, or at all of its
   density with `whole`.

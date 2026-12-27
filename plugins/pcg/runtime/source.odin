@@ -49,6 +49,7 @@ Pcg_Info :: struct {
     next_point:u32, // the id the next authored point takes, from 1: never given twice in a source
     ecotopes:u32 `mirai:"max=8"`, // painted channels of each painted cell
     revision:u32,   // of the saved data
+    cell_auto:bool, // cell_size follows the density of the layers until one places an asset (source_resolve)
 }
 
 // An explicit point placed by a Macro/Meso Authored layer in the frame of the
@@ -98,13 +99,25 @@ Grammar_Symbol_Def :: struct {
     unit_size:f32 `mirai:"min=0,unit=m"`, // length of one module before stretching
     scalable:bool,
     asset:base.Asset_Id,
+    size:[2]f32 `mirai:"readonly,unit=m"`, // of its mesh, across x and along y (source_resolve); 0: not measured
 }
+
+// What a layer leaves to be chosen by what it places (auto.odin).
+Pcg_Auto :: enum u8 {
+    Tier,     // Micro for small dense meshes nothing collides with, else Macro; of a Cascade, that of its parent
+    Filler,   // small meshes nothing collides with
+    Cull,     // by the size of what it places
+    Impostor, // the same, where its materials allow one
+}
+Pcg_Auto_Set :: bit_set[Pcg_Auto;u8]
+PCG_AUTO_ALL :: Pcg_Auto_Set{.Tier,.Filler,.Cull,.Impostor}
 
 // What a layer is, but for its texts.
 Pcg_Layer_Params :: struct {
     id:u32,               // from 1, stable: the ids of its points start with it
     tier:Pcg_Tier,
     kind:Pcg_Layer_Kind,
+    auto:Pcg_Auto_Set,    // the values below and the tier chosen by source_resolve; the others stay as they are given
     parent_layer:u32,     // of a Cascade: the id of the Scatter layer before it whose points it grows around
     channel:u32 `mirai:"max=7"`, // of a Grammar: the Pcg_Zone channel whose Splines it runs along
     asset:base.Asset_Id,  // what it places: a prefab, which promoting a point spawns, or a mesh
@@ -132,7 +145,7 @@ Pcg_Layer :: struct {
     grammar_symbols:[]Grammar_Symbol_Def,
 }
 
-PCG_LAYER_DEFAULT :: Pcg_Layer_Params{density=0.05,scale={0.8,1.2},height={1,1},yaw=6.2831855,align=1,cull_distance=200,fade_distance=180,ground_rule={slope={0,math.PI/2},height={-POSITION_MAX,POSITION_MAX},weight=0.5}}
+PCG_LAYER_DEFAULT :: Pcg_Layer_Params{density=0.05,scale={0.8,1.2},height={1,1},yaw=6.2831855,align=1,auto=PCG_AUTO_ALL,cull_distance=CULL_UNMEASURED,ground_rule={slope={0,math.PI/2},height={-POSITION_MAX,POSITION_MAX},weight=0.5}}
 
 // A cell with painted samples and/or authored points: how much of the density
 // of the layers it keeps, from 0 to 255 on PAINT_SAMPLES by PAINT_SAMPLES
@@ -202,15 +215,19 @@ source_layer :: proc "contextless" (s:^Pcg_Source,id:u32) -> (^Pcg_Layer,int) {
     return nil,-1
 }
 
-// A new layer at the end with the next id and PCG_LAYER_DEFAULT; nil without
-// memory or room, with the source as it was. The programs are compiled again
-// by source_compile.
-source_layer_add :: proc(s:^Pcg_Source,kind:Pcg_Layer_Kind,tier:=Pcg_Tier.Macro) -> ^Pcg_Layer {
+// A new layer at the end with the next id and PCG_LAYER_DEFAULT, its tier
+// chosen by what it places unless one is given; nil without memory or room,
+// with the source as it was. The programs are compiled again by source_compile.
+source_layer_add :: proc(s:^Pcg_Source,kind:Pcg_Layer_Kind,tier:Maybe(Pcg_Tier)=nil) -> ^Pcg_Layer {
     if len(s.layers)>=LAYERS_MAX || s.info.next_layer==max(u32) || s.info.next_layer==0 {return nil}
     l:Pcg_Layer
     l.params=PCG_LAYER_DEFAULT
     if kind==.Authored {l.density=0}
-    l.id,l.kind,l.tier=s.info.next_layer,kind,tier
+    l.id,l.kind=s.info.next_layer,kind
+    if given,ok:=tier.?;ok {
+        l.tier=given
+        l.auto-={.Tier}
+    }
     if _,error:=append(&s.layers,l);error!=nil {return nil}
     s.info.next_layer+=1
     source_compiled_free(s)
@@ -540,7 +557,7 @@ issue_of :: proc "contextless" (kind:Pcg_Issue_Kind,layer:=u32(0)) -> Pcg_Issue 
 params_valid :: proc "contextless" (s:^Pcg_Source,l:Pcg_Layer_Params,index:int) -> bool {
     values:=[?]f32{l.density,l.radius,l.scale[0],l.scale[1],l.height[0],l.height[1],l.yaw,l.tilt,l.align,l.cull_distance,l.fade_distance,l.impostor_distance}
     for v in values {if !finite(v) || v<0 {return false}}
-    if l.id==0 || l.id>=s.info.next_layer || l.id>=DITHER_KEY || l.tier>max(Pcg_Tier) || l.kind>max(Pcg_Layer_Kind) || l.channel>=MASKS_MAX {return false}
+    if l.id==0 || l.id>=s.info.next_layer || l.id>=DITHER_KEY || l.tier>max(Pcg_Tier) || !(l.auto<=PCG_AUTO_ALL) || l.kind>max(Pcg_Layer_Kind) || l.channel>=MASKS_MAX {return false}
     if l.scale[0]<=0 || l.scale[1]<l.scale[0] || l.scale[1]>1000 || l.height[0]<=0 || l.height[1]<l.height[0] || l.height[1]>1000 || l.align>1 {return false}
     if l.radius*l.scale[1]>s.info.cell_size/4 {return false}
     if !finite(l.offset.x) || !finite(l.offset.y) || l.offset.x>l.offset.y || abs(l.offset.x)>POSITION_MAX || abs(l.offset.y)>POSITION_MAX {return false}

@@ -72,7 +72,7 @@ test_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
 test_init :: proc(t:^testing.T,f:^Pcg_Test) -> bool {
     if !test_world_init(t,&f.w) {return false}
     f.network.role=.Server
-    pcg_requests_serve(&f.suppress,&f.promote,&f.ground_requests,PCG_SETTINGS_DEFAULT,&f.problems)
+    pcg_requests_serve(&f.suppress,&f.promote,&f.ground_requests,{},PCG_SETTINGS_DEFAULT,&f.problems)
     return true
 }
 
@@ -101,7 +101,7 @@ test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame,time:core.Time={}) {
     pcg_update(&f.generated,&w.selection,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,time,{phase=phase},nil,context.allocator,&f.problems)
     clear(&w.queries.changed.items)
     // The begin of the next tick: the room of its requests.
-    pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,PCG_SETTINGS_DEFAULT,&f.problems)
+    pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,{},PCG_SETTINGS_DEFAULT,&f.problems)
 }
 
 // A graph of a source the data holds, at a place, with an Id.
@@ -1331,4 +1331,90 @@ moving_a_mask_rebuilds_only_its_old_and_new_cells_in_blend_order :: proc(t:^test
             test_where(&f.w),{},{},nil,context.allocator,&f.problems)
     }
     testing.expect_value(t,tracker.total_allocation_count,before)
+}
+
+// What a layer leaves automatic follows the size of what it places: trees get
+// an impostor where its frames are as sharp as the mesh, groundcover is
+// scattered on the GPU and thinned first, and a value given by hand, never
+// gone and no impostor included, stays as it is.
+@(test)
+automatic_values_follow_the_size_and_given_ones_stay :: proc(t:^testing.T) {
+    box :: proc(diagonal:f32,mesh:=true,opaque:=true) -> Measure {return {known=diagonal>0,mesh=mesh,opaque=opaque,high={diagonal,0,0}}}
+    Case :: struct {
+        name:string,
+        kind:Pcg_Layer_Kind,
+        auto:Pcg_Auto_Set,
+        measure:Measure,
+        density,radius,cull,impostor:f32, // what the layer has before
+        collides,child:bool,
+        want:Pcg_Layer_Params, // tier, filler, cull_distance and impostor_distance
+    }
+    ALL :: PCG_AUTO_ALL
+    cases:=[?]Case{
+        {name="a tree",auto=ALL,measure=box(8),density=0.05,want={tier=.Macro,cull_distance=640,impostor_distance=156}},
+        {name="a giant",auto=ALL,measure=box(40),density=0.05,want={tier=.Macro,cull_distance=CULL_AUTO_MAX,impostor_distance=781}},
+        {name="glass",auto=ALL,measure=box(8,opaque=false),density=0.05,want={tier=.Macro,cull_distance=400}},
+        {name="grass",auto=ALL,measure=box(0.5),density=16,want={tier=.Micro,filler=true,cull_distance=25}},
+        {name="sparse flowers",auto=ALL,measure=box(0.5),density=0.2,want={tier=.Macro,filler=true,cull_distance=25}},
+        {name="pebbles that collide",auto=ALL,measure=box(0.5),density=16,collides=true,want={tier=.Macro,cull_distance=25}},
+        {name="a small prefab",auto=ALL,measure=box(0.5,mesh=false),density=16,want={tier=.Macro,cull_distance=25}},
+        {name="spaced",auto=ALL,measure=box(0.5),density=16,radius=0.2,want={tier=.Macro,filler=true,cull_distance=25}},
+        {name="the parent of a cascade",auto=ALL,measure=box(0.5),density=16,child=true,want={tier=.Macro,filler=true,cull_distance=25}},
+        {name="a crumb",auto=ALL,measure=box(0.1),density=0.5,want={tier=.Macro,filler=true,cull_distance=CULL_AUTO_MIN}},
+        {name="nothing measured",auto=ALL,density=16,want={tier=.Macro,cull_distance=CULL_UNMEASURED}},
+        {name="never, by hand",auto=ALL-{.Cull,.Impostor},measure=box(8),density=0.05,want={tier=.Macro}},
+        {name="gone before its impostor",auto=ALL-{.Cull},measure=box(8),density=0.05,cull=100,want={tier=.Macro,cull_distance=100}},
+        {name="an impostor by hand",auto=ALL-{.Impostor},measure=box(8),density=0.05,impostor=500,want={tier=.Macro,cull_distance=1000,impostor_distance=500}},
+        {name="all by hand",measure=box(0.5),density=16,cull=77,impostor=33,want={tier=.Macro,cull_distance=77,impostor_distance=33}},
+        {name="a module of a fence",kind=.Grammar,auto=ALL,measure=box(4),want={tier=.Macro,cull_distance=200}},
+    }
+    for c in cases {
+        s:Pcg_Source
+        source_init(&s)
+        defer source_destroy(&s)
+        l:=source_layer_add(&s,c.kind)
+        testing.expect_value(t,l.auto,PCG_AUTO_ALL)
+        l.auto,l.density,l.radius,l.cull_distance,l.impostor_distance,l.collides,l.scale=c.auto,c.density,c.radius,c.cull,c.impostor,c.collides,{1,1}
+        if c.child {
+            source_layer_add(&s,.Cascade).parent_layer=s.layers[0].id
+            l=&s.layers[0]
+        }
+        layer_derive(&s,l,c.measure)
+        testing.expectf(t,l.tier==c.want.tier && l.filler==c.want.filler && l.cull_distance==c.want.cull_distance && l.impostor_distance==c.want.impostor_distance,"%s: %v filler %v cull %v impostor %v",c.name,l.tier,l.filler,l.cull_distance,l.impostor_distance)
+    }
+    given:Pcg_Source
+    source_init(&given)
+    defer source_destroy(&given)
+    testing.expect(t,.Tier not_in source_layer_add(&given,.Scatter,.Meso).auto,"a tier asked for is not chosen again")
+}
+
+// A chosen cell size keeps about CELL_POINTS a cell, stays a power of two and
+// leaves room for the widest radius.
+@(test)
+the_cell_size_follows_the_density_and_the_radius_of_the_layers :: proc(t:^testing.T) {
+    Case :: struct {density,radius:f32,tier:Pcg_Tier,want:f32}
+    for c in ([?]Case{{0.05,0,.Macro,32},{0.001,0,.Macro,64},{2,0,.Macro,16},{0,0,.Macro,32},{2,6,.Macro,32},{0.001,40,.Macro,256},{8,0,.Micro,32},{100,0,.Micro,16}}) {
+        s:Pcg_Source
+        source_init(&s)
+        defer source_destroy(&s)
+        l:=source_layer_add(&s,.Scatter,c.tier)
+        l.density,l.radius,l.scale=c.density,c.radius,{1,1}
+        size:=cell_size_derive(&s)
+        testing.expectf(t,size==c.want,"%v: %v",c,size)
+        s.info.cell_size=size
+        testing.expectf(t,source_valid(&s),"%v is a valid source",c)
+    }
+}
+
+// The room of the requests follows the cells the graphs want, settles between
+// powers of two and stops at REQUESTS_MAX; a room given by hand stays.
+@(test)
+the_room_of_the_requests_follows_the_wanted_cells :: proc(t:^testing.T) {
+    ground:Pcg_Ground
+    defer core.value_free(&ground,type_info_of(Pcg_Ground))
+    append(&ground.owners,Ground_Row{})
+    testing.expect(t,requests_room(0,nil,8,1024)==1024 && requests_room(0,&ground,8,1024)==1024 && requests_room(7,&ground,8,1024)==7)
+    for k in 0..<200 {core.pool_append(&ground.wants,&ground.owners[0].cell_group,Ground_Want{coord={i32(k),0}})}
+    testing.expect_value(t,requests_room(0,&ground,8,1024),2048)
+    testing.expect_value(t,requests_room(0,&ground,1<<20,1024),REQUESTS_MAX)
 }

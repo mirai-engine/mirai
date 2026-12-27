@@ -27,12 +27,14 @@ Pcg_Terrain_Brush :: enum u8 {Flatten,Smooth,Raise,Lower,Noise,Paint,Carve}
 Pcg_Terrain_Stamp :: struct {
     brush:Pcg_Terrain_Brush,
     strength:f32,                       // Raise, Lower and Noise: metres; Flatten, Smooth, Paint and Carve: a part from 0 to 1 (Carve at most 1)
-    radius:f32 `mirai:"min=0,unit=m"`, // of each dab
-    layer:u32,                          // Paint: the layer of the terrain it paints
+    radius:f32 `mirai:"min=0,unit=m"`, // of each dab; 0: half the width of the Spline where it is widest, RADIUS_ALONE without one
+    layer:i32 `mirai:"min=-1"`,         // Paint: the layer of the terrain it paints; -1: that of the material of the Spline
     applied:u64 `mirai:"readonly,hidden"`, // the hash of what it last asked the terrain for
 }
 
-PCG_TERRAIN_STAMP_DEFAULT :: Pcg_Terrain_Stamp{brush=.Flatten,strength=0.5,radius=4}
+PCG_TERRAIN_STAMP_DEFAULT :: Pcg_Terrain_Stamp{brush=.Flatten,strength=0.5,layer=LAYER_AUTO}
+RADIUS_ALONE :: f32(4) // m
+LAYER_AUTO :: i32(-1)
 
 // What the bridge looked at last; a world copied or rolled back takes it with its tables.
 @(storage)
@@ -40,6 +42,7 @@ Pcg_Terrain_Seen :: struct {
     seen:[5]core.Seen `mirai:"transient,hidden"`, // the tables of stamps, World_Transform, Spline, Volume and Pcg_Zone
     passes:u64 `mirai:"transient,hidden"`,        // the ticks it compared on
     asked:u64 `mirai:"transient,hidden"`,         // dabs it asked the terrain for
+    waits:bool `mirai:"transient,hidden"`,        // a stamp waits for a terrain with the material of its Spline
 }
 
 // Why a stamp asks nothing.
@@ -54,12 +57,38 @@ pcg_terrain_brush :: proc "contextless" (s:Pcg_Terrain_Stamp,center:[3]f32,seed:
     case .Raise:   b.kind=.Raise
     case .Lower:   b.kind=.Lower
     case .Noise:   b.kind,b.scale,b.seed=.Noise,s.radius*0.5,seed
-    case .Paint:   b.kind,b.layer=.Paint,s.layer
+    case .Paint:   b.kind,b.layer=.Paint,u32(max(s.layer,0))
     case .Carve:   b.kind,b.shape=.Carve,.Sphere
     case:          return b,.Kind
     }
-    if s.brush==.Paint && s.layer>=terrain.LAYERS_MAX {return b,.Layer}
+    if s.brush==.Paint && (s.layer<0 || s.layer>=terrain.LAYERS_MAX) {return b,.Layer}
     return b,terrain.brush_check(b)
+}
+
+// A stamp with the values it leaves to its Spline: the radius that reaches its
+// edges, and for a Paint the layer that shows its material. That layer stays
+// LAYER_AUTO when no terrain has it, or two have it at different places.
+stamp_resolve :: proc "contextless" (s:Pcg_Terrain_Stamp,place:mm.Transform,spline:^volume.Spline,data:^terrain.Terrain_Data) -> Pcg_Terrain_Stamp {
+    s:=s
+    if s.radius==0 {
+        if spline!=nil {
+            for p in spline.points[:clamp(int(spline.count),0,volume.SPLINE_POINTS)] {s.radius=max(s.radius,p.width*0.5)}
+            s.radius*=max(abs(place.scale.x),abs(place.scale.z))
+        }
+        if !(s.radius>0) {s.radius=RADIUS_ALONE}
+    }
+    if s.brush!=.Paint || s.layer!=LAYER_AUTO || spline==nil || spline.material=={} || data==nil {return s}
+    for &entry in data.entries {
+        for layer,i in entry.source.layers[:min(int(entry.source.layer_count),len(entry.source.layers))] {
+            if layer.material!=spline.material || s.layer==i32(i) {continue}
+            if s.layer!=LAYER_AUTO {
+                s.layer=LAYER_AUTO
+                return s
+            }
+            s.layer=i32(i)
+        }
+    }
+    return s
 }
 
 @(private)
@@ -81,15 +110,16 @@ stamp_hash :: proc(s:Pcg_Terrain_Stamp,place:mm.Transform,spline:^volume.Spline,
 
 // Asks the terrain for what each stamp whose values, place or shape changed
 // says: only on a tick when one of those tables changed.
-@(step="fixed",loops="game editor",stage="intent",server)
+@(step="fixed",loops="game editor",stage="intent",server,stale="Terrain_Data")
 pcg_terrain_stamp :: proc(
     state:^Pcg_Terrain_Seen,stamps:^core.Table(Pcg_Terrain_Stamp),
     zones:^core.Table(pcg.Pcg_Zone,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),
     worlds:^core.Table(core.World_Transform,.Read),splines:^core.Table(volume.Spline,.Read),volumes:^core.Table(volume.Volume,.Read),
-    requests:^terrain.Terrain_Requests,problems:^core.Problems,
+    data:core.Ref(terrain.Terrain_Data),requests:^terrain.Terrain_Requests,problems:^core.Problems,
 ) {
-    if !(core.touched(stamps,&state.seen[0]) | core.touched(worlds,&state.seen[1]) | core.touched(splines,&state.seen[2]) | core.touched(volumes,&state.seen[3]) | core.touched(zones,&state.seen[4])) {return}
+    if !(core.touched(stamps,&state.seen[0]) | core.touched(worlds,&state.seen[1]) | core.touched(splines,&state.seen[2]) | core.touched(volumes,&state.seen[3]) | core.touched(zones,&state.seen[4])) && !state.waits {return}
     state.passes+=1
+    state.waits=false
     dabs:[DABS_MAX]mm.Path_Point
     for row in 0..<core.count(stamps) {
         e:=core.entity_at(stamps,row)
@@ -103,6 +133,16 @@ pcg_terrain_stamp :: proc(
         spline_row:=core.row_of(splines,e)
         spline:^volume.Spline=spline_row>=0?&splines.values[spline_row]:nil
         shape,_:=core.get(volumes,e)
+        s=stamp_resolve(s,world.transform,spline,data.ptr)
+        if s.brush==.Paint && s.layer==LAYER_AUTO {
+            // A terrain that is not read yet, or gains the layer, answers later.
+            if spline!=nil && spline.material!={} {
+                state.waits=true
+                if data.ptr==nil || len(data.entries)==0 {continue}
+            }
+            core.report(problems,e,"pcg_terrain.layer","this Pcg_Terrain_Stamp paints nothing: it leaves its layer to the material of its Spline, which is not that of one layer of a loaded terrain; give the Spline the material of a layer, or the stamp a layer")
+            continue
+        }
         h:=stamp_hash(s,world.transform,spline,shape)
         if h==s.applied {continue}
         core.edit(stamps,e).applied=h

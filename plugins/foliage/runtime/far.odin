@@ -34,6 +34,8 @@ IMPOSTOR_BYTES_MAX :: u64(64)<<20
 // Pixels a unit of tangent across the view for which the frames are as sharp
 // as the mesh where it gives way to them: 1440 lines over 60 degrees.
 IMPOSTOR_FOCAL :: f32(1250)
+// What a layer leaves automatic gives way to its impostor where its largest frames are as sharp as it.
+#assert(pcg.IMPOSTOR_DIAGONALS==IMPOSTOR_FOCAL/IMPOSTOR_FRAME_MAX)
 IMPOSTOR_BLEND :: f32(0.1) // of the impostor distance: how far past it the mesh fades out while the impostor shows
 IMPOSTOR_BUFFER :: "foliage impostors"
 IMPOSTOR_VISIBLE :: "foliage impostors visible"
@@ -118,7 +120,11 @@ impostor_frame :: proc "contextless" (t:Look,diagonal:f32) -> u32 {
 }
 
 // The pixels a side of the frames of a layer of those parts (impostor_frame).
-kind_frame :: proc(renderer:^render.Renderer,t:Look,parts:[]Part_Draw) -> u32 {
+kind_frame :: proc(renderer:^render.Renderer,t:Look,parts:[]Part_Draw) -> u32 {return impostor_frame(t,parts_diagonal(renderer,parts))}
+
+// The diagonal of the box of the parts of a layer at scale 1; 0 for none the renderer has.
+@(private)
+parts_diagonal :: proc(renderer:^render.Renderer,parts:[]Part_Draw) -> f32 {
     low,high:=[3]f32{max(f32),max(f32),max(f32)},[3]f32{min(f32),min(f32),min(f32)}
     for part in parts {
         a,b,known:=render.mesh_bounds(renderer,part.desc.mesh)
@@ -126,7 +132,7 @@ kind_frame :: proc(renderer:^render.Renderer,t:Look,parts:[]Part_Draw) -> u32 {
         a,b=box_placed(part.placement,a,b)
         low,high=linalg.min(low,a),linalg.max(high,b)
     }
-    return impostor_frame(t,low.x<=high.x?linalg.length(high-low):0)
+    return linalg.length(high-low) if low.x<=high.x else 0
 }
 
 // Bytes of the atlases of the frames of a far form: color, normal and surface,

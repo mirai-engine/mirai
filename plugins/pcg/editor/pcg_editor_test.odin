@@ -88,7 +88,7 @@ fixture_open :: proc(t:^testing.T,f:^Fixture,name:string) -> bool {
     testing.expect(t,core.by_world_attach(&f.shared.generated,TEST_WORLD_ID,pcg.Pcg_Generated{},context.allocator))
     f.generated=core.by_world_get(&f.shared.generated,TEST_WORLD_ID)
     f.s=editor.Session{app=&f.app,info=ref.info,edit_world=&f.world,editor_world=&f.editor_world,assets_root=f.root,headless=true,selection=&f.selection,edits=&f.edits,document=&f.document,viewport=&f.viewport,gui=&f.gui}
-    pcg.pcg_requests_serve(&f.world.suppress,&f.world.promote,&f.world.ground_requests,pcg.PCG_SETTINGS_DEFAULT,&f.problems)
+    pcg.pcg_requests_serve(&f.world.suppress,&f.world.promote,&f.world.ground_requests,{},pcg.PCG_SETTINGS_DEFAULT,&f.problems)
     return true
 }
 
@@ -140,7 +140,7 @@ runtime_step :: proc(f:^Fixture,frames:=3) {
         test_world_settle(w)
         pcg.pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,test_world_ref(w),{phase=.Frame},nil,&f.problems)
         pcg.pcg_update(f.generated,&w.selection,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,{},{phase=.Frame},nil,context.allocator,&f.problems)
-        pcg.pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,pcg.PCG_SETTINGS_DEFAULT,&f.problems)
+        pcg.pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,{},pcg.PCG_SETTINGS_DEFAULT,&f.problems)
     }
 }
 
@@ -602,7 +602,7 @@ moving_a_zone_asks_the_cells_under_it_again :: proc(t:^testing.T) {
     cells:=asked(w)
     testing.expectf(t,len(cells)==2,"%v",cells)
     for c in cells {testing.expectf(t,c=={0,0} || c=={-1,-1},"%v",c)}
-    pcg.pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,pcg.PCG_SETTINGS_DEFAULT,&f.problems)
+    pcg.pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,{},pcg.PCG_SETTINGS_DEFAULT,&f.problems)
     clear(&w.ground_requests.cells.items)
     // Far from the graph, and staying: nothing.
     core.edit(&w.transforms,zone).position={500,0,500}
@@ -825,4 +825,67 @@ authored_points_absorb_promote_suppress_and_undo_leave_zero_residue :: proc(t:^t
     base.text_set(clr.op[:],"clear")
     clr_res:=call_run(f,api_points,&clr,Points_Result,`{"entity":"Forest","op":"clear"}`)
     testing.expect(t,!f.call.failed && clr_res.removed==1 && clr_res.points==0)
+}
+
+// A layer added with only its mesh and density is whole: its distances, its
+// tier and the cell size of its source follow the mesh, a restriction of the
+// ground turns its rule on, and a grammar takes its symbols and their length
+// from the mesh. What is given by hand stays until auto gives it back.
+@(test)
+a_layer_takes_from_its_mesh_what_the_api_leaves_out :: proc(t:^testing.T) {
+    f:=new(Fixture);defer free(f)
+    if !fixture_open(t,f,"pcg-auto") {return}
+    defer fixture_close(f)
+    ROCK :: base.Asset_Id{0x70c6,0x44} // 4 m a side
+    mesh_write(t,f,ROCK)
+    create:Create_Params
+    base.text_set(create.name[:],"Forest")
+    made:=call_run(f,api_create,&create,Create_Result,`{"name":"Forest"}`)
+    if !testing.expectf(t,!f.call.failed,"%s",f.call.error.message) {return}
+    commit(t,f)
+    places_settle(f)
+    held:=held_source(t,f,made.source)
+    testing.expect(t,held.info.cell_auto,"without layers its cell size waits")
+    pcg.source_destroy(&held)
+
+    layer :: proc(t:^testing.T,f:^Fixture,p:Layer_Params,raw:string,loc:=#caller_location) -> bool {
+        p:=p
+        entity_named(&p,"Forest")
+        base.text_set(p.op[:],"set" if p.layer!=0 else "add")
+        call_run(f,api_layer,&p,Layer_Result,raw)
+        commit(t,f)
+        return testing.expectf(t,!f.call.failed,"%s",f.call.error.message,loc=loc)
+    }
+    if !layer(t,f,{asset=ROCK,density=2,scale={1,1},slope={0,30}},`{"entity":"Forest","op":"add","asset":"x","density":2,"scale":[1,1],"slope":[0,30]}`) {return}
+    held=held_source(t,f,made.source)
+    l:=held.layers[0].params
+    testing.expectf(t,l.auto==pcg.PCG_AUTO_ALL && l.tier==.Macro && l.impostor_distance==110 && l.cull_distance==453,"%v %v %v %v",l.auto,l.tier,l.impostor_distance,l.cull_distance)
+    testing.expect(t,l.ground_rule.enabled,"a slope turns the rule on")
+    testing.expect(t,held.info.cell_size==16 && !held.info.cell_auto,"dense: smaller cells, which stay once it places an asset")
+    pcg.source_destroy(&held)
+
+    // By hand, never; then given back. A density that would ask for other cells leaves them.
+    if !layer(t,f,{layer=1,cull_distance=0,impostor_distance=0,density=0.001,weight=0.2},`{"entity":"Forest","op":"set","layer":1,"cull_distance":0,"impostor_distance":0,"density":0.001,"rule":false,"weight":0.2}`) {return}
+    held=held_source(t,f,made.source)
+    l=held.layers[0].params
+    testing.expect(t,l.cull_distance==0 && l.impostor_distance==0 && l.auto==pcg.Pcg_Auto_Set{.Tier,.Filler} && !l.ground_rule.enabled && held.info.cell_size==16)
+    pcg.source_destroy(&held)
+    if !layer(t,f,{layer=1,auto={.Cull,.Impostor}},`{"entity":"Forest","op":"set","layer":1,"auto":["Cull","Impostor"]}`) {return}
+    held=held_source(t,f,made.source)
+    testing.expect(t,held.layers[0].cull_distance==453 && held.layers[0].impostor_distance==110)
+    pcg.source_destroy(&held)
+    undo(t,f)
+    held=held_source(t,f,made.source)
+    testing.expect(t,held.layers[0].cull_distance==0 && held.layers[0].auto==pcg.Pcg_Auto_Set{.Tier,.Filler},"undo gives back what was given by hand")
+    pcg.source_destroy(&held)
+
+    fence:=Layer_Params{asset=ROCK,grammar_expr="[post, [rail2, post]*]"}
+    base.text_set(fence.kind[:],"grammar")
+    if !layer(t,f,fence,`{"entity":"Forest","op":"add","kind":"grammar","asset":"x","grammar_expr":"x"}`) {return}
+    held=held_source(t,f,made.source)
+    defer pcg.source_destroy(&held)
+    symbols:=held.layers[1].grammar_symbols
+    if !testing.expect_value(t,len(symbols),2) {return}
+    testing.expect(t,base.text_get(symbols[0].name[:])=="post" && base.text_get(symbols[1].name[:])=="rail2")
+    for def in symbols {testing.expect(t,def.unit_size==4 && def.size=={4,0} && def.scalable)}
 }

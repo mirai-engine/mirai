@@ -32,7 +32,7 @@ Create_Params :: struct {
     name:[128]u8 `mirai:"text,optional,label=The name of the new entity and of the .pcg; omitted: PCG and a number"`,
     at:[3]f32 `mirai:"optional,label=Where the new entity stands; omitted: under the target of the view"`,
     bounds:[3]f32 `mirai:"optional,min=0,unit=m,label=Half the size of a box Volume the graph places within; omitted: no Volume, it places around the streaming sources"`,
-    cell_size:f32 `mirai:"optional,min=4,max=256,clamp,unit=m,label=Across a cell of the source"`,
+    cell_size:f32 `mirai:"optional,min=4,max=256,clamp,unit=m,label=Across a cell of the source; omitted: chosen by the density of its first layer"`,
     seed:u32 `mirai:"optional,label=Of the source; omitted: one of its id"`,
     world_anchored:bool `mirai:"optional,label=Its cells are of the world: moving the entity does not move what it places"`,
 }
@@ -68,6 +68,12 @@ Inspect_Layer :: struct {
     grammar_error:string `mirai:"optional"`,
     grammar_offset:int `mirai:"optional,label=The byte of grammar_expr where it fails"`,
     points:int `mirai:"label=Authored points placed by this layer"`,
+    auto:pcg.Pcg_Auto_Set `mirai:"label=Which of its tier, filler, cull and impostor are chosen by what it places; their values are those listed"`,
+    collides:bool,
+    filler:bool,
+    cull_distance:f32 `mirai:"label=0: never"`,
+    fade_distance:f32 `mirai:"label=0: at 0.65 of cull_distance"`,
+    impostor_distance:f32 `mirai:"label=0: none"`,
 }
 
 Inspect_Result :: struct {
@@ -76,6 +82,7 @@ Inspect_Result :: struct {
     revision:u32,
     seed:u32,
     cell_size:f32,
+    cell_auto:bool `mirai:"label=cell_size still follows the density of the layers: none places an asset yet"`,
     world_anchored:bool,
     valid:bool,
     issue:string `mirai:"optional,label=Why the source is not valid"`,
@@ -93,7 +100,7 @@ Inspect_Result :: struct {
 
 Symbol_Param :: struct {
     name:[32]u8 `mirai:"text"`,
-    unit_size:f32 `mirai:"min=0,unit=m,label=Length of one module before stretching"`,
+    unit_size:f32 `mirai:"optional,min=0,unit=m,label=Length of one module before stretching; omitted: that of its mesh along z"`,
     scalable:bool `mirai:"optional,label=It stretches to fill what the others leave"`,
     asset:base.Asset_Id `mirai:"optional,label=What its module places; omitted: the asset of the layer"`,
 }
@@ -104,7 +111,7 @@ Layer_Params :: struct {
     layer:u32 `mirai:"optional,label=The id of the layer set or remove change, as pcg.inspect lists them"`,
     index:int `mirai:"optional,min=0,label=Its place among the layers from 0; omitted: add puts it at the end and set leaves it"`,
     kind:[16]u8 `mirai:"text,optional,label=scatter, cascade, grammar or authored; omitted on add: scatter"`,
-    tier:[8]u8 `mirai:"text,optional,label=macro, meso or micro"`,
+    tier:[8]u8 `mirai:"text,optional,label=macro, meso, micro or auto: by what it places, as when omitted on add"`,
     asset:base.Asset_Id `mirai:"optional,label=What it places: a prefab, which promoting a point spawns, or a mesh"`,
     density:f32 `mirai:"optional,min=0,label=Scatter: points per m2; Cascade: children per parent"`,
     radius:f32 `mirai:"optional,min=0,unit=m,label=At scale 1: no point stands nearer to another of a layer with a radius than both radii"`,
@@ -117,12 +124,13 @@ Layer_Params :: struct {
     parent_layer:u32 `mirai:"optional,label=Of a Cascade: the id of the Scatter layer before it it grows around"`,
     channel:u32 `mirai:"optional,max=7,label=Of a Grammar: the Pcg_Zone channel whose Splines it runs along"`,
     collides:bool `mirai:"optional"`,
-    filler:bool `mirai:"optional,label=What a lower quality thins first"`,
+    filler:bool `mirai:"optional,label=What a lower quality thins first; omitted on add: small meshes nothing collides with"`,
     dither_group:u16 `mirai:"optional,label=Scatter layers of a tier with the same group above 0 share one set of points"`,
-    cull_distance:f32 `mirai:"optional,min=0,unit=m"`,
-    fade_distance:f32 `mirai:"optional,min=0,unit=m"`,
-    impostor_distance:f32 `mirai:"optional,min=0,unit=m"`,
-    rule:bool `mirai:"optional,label=It stands only where slope, ground_height and ground_layers take it"`,
+    cull_distance:f32 `mirai:"optional,min=0,unit=m,label=Where it is gone; 0: never; omitted on add: by the size of what it places"`,
+    fade_distance:f32 `mirai:"optional,min=0,unit=m,label=Where it starts to fade out; 0: at 0.65 of cull_distance"`,
+    impostor_distance:f32 `mirai:"optional,min=0,unit=m,label=Where its mesh gives way to its impostor; 0: none; omitted on add: by the size of what it places, where its materials allow one"`,
+    auto:pcg.Pcg_Auto_Set `mirai:"optional,label=Values chosen again by what it places, after one given by hand"`,
+    rule:bool `mirai:"optional,label=It stands only where slope, ground_height and ground_layers take it; omitted: on when one of them is given"`,
     slope:[2]f32 `mirai:"optional,label=Degrees from horizontal of its rule: lowest and highest"`,
     ground_height:[2]f32 `mirai:"optional,unit=m,label=Of the ground in the frame of the graph for its rule"`,
     ground_layers:[pcg.GROUND_RULE_LAYERS]base.Asset_Id `mirai:"optional,label=The materials of the ground it stands on; none: any"`,
@@ -130,7 +138,7 @@ Layer_Params :: struct {
     whole:bool `mirai:"optional,label=Past weight it stands at all of its density; false: as much as the layers weigh"`,
     field_expr:string `mirai:"optional,label=Its viability from 0 to 1 (std/pcg field expression); empty: 1 everywhere"`,
     grammar_expr:string `mirai:"optional,label=Of a Grammar layer: how its symbols fill each span"`,
-    symbols:[pcg.SYMBOLS_MAX]Symbol_Param `mirai:"optional,label=Of a Grammar layer: the symbols its grammar names"`,
+    symbols:[pcg.SYMBOLS_MAX]Symbol_Param `mirai:"optional,label=Of a Grammar layer: the symbols its grammar names; omitted on one without any: each name of the grammar places the asset of the layer"`,
 }
 
 Layer_Result :: struct {
@@ -281,8 +289,7 @@ pcg_api_register :: proc(s:^editor.Session) {
     editor.tool_entry(s,TOOL,"PCG",.Sparkle)
     density_defaults:=Density_Params{value=1,strength=1,radius=8}
     sample_defaults:=Sample_Params{limit=256,samples=8}
-    create_defaults:=Create_Params{cell_size=pcg.CELL_SIZE_DEFAULT}
-    editor.api_method_register(s,{name="pcg.create",summary="Makes a .pcg of no layers and a Pcg_Graph that shows it, on an entity or a new one, as one step of undo.",params=type_info_of(Create_Params),defaults=&create_defaults,result=type_info_of(Create_Result),run=api_create})
+    editor.api_method_register(s,{name="pcg.create",summary="Makes a .pcg of no layers and a Pcg_Graph that shows it, on an entity or a new one, as one step of undo.",params=type_info_of(Create_Params),result=type_info_of(Create_Result),run=api_create})
     editor.api_method_register(s,{name="pcg.inspect",summary="The layers of the source of a Pcg_Graph with whether their field and grammar compile and the hashes of their programs, and what it paints, places and takes out.",params=type_info_of(Entity_Params),flags={.Read_Only},result=type_info_of(Inspect_Result),run=api_inspect})
     editor.api_method_register(s,{name="pcg.layer",summary="Adds, sets or removes a layer of the source of a Pcg_Graph as one step of undo, refusing a field or grammar that does not compile with the byte where it fails.",params=type_info_of(Layer_Params),result=type_info_of(Layer_Result),run=api_layer})
     editor.api_method_register(s,{name="pcg.density",summary="Moves the density the cells of a Pcg_Graph keep toward a value over a disc or a box of the world, as one stroke of the brush and one step of undo.",params=type_info_of(Density_Params),defaults=&density_defaults,result=type_info_of(Density_Result),run=api_density})
@@ -338,7 +345,7 @@ api_create :: proc(s:^editor.Session,call:^api.Call) {
     if bounds:=p.bounds;editor.tool_call_given(call,"bounds") && !(bounds.x>0 && bounds.y>0 && bounds.z>0) {api.call_fail(call,api.INVALID_PARAMS,"bounds are half the size of a box: each above 0");return}
     s.toast_length=0
     if !editor.api_edit_begin(s,call,"Add PCG graph") {return}
-    id,made:=source_file_new(s,t,a,name,name!="",p.seed,clamp(p.cell_size,pcg.CELL_SIZE_MIN,pcg.CELL_SIZE_MAX))
+    id,made:=source_file_new(s,t,a,name,name!="",p.seed,clamp(p.cell_size,pcg.CELL_SIZE_MIN,pcg.CELL_SIZE_MAX) if editor.tool_call_given(call,"cell_size") else 0)
     if !made {editor.tool_call_fail(s,call,"The .pcg could not be written");editor.api_edit_end(s,call,false);return}
     if e==core.NONE {
         at:=p.at if editor.tool_call_given(call,"at") else [3]f32{s.viewport.orbit.target.x,0,s.viewport.orbit.target.z} if s.viewport!=nil else {}
@@ -369,7 +376,7 @@ api_inspect :: proc(s:^editor.Session,call:^api.Call) {
     world=editor.edited_world(s)
     source:=&t.edit.source
     r:=api.call_result(call,Inspect_Result)
-    r.source,r.revision,r.seed,r.cell_size,r.world_anchored=graph.source,graph.revision,source.info.seed,source.info.cell_size,graph.world_anchored
+    r.source,r.revision,r.seed,r.cell_size,r.cell_auto,r.world_anchored=graph.source,graph.revision,source.info.seed,source.info.cell_size,source.info.cell_auto,graph.world_anchored
     if file,found:=asset.registry_find(&s.app.assets.registry,graph.source);found {r.path=strings.clone(file.path,call.allocator)}
     issue:=pcg.source_issue(source)
     r.valid=issue.kind==.None
@@ -402,6 +409,8 @@ api_inspect :: proc(s:^editor.Session,call:^api.Call) {
             }
         }
         o.points=pcg.source_point_count(source,l.id)
+        o.auto,o.collides,o.filler=l.auto,l.collides,l.filler
+        o.cull_distance,o.fade_distance,o.impostor_distance=l.cull_distance,l.fade_distance,l.impostor_distance
     }
     for cell in source.cells {if len(cell.density)>0 {r.painted_cells+=1}}
     r.authored_points=pcg.source_point_count(source)
@@ -451,9 +460,11 @@ api_layer :: proc(s:^editor.Session,call:^api.Call) {
         if kind,named=kind_named(base.text_get(p.kind[:]));!named {api.call_fail(call,api.INVALID_PARAMS,"kind is scatter, cascade, grammar or authored");return}
     }
     tier,has_tier:=pcg.Pcg_Tier.Macro,editor.tool_call_given(call,"tier")
+    auto_tier:=has_tier && strings.equal_fold(base.text_get(p.tier[:]),"auto")
+    has_tier&&=!auto_tier
     if has_tier {
         named:bool
-        if tier,named=tier_named(base.text_get(p.tier[:]));!named {api.call_fail(call,api.INVALID_PARAMS,"tier is macro, meso or micro");return}
+        if tier,named=tier_named(base.text_get(p.tier[:]));!named {api.call_fail(call,api.INVALID_PARAMS,"tier is macro, meso, micro or auto");return}
     }
     if op!=.Add && p.layer==0 {api.call_failf(call,api.INVALID_PARAMS,"%s names the layer by its id in layer: pcg.inspect lists them","set" if op==.Set else "remove");return}
     t,world,_,_,ok:=api_graph(s,call,p.entity[:])
@@ -473,7 +484,7 @@ api_layer :: proc(s:^editor.Session,call:^api.Call) {
         if !pcg.source_layer_remove(source,id) {fail(s,t,call,fmt.tprintf("The source has no layer %d: pcg.inspect lists them",id));return}
         label="Remove PCG layer"
     case .Add:
-        l:=pcg.source_layer_add(source,kind,tier)
+        l:=pcg.source_layer_add(source,kind,tier if has_tier else nil)
         if l==nil {fail(s,t,call,fmt.tprintf("The source holds %d layers, as many as it can: remove one first",pcg.LAYERS_MAX));return}
         id,label=l.id,"Add PCG layer"
         if kind==.Cascade && !editor.tool_call_given(call,"parent_layer") {
@@ -486,7 +497,11 @@ api_layer :: proc(s:^editor.Session,call:^api.Call) {
             if kind==.Authored && l.kind!=.Authored && !editor.tool_call_given(call,"density") {l.density=0}
             l.kind=kind
         }
-        if has_tier {l.tier=tier}
+        if has_tier {
+            l.tier=tier
+            l.auto-={.Tier}
+        }
+        if auto_tier {l.auto+={.Tier}}
         if held:=pcg.source_point_count(source,id);held>0 && (l.kind!=.Authored || l.tier==.Micro) {
             fail(s,t,call,fmt.tprintf("Layer %d holds %d authored points, which only a Macro or Meso Authored layer places: take them out first with pcg.points and op clear",id,held))
             return
@@ -504,9 +519,10 @@ api_layer :: proc(s:^editor.Session,call:^api.Call) {
             defs:=make([]pcg.Grammar_Symbol_Def,clamp(count,0,len(p.symbols)),context.temp_allocator)
             for &def,k in defs {def=pcg.grammar_symbol(base.text_get(p.symbols[k].name[:]),p.symbols[k].unit_size,p.symbols[k].scalable,p.symbols[k].asset)}
             symbols=defs
-        }
+        } else if l.kind==.Grammar && len(symbols)==0 {symbols=grammar_symbols_named(grammar)}
         if len(field)>pcg.TEXT_MAX || len(grammar)>pcg.TEXT_MAX {fail(s,t,call,fmt.tprintf("an expression holds %d bytes at most",pcg.TEXT_MAX));return}
         if !pcg.source_layer_texts(source,id,field,grammar,symbols) {api.call_fail(call,api.SERVER_ERROR,"There is no memory for the texts of the layer: free memory and call again");edit_cancel(s,t,a);return}
+        pcg.source_resolve(source,a)
         l,at=pcg.source_layer(source,id)
         // What a text says fails, at the byte where it does, before the rest of the layer.
         if d:=text_compile(l,false,l.field_expr);!d.ok {
@@ -534,6 +550,26 @@ api_layer :: proc(s:^editor.Session,call:^api.Call) {
     r.layer,r.layers=id if op!=.Remove else 0,len(t.edit.source.layers)
 }
 
+// The symbols a grammar names, each once in its order, none with a length: a
+// layer that gives none places its own asset with each, stretched to fill the
+// span. In temporary memory.
+@(private)
+grammar_symbols_named :: proc(grammar:string) -> []pcg.Grammar_Symbol_Def {
+    letter :: proc "contextless" (c:u8) -> bool {return c>='a' && c<='z' || c>='A' && c<='Z' || c=='_'}
+    digit :: proc "contextless" (c:u8) -> bool {return c>='0' && c<='9'}
+    defs:=make([dynamic]pcg.Grammar_Symbol_Def,context.temp_allocator)
+    for i:=0;i<len(grammar);i+=1 {
+        if !letter(grammar[i]) {continue}
+        start:=i
+        for i<len(grammar) && (letter(grammar[i]) || digit(grammar[i])) {i+=1}
+        name:=grammar[start:i]
+        known:=len(name)>=len(pcg.Grammar_Symbol_Def{}.name) || len(defs)==pcg.SYMBOLS_MAX
+        for &def in defs {known||=base.text_get(def.name[:])==name}
+        if !known {append(&defs,pcg.grammar_symbol(name,0,true))}
+    }
+    return defs[:]
+}
+
 // Puts the values the params of a layer give on it; what is not given stays.
 @(private)
 layer_values :: proc(call:^api.Call,l:^pcg.Pcg_Layer,p:^Layer_Params) {
@@ -550,12 +586,25 @@ layer_values :: proc(call:^api.Call,l:^pcg.Pcg_Layer,p:^Layer_Params) {
     if given(call,"parent_layer") {l.parent_layer=p.parent_layer}
     if given(call,"channel") {l.channel=p.channel}
     if given(call,"collides") {l.collides=p.collides}
-    if given(call,"filler") {l.filler=p.filler}
+    if given(call,"filler") {
+        l.filler=p.filler
+        l.auto-={.Filler}
+    }
     if given(call,"dither_group") {l.dither_group=p.dither_group}
-    if given(call,"cull_distance") {l.cull_distance=p.cull_distance}
+    if given(call,"cull_distance") {
+        l.cull_distance=p.cull_distance
+        l.auto-={.Cull}
+    }
     if given(call,"fade_distance") {l.fade_distance=p.fade_distance}
-    if given(call,"impostor_distance") {l.impostor_distance=p.impostor_distance}
-    if given(call,"rule") {l.ground_rule.enabled=p.rule}
+    if given(call,"impostor_distance") {
+        l.impostor_distance=p.impostor_distance
+        l.auto-={.Impostor}
+    }
+    if given(call,"auto") {l.auto+=p.auto}
+    // What restricts the ground asks for the rule, unless it is said off.
+    if given(call,"rule") {l.ground_rule.enabled=p.rule} else {
+        for name in ([?]string{"slope","ground_height","ground_layers","weight","whole"}) {if given(call,name) {l.ground_rule.enabled=true}}
+    }
     if given(call,"slope") {l.ground_rule.slope={math.to_radians(min(p.slope.x,p.slope.y)),math.to_radians(max(p.slope.x,p.slope.y))}}
     if given(call,"ground_height") {l.ground_rule.height={min(p.ground_height.x,p.ground_height.y),max(p.ground_height.x,p.ground_height.y)}}
     if given(call,"ground_layers") {l.ground_rule.layers=p.ground_layers}

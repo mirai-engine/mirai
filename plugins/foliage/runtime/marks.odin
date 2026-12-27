@@ -45,14 +45,14 @@ Foliage_Requests :: struct {marks:core.Queue(Foliage_Mark)}
 
 @(storage,life="setting")
 Foliage_Settings :: struct {
-    marks:u32 `mirai:"advanced"`, // instances a tick can ask to mark; past it they are dropped and reported
+    marks:u32 `mirai:"advanced"`, // instances a tick can ask to mark; past it they are dropped and reported. 0: by the cells the graphs place in
 }
-FOLIAGE_SETTINGS_DEFAULT :: Foliage_Settings{marks=1024}
+FOLIAGE_SETTINGS_DEFAULT :: Foliage_Settings{}
 
 // The room of the requests of a tick, and what did not fit in it.
-@(step="input fixed",loops="game editor",stage="begin")
-foliage_requests_serve :: proc(requests:^Foliage_Requests,settings:Foliage_Settings,problems:^core.Problems) {
-    core.queue_serve(&requests.marks,int(settings.marks),problems,"foliage.requests","instances asked to be marked","Foliage_Settings.marks")
+@(step="input fixed",loops="game editor",stage="begin",stale="Pcg_Ground")
+foliage_requests_serve :: proc(requests:^Foliage_Requests,cells:core.Ref(pcg.Pcg_Ground),settings:Foliage_Settings,problems:^core.Problems) {
+    core.queue_serve(&requests.marks,pcg.requests_room(settings.marks,cells.ptr,8,1024),problems,"foliage.requests","instances asked to be marked","Foliage_Settings.marks")
 }
 
 // Asks to draw an instance of a Foliage with a tint, which multiplies its

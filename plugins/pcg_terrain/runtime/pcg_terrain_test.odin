@@ -20,6 +20,7 @@ Stamp_World :: struct {
     volumes:core.Table(volume.Volume),
     state:Pcg_Terrain_Seen,
     requests:terrain.Terrain_Requests,
+    data:terrain.Terrain_Data,
 }
 
 @(private="file")
@@ -39,7 +40,7 @@ test_init :: proc(t:^testing.T,f:^Stamp_Test) -> bool {
 @(private="file")
 test_step :: proc(f:^Stamp_Test) -> []terrain.Edit_Request {
     w:=&f.w
-    pcg_terrain_stamp(&w.state,&w.stamps,core.read(&w.zones),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.splines),core.read(&w.volumes),&w.requests,&f.problems)
+    pcg_terrain_stamp(&w.state,&w.stamps,core.read(&w.zones),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.splines),core.read(&w.volumes),core.ref(&w.data),&w.requests,&f.problems)
     test_world_settle(w)
     asked:=make([dynamic]terrain.Edit_Request,context.temp_allocator)
     append(&asked,..core.take(&w.requests.edits))
@@ -61,7 +62,7 @@ zone_stamp :: proc(f:^Stamp_Test,s:Pcg_Terrain_Stamp,at:[3]f32,graph:=false) -> 
 @(private="file")
 stamp_of :: proc(brush:Pcg_Terrain_Brush,strength:f32,radius:f32=4) -> Pcg_Terrain_Stamp {
     s:=PCG_TERRAIN_STAMP_DEFAULT
-    s.brush,s.strength,s.radius=brush,strength,radius
+    s.brush,s.strength,s.radius,s.layer=brush,strength,radius,0
     return s
 }
 
@@ -134,7 +135,7 @@ a_stamp_along_a_spline_asks_dabs_along_it_and_a_copy_asks_nothing_again :: proc(
 }
 
 // A stamp that cannot be a brush asks nothing and says why: values that are
-// not numbers, a radius of 0, a Carve of more than the whole, a layer past
+// not numbers, a radius below 0, a Carve of more than the whole, a layer past
 // the terrain's, a stamp on no zone or graph.
 @(test)
 a_stamp_with_hostile_values_asks_nothing_and_is_a_problem :: proc(t:^testing.T) {
@@ -145,7 +146,7 @@ a_stamp_with_hostile_values_asks_nothing_and_is_a_problem :: proc(t:^testing.T) 
     cases:=[?]Case{
         {stamp_of(.Raise,nan),{},"pcg_terrain.brush",true},
         {stamp_of(.Raise,-1),{},"pcg_terrain.brush",true},
-        {stamp_of(.Smooth,0.5,0),{},"pcg_terrain.brush",true},
+        {stamp_of(.Smooth,0.5,-1),{},"pcg_terrain.brush",true},
         {stamp_of(.Smooth,0.5,inf),{},"pcg_terrain.brush",true},
         {stamp_of(.Carve,2),{},"pcg_terrain.brush",true},
         {stamp_of(.Flatten,0.5),{0,inf,0},"pcg_terrain.brush",true},
@@ -166,6 +167,52 @@ a_stamp_with_hostile_values_asks_nothing_and_is_a_problem :: proc(t:^testing.T) 
     }
 }
 
+// A stamp that leaves its radius and its layer takes them from its Spline: half
+// its widest point as the entity scales it, and the layer of a terrain with its
+// material. It waits for that terrain, and what is given by hand stays.
+@(test)
+a_stamp_takes_the_radius_and_the_layer_it_leaves_from_its_spline :: proc(t:^testing.T) {
+    ROAD,GRASS :: base.Asset_Id{4,1},base.Asset_Id{4,2}
+    Case :: struct {name:string,brush:Pcg_Terrain_Brush,radius:f32,layer:i32,spline:bool,material:base.Asset_Id,layers:[3]base.Asset_Id,want_radius:f32,want_layer:u32,asks:bool,problem:string}
+    cases:=[?]Case{
+        {name="the width of the road",brush=.Flatten,layer=LAYER_AUTO,spline=true,want_radius=6,asks=true},
+        {name="alone",brush=.Raise,layer=LAYER_AUTO,want_radius=RADIUS_ALONE,asks=true},
+        {name="its material",brush=.Paint,layer=LAYER_AUTO,spline=true,material=ROAD,layers={GRASS,{},ROAD},want_radius=6,want_layer=2,asks=true},
+        {name="given",brush=.Paint,radius=2,layer=1,spline=true,material=ROAD,layers={GRASS,{},ROAD},want_radius=2,want_layer=1,asks=true},
+        {name="two layers of it",brush=.Paint,layer=LAYER_AUTO,spline=true,material=ROAD,layers={ROAD,GRASS,ROAD},problem="pcg_terrain.layer"},
+        {name="no layer of it",brush=.Paint,layer=LAYER_AUTO,spline=true,material=ROAD,layers={GRASS,{},{}},problem="pcg_terrain.layer"},
+        {name="no material",brush=.Paint,layer=LAYER_AUTO,spline=true,problem="pcg_terrain.layer"},
+    }
+    for c in cases {
+        f:Stamp_Test
+        if !test_init(t,&f) {return}
+        defer {
+            delete(f.data.entries)
+            f.data.entries=nil
+            test_world_destroy(&f.w)
+        }
+        s:=PCG_TERRAIN_STAMP_DEFAULT
+        s.brush,s.radius,s.layer=c.brush,c.radius,c.layer
+        e:=zone_stamp(&f,s,{0,0,0})
+        core.edit(&f.worlds,e).transform.scale={2,1,2}
+        if c.spline {core.add(&f.splines,e,volume.Spline{count=2,material=c.material,points={0={width=4},1={position={0,0,-20},width=6}}})}
+        test_world_settle(&f.w)
+        if c.layers!={} {
+            testing.expectf(t,c.layer!=LAYER_AUTO || len(test_step(&f))==0 && f.problems.count==0,"%s: it waits for the terrain",c.name)
+            entry:=terrain.Data_Source{id={1,1}}
+            entry.source.layer_count=len(c.layers)
+            for material,i in c.layers {entry.source.layers[i].material=material}
+            append(&f.data.entries,entry)
+        }
+        asked:=test_step(&f)
+        testing.expectf(t,(len(asked)>0)==c.asks,"%s: %d asked",c.name,len(asked))
+        for a in asked {testing.expectf(t,a.brush.radius==c.want_radius && a.brush.layer==c.want_layer,"%s: %v %v",c.name,a.brush.radius,a.brush.layer)}
+        problems:=core.problems_list(&f.problems)
+        if c.problem=="" {testing.expectf(t,len(problems)==0,"%s",c.name)} else {testing.expectf(t,len(problems)==1 && base.text_get(problems[0].code[:])==c.problem,"%s",c.name)}
+        if c.asks {testing.expectf(t,len(test_step(&f))==0,"%s: once",c.name)}
+    }
+}
+
 // Once what the stamps asked is applied, a tick reads no row and allocates nothing.
 @(test)
 a_clean_tick_does_no_work_and_allocates_nothing :: proc(t:^testing.T) {
@@ -183,7 +230,7 @@ a_clean_tick_does_no_work_and_allocates_nothing :: proc(t:^testing.T) {
         context.allocator=mem.tracking_allocator(&track)
         context.temp_allocator=context.allocator
         w:=&f.w
-        pcg_terrain_stamp(&w.state,&w.stamps,core.read(&w.zones),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.splines),core.read(&w.volumes),&w.requests,&f.problems)
+        pcg_terrain_stamp(&w.state,&w.stamps,core.read(&w.zones),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.splines),core.read(&w.volumes),core.ref(&w.data),&w.requests,&f.problems)
     }
     testing.expect(t,f.state.passes==passes && f.state.asked==asked && track.total_allocation_count==0 && len(f.requests.edits.items)==0)
 }

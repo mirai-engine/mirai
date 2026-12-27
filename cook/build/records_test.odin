@@ -333,7 +333,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
         {"terrain","Terrain_Dust",`"channel": "dust"`},
         {"terrain","Terrain_Debris",`"pieces_per_tick": 8`},
         {"pcg_shapes","Pcg_Shapes_Output",`"form": "Shape"`},
-        {"pcg_terrain","Pcg_Terrain_Stamp",`"radius": 4`},
+        {"pcg_terrain","Pcg_Terrain_Stamp",`"radius": 0, "layer": -1`},
         {"destruct","Destructible",`"min_impact_speed": 4`},
     }
     found:=make([]bool,len(unlocked))

@@ -14,6 +14,14 @@ draws and collides it ([guide](../../../../docs/game/world/terrain-foliage.md)).
 - **Tiers:** `Macro` and `Meso` are placed on the CPU, collide, and are the same on every machine:
   no fused products nor clocks, and a budget by count. `Micro` is scattered on the GPU, never
   collides and never comes back to the CPU.
+- **Automatic by default.** A new layer leaves its tier, `filler`, cull and impostor distances in
+  `Pcg_Layer_Params.auto`, and a new source its cell size in `Pcg_Info.cell_auto`.
+  `pcg.source_resolve` (`auto.odin`) chooses them from the size of the mesh and the density at each
+  edit and keeps the values in the `.pcg`, so the runtime only reads them and every machine has the
+  same. A value given by hand takes its member out (0 stays never or none), and `auto` in
+  `pcg.layer` gives it back. Reimporting a mesh with another size needs an edit of the layer. The
+  cell size stays once a layer places an asset or a cell is painted, since ids name their cell. The
+  symbols of a grammar take their length and size from their mesh the same way.
 - Placement spends a fixed point and ground-sample budget per tick. A restored
   `Pcg_Selection` names immutable results. A changed ground sample, zone or suppression
   rebuilds just the affected cells, including during replay.
@@ -31,8 +39,10 @@ draws and collides it ([guide](../../../../docs/game/world/terrain-foliage.md)).
 
 ## Entity and looks
 
-`Foliage` sets wind, shadows and rays of the layers that place a mesh. A prefab draws, sways
-(`Foliage_Sway`) and collides as it is, so promoting one gives the same thing.
+`Foliage` sets wind, shadows and rays of the layers that place a mesh; what is in `automatic` leaves
+out the layers too small to count at the quality (`FOLIAGE_COUNTS`). Adding one in the editor brings
+a `Pcg_Graph`. A prefab draws, sways (`Foliage_Sway`) and collides as it is, so promoting one gives
+the same thing.
 
 ## Drawing
 

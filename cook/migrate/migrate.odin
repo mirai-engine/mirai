@@ -22,6 +22,7 @@ STEPS :: [?]Step{
     {asset.KIND_MESH,15,16,mesh_16},
     {PARTICLE_KIND,16,17,particle_17},
     {PARTICLE_KIND,17,18,particle_18},
+    {PCG_KIND,3,4,pcg_4},
 }
 
 // Only the project's own files are writable. Plugin manifests supply the

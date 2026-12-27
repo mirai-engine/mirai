@@ -36,7 +36,7 @@ Pcg_Shapes_Form :: enum u8 {Shape,Bend,Ribbon}
 Pcg_Shapes_Module :: struct {
     asset:base.Asset_Id,                 // what the symbol places, as its grammar says; none: every module no other entry names (an entry of zeros is unused)
     form:Pcg_Shapes_Form,
-    size:[2]f32 `mirai:"min=0,unit=m"`, // Shape: thickness and height of its profile; Ribbon: width and height over the ground; Bend: its scale across, 0 for 1
+    size:[2]f32 `mirai:"min=0,unit=m"`, // Shape: thickness and height of its profile, each 0 for that of the mesh the module places; Ribbon: width, 0 the same, and height over the ground; Bend: its scale across, 0 for 1
     material:base.Asset_Id `mirai:"kind=.mat"`, // of a Shape or a Ribbon
 }
 
@@ -121,6 +121,15 @@ pcg_shapes_length :: proc "contextless" (l:^pcg.Pcg_Layer,p:pcg.Placed) -> (leng
     return length,length>0 && length<=SIZE_MAX
 }
 
+// The size of the mesh a module places, across and up, as the symbol that
+// places it keeps it; 0 for one the source did not measure.
+pcg_shapes_size :: proc "contextless" (l:^pcg.Pcg_Layer,asset:base.Asset_Id) -> [2]f32 {
+    for sym in l.grammar_symbols {
+        if what:=sym.asset if sym.asset!={} else l.asset;what!={} && what==asset {return sym.size}
+    }
+    return {}
+}
+
 // The child a module builds, under its graph entity: in the frame of the
 // graph, through to_entity for a world-anchored one.
 pcg_shapes_child :: proc "contextless" (out:Pcg_Shapes_Output,l:^pcg.Pcg_Layer,p:pcg.Placed,to_entity:mm.Transform) -> (c:Module_Child,error:Module_Error) {
@@ -130,9 +139,12 @@ pcg_shapes_child :: proc "contextless" (out:Pcg_Shapes_Output,l:^pcg.Pcg_Layer,p
     ok:bool
     if c.length,ok=pcg_shapes_length(l,p);!ok {return c,.Symbol}
     c.form,c.size,c.asset,c.material,c.collides=m.form,m.size,p.asset,m.material,p.collides
+    // What an entry leaves at 0 is that of the mesh.
+    if m.form!=.Bend && c.size.x==0 {c.size.x=pcg_shapes_size(l,p.asset).x}
+    if m.form==.Shape && c.size.y==0 {c.size.y=pcg_shapes_size(l,p.asset).y}
     switch m.form {
-    case .Shape:  if !(m.size.x>0 && m.size.x<=SIZE_MAX && m.size.y>0 && m.size.y<=SIZE_MAX) {return c,.Size}
-    case .Ribbon: if !(m.size.x>0 && m.size.x<=SIZE_MAX && m.size.y>=0 && m.size.y<=SIZE_MAX) {return c,.Size}
+    case .Shape:  if !(c.size.x>0 && c.size.x<=SIZE_MAX && c.size.y>0 && c.size.y<=SIZE_MAX) {return c,.Size}
+    case .Ribbon: if !(c.size.x>0 && c.size.x<=SIZE_MAX && c.size.y>=0 && c.size.y<=SIZE_MAX) {return c,.Size}
     case .Bend:
         if !(m.size.x>=0 && m.size.x<=SIZE_MAX && m.size.y>=0 && m.size.y<=SIZE_MAX) {return c,.Size}
         if p.asset=={} {return c,.Mesh}
@@ -316,7 +328,7 @@ pcg_shapes_update :: proc(
         }
         if errors[.Entry]>0 {core.report(problems,e,"pcg_shapes.entry","%d modules of this Pcg_Shapes_Output place what no entry of its modules names: add an entry with their asset, or one with none for every other",errors[.Entry])}
         if errors[.Symbol]>0 {core.report(problems,e,"pcg_shapes.symbol","%d modules of this Pcg_Shapes_Output have no length: no grammar symbol of their layer places their asset with a unit size above 0, or two that do have different sizes; give each symbol its own asset",errors[.Symbol])}
-        if errors[.Size]>0 {core.report(problems,e,"pcg_shapes.size","%d modules of this Pcg_Shapes_Output have an entry whose size is not a number, below 0 or past %v m, or 0 for the thickness and height of a Shape or the width of a Ribbon: give it the metres of its profile",errors[.Size],SIZE_MAX)}
+        if errors[.Size]>0 {core.report(problems,e,"pcg_shapes.size","%d modules of this Pcg_Shapes_Output have an entry whose size is not a number, below 0 or past %v m, or 0 for the thickness and height of a Shape or the width of a Ribbon whose symbol places no mesh the source measured: give it the metres of its profile, or the symbol a mesh",errors[.Size],SIZE_MAX)}
         if errors[.Mesh]>0 {core.report(problems,e,"pcg_shapes.mesh","%d modules of this Pcg_Shapes_Output are bent, but their symbol places no mesh: give the symbol or its layer the mesh to bend",errors[.Mesh])}
     }
 }

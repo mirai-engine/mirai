@@ -224,6 +224,7 @@ edit_commit :: proc(s:^editor.Session,t:^Pcg_Tool,world:core.World_Ref,assets:^h
     if head==nil {return false}
     next:=edit.revision+1
     edit.source.info.revision=next
+    pcg.source_resolve(&edit.source,a)
     if issue:=pcg.source_issue(&edit.source);issue.kind!=.None {
         editor.notify(s,fmt.tprintf("The PCG source is not kept: %s",issue_text(issue)))
         edit_cancel(s,t,a,previewed)
@@ -276,7 +277,7 @@ pcg_create_bytes :: proc(s:^editor.Session,kind:asset.Fourcc,id:base.Asset_Id) -
     if s.app==nil || s.app.assets==nil {return nil}
     source:pcg.Pcg_Source
     pcg.source_init(&source,context.temp_allocator)
-    source.info.seed,source.info.revision=u32(base.hash_u64(id[0]~id[1])),1
+    source.info.seed,source.info.revision,source.info.cell_auto=u32(base.hash_u64(id[0]~id[1])),1,true
     bytes,error:=pcg.source_bytes(&source,id,&s.app.assets.types,context.temp_allocator)
     pcg.source_destroy(&source)
     return bytes if error==.None else nil
@@ -339,15 +340,15 @@ graph_source_new :: proc(s:^editor.Session,t:^Pcg_Tool,world:core.World_Ref,asse
     graphs:=core.world_table_of(world,pcg.Pcg_Graph)
     if assets==nil || graphs==nil {return false}
     history.edits_begin(s.edits,editor.document_selection(s),"New PCG source")
-    id,made:=source_file_new(s,t,assets,editor.entity_label(world,e),false,0,pcg.CELL_SIZE_DEFAULT)
+    id,made:=source_file_new(s,t,assets,editor.entity_label(world,e),false,0,0)
     if !made {history.edits_cancel(s.edits,world);return false}
     if g:=core.edit(graphs,e);g!=nil {g.source,g.revision=id,1}
     history.edits_end(s.edits)
     return true
 }
 
-// A new .pcg of no layers beside the scene, in the step that is open. Its
-// id, and whether it was made.
+// A new .pcg of no layers beside the scene, in the step that is open; of a
+// cell size of 0, chosen by its first layer. Its id, and whether it was made.
 source_file_new :: proc(s:^editor.Session,t:^Pcg_Tool,a:^host.Assets,name:string,named:bool,seed:u32,cell_size:f32) -> (id:base.Asset_Id,ok:bool) {
     _,path:=editor.asset_new_file(s,fmt.tprintf("%s/pcg",a.registry.root),name!=""?name:"PCG",pcg.PCG_EXTENSION,named)
     h:=base.hash_combine(base.name_hash(path),s.id_state+1)
@@ -356,7 +357,8 @@ source_file_new :: proc(s:^editor.Session,t:^Pcg_Tool,a:^host.Assets,name:string
     source:pcg.Pcg_Source
     pcg.source_init(&source,context.temp_allocator)
     source.info.seed=seed!=0?seed:u32(h)
-    source.info.cell_size,source.info.revision=cell_size,1
+    source.info.revision,source.info.cell_auto=1,cell_size==0
+    if cell_size!=0 {source.info.cell_size=cell_size}
     bytes,error:=pcg.source_bytes(&source,id,&a.types,context.temp_allocator)
     pcg.source_destroy(&source)
     if error!=.None {editor.notify(s,"The PCG source could not be written");return}
@@ -378,7 +380,7 @@ Rows_Result :: struct {
 @(rodata) TIER_NAMES := [pcg.Pcg_Tier]string{.Macro="Macro",.Meso="Meso",.Micro="Micro"}
 
 // The fields of a layer the rows show, in their order.
-@(rodata) LAYER_FIELDS := [?]string{"tier","asset","density","radius","scale","height","yaw","tilt","align","offset","parent_layer","channel","collides","filler","dither_group","cull_distance","fade_distance","impostor_distance","ground_rule"}
+@(rodata) LAYER_FIELDS := [?]string{"tier","asset","density","radius","scale","height","yaw","tilt","align","offset","parent_layer","channel","collides","dither_group","auto","filler","cull_distance","fade_distance","impostor_distance","ground_rule"}
 
 // The flat rows of the layers of a source: add, take out and move each,
 // its values, and its field and grammar texts compiled as they are typed.
@@ -424,7 +426,11 @@ layers_rows :: proc(s:^editor.Session,t:^Pcg_Tool,source:^pcg.Pcg_Source,scope:u
                 case "density","scale","height","yaw","tilt","align","offset","ground_rule": continue
                 }
             }
-            if editor.held_field_row(s,h,field) {dirty^=true}
+            was:=l.params
+            if editor.held_field_row(s,h,field) {
+                layer_given(&l.params,was)
+                dirty^=true
+            }
         }
         if l.kind!=.Authored {
             if text,changed:=text_row(s,t,&l,false);changed {
@@ -457,6 +463,17 @@ layers_rows :: proc(s:^editor.Session,t:^Pcg_Tool,source:^pcg.Pcg_Source,scope:u
     }
     if result.label!="" || result.cancel {dirty^=false}
     return
+}
+
+// What a row that changed gives by hand: a value that was chosen no longer
+// is, and a restriction of the ground turns its rule on.
+@(private)
+layer_given :: proc(l:^pcg.Pcg_Layer_Params,was:pcg.Pcg_Layer_Params) {
+    if l.tier!=was.tier {l.auto-={.Tier}}
+    if l.filler!=was.filler {l.auto-={.Filler}}
+    if l.cull_distance!=was.cull_distance {l.auto-={.Cull}}
+    if l.impostor_distance!=was.impostor_distance {l.auto-={.Impostor}}
+    if l.ground_rule!=was.ground_rule && l.ground_rule.enabled==was.ground_rule.enabled {l.ground_rule.enabled=true}
 }
 
 // A new layer of a kind at the end, with what it needs to be valid: a
@@ -653,6 +670,7 @@ pcg_document :: proc(s:^editor.Session,tool:^Pcg_Tool,assets:^host.Assets,alloca
                 }
                 if resized || held.seed!=source.info.seed || held.ecotopes!=source.info.ecotopes {
                     source.info.seed,source.info.ecotopes=held.seed,held.ecotopes
+                    if resized {source.info.cell_auto=false}
                     pcg.source_compiled_free(source)
                     doc.dirty=true
                 }
@@ -661,6 +679,7 @@ pcg_document :: proc(s:^editor.Session,tool:^Pcg_Tool,assets:^host.Assets,alloca
             label:=result.label
             if result.cancel {doc.ready=false;return}
             if label=="" {return}
+            pcg.source_resolve(source,assets)
             if issue:=pcg.source_issue(source);issue.kind!=.None {
                 editor.notify(s,fmt.tprintf("The PCG source is not kept: %s",issue_text(issue)))
                 doc.ready=false

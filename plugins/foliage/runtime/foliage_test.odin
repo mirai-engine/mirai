@@ -652,3 +652,18 @@ authored_points_expand_look_scale_and_survive_filler_thinning :: proc(t:^testing
 
 @(private="file")
 pcg_lib_id_tail :: proc "contextless" (layer:u32) -> u64 {return u64(layer)<<32|99999}
+
+// Shadows and rays left automatic are on for what is large enough at the
+// quality of the settings; one that is off stays off, and one asked for always
+// is on whatever its size.
+@(test)
+small_layers_leave_the_shadows_and_the_rays_unless_asked_for :: proc(t:^testing.T) {
+    always:=FOLIAGE_DEFAULT
+    always.automatic={}
+    Case :: struct {f:Foliage,what:Foliage_Automatic,on:bool,diagonal:f32,quality:render.Foliage_Quality,want:bool}
+    for c in ([?]Case{
+        {FOLIAGE_DEFAULT,.Shadows,true,8,.Low,true},{FOLIAGE_DEFAULT,.Shadows,true,0.3,.Medium,false},{FOLIAGE_DEFAULT,.Shadows,true,0.3,.High,true},
+        {FOLIAGE_DEFAULT,.Rays,true,0.6,.High,false},{FOLIAGE_DEFAULT,.Rays,true,0.6,.Ultra,true},{FOLIAGE_DEFAULT,.Rays,false,8,.Ultra,false},
+        {always,.Shadows,true,0.01,.Low,true},{always,.Rays,true,0.01,.Low,true},{always,.Rays,false,8,.Ultra,false},
+    }) {testing.expectf(t,foliage_counts(c.f,c.what,c.on,c.diagonal,c.quality)==c.want,"%v",c)}
+}

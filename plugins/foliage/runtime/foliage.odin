@@ -42,10 +42,29 @@ Foliage :: struct {
     flutter:f32 `mirai:"min=0"`, // how much the wind flutters its leaves on top, by the red and the green of its vertex colors
     shadows:bool,                // a layer that places a mesh casts shadows; the parts of a prefab, as their Mesh_Renderer says
     rays:bool,                   // reflections and the indirect light see what it draws
+    automatic:Foliage_Automatic_Set, // of shadows and rays, those that are on only for the layers large enough to count at the quality of the graphics settings
     preset:physics.Collision_Preset, // of the hulls of a mesh that collides; a prefab collides as its colliders say
 }
 
-FOLIAGE_DEFAULT :: Foliage{wind=1,shadows=true,rays=true}
+Foliage_Automatic :: enum u8 {Shadows,Rays}
+Foliage_Automatic_Set :: bit_set[Foliage_Automatic;u8]
+
+FOLIAGE_DEFAULT :: Foliage{wind=1,shadows=true,rays=true,automatic={.Shadows,.Rays}}
+
+// Metres of the diagonal of a layer, at its widest scale, from which it casts
+// shadows and is in the rays where the Foliage leaves them automatic: what is
+// smaller costs draws and instances of the ray scene and changes no pixel
+// anyone notices.
+FOLIAGE_COUNTS :: [render.Foliage_Quality][Foliage_Automatic]f32{
+    .Off={.Shadows=1,.Rays=4},.Low={.Shadows=1,.Rays=4},.Medium={.Shadows=0.5,.Rays=2},.High={.Shadows=0.25,.Rays=1},.Ultra={.Shadows=0,.Rays=0.5},
+}
+
+// Whether what a look places, of a diagonal at its widest scale, does what a
+// Foliage has on: always, or by its size where it is automatic.
+foliage_counts :: proc "contextless" (f:Foliage,what:Foliage_Automatic,on:bool,diagonal:f32,quality:render.Foliage_Quality) -> bool {
+    counts:=FOLIAGE_COUNTS
+    return on && (what not_in f.automatic || diagonal>=counts[clamp(quality,.Off,.Ultra)][what])
+}
 
 // What the Foliage of the graphics settings draws of the foliage: the share
 // of the points of the filler layers each cell keeps, and of the candidates
@@ -190,6 +209,7 @@ Foliage_Resident :: struct {
     impostors:Impostor_Draw,
     instances_left,kinds_left:int, // of this frame: the instances it may still build and the far forms it may make
     detail:[2]f32, // what the cells were built with (FOLIAGE_DETAIL): the share of the points of the filler layers, and of the distances
+    quality:render.Foliage_Quality, // and the one it is of
     work:Build_Work,
     stats:Foliage_Resident_Stats,
     sways:core.Entity_Map(Resident_Sway), // the mesh entities that sway (Foliage_Sway), by entity
@@ -583,7 +603,8 @@ foliage_render :: proc(
     if kinds!=nil {kinds.app=app}
     changed:=false
     details:=FOLIAGE_DETAIL
-    if detail:=details[clamp(graphics.foliage,.Off,.Ultra)];detail!=resident.detail {
+    resident.quality=clamp(graphics.foliage,.Off,.Ultra)
+    if detail:=details[resident.quality];detail!=resident.detail {
         resident.detail=detail
         for &owner in resident.owners {owner.built=false}
     }
@@ -842,12 +863,23 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
             if known {
                 part.desc.reach=hook_reach(look,max(high.y,0)*look.scale[1]*max(look.height[1],1))
                 part.desc.sway=shadow_sway(look,high.y,size) if piece.renderer.shadows else 0
-                owner.sways||=part.desc.sway>0
             }
             append(&owner.parts,part)
             print=part_print(print,assets,part,low,high)
         }
         draw.count=len(owner.parts)-draw.first
+        // What is too small to count at this quality leaves the shadows and the rays.
+        diagonal:=parts_diagonal(renderer,owner.parts[draw.first:])*look.scale[1]*max(look.height[1],1)
+        look.ray_visible=foliage_counts(f,.Rays,look.ray_visible,diagonal,resident.quality)
+        if !look.prefab {look.casts_shadow=foliage_counts(f,.Shadows,look.casts_shadow,diagonal,resident.quality)}
+        for &part in owner.parts[draw.first:] {
+            if !look.ray_visible {part.desc.flags-={.Ray_Visible}}
+            if !look.casts_shadow {
+                part.desc.flags-={.Casts_Shadow}
+                part.desc.sway=0
+            }
+            owner.sways||=part.desc.sway>0
+        }
         print=base.hash64(bytes_of([]Look{look}),print~u64(draw.count))
         key:Kind_Key
         if type_far(look) && draw.count>0 {

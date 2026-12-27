@@ -16,7 +16,6 @@ import pcg "plugins:pcg/runtime"
 // Volume moved. What they place follows their new ground and zones in the
 // next frames; nothing of it enters the step, which is derived.
 
-FOLLOW_REQUESTS :: 256 // cells an edit asks again at most: Pcg_Settings.ground_requests
 
 @(storage)
 Pcg_Follow :: struct {provider:editor.Edit_Follow_Provider}
@@ -102,7 +101,7 @@ follow_changes :: proc(t:^Pcg_Tool,w:core.World_Ref) -> (changes:[dynamic]mm.Aab
 }
 
 // Asks the ground of the cells of every graph that a box of the world
-// reaches, FOLLOW_REQUESTS at most, the nearest a box first.
+// reaches, as many as the queue has room for, the nearest a box first.
 follow_ask :: proc(w:core.World_Ref,changes:[]mm.Aabb) {
     graphs:=core.world_table_of(w,pcg.Pcg_Graph)
     grounds:=core.world_storage_of(w,pcg.Pcg_Ground)
@@ -127,7 +126,9 @@ follow_ask :: proc(w:core.World_Ref,changes:[]mm.Aabb) {
             for change in changes {if mm.aabb_overlaps(change,column) {append(&asked,Asked{e,want.coord});break}}
         }
     }
-    if len(asked)>FOLLOW_REQUESTS {
+    room:=max(cap(requests.cells.items)-len(requests.cells.items),0)
+    if len(asked)>room {
+        if room==0 {return}
         // The nearest the middle of the changes keep their place.
         middle:=(changes[0].min+changes[0].max)*0.5
         Keyed :: struct {asked:Asked,d:f32}
@@ -141,8 +142,8 @@ follow_ask :: proc(w:core.World_Ref,changes:[]mm.Aabb) {
             keyed[i]={a,(p.x-middle.x)*(p.x-middle.x)+(p.z-middle.z)*(p.z-middle.z)}
         }
         slice.sort_by(keyed,proc(a,b:Keyed) -> bool {return a.d<b.d})
-        for k,i in keyed[:FOLLOW_REQUESTS] {asked[i]=k.asked}
-        resize(&asked,FOLLOW_REQUESTS)
+        for k,i in keyed[:room] {asked[i]=k.asked}
+        resize(&asked,room)
     }
     for a in asked {pcg.ground_request(requests,a.e,a.coord)}
 }

@@ -60,18 +60,32 @@ pcg_promote :: proc(requests:^Pcg_Promote_Requests,instance:Pcg_Instance) {core.
 
 @(storage,life="setting")
 Pcg_Settings :: struct {
-    suppresses:u32 `mirai:"advanced"`,      // points a tick can ask to take out; past it they are dropped and reported
+    suppresses:u32 `mirai:"advanced"`,      // points a tick can ask to take out; past it they are dropped and reported. 0: by the cells the graphs place in
     promotes:u32 `mirai:"advanced"`,        // points a tick can ask to promote; as many
     ground_requests:u32 `mirai:"advanced"`, // cells a tick can ask the ground of; as many
 }
-PCG_SETTINGS_DEFAULT :: Pcg_Settings{suppresses=1024,promotes=256,ground_requests=256}
+PCG_SETTINGS_DEFAULT :: Pcg_Settings{}
+
+REQUESTS_MAX :: 1<<16 // of a tick, in a queue whose room follows the cells
+
+// The room of a queue of requests: what a setting gives or, at 0, per_cell for
+// each cell the graphs of the world want, in powers of two so that it settles
+// as they stream, from least to REQUESTS_MAX.
+requests_room :: proc "contextless" (given:u32,ground:^Pcg_Ground,per_cell,least:int) -> int {
+    if given!=0 {return int(given)}
+    cells:=0
+    if ground!=nil {for row in ground.owners {cells+=len(core.pool_items(&ground.wants,row.cell_group))}}
+    room:=least
+    for room<cells*per_cell && room<REQUESTS_MAX {room*=2}
+    return room
+}
 
 // The room of the requests of a tick, and what did not fit in it.
-@(step="input fixed",loops="game editor",stage="begin")
-pcg_requests_serve :: proc(suppress:^Pcg_Suppress_Requests,promote:^Pcg_Promote_Requests,ground:^Pcg_Ground_Requests,settings:Pcg_Settings,problems:^core.Problems) {
-    core.queue_serve(&suppress.items,int(settings.suppresses),problems,"pcg.requests","points asked to be taken out","Pcg_Settings.suppresses")
-    core.queue_serve(&promote.items,int(settings.promotes),problems,"pcg.requests","points asked to be promoted","Pcg_Settings.promotes")
-    core.queue_serve(&ground.cells,int(settings.ground_requests),problems,"pcg.requests","cells asked of the ground","Pcg_Settings.ground_requests")
+@(step="input fixed",loops="game editor",stage="begin",stale="Pcg_Ground")
+pcg_requests_serve :: proc(suppress:^Pcg_Suppress_Requests,promote:^Pcg_Promote_Requests,ground:^Pcg_Ground_Requests,cells:core.Ref(Pcg_Ground),settings:Pcg_Settings,problems:^core.Problems) {
+    core.queue_serve(&suppress.items,requests_room(settings.suppresses,cells.ptr,8,1024),problems,"pcg.requests","points asked to be taken out","Pcg_Settings.suppresses")
+    core.queue_serve(&promote.items,requests_room(settings.promotes,cells.ptr,2,256),problems,"pcg.requests","points asked to be promoted","Pcg_Settings.promotes")
+    core.queue_serve(&ground.cells,requests_room(settings.ground_requests,cells.ptr,1,256),problems,"pcg.requests","cells asked of the ground","Pcg_Settings.ground_requests")
 }
 
 // The ids taken out of each graph, by cell, from the entities that name
