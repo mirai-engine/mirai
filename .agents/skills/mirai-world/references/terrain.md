@@ -129,8 +129,14 @@ Counters and jobs:
   `wait_ns`).
 - A job reads its source through views of its own, never through the table of the sources. A change
   waits for the readers of that source alone (`work_wait`, `visual_follow`).
-- A collision job that outlives its tick reads its pages into a private copy (`work_solid`) and its
-  result enters the world only in the tick that needs it, so when it ends decides nothing.
+- A collision job that outlives its tick reads its pages into private copies of the region it needs
+  (`work_solid`, `grid_part`) and its result enters the world only in the tick that needs it, so
+  when it ends decides nothing.
+- Every move of a Volume to come is built ahead (`volume_ahead`): those that wait for their turn and
+  what the motion of a source brings within `collision_distance` next (`VOLUME_LEAD`). Results wait
+  in `Terrain_Resident.built`. A tick waits only for what had no time, as the first or a teleport.
+- In Play the levels are chosen again once a view or a source moved a share of a chunk
+  (`LOD_MOVE_CHUNK`), and at once on a `View.cut`.
 
 ## Tree and nodes
 

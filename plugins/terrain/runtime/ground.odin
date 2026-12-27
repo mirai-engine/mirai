@@ -27,7 +27,7 @@ Terrain_Ground :: struct {
     cover:[dynamic]Ground_Record,
     views:[dynamic]Ground_View,
     spacing:f32,
-    seen:[3]core.Seen,    // of Terrain, World_Transform and Collider
+    seen:[2]core.Seen,    // of Terrain and World_Transform
     data:u64 `mirai:"transient"`,  // terrain_data_change when it last looked
     marks:u64 `mirai:"transient"`, // Terrain_Resident.marks when unloaded boxes were last made
     stroke:Terrain_Focus, // the stroke held, its center and radius left out; zero: none
@@ -113,7 +113,7 @@ ground_query_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
 // What the ground of the world is now, at the end of terrain_update, and
 // where it changed.
 @(private)
-ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain_Data,terrains:^core.Table(Terrain,$A),colliders:^core.Table(phys.Collider),worlds:^core.Table(core.World_Transform,.Read),focus:Terrain_Focus,queries:^core.Ground_Queries) {
+ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain_Data,terrains:^core.Table(Terrain,$A),worlds:^core.Table(core.World_Transform,.Read),focus:Terrain_Focus,queries:^core.Ground_Queries) {
     // A terrain that came, went or moved: the transforms of the rest do not count.
     placed:=core.touched(terrains,&g.seen[0])
     moved:=core.changes(worlds,&g.seen[1])
@@ -186,7 +186,7 @@ ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain
         }
         g.stroke=stroke
     }
-    if placed | edited | core.touched(colliders,&g.seen[2]) | (resident.marks!=g.marks) {
+    if placed || edited || resident.marks!=g.marks {
         g.marks=resident.marks
         ground_unloaded(g,resident,data,worlds,&queries.unloaded)
     }
@@ -294,10 +294,10 @@ shown_weights :: proc "contextless" (s:^Source,local,normal:[3]f32) -> Layer_Mix
 // chunks of each solid terrain that nothing collides for now, neither they
 // nor a node above them (beyond Terrain_Settings.collision_distance, or
 // waiting for a slot), in runs along x, as boxes of the world. A chunk that
-// holds no surface has nothing to load. Made again when the colliders, the
-// terrains, their places or their sources change, or an owner or a chunk
-// comes, goes or turns empty or not (Terrain_Resident.marks); where it
-// changed is pushed.
+// holds no surface has nothing to load. Made again when the terrains, their
+// places or their sources change, or an owner or a node that collides comes,
+// goes or turns empty or not (Terrain_Resident.marks), and not for any other
+// collider of the World; where it changed is pushed.
 @(private)
 ground_unloaded :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Table(core.World_Transform,.Read),unloaded:^core.Events(mm.Aabb)) {
     before:=slice.clone(g.unloaded[:],context.temp_allocator)

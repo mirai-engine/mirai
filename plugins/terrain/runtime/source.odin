@@ -124,11 +124,15 @@ source_samples_held :: proc "contextless" (s:^Source) -> bool {
     return s.field.size=={int(s.samples.x),int(s.samples.y),int(s.samples.z)}
 }
 
-source_clone :: proc(dst,src:^Source,allocator:=context.allocator) -> bool {
+// region: only what a reader of those samples, inclusive, needs (grid_part).
+source_clone :: proc(dst,src:^Source,allocator:=context.allocator,region:=[2][3]int{{},max(int)}) -> bool {
     if !source_valid(src.info) || !source_samples_held(src) {return false}
     temporary:Source
     if !source_allocate(&temporary,src.info,allocator) {return false}
-    if !grid_clone(&temporary.field,&src.field,allocator) || !grid_clone(&temporary.holes,&src.holes,allocator) || !grid_clone(&temporary.weights,&src.weights,allocator) || !grid_clone(&temporary.paint,&src.paint,allocator) || !edits_clone(&temporary,src,allocator) {source_destroy(&temporary);return false}
+    hold :: proc(dst,src:^Grid($T),region:[2][3]int,allocator:runtime.Allocator) -> bool {
+        return grid_none(src) || region[1]==max(int)?grid_clone(dst,src,allocator):grid_part(dst,src,region[0],region[1],allocator)
+    }
+    if !hold(&temporary.field,&src.field,region,allocator) || !hold(&temporary.holes,&src.holes,region,allocator) || !hold(&temporary.weights,&src.weights,region,allocator) || !hold(&temporary.paint,&src.paint,region,allocator) || !edits_clone(&temporary,src,allocator) {source_destroy(&temporary);return false}
     if src.file!="" {
         error:runtime.Allocator_Error
         if temporary.file,error=strings.clone(src.file,allocator);error!=nil {source_destroy(&temporary);return false}

@@ -53,8 +53,8 @@ Work_Slot :: struct {
     id:base.Asset_Id,  // of its source
     views:[WORK_VIEWS]Source, // what its job reads: its source, then the ground its Volume joins or the sources across its sides. They share the grids of the live ones
     reading:[WORK_VIEWS]base.Asset_Id, // the live source of each; none: no view
-    private:bool,      // Solid: views[0] is a copy that reads its own pages (work_solid): nothing waits for its job
-    region:[2][3]int,  // Solid: the samples a private one reads
+    private:bool,      // Solid: views are copies that read their own pages (work_solid): nothing waits for its job
+    regions:[WORK_VIEWS][2][3]int, // Solid: the samples of each view a private one reads
     owner:core.Entity, // Build: the terrain whose piece it is
     index:int,        // of the chunk or node, or the id of the page in its grid
     version:u32,      // Build: the change of the chunk or node it read; Ground, Solid: the edits of its node (data_edits)
@@ -62,7 +62,8 @@ Work_Slot :: struct {
     limits:host.Assets_Limits, // Build: of the assets its mesh goes to
     ok:bool,
     mesh:Chunk_Mesh,  // Build, Ground, Solid
-    room:int,         // the bytes its mesh held when it was let go, of Terrain_Data.room
+    room:int,         // the bytes its mesh and its scratch held when it was let go, of Terrain_Data.room
+    scratch:runtime.Arena, // Build: what the making of its render geometry asks for and lets go (work_render)
     tree:phys.Collider_Tree, // Solid: the tree of its triangles at scale, until the physics takes it (phys.collider_tree_give)
     scale:[3]f32,     // Solid: of its terrain in the world when it was asked
     border:Piece_Border, // Build of a node: its border as it was asked for
@@ -135,6 +136,8 @@ WORK_COVERS_MIN :: 2
 // The bytes the buffers of the slots may hold together between builds: within
 // it a slot builds in the room its last build had, past it that room goes.
 WORK_ROOM :: 64<<20
+// The bytes the scratch of a slot grows by, at least.
+@(private) WORK_SCRATCH_BLOCK :: 1<<18
 
 // The slots of the data, made the first time a world of it runs its jobs, and
 // the job system its jobs run on: none for a single thread, where each runs
@@ -154,6 +157,7 @@ work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runt
     if no_slots!=nil {delete(block,allocator);return false}
     for &slot,at in block {
         chunk_mesh_init(&slot.mesh,workers>1?runtime.heap_allocator():allocator);slot.allocator=allocator
+        slot.scratch={backing_allocator=slot.mesh.uv1s.allocator,minimum_block_size=WORK_SCRATCH_BLOCK}
         for i in 0..<4 {slot.border.sides[i]=make([dynamic]u8,allocator);slot.border.corners[i]=make([dynamic]u8,allocator)}
         slot.ground=at>=count-GROUND_SLOTS
         slots[at]=&slot
@@ -165,7 +169,8 @@ work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runt
 @(private)
 work_free :: proc(data:^Terrain_Data) {
     for slot in data.work {
-        if slot.private {source_destroy(&slot.views[0])}
+        work_views_free(slot)
+        runtime.arena_destroy(&slot.scratch)
         chunk_mesh_destroy(&slot.mesh)
         phys.collider_tree_free(&slot.tree)
         piece_border_destroy(&slot.border)
@@ -284,7 +289,7 @@ work_slot_ahead :: proc "contextless" (data:^Terrain_Data) -> ^Work_Slot {
 // Slots kept for what the terrains collide with: a fixed call reads the
 // ground of this many chunks at a time, takes them and goes on, whatever
 // the builds and pages that hold the others.
-GROUND_SLOTS :: 8
+GROUND_SLOTS :: 24
 
 // A free slot of those, or none.
 @(private)
@@ -367,8 +372,8 @@ work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:
 // (volume_ground_build) and of its tree at scale, in a slot kept for the
 // ground: volumes_update takes it. now: the call that asks waits for it, a
 // job of the frame; else it reads ahead in the background.
-// private: the job reads the pages of region into a copy of the source that
-// is its own. It may outlive the tick: which pages the World holds, which
+// private: the job reads the pages of region, and those the piece reads across
+// the edges, into copies of the sources that are its own. It may outlive the tick: which pages the World holds, which
 // its ground is read from (ground_probe), does not follow when it ends, and
 // neither an edit nor a World copied over this one waits for it. False
 // without memory for the copy.
@@ -382,12 +387,27 @@ work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     slot.join.coarse=index>=entry.quad.first[1]
     if private {
         context.allocator=runtime.heap_allocator()
-        slot.views[0]={}
-        if !source_clone(&slot.views[0],&entry.source) {slot.kind=.None;return false}
-        slot.private,slot.reads,slot.region=true,false,region
+        slot.private,slot.reads,slot.views,slot.regions=true,false,{},{}
+        slot.regions[0]=region
+        held:=source_clone(&slot.views[0],&entry.source,region=region)
+        for edge,k in edges {
+            if !held || edge.s==nil {continue}
+            // A side the piece does not reach is still open there: nothing of it is read.
+            beside:=edge
+            from,to,reached:=edge_region(&entry.source,&beside,k,region[0],region[1])
+            slot.regions[1+k]={from,to} if reached else {{},-1}
+            held=source_clone(&slot.views[1+k],edge.s,region=reached?{from,to}:{})
+        }
+        if !held {work_views_free(slot);slot.kind,slot.private,slot.reading,slot.join=.None,false,{},{};return false}
     }
     work_start(data,slot,now)
     return true
+}
+
+// Lets go of the copies a private job reads.
+@(private)
+work_views_free :: proc(slot:^Work_Slot) {
+    if slot.private {for &view in slot.views {source_destroy(&view)}}
 }
 
 // The reading of page index of a grid of a source from its block. False
@@ -420,6 +440,22 @@ work_page_find :: proc(data:^Terrain_Data,id:base.Asset_Id,grid:Grid_Kind,index:
     return nil
 }
 
+// Makes the render geometry of the mesh of a slot with the scratch of the slot,
+// which keeps one block that holds what it asked for: the next asks for none.
+@(private)
+work_render :: proc(slot:^Work_Slot,levels:bool) {
+    arena:=&slot.scratch
+    {
+        context.temp_allocator=runtime.arena_allocator(arena)
+        chunk_render_prepare(&slot.mesh,slot.limits,levels)
+    }
+    if arena.curr_block==nil || arena.curr_block.prev==nil {runtime.arena_free_all(arena);return}
+    size,allocator:=arena.total_capacity,arena.backing_allocator
+    runtime.arena_destroy(arena)
+    if runtime.arena_init(arena,size,allocator)!=nil {arena^={backing_allocator=allocator}}
+    arena.minimum_block_size=WORK_SCRATCH_BLOCK
+}
+
 @(private)
 work_run :: proc(slot:^Work_Slot,worker:int) {
     work_timing_begin(&slot.timing)
@@ -429,7 +465,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
     case .Build:
         if !slot.reads {
             zone:=work_zone(slot.system,worker,"terrain levels")
-            chunk_render_prepare(&slot.mesh,slot.limits,true)
+            work_render(slot,true)
             base.profile_end(zone)
             return
         }
@@ -444,7 +480,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
         base.profile_end(zone)
         if slot.ok && !slot.patient {
             zone=work_zone(slot.system,worker,"terrain render geometry")
-            chunk_render_prepare(&slot.mesh,slot.limits)
+            work_render(slot,false)
             base.profile_end(zone)
         }
     case .Ground:
@@ -453,7 +489,9 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
         base.profile_end(zone)
     case .Solid:
         zone:=work_zone(slot.system,worker,"terrain volume ground build")
-        if slot.private && !source_region_read(&slot.views[0],slot.region[0],slot.region[1]) {slot.ok=false;base.profile_end(zone);break}
+        read:=true
+        if slot.private {for &view,k in slot.views {if slot.regions[k][1].x>=0 && view.field.size!={} {read&&=source_region_read(&view,slot.regions[k][0],slot.regions[k][1])}}}
+        if !read {slot.ok=false;base.profile_end(zone);break}
         q:=quad_of(&slot.views[0])
         slot.ok=volume_ground_build(&slot.views[0],&q,slot.index,&slot.mesh,slot.join)
         base.profile_end(zone)
@@ -488,11 +526,12 @@ piece_levels :: #force_inline proc "contextless" (s:^Source,q:^Quad,index:int) -
 @(private)
 work_release :: proc(data:^Terrain_Data,slot:^Work_Slot) {
     chunk_mesh_let_go(&slot.mesh)
-    bytes:=chunk_mesh_bytes(&slot.mesh)
+    bytes:=chunk_mesh_bytes(&slot.mesh)+int(slot.scratch.total_capacity)
     if data.room-slot.room+bytes>WORK_ROOM {
         allocator:=slot.mesh.uv1s.allocator
         chunk_mesh_destroy(&slot.mesh)
         chunk_mesh_init(&slot.mesh,allocator)
+        runtime.arena_destroy(&slot.scratch)
         bytes=0
     }
     data.room+=bytes-slot.room
@@ -500,7 +539,7 @@ work_release :: proc(data:^Terrain_Data,slot:^Work_Slot) {
     phys.collider_tree_free(&slot.tree)
     shared_free(slot.page)
     slot.page=nil
-    if slot.private {source_destroy(&slot.views[0])}
+    work_views_free(slot)
     slot.kind,slot.private,slot.reading,slot.file=.None,false,{},""
     slot.join={}
 }

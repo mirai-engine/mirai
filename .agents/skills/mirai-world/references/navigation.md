@@ -8,7 +8,9 @@ Navmesh, volumes of air and water, links and agents, built from the static colli
 - One mesh per class of `Navigation_Settings` (size, climb, slope, jumps, collision preset).
 - **Nothing to place:** it is built from `phys.static_triangles`, only where and while someone needs
   it (agents, authored links or areas, a query, a view of the editor) and near the simulation
-  sources. Bodies that move are not part of it. `nav.status` says who asks for each class.
+  sources. Bodies that move are not part of it. `nav.status` says who asks for each class. While
+  nothing asks no mesh is made and a tick looks at nothing (`navigation_idle`). The first to ask has
+  every tile looked at again.
 - Changing collision marks only the tiles it touches. What is over unloaded ground stays `unloaded`,
   which is not the same as blocked: an agent there waits, and one going there stops at the edge.
 - A bounded `Nav_Bounds` limits it. `resident=0` builds everything, for small worlds only.

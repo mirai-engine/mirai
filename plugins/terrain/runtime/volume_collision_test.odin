@@ -330,7 +330,7 @@ a_volume_of_a_section_that_is_off_is_ready_to_collide_once_it_is_on :: proc(t:^t
                 if tick==1 {testing.expect(t,core.count(&w.rigids)==0 && len(resident.resting)==1 && resident.resting[0]=={40,2,40},"the crate is off")}
                 if tick<GROUND_TURN {
                     testing.expect(t,core.count(&w.grounds)==0 && resident.stats.fixed.waited==0,"off, it takes its turn")
-                    if threads>0 {testing.expect(t,work_busy(&w.data),"and is built ahead of it")}
+                    if threads>0 {testing.expect(t,work_busy(&w.data) || len(resident.built)>0,"and is built ahead of it")}
                 }
                 work_wait(&w.data)
             }
@@ -353,5 +353,83 @@ a_volume_of_a_section_that_is_off_is_ready_to_collide_once_it_is_on :: proc(t:^t
             for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
         }
         testing.expect_value(t,covers[1],covers[0])
+    }
+}
+
+// A diver crosses two Volumes side by side faster than it swims. What comes
+// within the collision distance was built ahead, on both sides of the seam: with
+// workers that keep up, no tick after the first half second waits for a job. When the jobs end
+// decides nothing: the nodes that collide and the ground every ray meets are
+// those of a world without workers in every tick.
+@(test)
+what_comes_within_the_collision_distance_was_built_ahead_and_no_tick_waits :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{345,346}
+    volume_scene_source(t,root,id)
+    TICKS :: 360
+    Seen :: struct {cover:u64,rays:[7]f32}
+    seen:[2][TICKS]Seen
+    for threads,run in ([2]int{0,3}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=2048}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        if threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=threads,allocator=runtime.heap_allocator()}))}
+        defer if threads>0 {jobs.system_destroy(&app.jobs)}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer work_wait(&w.data)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        w.settings={bodies=16,shapes=512,contacts=16,joints=1,characters=1,hulls=1,meshes=512,heightfields=16}
+        for x in ([2]f32{0,128}) {
+            e:=core.create(&w.entities)
+            place:=core.TRANSFORM_IDENTITY
+            place.position.x=x
+            core.add(&w.transforms,e,place)
+            core.add(&w.worlds,e,core.World_Transform{transform={position=place.position,rotation=1,scale=1}})
+            core.add(&w.terrains,e,Terrain{source=id,solid=true})
+        }
+        test_world_settle(&w.w)
+        settings:=Terrain_Settings{resident_distance=48,collision_distance=24}
+        SPEED :: f32(30)
+        opened:u64
+        ahead:=0
+        for tick in 0..<TICKS {
+            at:=[3]f32{-50+SPEED*f32(tick)/60,2,3}
+            w.simulation.items[0],w.simulation.count={at,at+{SPEED,0,0},0},1
+            terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(tick),dt=1.0/60},settings=settings)
+            // The workers keep up with the ticks.
+            for slot in w.data.work {if slot.kind!=.None {work_await(&w.data,w.data.jobs,&slot.counter)}}
+            if tick==30 {opened=resident.stats.fixed.waited}
+            ahead=max(ahead,len(resident.built))
+            s:=&seen[run][tick]
+            for ground in w.grounds.values[:core.count(&w.grounds)] {s.cover+=base.hash_mix(u64(ground.node),u64(ground.owner))}
+            for &ray,k in s.rays {
+                hit,ok:=phys.raycast({&w.state},{at.x-18+6*f32(k)+0.37,30,at.z+0.61},{0,-1,0},100)
+                ray=ok?hit.point.y:1000
+            }
+            testing.expectf(t,seen[0][tick]==s^,"%d threads, tick %d: %v, without them %v",threads,tick,s^,seen[0][tick])
+        }
+        if threads>0 {testing.expectf(t,resident.stats.fixed.waited==opened && ahead>8,"%d ticks waited for a job, %d nodes were built ahead",resident.stats.fixed.waited-opened,ahead)}
+        testing.expect(t,seen[run][0].cover!=seen[run][TICKS-1].cover && seen[run][TICKS-1].cover!=0)
+        for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
+    }
+}
+
+// A copy of a source for a region reads there what the source reads, held
+// pages and uniform parts alike, and holds the slabs over it alone.
+@(test)
+a_copy_of_a_region_reads_as_its_source_and_holds_no_more :: proc(t:^testing.T) {
+    s:Source;testing.expect(t,source_make(&s,.Volume,{257,129,257},1,32));defer source_destroy(&s)
+    for x:=-120;x<=120;x+=20 {testing.expect(t,source_edit(&s,{kind=.Add,center={f32(x),0,f32(x)},radius=9,amount=1}).changed)}
+    held:=len(s.field.pages)
+    for region in ([][2][3]int{{{0,40,0},{20,80,20}},{{120,50,118},{170,70,150}},{{200,0,0},{256,30,40}}}) {
+        part:Source;defer source_destroy(&part)
+        if !testing.expect(t,source_clone(&part,&s,region=region)) {return}
+        differ:=0
+        for z in region[0].z..=region[1].z {for y in region[0].y..=region[1].y {for x in region[0].x..=region[1].x {
+            p:=[3]int{x,y,z}
+            differ+=int(grid_value(&part.field,p)!=grid_value(&s.field,p) || grid_value(&part.weights,p)!=grid_value(&s.weights,p))
+        }}}
+        testing.expectf(t,differ==0 && len(part.field.pages)<=8*SLAB_PAGES && len(part.field.pages)<held,"%v: %d samples differ, %d pages of %d",region,differ,len(part.field.pages),held)
     }
 }

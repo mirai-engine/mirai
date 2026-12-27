@@ -210,7 +210,7 @@ builds_that_end_together_are_published_over_calls_nearest_first_within_the_bound
         w.streaming.revision+=1
         for tick in 1..<64 {
             work_wait(&w.data)
-            ended:[WORK_SLOTS_MAX]int
+            ended:[WORK_SLOTS_MAX+GROUND_SLOTS]int
             for slot,s in w.data.work {ended[s]=slot.kind==.Build?slot.index:-1}
             pipeline_tick(&w,&resident,&app,test_case.to,view,playing=test_case.playing)
             vertices,pieces,farthest:=0,0,f32(0)
@@ -1378,6 +1378,14 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
         for ground in source.grounds {looked+=int(ground.seen!=0)}
         testing.expectf(t,(looked==0)==far,"%d nodes of the Volume at %v looked at",looked,source.owner)
     }
+    // What collides next is built ahead, and then nothing is asked for.
+    for _ in 0..<256 {
+        work_wait(&w.data)
+        kept:=len(fixed.built)
+        terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
+        if !work_busy(&w.data) && len(fixed.built)==kept {break}
+    }
+    testing.expect(t,len(fixed.built)>0 && !work_busy(&w.data),"what comes within the collision distance next waits built")
     pass,calls:=v.resident.lod_pass,counter.requests
     for _ in 0..<4 {
         test_visual(&v,&w,&app,settings,view)

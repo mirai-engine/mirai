@@ -274,9 +274,9 @@ Terrain_Resident :: struct {
     looked:bool, // at least one view had a viewport over a terrain at the last evaluation
     entering:bool, // this call evaluated the first view, or one that jumped
     wait:bool,     // this call waits for what is urgent: out of Play, at the first view and as a view jumps
-    lod_stamp:[3]u64, // the revision of the streaming sources, the count of owners, marks
-    lod_simulation:[scene.SOURCES_MAX]scene.Source, // the simulation sources at the last evaluation
-    lod_simulation_count:int,
+    lod_stamp:[2]u64, // the count of owners, marks
+    lod_simulation,lod_sources:[scene.SOURCES_MAX]scene.Source, // the simulation and the streaming sources at the last evaluation
+    lod_simulation_count,lod_source_count:int,
     lod_seen:core.Seen,    // the transforms
     marks:u64,        // advances when what the levels or the unloaded ground are chosen from changes: a page another terrain reads, a source, an owner, a chunk that empties, fills or goes (levels_follow)
     lod_distances:[2]f32, // collision and resident of Terrain_Settings then
@@ -291,6 +291,8 @@ Terrain_Resident :: struct {
     stack:[dynamic]u32,     // the nodes an owner's walk is still to look at
     moves:[dynamic]Volume_Move, // what takes the Volumes to what the simulation wants of them, in the call that chose it (volume_cover)
     targets:[dynamic]u32,   // the nodes one of them builds
+    built:[dynamic]Volume_Built, // what was built ahead for the moves to come (volume_keep)
+    looks,left:bool,        // this call looks at what to build ahead; the last look found no job for all of it (volume_looks)
     resting:[dynamic][3]f32, // where those of the sections that are loaded and off wait to be on
     bodies:[dynamic][3]f32, // where the bodies that move and the characters are, in the world, at the last call
     border:Piece_Border,    // of a node, while its pages are looked for
@@ -389,6 +391,7 @@ Ground_Piece :: struct {
     wanted:u64,         // a key of what it reads past its samples (ground_key, volume_ground_key), in the last call that looked at it
     exact:bool,         // a Heightfield: every sample of a chunk; else the coarse grid over its region
     empty:bool,         // a Volume: its region held no triangle at revision and join
+    built:u32,          // a Volume: its place in Terrain_Resident.built, plus one; 0: none
     failed:u32,         // a Volume: the call (Terrain_Resident.pass) in which its job could not build it
     seen:u32,           // the last call (Terrain_Resident.pass) that looked at it: marks are of that call
     marks:bit_set[Cover_Mark;u8],
@@ -668,8 +671,8 @@ entry_copy :: proc(target,entry:^Data_Source) -> bool {
 // One immutable source per file version. Only the adopted generation can
 // install it. Its compressed blocks are shared by every snapshot and view.
 @(private)
-data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_Id,replaces:=false) -> ^Source_Load {
-    return host.content_file(app,&resident.loads,id,TERRAIN_KIND,source_load_job,replaces=replaces)
+data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_Id,replaces:=false,ahead:=false) -> ^Source_Load {
+    return host.content_file(app,&resident.loads,id,TERRAIN_KIND,source_load_job,replaces=replaces,ahead=ahead)
 }
 
 // A job: the source of a load, its coarse grid and its chunks, in memory of its own.
@@ -948,9 +951,10 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
 // link and its shares.
 @(private)
 resident_pieces_free :: proc(resident:^Terrain_Resident) {
+    if resident.assets!=nil {for built in resident.built {resident_mesh_release(resident,built.mesh)}}
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
-    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.order);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.targets);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
+    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.order);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.targets);delete(resident.built);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
     piece_border_destroy(&resident.border)
 }
 @(private)

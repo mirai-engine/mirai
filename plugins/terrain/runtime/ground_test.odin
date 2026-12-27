@@ -21,7 +21,7 @@ Ground_World :: struct {
 @(private="file")
 ground_step :: proc(w:^Ground_World,resident:^Terrain_Resident,focus:=Terrain_Focus{}) -> core.Ground_Query {
     clear(&w.ground_queries.changed.items);clear(&w.ground_queries.unloaded.items)
-    ground_update(&w.terrain_ground,resident,&w.data,core.read(&w.terrains),&w.colliders,core.read(&w.worlds),focus,&w.ground_queries)
+    ground_update(&w.terrain_ground,resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),focus,&w.ground_queries)
     test_world_info(w).ground_query_open=ground_query_open
     return core.ground_query(core.world_read(test_world_ref(w)),core.ref(&w.ground_queries))
 }
@@ -246,10 +246,11 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==5 && len(unloaded)==0 && len(w.ground_queries.changed.items)==0)
     // A call where nothing of the terrains changed looks at no chunk, also while another entity
-    // moves: one that turns shown waits for its mark.
+    // with a collider moves: one that turns shown waits for its mark.
     shown[9].shown=true
     other:=core.create(&w.entities)
     core.add(&w.worlds,other,core.World_Transform{transform={rotation=1,scale={1,1,1}}})
+    core.add(&w.colliders,other,phys.Collider{kind=.Box})
     test_world_settle(&w)
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==5 && len(unloaded)==0)
@@ -267,6 +268,7 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     // Chunk 2 loads: one box fewer.
     grounds[2].entity=core.create(&w.entities)
     core.add(&w.colliders,grounds[2].entity,phys.Collider{kind=.Heightfield})
+    resident.marks+=1
     test_world_settle(&w)
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==5 && len(unloaded)==1)

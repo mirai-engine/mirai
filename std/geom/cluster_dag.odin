@@ -576,7 +576,8 @@ cluster_level_build :: proc(dag:^Cluster_Dag,positions:[]Vec3,indices:[]u32,rang
     b.meshlet_triangles=make([dynamic]u8,scratch)
     clusters:=make([dynamic]Pending,scratch)
     cluster_indices:=make([dynamic]u32,0,corners,scratch)
-    work:runtime.Arena
+    // In the scratch of the caller, who may keep it for its next mesh.
+    work:=runtime.Arena{backing_allocator=scratch,minimum_block_size=1<<18}
     defer runtime.arena_destroy(&work)
     for r in ranges {
         // The scratch of a range goes with it (cluster_dag_build says why).

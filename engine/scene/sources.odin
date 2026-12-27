@@ -101,12 +101,12 @@ scene_simulation_sources :: proc(
 }
 
 // Whether sources are others than those of before: one came or went, or
-// moved SOURCE_MOVE or more.
-sources_moved :: proc "contextless" (before,now:[]Source) -> bool {
+// moved step or more.
+sources_moved :: proc "contextless" (before,now:[]Source,step:=SOURCE_MOVE) -> bool {
     if len(before)!=len(now) {return true}
     for source,i in now {
         was:=before[i]
-        if source.distance!=was.distance || linalg.length2(source.position-was.position)>SOURCE_MOVE*SOURCE_MOVE || linalg.length2(source.ahead-was.ahead)>SOURCE_MOVE*SOURCE_MOVE {return true}
+        if source.distance!=was.distance || linalg.length2(source.position-was.position)>step*step || linalg.length2(source.ahead-was.ahead)>step*step {return true}
     }
     return false
 }

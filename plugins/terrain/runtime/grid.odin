@@ -608,6 +608,35 @@ grid_clone :: proc(dst,src:^Grid($T),allocator:runtime.Allocator) -> bool {
     return true
 }
 
+// A copy of a grid in blocks for whoever reads a region of samples alone: it
+// holds the slabs over it, and costs them and not the grid. Past them it reads
+// any value. An X/Z grid is held whole.
+@(private)
+grid_part :: proc(dst,src:^Grid($T),low,high:[3]int,allocator:runtime.Allocator) -> (ok:bool) {
+    if !src.sparse {return grid_clone(dst,src,allocator)}
+    next:Grid(T)
+    if !grid_init(&next,src.size,T{},allocator) {return false}
+    defer if !ok {grid_destroy(&next,allocator)}
+    next.paged,next.filled=src.paged,src.filled
+    from,to:=grid_pages(src,low,high)
+    for z in from.z/SLAB..=to.z/SLAB {for y in from.y/SLAB..=to.y/SLAB {for x in from.x/SLAB..=to.x/SLAB {
+        q:=[3]int{x,y,z}*SLAB
+        first,fill:=grid_find(src,q)
+        at:=grid_hold(&next,q,allocator)
+        if at<0 {return false}
+        for i in 0..<SLAB_PAGES {
+            if first<0 {next.pages[at+i].fill=fill;continue}
+            next.pages[at+i]=page_share(src.pages[first+i])
+            if !src.paged {continue}
+            next.blocks[at+i]=src.blocks[first+i]
+            shared_hold(next.blocks[at+i].own)
+        }
+    }}}
+    grid_destroy(dst,allocator)
+    dst^=next
+    return true
+}
+
 // Whether two grids hold the same pages in the same slots.
 @(private)
 grid_same_layout :: proc "contextless" (a,b:^Grid($T)) -> bool {

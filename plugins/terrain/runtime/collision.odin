@@ -94,6 +94,7 @@ ground_turn :: #force_inline proc "contextless" (time:core.Time) -> bool {return
 grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,meshes:^phys.Collider_Meshes,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
     resident.covered=pass
+    resident.looks=volume_looks(data,resident,time.playing)
     // What this call writes is its own.
     defer {
         core.touched(c.grounds,&resident.grounds_seen[0])
@@ -724,12 +725,14 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
         }
         resident_mesh_release(resident,ground.mesh)
         source.collides=true
+        resident.marks+=1
         ground^={entity=e,exact=value.exact,revision=value.revision,wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
     }
     for &source in resident.sources {
         for &ground,i in source.grounds {
             if ground.entity==core.NONE || ground_entity_matches(c,ground.entity,source.owner,i) {continue}
             resident_mesh_release(resident,ground.mesh)
+            resident.marks+=1
             ground={wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
         }
     }

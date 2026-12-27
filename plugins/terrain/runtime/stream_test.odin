@@ -277,12 +277,16 @@ the_draws_follow_only_the_pieces_that_change :: proc(t:^testing.T) {
     if !testing.expectf(t,count>8 && count==len(v.draws),"%d draws",count) {return}
     check(t,v,"all")
     pass:=resident.lod_pass
-    for step in 1..=8 {
-        stream_call(t,s,{f32(step)*0.3,4,0})
+    // Within a share of a chunk nothing would be chosen anew (LOD_MOVE_CHUNK).
+    stream_call(t,s,{0.3,4,0})
+    testing.expect_value(t,resident.lod_pass,pass)
+    share:=LOD_MOVE_CHUNK*f32(data_find(&v.data,id).source.chunk_cells)+0.1
+    for step in 1..=2 {
+        stream_call(t,s,{f32(step)*share,4,0})
         made,changed:=draws(t,s,false)
         testing.expectf(t,made==0 && !changed,"step %d makes %d draws",step,made)
     }
-    testing.expect(t,resident.lod_pass>=pass+8,"the levels were chosen again")
+    testing.expect(t,resident.lod_pass>=pass+2,"the levels were chosen again")
     owner:=&resident.owners[0]
     source:=resident_source_find(resident,owner.source,owner.entity)
     for draw in ([2]int{0,count-1}) {

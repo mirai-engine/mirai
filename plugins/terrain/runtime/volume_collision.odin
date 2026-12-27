@@ -1,6 +1,7 @@
 package terrain
 
 import "core:math"
+import "core:slice"
 import "mirai:core"
 import "mirai:engine/scene"
 import "mirai:host"
@@ -35,11 +36,13 @@ import phys "plugins:physics/runtime"
 // of a body or a simulation source under it, down to that chunk; and what
 // collides and changed (an edit). Of the rest of every Volume the nearest to
 // a simulation source, one every GROUND_TURN ticks, built ahead with the
-// GROUND_AHEAD after it so that the tick of its turn finds it built. A Volume
+// GROUND_AHEAD after it so that the tick of its turn finds it built. The rest of
+// them are built ahead too, as what the motion of a source brings within the
+// collision distance next (VOLUME_LEAD), as far as there are workers for it. A Volume
 // of a section that is loaded and off (Resident_Owner.held) fills in turns
 // too, before any other move: once the section is on, that call waits only
-// for what is still missing. What is built ahead stays with its job, out of
-// the World, until the call that needs it: which jobs ended decides nothing.
+// for what is still missing. What is built ahead stays out of the World
+// (Terrain_Resident.built) until the call that needs it: which jobs ended decides nothing.
 // A move that finds no slot of Physics_Settings leaves what collides there, and its
 // terrain says so under the simulation. Out of Play nothing simulates: no
 // call waits, and each move is made once it was built.
@@ -47,6 +50,14 @@ import phys "plugins:physics/runtime"
 // Jobs of Volumes that build ahead of the call that takes them, at a time:
 // the other slots kept for the ground stay for what a call waits for.
 VOLUME_AHEAD_JOBS :: GROUND_SLOTS/2
+// How many nodes may be kept built ahead, those found empty too.
+VOLUME_AHEAD_KEPT :: 256
+// Chunk widths past Terrain_Settings.collision_distance of where a source will
+// be, twice as far as Source.ahead, within which a node is built ahead.
+VOLUME_LEAD :: f32(1)
+// Calls between two looks at what to build ahead: it enters the World only when
+// a move needs it, so when it is asked for decides nothing.
+VOLUME_AHEAD_LOOK :: 4
 #assert(VOLUME_AHEAD_JOBS+1+GROUND_AHEAD < GROUND_SLOTS) // A due job of either kind can start.
 
 @(private)
@@ -61,15 +72,26 @@ Volume_Move_Kind :: enum u8 {
 Volume_Move :: struct {
     kind:Volume_Move_Kind,
     now:bool,  // in this call, which waits for its jobs; else in its turn
+    soon:bool, // of a node past the collision distance: only built ahead
     owner,node:u32,
     far:f32,   // m from the nearest simulation source: the order of the turns, after what fills
+}
+
+// What was built ahead of a node, until the call that needs it.
+Volume_Built :: struct {
+    source:base.Asset_Id,
+    owner:core.Entity,
+    node,revision:u32, // data_edits of its samples
+    join:u64,          // Ground_Piece.wanted
+    mesh:base.Asset_Id, // none: it holds no triangle
+    asked:u32,         // the last call that wants it kept
 }
 
 // What a target of a move is, as a call asks for it.
 @(private)
 Volume_Ready :: enum u8 {
     Ready,   // built as its samples are now, or empty
-    Working, // a job builds it
+    Working, // a job builds it, or it was built ahead
     Waits,   // for a slot, or for its pages
     Blocked, // its pages do not fit: not in this call
 }
@@ -125,17 +147,45 @@ volume_within :: proc "contextless" (place:^Ground_Place,s:^Source,q:^Quad,groun
     return d<=place.distance || ground.entity!=core.NONE && d<=place.distance*LOD_HYSTERESIS
 }
 
+// Whether the children of node i that may collide are all known to hold no
+// triangle: then it stands for none of them, as their neighbors go.
+@(private)
+volume_children_empty :: proc "contextless" (place:^Ground_Place,entry:^Data_Source,q:^Quad,grounds:[]Ground_Piece,i:int,pass:u32) -> bool {
+    for child in quad_children(q,i) {
+        if child>=0 && !volume_empty(&grounds[child],entry,child) && volume_within(place,&entry.source,q,&grounds[child],child,pass) {return false}
+    }
+    return true
+}
+
 // Whether a node of a Volume may collide in this call: a simulation source or
 // a body reaches its box. A world has more Volumes than the simulation reaches.
 @(private)
-volume_reached :: proc(resident:^Terrain_Resident,place:^Ground_Place,s:^Source,near:f32) -> bool {
+volume_reached :: proc(resident:^Terrain_Resident,place:^Ground_Place,soon:[][3]f32,s:^Source,near:f32) -> bool {
     if !(place.distance>0) {return true}
     low,high:=source_box(s,{},s.field.size-1)
-    if ground_distance(place,low,high)<=max(near,place.distance*LOD_HYSTERESIS) {return true}
+    if ground_distance(place,low,high)<=max(near,place.distance*LOD_HYSTERESIS) || volume_coming(place,soon,low,high)<=place.distance+VOLUME_LEAD*place.width {return true}
     for bodies in ([2][][3]f32{resident.bodies[:],resident.resting[:]}) {
         for body in bodies {if scene.box_distance(low,high,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz)<=near {return true}}
     }
     return false
+}
+
+// Whether a call looks at what to build ahead: in its turn, or as a job is free for what the last look left.
+@(private)
+volume_looks :: proc "contextless" (data:^Terrain_Data,resident:^Terrain_Resident,playing:bool) -> bool {
+    if !playing || data.jobs==nil {return false}
+    if resident.pass%VOLUME_AHEAD_LOOK==0 {return true}
+    running:=0
+    for slot in data.work {if slot.kind==.Solid && work_pending(slot) {running+=1}}
+    return resident.left && running<VOLUME_AHEAD_JOBS-1-GROUND_AHEAD
+}
+
+// How far a box is from where the simulation sources will be (soon), in the space of its source.
+@(private)
+volume_coming :: proc "contextless" (place:^Ground_Place,soon:[][3]f32,low,high:[3]f32) -> f32 {
+    nearest:=max(f32)
+    for point in soon {nearest=min(nearest,scene.box_distance(low,high,point))}
+    return nearest
 }
 
 // Chooses what a Volume collides with in this call: marks the nodes that go
@@ -152,7 +202,13 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     n:=chunk_counts(s)
     origin:=source_origin(s)
     near:=GROUND_REACH*place.width
-    if !source.collides && !volume_reached(resident,&place,s,near) {return}
+    points:[scene.SOURCES_MAX][3]f32
+    for point,k in sources[:min(len(sources),len(points))] {
+        at:=2*point.ahead-point.position
+        points[k]=(place.inverse*[4]f32{at.x,at.y,at.z,1}).xyz
+    }
+    soon:=points[:min(len(sources),len(points))]
+    if !source.collides && !volume_reached(resident,&place,soon,s,near) {return}
     source.collides=true
     // What a point of the simulation reaches: a body only the ground about it.
     mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
@@ -209,6 +265,7 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
         }
     }
     moves:=&resident.moves
+    looks:=resident.looks
     merges:=false
     stack:=&resident.stack
     clear(stack)
@@ -217,10 +274,12 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
         i:=int(pop(stack))
         ground:=&grounds[i]
         marks:=ground_marks(ground,pass)
+        within:=volume_within(&place,s,q,ground,i,pass)
+        // Nothing collides here, nor under it, nor may.
+        if !within && !looks && !ground.empty && ground.entity==core.NONE && marks^&{.Under,.Near}=={} {continue}
         ground.wanted=volume_ground_key(resident,data,owner,s,source,q,i)
         // A node with chunks the simulation keeps under it.
         open:=i>=chunks && (!place.stream || .Open in marks^)
-        within:=volume_within(&place,s,q,ground,i,pass)
         far:=f32(0)
         if within && (open || .Under in marks^ || owner.held) {
             low,high:=node_box(s,q,s.coarse.ranges,i)
@@ -230,23 +289,35 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
             // Past the distance it goes (grounds_update), with what is under it.
             if !within {continue}
             marks^+={.Member}
-            if !volume_fresh(ground,entry,i) || ground.empty {append(moves,Volume_Move{.Rebuild,true,o,u32(i),0})}
-            if open {append(moves,Volume_Move{.Split,.Near in marks^,o,u32(i),far})}
+            if !volume_fresh(ground,entry,i) || ground.empty {append(moves,Volume_Move{kind=.Rebuild,now=true,owner=o,node=u32(i)})}
+            if open {append(moves,Volume_Move{kind=.Split,now=.Near in marks^,owner=o,node=u32(i),far=far})}
             continue
         }
-        if open && (marks^&{.Under,.Near}!={} || volume_empty(ground,entry,i)) {
+        if open && (marks^&{.Under,.Near}!={} || volume_empty(ground,entry,i) || within && volume_children_empty(&place,entry,q,grounds,i,pass)) {
             for child in quad_children(q,i) {if child>=0 {append(stack,u32(child))}}
             continue
         }
-        if !within {continue}
+        if !within {
+            if !looks || volume_empty(ground,entry,i) || .Under in marks^ {continue}
+            low,high:=node_box(s,q,s.coarse.ranges,i)
+            d:=volume_coming(&place,soon,low,high)
+            if !(d<=place.distance+VOLUME_LEAD*place.width) {continue}
+            append(moves,Volume_Move{kind=.Fill,soon=true,owner=o,node=u32(i),far=d*place.scale})
+            // Once it collides it gives way to its children in its turn.
+            if open {append(moves,Volume_Move{kind=.Split,soon=true,owner=o,node=u32(i),far=d*place.scale})}
+            continue
+        }
         if !open && .Under in marks^ {
             marks^+={.Merge}
             merges=true
-            append(moves,Volume_Move{.Merge,false,o,u32(i),far})
+            append(moves,Volume_Move{kind=.Merge,owner=o,node=u32(i),far=far})
             continue
         }
         // Nothing collides here nor under it: this node, the coarsest, in this call.
-        if !volume_empty(ground,entry,i) {append(moves,Volume_Move{.Fill,!owner.held || .Near in marks^,o,u32(i),far})}
+        if volume_empty(ground,entry,i) {continue}
+        append(moves,Volume_Move{kind=.Fill,now=!owner.held || .Near in marks^,owner=o,node=u32(i),far=far})
+        // What was built ahead of its children stays for the turn they take its place in.
+        if open && looks {append(moves,Volume_Move{kind=.Split,soon=true,owner=o,node=u32(i),far=far})}
     }
     if !merges {return}
     // What collides under a node that takes its place stays until it does.
@@ -277,9 +348,12 @@ volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     }
     // Of the rest the nearest: in Play in the tick of its turn, built or not; out of it once it was built.
     ahead:[1+GROUND_AHEAD]Volume_Move
+    rest:=make([dynamic]Volume_Move,0,len(moves),context.temp_allocator)
     waiting:=0
     for move in moves {
         if move.now {continue}
+        append(&rest,move)
+        if move.soon {continue}
         waits:=move
         for k in 0..<len(ahead) {
             if k>=waiting {ahead[k]=waits;waiting+=1;break}
@@ -290,6 +364,18 @@ volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         turn:=k==0 && ground_turn(time)
         volumes_prepare(&v,ahead[k:k+1],false,false,turn,terrains)
         if (turn || !time.playing) && volume_ready(&v,ahead[k]) {volume_apply(&v,ahead[k])}
+    }
+    if resident.looks {
+        resident.left=false
+        slice.sort_by(rest[:],proc(a,b:Volume_Move) -> bool {return a.far<b.far || a.far==b.far && volume_move_before(a,b)})
+        for move in rest {
+            if !move.soon && !volume_move_live(&v,move) {continue}
+            // Also the children that come within the distance after it is made.
+            all:=move
+            all.soon=true
+            volume_targets(&v,all)
+            for target in resident.targets {volume_ahead(&v,int(target),terrains)}
+        }
     }
     volumes_sweep(&v)
 }
@@ -319,19 +405,19 @@ volume_targets :: proc(v:^Volume_Call,move:Volume_Move) {
     targets:=&v.resident.targets
     clear(targets)
     if move.kind!=.Split {append(targets,move.node);return}
-    children :: proc(v:^Volume_Call,targets:^[dynamic]u32,i:int,deep:bool) {
+    children :: proc(v:^Volume_Call,targets:^[dynamic]u32,i:int,deep,soon:bool) {
         at:=&v.at
         s,q:=&at.entry.source,&at.owner.quad
         pass:=v.resident.pass
         for child in quad_children(q,i) {
             if child<0 {continue}
             ground:=&at.source.grounds[child]
-            if !volume_within(&at.place,s,q,ground,child,pass) {continue}
-            if deep && child>=q.first[1] && ground.seen==pass && .Near in ground.marks {children(v,targets,child,true);continue}
+            if !soon && !volume_within(&at.place,s,q,ground,child,pass) {continue}
+            if deep && child>=q.first[1] && ground.seen==pass && .Near in ground.marks {children(v,targets,child,true,false);continue}
             append(targets,u32(child))
         }
     }
-    children(v,targets,int(move.node),move.now)
+    children(v,targets,int(move.node),move.now,move.soon)
 }
 
 // Asks for the targets of the moves of a kind: now those of this call, of
@@ -389,6 +475,13 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     edits:=data_edits(at.entry,i)
     if volume_fresh(ground,at.entry,i) {return .Ready}
     if ground.failed==pass {return .Blocked}
+    if built:=volume_built(v,ground,i);built!=nil {
+        built.asked=pass
+        if v.playing && !wait {return .Working}
+        volume_adopt(v,ground,built.mesh,built.revision)
+        volume_built_remove(v.resident,int(ground.built)-1)
+        return .Ready
+    }
     if slot:=volume_working(data,at.owner.entity,at.source.id,i,edits,ground.wanted);slot!=nil {
         slot.asked=pass
         if v.playing || work_pending(slot) {
@@ -418,10 +511,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
         for other in data.work {if other.kind==.Solid {held+=1}}
         if slot==nil || held>=VOLUME_AHEAD_JOBS || v.playing && data.jobs==nil {return .Waits}
         if v.playing {
-            // The band of a joined Volume and a side another goes on from read another source too: in its turn.
-            if ground.wanted!=0 || source_region_cost(s,low,high)>int(data.settings.samples) || !work_solid(data,slot,at.entry,at.source.owner,i,0,false,scale,v.phase,nil,private=true,region={low,high}) {return .Waits}
-            slot.asked=pass
-            return .Working
+            return volume_start(v,slot,i,low,high,scale)?.Working:.Waits
         }
     }
     regions:[1+SIDES]Ground_Region
@@ -456,6 +546,121 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     slot.asked=pass
     if wait {slot.due=pass}
     return .Working
+}
+
+// Starts the job that builds node i of the terrain of v.at ahead, from copies of
+// what it reads. False for what is built in its turn alone: the band of a
+// joined Volume, which reads the ground under it, and more than the budget holds.
+@(private)
+volume_start :: proc(v:^Volume_Call,slot:^Work_Slot,i:int,low,high:[3]int,scale:[3]f32) -> bool {
+    at:=&v.at
+    key:=at.source.grounds[i].wanted
+    if key!=0 && at.source.join.ground!={} || source_region_cost(&at.entry.source,low,high)>int(v.data.settings.samples) {return false}
+    edges:[SIDES]Edge_Read
+    if key!=0 {edges=owner_edges(v.resident,v.data,at.owner)}
+    if !work_solid(v.data,slot,at.entry,at.source.owner,i,key,false,scale,v.phase,nil,private=true,region={low,high},edges=edges) {return false}
+    slot.asked=v.resident.pass
+    return true
+}
+
+// Builds node i of the terrain of v.at ahead of a move to come, in Play: when
+// a job is free, and it depends on nothing but the clock. Nothing of the World
+// tells it was: what it finds stays in Terrain_Resident.built.
+@(private)
+volume_ahead :: proc(v:^Volume_Call,i:int,terrains:^core.Table(Terrain,$A)) {
+    at:=&v.at
+    s,q,data,resident:=&at.entry.source,&at.owner.quad,v.data,v.resident
+    ground:=&at.source.grounds[i]
+    if built:=volume_built(v,ground,i);built!=nil && built.asked==resident.pass {return}
+    wanted:=ground.wanted
+    // Asked for in this call already, by the turn.
+    ground.wanted=volume_ground_key(resident,data,at.owner,s,at.source,q,i)
+    defer ground.wanted=wanted
+    if volume_fresh(ground,at.entry,i) {return}
+    if built:=volume_built(v,ground,i);built!=nil {built.asked=resident.pass;return}
+    edits:=data_edits(at.entry,i)
+    if slot:=volume_working(data,at.owner.entity,at.source.id,i,edits,ground.wanted);slot!=nil {
+        slot.asked=resident.pass
+        if slot.private && !work_pending(slot) {volume_keep(v,slot,ground)}
+        return
+    }
+    held:=0
+    for slot in data.work {if slot.kind==.Solid {held+=1}}
+    slot:=ground_slot(data)
+    // The turn keeps some of them.
+    if slot==nil || held>=VOLUME_AHEAD_JOBS-1-GROUND_AHEAD {resident.left=true;return}
+    if len(resident.built)>=VOLUME_AHEAD_KEPT {return}
+    low,high:=node_pages_region(s,q,i)
+    if i<q.first[1] {
+        valid:bool
+        if low,high,valid=chunk_pages_region(s,i);!valid {return}
+    }
+    if ground.wanted==0 && volume_region_sign(s,low,high,at.source.join.ground=={})!=0 {return}
+    scale:=[3]f32{1,1,1}
+    if world,placed:=core.get(v.worlds,at.owner.entity);placed {scale=world.transform.scale}
+    volume_start(v,slot,i,low,high,scale)
+}
+
+// What was built ahead of node i of the terrain of v.at, if it is as its samples are now.
+@(private)
+volume_built :: proc(v:^Volume_Call,ground:^Ground_Piece,i:int) -> ^Volume_Built {
+    if ground.built==0 || int(ground.built)>len(v.resident.built) {return nil}
+    built:=&v.resident.built[ground.built-1]
+    if built.owner!=v.at.owner.entity || built.source!=v.at.source.id || int(built.node)!=i || built.revision!=data_edits(v.at.entry,i) || built.join!=ground.wanted {return nil}
+    return built
+}
+
+// What a job built ahead gives its slot to the next one. One that failed is
+// built again in the call that needs it, which tells why.
+@(private)
+volume_keep :: proc(v:^Volume_Call,slot:^Work_Slot,ground:^Ground_Piece) {
+    if !slot.ok {return}
+    resident:=v.resident
+    mesh:base.Asset_Id
+    if len(slot.mesh.geometry.indices)>0 {
+        made:bool
+        if mesh,made=volume_publish(v,slot);!made {return}
+    }
+    if _,error:=append(&resident.built,Volume_Built{slot.id,slot.owner,u32(slot.index),slot.version,slot.key.join,mesh,resident.pass});error!=nil {resident_mesh_release(resident,mesh);return}
+    if ground.built!=0 && int(ground.built)<len(resident.built) {resident.built[ground.built-1].asked=0}
+    ground.built=u32(len(resident.built))
+    if v.data.counts!=nil {work_timing_count(&v.data.counts.grounds,slot.timing)}
+    source_let_go(v.at.entry)
+    work_release(v.data,slot)
+}
+
+// Takes entry k out of what was built ahead, and the last to its place; its mesh is of whoever took it.
+@(private)
+volume_built_remove :: proc(resident:^Terrain_Resident,k:int) {
+    ground_of :: proc(resident:^Terrain_Resident,built:Volume_Built) -> ^Ground_Piece {
+        source:=resident_source_find(resident,built.source,built.owner)
+        return source!=nil && int(built.node)<len(source.grounds)?&source.grounds[built.node]:nil
+    }
+    last:=len(resident.built)-1
+    if ground:=ground_of(resident,resident.built[k]);ground!=nil && int(ground.built)==k+1 {ground.built=0}
+    if ground:=ground_of(resident,resident.built[last]);k!=last && ground!=nil && int(ground.built)==last+1 {ground.built=u32(k)+1}
+    unordered_remove(&resident.built,k)
+}
+
+// The triangles a job built go to the assets, and their tree to the physics.
+@(private)
+volume_publish :: proc(v:^Volume_Call,slot:^Work_Slot) -> (mesh:base.Asset_Id,ok:bool) {
+    m:=&slot.mesh.geometry
+    normals:=len(m.normals)==len(m.positions)?m.normals[:]:nil
+    mesh,ok=host.assets_collision_generate(v.resident.assets,{positions=m.positions[:],indices=m.indices[:],normals=normals},slot.mesh.disabled_edges[:],"terrain ground")
+    // Without it the physics builds the tree in the tick that names the mesh.
+    if ok {phys.collider_tree_give(v.meshes,v.resident.assets,mesh,slot.scale,&slot.tree)}
+    return
+}
+
+// Node ground holds what was built of it from its samples at revision, from here on.
+@(private)
+volume_adopt :: proc(v:^Volume_Call,ground:^Ground_Piece,mesh:base.Asset_Id,revision:u32) {
+    if mesh=={} {volume_set_empty(v.resident,ground,revision);return}
+    resident_mesh_release(v.resident,ground.mesh)
+    v.resident.cover_changed=true
+    ground.mesh,ground.empty,ground.revision,ground.join,ground.failed=mesh,false,revision,ground.wanted,0
+    if v.data.phase!=nil {v.data.phase.exact+=1}
 }
 
 // Node i holds no triangle as its samples are now.
@@ -507,23 +712,15 @@ volume_take :: proc(v:^Volume_Call,slot:^Work_Slot,terrains:^core.Table(Terrain,
         source_memory(v.problems,source_owner(terrains,entry.id),resident.assets,entry.id)
         return
     }
-    m:=&slot.mesh.geometry
-    if len(m.indices)==0 {
-        volume_set_empty(resident,ground,slot.version)
-        return
+    mesh:base.Asset_Id
+    if len(slot.mesh.geometry.indices)>0 {
+        made:bool
+        if mesh,made=volume_publish(v,slot);!made {
+            source_memory(v.problems,source_owner(terrains,entry.id),resident.assets,entry.id)
+            return
+        }
     }
-    normals:=len(m.normals)==len(m.positions)?m.normals[:]:nil
-    mesh,made:=host.assets_collision_generate(resident.assets,{positions=m.positions[:],indices=m.indices[:],normals=normals},slot.mesh.disabled_edges[:],"terrain ground")
-    if !made {
-        source_memory(v.problems,source_owner(terrains,entry.id),resident.assets,entry.id)
-        return
-    }
-    // Without it the physics builds the tree in the tick that names the mesh.
-    phys.collider_tree_give(v.meshes,resident.assets,mesh,slot.scale,&slot.tree)
-    resident_mesh_release(resident,ground.mesh)
-    resident.cover_changed=true
-    ground.mesh,ground.empty,ground.revision,ground.join,ground.failed=mesh,false,slot.version,slot.key.join,0
-    if data.phase!=nil {data.phase.exact+=1}
+    volume_adopt(v,ground,mesh,slot.version)
 }
 
 // Makes a move whose targets are built: what collides in its region changes
@@ -622,11 +819,16 @@ volumes_sweep :: proc(v:^Volume_Call) {
     data,resident:=v.data,v.resident
     pass:=resident.pass
     for slot in data.work {
-        if slot.kind!=.Solid || slot.asked==pass || work_pending(slot) {continue}
+        if slot.kind!=.Solid || work_pending(slot) || (slot.private?pass-slot.asked<VOLUME_AHEAD_LOOK:slot.asked==pass) {continue}
         if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
         resident.stats.stale+=1
         if entry:=data_find(data,slot.id);entry!=nil {source_let_go(entry)}
         work_release(data,slot)
+    }
+    #reverse for built,k in resident.built {
+        if pass-built.asked<VOLUME_AHEAD_LOOK {continue}
+        resident_mesh_release(resident,built.mesh)
+        volume_built_remove(resident,k)
     }
     for &source in resident.sources {
         entry:=data_find(data,source.id)

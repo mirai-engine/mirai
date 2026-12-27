@@ -1520,7 +1520,8 @@ terrain_update :: proc(
         if data_find(data,id)!=nil || slice.contains(data.unread[:],id) {continue}
         record,found:=asset.registry_find(&app.assets.registry,id)
         if !found || record.kind!=TERRAIN_KIND {continue}
-        load:=data_load_begin(resident,app,id)
+        // The section waits for it: no tick does, nor an explicit step.
+        load:=data_load_begin(resident,app,id,ahead=true)
         if load==nil || !host.content_available(app,&load.ticket) {scene.load_wait(waits,id);continue}
         data_load_end(data,load,app.assets,problems,terrains)
     }
@@ -1693,7 +1694,7 @@ terrain_update :: proc(
         }
         coverage_collect(resident)
     }
-    ground_update(ground,resident,data,terrains,colliders,worlds,focus,queries)
+    ground_update(ground,resident,data,terrains,worlds,focus,queries)
     base.profile_end(zone)
     zone=host.profile_part(app,"terrain commit")
     if !time.playing {host.assets_commit(app.assets)}

@@ -13,6 +13,10 @@ import mm "mirai:std/math"
 
 // The view has to move this far for the levels to be chosen again.
 @(private) LOD_MOVE :: f32(0.25)
+// In Play what streams is resident well before it is needed (RESIDENT_ADMIT): the views
+// and the sources move this share of a chunk instead, and no frame of a motion pays for
+// an evaluation that would choose the same.
+@(private) LOD_MOVE_CHUNK :: f32(1.0/16)
 // A chunk shown this near a viewer, in reaches, is deep: its borders may read
 // samples (Border_Levels). Its pages came while it went from RESIDENT_ADMIT to this.
 @(private) DEEP_REACH :: 1/scene.RESIDENT_ADMIT
@@ -47,19 +51,27 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     if placed.written && !moved {for &owner in resident.owners {
         if row:=core.row_of(worlds,owner.entity);row>=0 && core.changed(worlds,placed,row) || slice.contains(placed.gone,owner.entity) {moved=true;break}
     }}
-    stamp:=[3]u64{sources.ptr!=nil?sources.ptr.revision:0,u64(len(resident.owners)),resident.marks}
-    simulated:[]scene.Source
+    stamp:=[2]u64{u64(len(resident.owners)),resident.marks}
+    step:=LOD_MOVE
+    if settings.resident_distance>0 && !resident.wait && !resident.picking && len(data.entries)>0 {
+        step=max(f32)
+        for &entry in data.entries {step=min(step,LOD_MOVE_CHUNK*entry.source.cell*f32(entry.source.chunk_cells))}
+        step=max(step,LOD_MOVE)
+    }
+    simulated,streamed:[]scene.Source
     if simulation.ptr!=nil {simulated=simulation.ptr.items[:clamp(simulation.ptr.count,0,scene.SOURCES_MAX)]}
-    grounds_moved:=scene.sources_moved(resident.lod_simulation[:resident.lod_simulation_count],simulated)
+    if sources.ptr!=nil {streamed=sources.ptr.items[:clamp(sources.ptr.count,0,scene.SOURCES_MAX)]}
+    grounds_moved:=scene.sources_moved(resident.lod_simulation[:resident.lod_simulation_count],simulated,step) ||
+        scene.sources_moved(resident.lod_sources[:resident.lod_source_count],streamed,step)
     pending:=false
     if once_more {for &source in resident.sources {if len(source.pending)>0 {pending=true;break}}}
     looked:=false
     resident.entering=false
-    still:=views.count==resident.lod_view_count
+    still:=views.count==resident.lod_view_count && !views.cut
     for view,v in views.items[:views.count] {
         looked||=view.size.x>0 && view.size.y>0
         offset:=view.position-resident.lod_views[v]
-        still&&=linalg.dot(offset,offset)<LOD_MOVE*LOD_MOVE
+        still&&=linalg.dot(offset,offset)<step*step
     }
     distances:=[2]f32{settings.collision_distance,settings.resident_distance}
     // Where the brush is chooses pieces; what its stroke changed does not.
@@ -67,6 +79,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     if !pending && !moved && !grounds_moved && stamp==resident.lod_stamp && distances==resident.lod_distances && brush==resident.focus && still && looked==resident.looked {return}
     if data.phase!=nil {data.phase.chosen+=1}
     resident.lod_simulation_count=copy(resident.lod_simulation[:],simulated)
+    resident.lod_source_count=copy(resident.lod_sources[:],streamed)
     for view,v in views.items[:views.count] {resident.lod_views[v]=view.position}
     resident.lod_view_count,resident.lod_stamp,resident.lod_distances,resident.focus=views.count,stamp,distances,brush
     resident.cut=true

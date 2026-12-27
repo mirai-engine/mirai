@@ -87,12 +87,17 @@ the_slots_build_again_in_the_room_they_had_within_one_budget :: proc(t:^testing.
     q:=quad_of(&s)
     slots:[3]Work_Slot
     work:[3]^Work_Slot
-    for &slot,i in slots {chunk_mesh_init(&slot.mesh,mem.tracking_allocator(&track));work[i]=&slot}
-    defer for &slot in slots {chunk_mesh_destroy(&slot.mesh)}
+    for &slot,i in slots {
+        chunk_mesh_init(&slot.mesh,mem.tracking_allocator(&track))
+        slot.scratch.backing_allocator,slot.limits.renderer=mem.tracking_allocator(&track),true
+        work[i]=&slot
+    }
+    defer for &slot in slots {chunk_mesh_destroy(&slot.mesh);runtime.arena_destroy(&slot.scratch)}
     data:=Terrain_Data{work=work[:]}
     build :: proc(t:^testing.T,s:^Source,q:^Quad,slot:^Work_Slot,index:int) {
         testing.expect(t,index<q.first[1]?chunk_build(s,chunk_coord(s,index),&slot.mesh):node_build(s,q,index,{},nil,&slot.mesh))
-        testing.expect(t,chunk_render_prepare(&slot.mesh,{renderer=true}))
+        work_render(slot,false)
+        testing.expect(t,slot.mesh.render_ready && slot.scratch.total_used==0)
     }
     root:=q.first[q.depth]
     for index in ([2]int{0,root}) {
@@ -104,7 +109,7 @@ the_slots_build_again_in_the_room_they_had_within_one_budget :: proc(t:^testing.
             testing.expect(t,!slots[0].mesh.render_ready)
         }
     }
-    held:=chunk_mesh_bytes(&slots[0].mesh)
+    held:=chunk_mesh_bytes(&slots[0].mesh)+int(slots[0].scratch.total_capacity)
     testing.expectf(t,held>2<<20 && data.room==held && int(track.current_memory_allocated)<=held+(64<<10),"a root leaves %d bytes, %d counted, %d asked for",held,data.room,track.current_memory_allocated)
     testing.expect(t,work_slot(&data,true,false,build=true)==&slots[0] && work_slot(&data,true,false)==&slots[1],"a build takes the room, a page leaves it")
     // The rest of the budget is taken by others: what no longer fits goes.
