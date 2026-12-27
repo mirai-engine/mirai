@@ -1,5 +1,6 @@
 package vfx
 
+import "core:mem"
 import "mirai:core"
 import "mirai:std/base"
 import "plugins:vfx/runtime/effect"
@@ -146,7 +147,7 @@ trigger_follow :: proc(clocks:^Particle_Clocks,e:core.Entity,clock:^Emitter_Cloc
 requests_apply :: proc(
     requests:^Particle_Requests,emitters:^core.Table(Particle_Emitter),overrides:^core.Table(Particle_Override),
     clocks:^Particle_Clocks,effects:Clock_Effects,problems:^core.Problems,time:core.Time,
-    hierarchy:core.Ref(core.Hierarchy),remotes:^core.Table(core.Remote,.Read),
+    hierarchy:core.Ref(core.Hierarchy),remotes:^core.Table(core.Remote,.Read),dirty:[]u64,
 ) {
     playing:=time.playing
     for &request in core.take(&requests.queue) {
@@ -159,6 +160,7 @@ requests_apply :: proc(
                 emitter:=core.edit(emitters,e)
                 clock:=clocks_resolve(clocks,effects,overrides,e,emitter^)
                 if clock==nil {continue}
+                clock_mark(dirty,mem.ptr_sub(clock,&clocks.clocks.values[0]))
                 if playing {emitter.active=true} else {emitter.preview=true}
                 for layer in 0..=int(clock.layers) {
                     if c:=clock_find(clocks,e,layer);c!=nil {c.paused=false}
@@ -183,6 +185,8 @@ requests_apply :: proc(
             if clock=clocks_resolve(clocks,effects,overrides,request.entity,emitter);clock==nil {error=.Invalid_Entity}
         }
         if error==.None {
+            // A paused or distant emitter can still take a restart or a burst.
+            clock_mark(dirty,mem.ptr_sub(clock,&clocks.clocks.values[0]))
             #partial switch request.command {
             case .Start,.Stop:
                 if playing && !core.owned(remotes,request.entity) {continue}

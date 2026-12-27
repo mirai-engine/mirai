@@ -1,5 +1,6 @@
 package vfx
 
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
@@ -8,6 +9,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import erender "mirai:engine/render"
@@ -51,7 +53,7 @@ Emitters_World :: struct {
 @(private="file")
 Emitters_Fixture :: struct {
     using w:Emitters_World,
-    births_cursor:u64,
+    births_cursor,clock_revision:u64,
     sources:scene.Simulation_Sources,
     drawn:erender.Render_Sync,
     sync:Particle_Sync,
@@ -110,6 +112,7 @@ expect_births :: proc(t:^testing.T,f:^Emitters_Fixture,name:string,expected:[]f3
 fixture_tick :: proc(f:^Emitters_Fixture,time:core.Time,frame:=FRAME) {
     births:=f.births
     core.events_read(&births.queue,&f.births_cursor)
+    f.clock_revision+=1
     particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),core.read(&f.listeners),core.read(&f.remotes),core.read(&f.targets),core.read(&f.parents),core.ref(&f.network),time,frame,f.app.assets,&f.problems,core.ref(&f.sources))
     core.events_age(&f.births.queue)
     fixture_settle(f)
@@ -120,9 +123,9 @@ fixture_sync :: proc(f:^Emitters_Fixture,id:core.World_Id,time:core.Time,frame:=
     particles_sync(core.read(&f.emitters),core.read(&f.overrides),core.read(&f.worlds),
         core.read(&f.hidden),core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.bindings),
         core.read(&f.meshes),core.ref(&f.drawn),core.read(&f.listeners),core.read(&f.grids),
-        core.read(&f.volumes),core.read(&f.textures),core.ref(&f.clocks),core.ref(&f.settings),
-        &f.sync,&f.channels,nil,{},id,time,frame,{},&f.problems,&f.app,{},{},{},{},{},
-        core.world_read(test_world_ref(&f.w)),{})
+        core.read(&f.volumes),core.read(&f.textures),core.ref(&f.clocks),{&f.clock_revision},
+        core.ref(&f.settings),&f.sync,&f.channels,nil,{},id,time,frame,{},&f.problems,&f.app,
+        {},{},{},{},{},core.world_read(test_world_ref(&f.w)),{})
 }
 
 @(private="file")
@@ -261,6 +264,7 @@ a_frame_that_sees_an_older_copy_starts_only_what_comes_after_it :: proc(t:^testi
     ahead:=shown_find(&f.sync,e,0).started
     testing.expect(t,ahead>first)
     testing.expect(t,core.value_copy(&f.clocks,&saved,type_info_of(Particle_Clocks)))
+    f.clock_revision+=1
     fixture_sync(f,{0,1},TICK)
     testing.expect_value(t,shown_find(&f.sync,e,0).started,first)
 }
@@ -1572,9 +1576,13 @@ emitter_bounds_hold_what_forces_and_motion_reach :: proc(t:^testing.T) {
 // that wait keep their clock and are not drawn; no step allocates once warm.
 @(test)
 emitters_past_their_cull_distance_or_max_instances_wait :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"vfx-cull")
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
     f,initialized:=emitters_fixture(t)
     if !initialized {return}
-    folder:=base.test_folder(t,"vfx-cull")
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
@@ -1607,12 +1615,24 @@ emitters_past_their_cull_distance_or_max_instances_wait :: proc(t:^testing.T) {
         {20,{false,true,false,true,true,false}},  // 4 and 3 again; x 25 within 10, x 5 past it
     }
     all:=[6]core.Entity{crowds[0],crowds[1],crowds[2],crowds[3],near,away}
-    for c in cases {
+    expected:[6]Emitter_Clock
+    for c,j in cases {
         step(f,c.source)
         for e,i in all {
             clock:=clock_find(&f.clocks,e)
             shown:=shown_find(&f.sync,e,0)
             if !testing.expect(t,clock!=nil && shown!=nil) {return}
+            if j==0 {
+                expected[i]=Emitter_Clock{last=-max(f64),emission=clock.emission,
+                    resolved=clock.resolved,active=true,followed=true}
+            }
+            expected[i].culled=c.waiting[i]
+            if !c.waiting[i] {
+                world,_:=core.get(&f.worlds,e)
+                emitter_tick(&expected[i],PARTICLE_EMITTER_DEFAULT,{},world,TICK.dt,
+                    TICK,nil,nil,true)
+            }
+            testing.expectf(t,clock^==expected[i],"step %d, clock %d differs from serial",j,i)
             testing.expectf(t,clock.culled==c.waiting[i] && shown.culled==c.waiting[i] && shown.paused==c.waiting[i],"source at %v: emitter %d waits %v",c.source,i,clock.culled)
             s,_:=status(&f.clocks,PARTICLE_EMITTER_DEFAULT,e)
             testing.expect(t,(s.state==.Culled)==c.waiting[i])
@@ -1622,14 +1642,68 @@ emitters_past_their_cull_distance_or_max_instances_wait :: proc(t:^testing.T) {
     before:=clock_find(&f.clocks,away).time
     step(f,cases[0].source)
     testing.expect_value(t,clock_find(&f.clocks,away).time,before)
-    tracker:mem.Tracking_Allocator
-    mem.tracking_allocator_init(&tracker,context.allocator)
-    defer mem.tracking_allocator_destroy(&tracker)
+    allocations:=tracker.total_allocation_count
     {
-        context.allocator=mem.tracking_allocator(&tracker)
-        for i in 0..<12 {step(f,cases[i%len(cases)].source)}
+        context.temp_allocator=context.allocator
+        for i in 0..<12 {
+            step(f,cases[i%len(cases)].source)
+            for _ in 0..<3 {fixture_sync(f,{0,1},TICK)}
+        }
     }
-    testing.expect_value(t,tracker.total_allocation_count,i64(0))
+    testing.expect_value(t,tracker.total_allocation_count,allocations)
+    // A pause survives the distance gate, even when two steps precede the next draw.
+    pause(&f.requests,away)
+    fixture_tick(f,TICK)
+    f.sources.items[0].position={}
+    fixture_tick(f,TICK)
+    fixture_sync(f,{0,1},TICK)
+    shown:=shown_find(&f.sync,away,0)
+    testing.expect(t,shown.culled && shown.paused)
+    step(f,20)
+    testing.expect(t,!shown.culled && shown.paused)
+    resume(&f.requests,away)
+    step(f,20)
+    testing.expect(t,!shown.culled && !shown.paused)
+}
+
+@(test)
+clock_changes_across_ticks_keep_dense_order_through_removal_and_replay :: proc(t:^testing.T) {
+    f,ok:=emitters_fixture(t)
+    if !ok {return}
+    all:[66]core.Entity
+    for &e in all {e=fixture_emitter(f,Particle_Emitter{})}
+    show :: proc(f:^Emitters_Fixture) {fixture_sync(f,{0,1},TICK)}
+    fixture_tick(f,TICK)
+    show(f)
+    pause(&f.requests,all[65])
+    fixture_tick(f,TICK)
+    pause(&f.requests,all[1])
+    fixture_tick(f,TICK)
+    show(f)
+    testing.expect(t,slice.equal(f.sync.told[:],[]core.Entity{all[1],all[65]}))
+    show(f)
+    testing.expect(t,len(f.sync.told)==0 && len(f.sync.clock_dirty)==0)
+    resume(&f.requests,all[65])
+    fixture_tick(f,TICK)
+    core.remove(&f.emitters,all[0])
+    fixture_settle(f)
+    fixture_tick(f,TICK)
+    show(f)
+    testing.expect(t,!shown_find(&f.sync,all[65],0).paused)
+    pause(&f.requests,all[65])
+    replay:=TICK
+    replay.resimulating=true
+    fixture_tick(f,replay)
+    testing.expect(t,len(f.sync.clock_dirty)==0)
+    show(f)
+    testing.expect(t,shown_find(&f.sync,all[65],0).paused)
+    // A named file and a mesh still need the catalog. Simple presets do not.
+    core.edit(&f.emitters,all[1]).particle={1,1}
+    core.edit(&f.emitters,all[2]).preset=.Debris
+    fixture_settle(f)
+    show(f)
+    testing.expect(t,len(f.sync.again)==2 && slice.contains(f.sync.again[:],all[1]) &&
+        slice.contains(f.sync.again[:],all[2]))
 }
 
 // A ribbon is a stretch of emission: births of a clock that starts to emit
@@ -2580,4 +2654,42 @@ a_finished_emitter_starts_again_on_its_replicas_but_not_for_who_joins_later :: p
             testing.expectf(t,(clock.emitted>0)==(ago==1),"joined %d ticks later: %d births",ago,clock.emitted)
         }
     }
+}
+
+@(test)
+bench_sleeping_emitters :: proc(t:^testing.T) {
+    if !#config(EXTRACT_BENCH,false) {return}
+    f,ok:=emitters_fixture(t)
+    if !ok {return}
+    for i in 0..<10_000 {
+        e:=core.create(&f.entities)
+        place:=mm.TRANSFORM_IDENTITY
+        place.position.x=f32(i)
+        core.add(&f.emitters,e,PARTICLE_EMITTER_DEFAULT)
+        core.add(&f.worlds,e,core.World_Transform{place,place})
+    }
+    fixture_settle(f)
+    f.sources.count=1
+    tick:=core.Time{playing=true,dt=1.0/30}
+    fixture_tick(f,tick)
+    if !testing.expect_value(t,len(f.clocks.clocks.values),10_000) {return}
+    for &clock in f.clocks.clocks.values {
+        clock.emission.cull_distance=499
+        clock.emission.max_instances=500
+    }
+    samples:[101]f64
+    for i in -8..<len(samples) {
+        tick.tick+=1
+        tick.seconds+=f64(tick.dt)
+        start:=time.tick_now()
+        fixture_tick(f,tick)
+        for j in 0..<4 {fixture_sync(f,{0,1},tick,{dt=1.0/120,alpha=f32(j)/4})}
+        if i>=0 {samples[i]=time.duration_milliseconds(time.tick_since(start))}
+    }
+    sleeping:=0
+    for &clock in f.clocks.clocks.values {sleeping+=int(clock.culled)}
+    testing.expect_value(t,sleeping,9500)
+    slice.sort(samples[:])
+    fmt.printfln("BENCH 10000 emitters, 95%% culled, 30/120 Hz: %.4f ms median per 4 frames",
+        samples[len(samples)/2])
 }

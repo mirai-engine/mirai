@@ -11,6 +11,7 @@ import volume "mirai:engine/volume"
 import "mirai:host"
 import gpu "mirai:render"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 // What is drawn: meshes, lights, the camera, the sky and the effects of the
@@ -508,7 +509,7 @@ Render_Sync :: struct {
     lerping:[dynamic]core.Entity,  // drawn between their previous place and their transform (Drawn.lerp)
     deriving:[dynamic]core.Entity, // their rows derive from the values of their materials (Drawn.derives)
     replaced:[dynamic]core.Entity, // hidden while a visual instance is drawn in their place (Drawn.replaced)
-    moved:[dynamic]u32,
+    moved,moved_rows:[dynamic]u32, // instance and world row in publication order
     moved_transforms:[dynamic]mm.Mat4,
     moved_anchors:[dynamic][3]f32, // what each is relative to (instance_place)
     tinted:[dynamic]u32, // instances whose Material_Values changed and that show the same rows: what they hold is given in place
@@ -1014,7 +1015,8 @@ render_sync :: proc(
         host.assets_commit(a)
         if !gpu.scene_update(r,first,sync.shown[:]) {sync_fail(sync,r);return}
     }
-    instances_moved(sync,t,c.worlds,frame,hierarchy)
+    instances_moved(sync,t,c.worlds,frame,hierarchy,&app.jobs)
+    if sync.starved {sync_fail(sync,r);return}
     // The renderer leaves where it is what did not move, and as it is what has the same tint.
     if len(sync.moved)>0 {gpu.scene_move(r,sync.moved[:],sync.moved_transforms[:],sync.moved_anchors[:])}
     if len(sync.tinted)>0 {gpu.scene_tint(r,sync.tinted[:],sync.tinted_colors[:],sync.tinted_emissions[:],sync.tinted_values[:])}
@@ -1935,22 +1937,18 @@ batches_retain :: proc(a:^host.Assets,r:^gpu.Renderer) {
 // are, and those between two places, which move with the time of the frame:
 // gpu.scene_move leaves where it is what did not move.
 @(private)
-instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:core.Frame_Time,hierarchy:core.Ref(core.Hierarchy)={}) {
+instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:core.Frame_Time,
+    hierarchy:core.Ref(core.Hierarchy)={},pool:^jobs.Job_System=nil,
+) {
     c:=c
     c.row=0
-    clear(&sync.moved);clear(&sync.moved_transforms);clear(&sync.moved_anchors)
-    place :: proc(sync:^Render_Sync,t:Sync_Tables,world:core.World_Transform,at:int,frame:core.Frame_Time) {
+    clear(&sync.moved);clear(&sync.moved_rows)
+    select_row :: proc(sync:^Render_Sync,row,at:int) {
         drawn:=&sync.drawn.values[at]
         if sync.round!=0 && drawn.placed==sync.round {return}
         drawn.placed=sync.round
-        e:=sync.drawn.entities[at]
-        origin:mm.Vec3
-        if drawn.shifted {
-            origin=t.generated.values[core.row_of(t.generated,e)].origin
-        }
-        anchor,m:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,
-            t.cameras,e,t.draws,origin,t.chosen)
-        push(sync,&sync.moved,u32(at));push(sync,&sync.moved_transforms,m);push(sync,&sync.moved_anchors,anchor)
+        push(sync,&sync.moved,u32(at))
+        push(sync,&sync.moved_rows,u32(row))
     }
     for row in core.each_changed(t.worlds,&c) {
         e:=core.entity_at(t.worlds,row)
@@ -1961,7 +1959,7 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
         drawn:=&sync.drawn.values[at]
         if lerp && !drawn.lerp {push(sync,&sync.lerping,e)}
         drawn.lerp=lerp
-        place(sync,t,world,at,frame)
+        select_row(sync,row,at)
     }
     first:=len(sync.under)
     for e in sync.draw_roots {
@@ -1980,7 +1978,7 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
         at:=instance_of(sync,e)
         if at<0 || sync.drawn.values[at].lerp {continue}
         row:=core.row_of(t.worlds,e)
-        if row>=0 && !core.changed(t.worlds,c,row) {place(sync,t,core.at(t.worlds,row),at,frame)}
+        if row>=0 && !core.changed(t.worlds,c,row) {select_row(sync,row,at)}
     }
     #reverse for e,i in sync.lerping {
         at:=instance_of(sync,e)
@@ -1989,7 +1987,39 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
             continue
         }
         row:=core.row_of(t.worlds,e)
-        if row>=0 && !core.changed(t.worlds,c,row) {place(sync,t,core.at(t.worlds,row),at,frame)}
+        if row>=0 && !core.changed(t.worlds,c,row) {select_row(sync,row,at)}
+    }
+    count:=len(sync.moved)
+    if sync.starved || resize(&sync.moved_transforms,count)!=nil ||
+        resize(&sync.moved_anchors,count)!=nil {
+        sync.starved=true
+        return
+    }
+    if count==0 {return}
+    // No worker changes the selection, the tables or the lengths of the output arrays.
+    batch:=Move_Batch{sync,t,frame}
+    GRAIN :: 256
+    if count>=2*GRAIN && pool!=nil && jobs.worker_count(pool)>1 {
+        jobs.parallel_for(pool,jobs.OWNER,count,GRAIN,place_range,&batch)
+    } else {place_range(&batch,0,count,jobs.OWNER)}
+}
+
+@(private)
+Move_Batch :: struct {sync:^Render_Sync,tables:Sync_Tables,frame:core.Frame_Time}
+
+@(private)
+place_range :: proc(batch:^Move_Batch,first,last,worker:int) {
+    sync,t:=batch.sync,&batch.tables
+    for i in first..<last {
+        at:=sync.moved[i]
+        e:=sync.drawn.entities[at]
+        origin:mm.Vec3
+        if sync.drawn.values[at].shifted {
+            origin=t.generated.values[core.row_of(t.generated,e)].origin
+        }
+        world:=core.at(t.worlds,int(sync.moved_rows[i]))
+        sync.moved_anchors[i],sync.moved_transforms[i]=instance_place(world,batch.frame,
+            t.offsets,t.parents,t.worlds,t.locals,t.cameras,e,t.draws,origin,t.chosen)
     }
 }
 

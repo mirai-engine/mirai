@@ -5,6 +5,7 @@ import "core:mem"
 import "mirai:asset"
 import "mirai:host"
 import "mirai:core"
+import "mirai:std/jobs"
 import gpu "mirai:render"
 
 @(test)
@@ -265,4 +266,52 @@ a_mesh_that_goes_is_no_change_of_material :: proc(t:^testing.T) {
     testing.expect(t,host.assets_material_set(&f.assets,material,info,nil))
     sync_frame(f)
     testing.expect(t,cap(f.sync.changed_materials)>0,"the material does")
+}
+
+@(test)
+parallel_placement_keeps_instance_order_and_exact_anchors_and_matrices :: proc(t:^testing.T) {
+    pool:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&pool,{threads=3})) {return}
+    defer jobs.system_destroy(&pool)
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    context.temp_allocator=context.allocator
+    sync:Render_Sync
+    defer render_sync_free(&sync)
+    worlds:core.Table(core.World_Transform)
+    generated:core.Table(Generated_Mesh)
+    defer core.table_destroy(&worlds)
+    defer core.table_destroy(&generated)
+    N :: 1027
+    for i in 0..<N {
+        e:=core.entity_make(i+1,1)
+        core.table_append(&worlds,e,{previous={position={f32(i),0,0},rotation=1,scale=1},
+            transform={position={f32(i),5,8},rotation=quaternion(x=0,y=0,z=0.6,w=0.8),scale=2}})
+        if i%3==0 {core.table_append(&generated,e,{origin={1,2,3}})}
+        core.entity_map_put(&sync.drawn,core.entity_make(N-i,1),{shifted=(N-1-i)%3==0})
+    }
+    tables:=Sync_Tables{worlds=core.read(&worlds),generated=core.read(&generated)}
+    seen:core.Seen
+    for pass in 0..<4 {
+        sync.round+=1
+        if pass==2 {for row in 0..<N {core.edit_at(&worlds,row).transform.position.x+=2}}
+        frame:=core.Frame_Time{alpha=f32(pass+1)/5}
+        before:=tracker.total_allocation_count
+        instances_moved(&sync,tables,core.changes(&worlds,&seen),frame,pool=&pool)
+        if pass>0 {testing.expect_value(t,tracker.total_allocation_count,before)}
+        if !testing.expect(t,!sync.starved && len(sync.moved)==N) {return}
+        for at,i in sync.moved {
+            row:=i if pass%2==0 else N-1-i
+            e:=core.entity_at(&worlds,row)
+            generated_mesh,_:=core.get(&generated,e)
+            anchor,m:=instance_place(core.at(&worlds,row),frame,tables.offsets,tables.parents,
+                tables.worlds,tables.locals,tables.cameras,e,origin=generated_mesh.origin)
+            if !testing.expect(t,int(at)==N-1-row && sync.moved_anchors[i]==anchor &&
+                sync.moved_transforms[i]==m) {return}
+        }
+    }
+    stats:=jobs.system_stats(&pool)
+    testing.expect(t,stats.executed>0 && stats.temp_peak==0)
 }
