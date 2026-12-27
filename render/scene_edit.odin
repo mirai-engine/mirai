@@ -123,7 +123,7 @@ scene_instances_clear :: proc(s: ^Scene_State) {
 	clear(&s.hw_instances)
 	clear(&s.tlas_items)
 	touched_trim(s, 0)
-	s.hidden_count = 0
+	s.hidden_count, s.absent_count = 0, 0
 	clear(&s.tlas_refs)
 	clear(&s.tlas_nodes)
 	append(&s.tlas_nodes, TLAS_EMPTY)

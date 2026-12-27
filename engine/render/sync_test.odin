@@ -35,7 +35,7 @@ the_sync_gives_the_renderer_only_what_changed :: proc(t:^testing.T) {
     }
     sync_frame(f)
     s:=&f.renderer.scene
-    testing.expect(t,f.sync.synced && len(s.instances)==len(cubes) && len(s.lights)==len(lights))
+    testing.expect(t,f.sync.synced && drawn_count(&f.renderer)==len(cubes) && len(s.lights)==len(lights))
     testing.expect_value(t,sync_frame(f),0)
     testing.expect(t,!s.lights_changed && s.changes.count==0 && !s.changes.all,"a frame where nothing changed gives nothing")
 
@@ -80,6 +80,7 @@ the_sync_gives_the_renderer_only_what_changed :: proc(t:^testing.T) {
 given :: proc(t:^testing.T,s:^gpu.Scene_State) -> (by_object:map[u64]gpu.Gpu_Instance) {
     for instance,i in s.instances {
         object:=s.instance_keys[i].object
+        if object==0 {continue}
         testing.expectf(t,object not_in by_object,"object %x is drawn twice",object)
         held:=instance
         if at:=held.material_values;at!=0 {
@@ -150,7 +151,7 @@ a_world_copy_shown_in_its_place_is_drawn_the_same :: proc(t:^testing.T) {
     // And the first one again, with what changed in it meanwhile.
     core.remove(&f.world.meshes,entities[0])
     sync_frame(f,{index=1,generation=1})
-    testing.expect_value(t,len(s.instances),len(first)-1)
+    testing.expect_value(t,drawn_count(&f.renderer),len(first)-1)
 }
 
 // However the rows change, what the renderer has is what a sync that kept
@@ -198,7 +199,7 @@ changes_leave_the_renderer_what_a_world_given_whole_does :: proc(t:^testing.T) {
             testing.expect(t,usable && host.extras_instance_add(&f.app.extras,extra))
         }
         sync_frame(f)
-        if !testing.expectf(t,f.sync.synced && len(f.renderer.scene.instances)==len(f.sync.drawn.entities)+int(replacing),"frame %d: %d instances of %d",frame,len(f.renderer.scene.instances),len(f.sync.drawn.entities)) {return}
+        if !testing.expectf(t,f.sync.synced && drawn_count(&f.renderer)==len(f.sync.drawn.entities)+int(replacing),"frame %d: %d instances of %d",frame,drawn_count(&f.renderer),len(f.sync.drawn.entities)) {return}
         // In a frame after one with the visual instance: the mesh it replaced shows again.
         if frame%15!=13 {continue}
         s:=&f.renderer.scene
@@ -240,7 +241,7 @@ a_posed_mesh_is_the_instance_of_its_entity_and_a_visual_one_hides_it :: proc(t:^
     testing.expect(t,mesh_of(s,0)==cube && mesh_of(s,1)==cube && pose_of(s,0)==gpu.GPU_NONE && pose_of(s,1)==gpu.GPU_NONE)
     testing.expect(t,posed_set(&posed,b,{pose=pose,source=cube,deform=1}))
     testing.expect_value(t,frame(f,&posed),1)
-    testing.expect(t,mesh_of(s,0)==cube && mesh_of(s,1)==cube && pose_of(s,0)==gpu.GPU_NONE && pose_of(s,1)!=gpu.GPU_NONE && len(s.instances)==2,"the pose attaches to the shared source mesh")
+    testing.expect(t,mesh_of(s,0)==cube && mesh_of(s,1)==cube && pose_of(s,0)==gpu.GPU_NONE && pose_of(s,1)!=gpu.GPU_NONE && drawn_count(&f.renderer)==2,"the pose attaches to the shared source mesh")
     // And where its entity is: with the offset of what it hangs from, as any mesh.
     root:=core.create(&f.world.entities)
     core.add(&f.world.worlds,root,core.World_Transform{transform={rotation=1,scale=1},previous={rotation=1,scale=1}})
@@ -312,7 +313,7 @@ a_posed_mesh_is_the_instance_of_its_entity_and_a_visual_one_hides_it :: proc(t:^
             testing.expect(t,usable && host.extras_instance_add(&f.app.extras,extra) && host.extras_instance_add(&f.app.extras,lost))
         }
         touched:=frame(f,&posed)
-        testing.expectf(t,len(s.instances)==(shown?3:2) && hidden(s,0)==shown && !hidden(s,1),"pass %d: %d instances, the mesh hidden %v",pass,len(s.instances),hidden(s,0))
+        testing.expectf(t,drawn_count(&f.renderer)==(shown?3:2) && hidden(s,0)==shown && !hidden(s,1),"pass %d: %d instances, the mesh hidden %v",pass,drawn_count(&f.renderer),hidden(s,0))
         // While it keeps coming, or keeps away, nothing is given again.
         if pass==2 || pass==3 {testing.expect_value(t,touched,pass==2?0:1)}
         testing.expect_value(t,f.assets.stats.derived,shown?1:0)
@@ -324,7 +325,7 @@ a_posed_mesh_is_the_instance_of_its_entity_and_a_visual_one_hides_it :: proc(t:^
             testing.expect(t,usable && host.extras_instance_add(&f.app.extras,ghost))
         }
         touched:=frame(f,&posed)
-        testing.expect(t,f.assets.stats.derived==(pass==0?1:0) && touched==(pass==0?1:0) && len(s.instances)==(pass==0?3:2))
+        testing.expect(t,f.assets.stats.derived==(pass==0?1:0) && touched==(pass==0?1:0) && drawn_count(&f.renderer)==(pass==0?3:2))
     }
 }
 
@@ -351,10 +352,10 @@ a_sync_without_memory_leaves_an_empty_scene_until_a_frame_makes_it :: proc(t:^te
         }
         if done=f.sync.synced;done {break}
         refused=true
-        testing.expectf(t,len(f.renderer.scene.instances)==0,"a scene refused with %d requests served is empty",served)
+        testing.expectf(t,drawn_count(&f.renderer)==0,"a scene refused with %d requests served is empty",served)
     }
     testing.expect(t,done && refused,"refused without memory, and with it it is made")
-    testing.expect_value(t,len(f.renderer.scene.instances),len(f.sync.drawn.entities))
+    testing.expect_value(t,drawn_count(&f.renderer),len(f.sync.drawn.entities))
     testing.expect(t,len(f.sync.drawn.entities)>15)
 }
 
@@ -393,7 +394,7 @@ an_entity_whose_mesh_arrives_is_drawn_alone_once_it_arrived :: proc(t:^testing.T
     core.add(&f.world.meshes,arriving,Mesh_Renderer{mesh=rock,shadows=true})
     sync_frame(f)
     s:=&f.renderer.scene
-    testing.expect(t,len(s.instances)==len(cubes) && host.assets_arriving(&f.assets,rock),"the cubes draw while the mesh arrives")
+    testing.expect(t,drawn_count(&f.renderer)==len(cubes) && host.assets_arriving(&f.assets,rock),"the cubes draw while the mesh arrives")
     // What the application does between frames: a job reads it, and a frame takes it.
     for _ in 0..<4 {
         if !host.assets_arriving(&f.assets,rock) {break}
@@ -402,7 +403,7 @@ an_entity_whose_mesh_arrives_is_drawn_alone_once_it_arrived :: proc(t:^testing.T
     }
     testing.expect(t,!host.assets_arriving(&f.assets,rock),"it arrived")
     testing.expect_value(t,sync_frame(f),1)
-    testing.expect_value(t,len(s.instances),len(cubes)+1)
+    testing.expect_value(t,drawn_count(&f.renderer),len(cubes)+1)
     testing.expect_value(t,len(f.sync.arriving),0)
     testing.expect_value(t,sync_frame(f),0)
 }
@@ -564,11 +565,11 @@ a_generated_mesh_keeps_the_object_and_appearance_of_the_rows_it_replaces :: proc
     testing.expect(t,s.instances[0].meta.x&gpu.INSTANCE_UNSHADOWED!=0)
     core.disable(&w.generated,e)
     sync_frame(f)
-    testing.expect_value(t,len(s.instances),0)
+    testing.expect_value(t,drawn_count(&f.renderer),0)
     core.enable(&w.generated,e)
     sync_frame(f)
-    testing.expect_value(t,len(s.instances),1)
+    testing.expect_value(t,drawn_count(&f.renderer),1)
     core.remove(&w.generated,e)
     sync_frame(f)
-    testing.expect_value(t,len(s.instances),0)
+    testing.expect_value(t,drawn_count(&f.renderer),0)
 }

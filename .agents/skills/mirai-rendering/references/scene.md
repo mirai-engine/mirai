@@ -69,6 +69,9 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
 - `Posed_Meshes` (`posed_set`/`posed_drop`) swaps an entity's mesh to a GPU-posed copy (skin,
   deform, imprint, displaced terrain); `Posed_Mesh.replace_source` allows new topology with the
   same material slots (drop pose before removing source).
+- Entities take rows in blocks of `DRAWN_BLOCK`; rows without one are hidden (`scene_absent`) and
+  visual instances start at the next block, so spawns keep their index and the rows of batches.
+  `instance_object` of an empty row is 0. An unchanged visual instance is not given again.
 
 ## Instance batches
 

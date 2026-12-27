@@ -17,8 +17,8 @@ Simulated fluids are the external plugin `fluids`
   under it), from the first water in priority order over that eye, with the wave top and the dry
   cuts. The ways of the view alone read it (`media_clear`): the solid of the glass, its reflection
   from inside as part of its way, blends and particles, and the fog. The light coming down, the view
-  from above and the cameras of textures and portals ignore it. A river has no medium and a zone
-  keeps the start of the water around it.
+  from above and the cameras of textures and portals ignore it. A river has no medium. The
+  zones over the eye change that start by their weight there (`zones_start`), as what they absorb.
 - **One surface:** physics evaluates the waves and the shader repeats the same terms, so what floats
   matches what is drawn. Waves too short for the grid pass to the normal, and what does not fit in a
   pixel, to the roughness.

@@ -294,6 +294,10 @@ occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes
 @(private)
 INSTANCE_ABSENT :: Gpu_Instance{meta = {0, 0, 0, INSTANCE_FLAG_HIDDEN}, pose_slot = GPU_NONE}
 
+// Whether a row holds no instance (scene_absent): one that does is in a layer or of a viewmodel.
+@(private)
+instance_absent :: proc "contextless" (inst: Gpu_Instance) -> bool {return inst.meta == INSTANCE_ABSENT.meta}
+
 // An instance that changed what it covers: the box of the frame before, then
 // the one now.
 @(private)
@@ -524,7 +528,9 @@ Scene_State :: struct {
 	instances_dirty:      bool,
 	touched:              [dynamic]u64, // a bit by instance that goes to the GPU alone: changed since the last upload, or drawn in motion by it
 	touched_count:        int,
-	hidden_count:         int,          // instances of the set that are hidden
+	hidden_count:         int,          // instances of the set that are hidden, those absent too
+	absent_count:         int,          // rows that hold no instance (scene_absent)
+	absent_first:         u32,          // the first of them
 	tlas_nodes_dirty:     bool,         // the nodes changed and the instances did not: a move
 	tlas_refs_dirty:      bool,         // with them, their references: the tree was built again
 	tlas_cost:            f32,          // of the tree when it was built: tlas_refit
@@ -1161,7 +1167,7 @@ instances_classify :: proc(s: ^Scene_State) {
 @(private = "file")
 instance_classify :: proc(s: ^Scene_State, i: u32) {
 	inst := &s.instances[i]
-	if int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {return}
+	if instance_absent(inst^) || int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {return}
 	mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
 	a := instance_alpha(s, mesh, inst.meta.y, inst.material_values)
 	instance_lists_set(s, i, a)
@@ -2015,13 +2021,13 @@ tlas_build :: proc(s: ^Scene_State) {
 	s.tlas_stale, s.tlas_moved = false, false
 	items := s.tlas_items[:]
 	batches := s.batch.built && s.batch.built_instances == len(s.instances) && len(s.batch.traced) > 0
-	// The instances of the viewmodels are in no ray structure (viewmodel.odin).
-	viewmodels := len(s.viewmodel_instances) > 0
-	if batches || viewmodels {
+	// The instances of the viewmodels are in no ray structure (viewmodel.odin), nor are the rows without one.
+	apart := len(s.viewmodel_instances) > 0 || s.absent_count > 0
+	if batches || apart {
 		clear(&s.tlas_scratch)
 		clear(&s.tlas_scratch_refs)
 		for item, i in s.tlas_items {
-			if viewmodels && s.instances[i].meta.x & INSTANCE_VIEWMODEL != 0 {continue}
+			if apart && (s.instances[i].meta.x & INSTANCE_VIEWMODEL != 0 || instance_absent(s.instances[i])) {continue}
 			append(&s.tlas_scratch, item)
 			append(&s.tlas_scratch_refs, u32(i))
 		}
@@ -2034,7 +2040,7 @@ tlas_build :: proc(s: ^Scene_State) {
 		items = s.tlas_scratch[:]
 	}
 	built := bvh_build(items, 2, &s.tlas_nodes, &s.tlas_refs)
-	if built && (batches || viewmodels) {
+	if built && (batches || apart) {
 		for &ref in s.tlas_refs {ref = s.tlas_scratch_refs[ref]}
 	}
 	if !built {
@@ -2549,13 +2555,30 @@ scene_instance_was :: proc(r: ^Renderer, descriptor, from: u32) -> bool {
 // scene does not have.
 scene_instance_placed :: proc(r: ^Renderer, descriptor: u32) -> (mesh: Mesh_Handle, transform: Mat4, ok: bool) {
 	s := &r.scene
-	if int(descriptor) >= len(s.instances) {return}
+	if int(descriptor) >= len(s.instances) || instance_absent(s.instances[descriptor]) {return}
 	inst := &s.instances[descriptor]
 	mesh = Mesh_Handle(inst.meta.x & INSTANCE_MESH_MASK)
 	rows := origin_to_world(inst.world, -r.origin)
 	transform = 1
 	for row in 0 ..< 3 {for col in 0 ..< 4 {transform[row, col] = rows[row][col]}}
 	return mesh, transform, true
+}
+
+// The descriptor of the instance at a place among those the scene holds,
+// which does not count the rows without one: one run of them (scene_absent).
+scene_instance_at :: proc(r: ^Renderer, place: u32) -> u32 {
+	return place if place < r.scene.absent_first else place + u32(r.scene.absent_count)
+}
+
+// Whether the row of an instance still shows the mesh and the pose of the
+// description it was last given: removing either leaves the row without it,
+// and a new one may take the handle. False for a descriptor without one.
+scene_instance_held :: proc(r: ^Renderer, descriptor: u32, desc: Instance_Desc) -> bool {
+	s := &r.scene
+	if int(descriptor) >= len(s.instances) || instance_absent(s.instances[descriptor]) {return false}
+	mesh := s.instances[descriptor].meta.x & INSTANCE_MESH_MASK
+	linked := s.instance_prev[descriptor] >= 0 || int(mesh) < len(s.meshes) && s.meshes[mesh].first_instance == i32(descriptor)
+	return linked && mesh == u32(desc.mesh) && (desc.pose == 0 || s.instance_pose[descriptor] == desc.pose)
 }
 
 scene_instance_pose :: proc(r: ^Renderer, descriptor: u32) -> Pose_Handle {
@@ -2618,6 +2641,24 @@ instances_reserve :: proc(s:^Scene_State,count:int) -> bool {
            reserve(&s.tlas_nodes,count*2+1)==nil && reserve(&s.tlas_refs,max(count,1))==nil
 }
 
+// The tables with rows up to count, which are to be written. False, as they were, without memory.
+@(private="file")
+instances_resize :: proc(s:^Scene_State,count:int) -> bool {
+    before:=len(s.instances)
+    if resize(&s.instances,count)!=nil || resize(&s.instance_next,count)!=nil || resize(&s.instance_prev,count)!=nil ||
+       resize(&s.instance_pose,count)!=nil || resize(&s.instance_pose_next,count)!=nil || resize(&s.instance_pose_prev,count)!=nil ||
+       resize(&s.overlays,count)!=nil || resize(&s.instance_keys,count)!=nil || resize(&s.tlas_items,count)!=nil ||
+       resize(&s.instance_lists,count)!=nil || resize(&s.hw_instances,count)!=nil || resize(&s.touched,(count+63)/64)!=nil {
+        base.truncate(&s.instances,before);base.truncate(&s.instance_next,before);base.truncate(&s.instance_prev,before)
+        base.truncate(&s.instance_pose,before);base.truncate(&s.instance_pose_next,before);base.truncate(&s.instance_pose_prev,before)
+        base.truncate(&s.overlays,before);base.truncate(&s.instance_keys,before);base.truncate(&s.tlas_items,before)
+        base.truncate(&s.instance_lists,before);base.truncate(&s.hw_instances,before);base.truncate(&s.touched,(before+63)/64)
+        return false
+    }
+    for i in before..<count {s.instance_pose_next[i],s.instance_pose_prev[i]=-1,-1}
+    return true
+}
+
 // False when the instance is past the tables and they have no room for it
 // (instances_reserve makes it): nothing is written. changes: what of what
 // it alone shows is other than given.held held.
@@ -2627,20 +2668,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
     desc:=desc
     // An unposed instance whose material programs move its vertices shows its displaced Pose_Slot.
     pose_handle:=displaced_pose(r,desc)
-    count:=int(index)+1
-    if before:=len(s.instances);count>before {
-        if resize(&s.instances,count)!=nil || resize(&s.instance_next,count)!=nil || resize(&s.instance_prev,count)!=nil ||
-           resize(&s.instance_pose,count)!=nil || resize(&s.instance_pose_next,count)!=nil || resize(&s.instance_pose_prev,count)!=nil ||
-           resize(&s.overlays,count)!=nil || resize(&s.instance_keys,count)!=nil || resize(&s.tlas_items,count)!=nil ||
-           resize(&s.instance_lists,count)!=nil || resize(&s.hw_instances,count)!=nil || resize(&s.touched,(count+63)/64)!=nil {
-            base.truncate(&s.instances,before);base.truncate(&s.instance_next,before);base.truncate(&s.instance_prev,before)
-            base.truncate(&s.instance_pose,before);base.truncate(&s.instance_pose_next,before);base.truncate(&s.instance_pose_prev,before)
-            base.truncate(&s.overlays,before);base.truncate(&s.instance_keys,before);base.truncate(&s.tlas_items,before)
-            base.truncate(&s.instance_lists,before);base.truncate(&s.hw_instances,before);base.truncate(&s.touched,(before+63)/64)
-            return {},false
-        }
-        for i in before..<count {s.instance_pose_next[i],s.instance_pose_prev[i]=-1,-1}
-    }
+    if int(index)>=len(s.instances) && !instances_resize(s,int(index)+1) {return {},false}
 		mesh := s.meshes[desc.mesh]
 		pose := pose_get(s, pose_handle)
 		// The cut rays trace an instance with stays while it shows the same mesh
@@ -2736,16 +2764,68 @@ instance_unlink :: proc(s:^Scene_State,index:u32) {
     if after>=0 {s.instance_prev[after]=before}
     pose_unlink_instance(s,index)
     if inst.meta.w&INSTANCE_FLAG_HIDDEN!=0 {s.hidden_count-=1}
+    if instance_absent(inst) {s.absent_count-=1}
     if inst.meta.w&INSTANCE_HIGHLIGHT_MASK!=0 {s.highlighted-=1}
     if inst.meta.w&(INSTANCE_FLAG_HIDDEN|INSTANCE_FLAG_TRANSLUCENT)==0 {
         for layer in s.overlays[index].entries[:s.overlays[index].count] {if layer.enabled {s.overlay_count-=1}}
     }
 }
 
+// What the scene keeps of an instance that goes, before its row does or holds none.
+@(private="file")
+instance_gone :: proc(s:^Scene_State,index:u32) {
+    inst:=&s.instances[index]
+    if inst.meta.x&INSTANCE_FLAG_DECAL!=0 {s.decals_stale=true}
+    occluder_moved(s,OCCLUDERS_MANY,inst^,INSTANCE_ABSENT)
+    instance_changed_near(s,inst)
+    if pose_displaced(s,s.instance_pose[index]) {s.displaced_stale=true}
+    if inst.meta.x&INSTANCE_VIEWMODEL!=0 {viewmodel_keep(s,index,false)}
+    instance_unlink(s,index)
+    material_users_unlink(s,index)
+    instance_lists_set(s,index,{})
+    instance_material_values_release(s,inst)
+}
+
+// The rows from first to before end hold no instance: nothing draws them and
+// no ray meets them, until scene_update gives them one. They keep the index
+// of what comes after them, and so the rows of the batches, while the
+// instances before them come and go. False without memory, or with first past
+// the instances: nothing changes.
+scene_absent :: proc(r:^Renderer,first,end:u32) -> bool {
+    s:=&r.scene
+    old:=len(s.instances)
+    if int(first)>old {return false}
+    if int(end)>old && !(instances_reserve(s,int(end)) && instances_resize(s,int(end))) {
+        set_error(r,"scene of %d instances: out of memory",end)
+        return false
+    }
+    changed:=false
+    for index in first..<end {
+        if int(index)<old {
+            if instance_absent(s.instances[index]) {continue}
+            instance_gone(s,index)
+            instance_touch(s,index)
+        }
+        changed=true
+        s.instances[index]=INSTANCE_ABSENT
+        s.instance_next[index],s.instance_prev[index]=-1,-1
+        s.overlays[index],s.instance_keys[index],s.tlas_items[index]={},{},{}
+        s.hw_instances[index]={custom_index=index}
+        s.hidden_count+=1
+        s.absent_count+=1
+    }
+    s.absent_first=first
+    if !changed {return true}
+    s.instance_revision+=1
+    s.instances_dirty||=len(s.instances)!=old
+    s.ray_cuts_stale,s.tlas_stale,s.tlas_dirty,s.bounds_stale,s.active_programs_dirty=true,true,true,true,true
+    return true
+}
+
 // Replaces a range of the instances, optionally appending or truncating its
 // suffix: the index of an instance is the place it was given at. An instance
-// given again as it is changes nothing and goes nowhere: whoever gives the
-// same ones in every frame keeps no copy to compare them with. An instance
+// given again as it is changes nothing and goes nowhere, for what it costs to
+// make it again (scene_instance_held spares it). An instance
 // given again with its identity (object, copy owner and variant) at its index
 // is drawn in motion from where it was. False for a mesh the scene does not
 // have, and without memory for the instances it appends: none is changed.
@@ -2796,7 +2876,10 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
             layers=s.overlays[index]
             flags=inst.meta.w
             glowed=instance_emission(s,inst.material_values)!={}
-            if s.instance_keys[index]==(Instance_Key{desc.object_id,desc.copy_owner,desc.copy_variant}) {
+            // The tree of the rays has no reference to a row that held none.
+            held:=!instance_absent(inst)
+            if !held {s.tlas_stale,s.tlas_dirty=true,true}
+            if held && s.instance_keys[index]==(Instance_Key{desc.object_id,desc.copy_owner,desc.copy_variant}) {
                 for row in 0..<3 {for col in 0..<4 {previous[row,col]=s.instances[index].world[row][col]}}
                 given=instance_given(inst)
             } else {
@@ -2841,17 +2924,7 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
         instance_touch(s, index)
     }
     if truncate && end<old {
-        for index in end..<old {
-            if s.instances[index].meta.x&INSTANCE_FLAG_DECAL!=0 {s.decals_stale=true}
-            occluder_moved(s,OCCLUDERS_MANY,s.instances[index],INSTANCE_ABSENT)
-            instance_changed_near(s,&s.instances[index])
-            if pose_displaced(s,s.instance_pose[index]) {s.displaced_stale=true}
-            if s.instances[index].meta.x&INSTANCE_VIEWMODEL!=0 {viewmodel_keep(s,u32(index),false)}
-            instance_unlink(s,u32(index))
-            material_users_unlink(s,u32(index))
-            instance_lists_set(s,u32(index),{})
-            instance_material_values_release(s,&s.instances[index])
-        }
+        for index in end..<old {instance_gone(s,u32(index))}
         s.ray_cuts_stale=true
         base.truncate(&s.instances,end);base.truncate(&s.instance_next,end);base.truncate(&s.instance_prev,end)
         base.truncate(&s.instance_lists,end)

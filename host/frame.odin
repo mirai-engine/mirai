@@ -449,7 +449,9 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     // A manual step shows the tick it just ran. UI redraws between steps keep that sample.
     if stepped {f.alpha=1}
     else if phases!={.Ui} {f.alpha=f32(clamp((f.accumulator-f.lag)/tick,0,1))}
-    for phase in ([4]core.Phase{.Frame,.Late,.Ui,.Render}) {run_phase(app,loop,phase,phases,world,nil)}
+    for phase in ([3]core.Phase{.Frame,.Late,.Ui}) {run_phase(app,loop,phase,phases,world,nil)}
+    if .Render in phases {extract_part(app,&zone)}
+    run_phase(app,loop,.Render,phases,world,nil)
     if app.info.events_age!=nil {app.info.events_age(world,due>0)}
 }
 
@@ -537,6 +539,7 @@ app_editor_frame :: proc(app:^App,world,editor:rawptr,played:=false) {
         ran:core.Phases
         for played in app.played[:app.played_count] {if played.world==world {ran+=played.phases}}
         for phase in core.Phase {
+            if phase==.Render {extract_part(app,&zone)}
             switch {
             case phase==.Fixed:
             case phase in ran && phase!=.Render: run_editor_only(app,phase,world,editor)
@@ -557,8 +560,19 @@ app_editor_frame :: proc(app:^App,world,editor:rawptr,played:=false) {
         }
         input^=tick
     }
-    for phase in core.Phase {run_phase(app,loop,phase,ALL_PHASES,world,editor)}
+    for phase in core.Phase {
+        if phase==.Render {extract_part(app,&zone)}
+        run_phase(app,loop,phase,ALL_PHASES,world,editor)
+    }
     if app.info.events_age!=nil {app.info.events_age(world,true)}
+}
+
+// What a world gives the renderer (its Render phase) costs the same in a game
+// as in the editor: it is a part of the frame by itself, after that of the loop.
+@(private)
+extract_part :: proc(app:^App,zone:^base.Profile_Scope) {
+    base.profile_end(zone^)
+    zone^=profile_part(app,"extract")
 }
 
 // The functions of the editor loop in a phase that the game loop does not also call, in order.

@@ -24,6 +24,8 @@ import mm "mirai:std/math"
 // How far behind the face of a mirror its body is, so that the mask of the face covers it, and how thick.
 BODY_BEHIND :: 0.002
 BODY_DEPTH :: 0.01
+// How tall, in pixels of a view, an opening has to be for the frame to pay for the nested views.
+NESTED_PIXELS :: 16
 
 // Two portals in one room each bring its lights: twice the lights that reach them.
 PORTAL_LIGHT_CAPACITY :: 16
@@ -67,6 +69,7 @@ Portals_Gpu :: struct {
     constants:Gpu_Portals,      // without the places of the gates, which each view gives them (constants_relative)
     last:[PORTAL_CAPACITY]Gate, // of the last frame
     last_count:int,
+    nested:bool, // some view of this frame looks into a gate large enough in it: the views draw what is through them
 }
 
 // A light behind a gate, kept among the strongest PORTAL_LIGHT_CAPACITY.
@@ -123,9 +126,10 @@ gate_make :: proc(
     return gate,true
 }
 
-// What a view of the frame sees of the portals: where from, and its frustum relative to there.
+// What a view of the frame sees of the portals: where from, its frustum relative to there, and the pixels a metre
+// across covers a metre away, or at any distance in an orthographic one.
 @(private)
-Gate_View :: struct {eye:[3]f32,ortho:bool,frustum:mm.Frustum}
+Gate_View :: struct {eye:[3]f32,ortho:bool,frustum:mm.Frustum,pixels:f32}
 
 @(private)
 gate_view :: proc "contextless" (view:core.View) -> (v:Gate_View) {
@@ -141,7 +145,32 @@ gate_view :: proc "contextless" (view:core.View) -> (v:Gate_View) {
     // An off-center frustum: the middle of the projection moves by the shift, in halves of the view.
     if view.projection!=.Custom {for column in 0..<4 {for axis in 0..<2 {lens[axis,column]+=view.shift[axis]*lens[3,column]}}}
     v.frustum=mm.frustum_from_matrix(lens*mm.view_matrix({},view.rotation))
+    v.pixels=view.size.y>0?0.5*abs(lens[1,1])*view.size.y:max(f32)
     return
+}
+
+// The view of a camera that draws into a texture, as gate_view reads it.
+@(private)
+texture_view :: proc "contextless" (camera:erender.Pass_Camera,rect:[4]i32) -> core.View {
+    return {
+        position=camera.position,rotation=mm.quat_look(camera.forward,camera.up),fov=camera.fov_y*mm.RAD_PER_DEG,near=camera.near,far=camera.far,
+        size={f32(rect.z),f32(rect.w)},projection=core.View_Projection(camera.projection),height=camera.height,shift=camera.shift,custom=camera.custom,
+    }
+}
+
+// Whether a view looks into a gate: its front is toward the eye and its opening in the frustum.
+@(private)
+gate_seen :: proc "contextless" (gate:Gate,view:Gate_View) -> bool {
+    from:=gate.entrance.position-view.eye
+    return (view.ortho || linalg.dot(gate.plane.xyz,from)<=0) && mm.frustum_overlaps_sphere(view.frustum,{from,0.5*linalg.length(gate.entrance.scale.xy)})
+}
+
+// Whether a view looks into a gate that may cover NESTED_PIXELS in it, however it is turned.
+@(private)
+gate_nested :: proc "contextless" (gate:Gate,view:Gate_View) -> bool {
+    if !gate_seen(gate,view) {return false}
+    away:=view.ortho?1:math.sqrt(opening_distance2(gate.entrance,view.eye))
+    return linalg.length(gate.entrance.scale.xy)*view.pixels>=NESTED_PIXELS*away
 }
 
 // How a gate ranks among those of the frame: one a view looks into, its front
@@ -150,10 +179,8 @@ gate_view :: proc "contextless" (view:core.View) -> (v:Gate_View) {
 @(private)
 gate_rank :: proc "contextless" (gate:Gate,views:[]Gate_View) -> (rank:Ranked) {
     rank={distance2=max(f32),behind=true}
-    radius:=0.5*linalg.length(gate.entrance.scale.xy)
-    for &view in views {
-        from:=gate.entrance.position-view.eye
-        seen:=(view.ortho || linalg.dot(gate.plane.xyz,from)<=0) && mm.frustum_overlaps_sphere(view.frustum,{from,radius})
+    for view in views {
+        seen:=gate_seen(gate,view)
         distance2:=opening_distance2(gate.entrance,view.eye)
         if rank.behind==!seen {rank.distance2=min(rank.distance2,distance2)} else if seen {rank.distance2,rank.behind=distance2,false}
     }
@@ -214,14 +241,14 @@ mirror_body :: proc(gate:Gate,ellipse:bool,material:u32,layers:^core.Table(erend
 
 // The portals of the world into the frame: the gates of those that rank first
 // for its views, the lights behind each one but the mirrors, the body of every
-// mirror, and the pass that gives every view its nested views.
+// mirror, and the pass that gives every view its gates and, while some view looks into one, its nested views.
 @(step="render",loops="game editor",after="render_sync camera_local_views")
 portals_render :: proc(
     state:^Portals_Gpu,portals:^core.Table(Portal,.Read),worlds:^core.Table(core.World_Transform,.Read),sections:^core.Table(scene.Scene_Reference,.Read),
     points:^core.Table(erender.Point_Light,.Read),spots:^core.Table(erender.Spot_Light,.Read),rects:^core.Table(erender.Rect_Light,.Read),
     layers:^core.Table(erender.Layers,.Read),highlights:^core.Table(erender.Highlight,.Read),outlines:^core.Table(erender.Outline,.Read),
     hidden:^core.Table(erender.Hidden,.Read),parents:^core.Table(core.Parent,.Read),assets:^host.Assets,renderer:^erender.Renderer,extras:^host.Frame_Extras,frame:core.Frame_Time,
-    view:core.View,locals:core.Ref(cam.Local_Views),seats:core.Ref(inp.Seats),
+    view:core.View,locals:core.Ref(cam.Local_Views),seats:core.Ref(inp.Seats),app:^host.App,
 ) {
     state.last=state.gates
     state.last_count=state.count
@@ -236,7 +263,9 @@ portals_render :: proc(
     // With several players at this machine, the frame is their views.
     views:[inp.LOCAL_CAPACITY]Gate_View
     view_count:=1
-    views[0]=gate_view(view)
+    shown:=view
+    if app!=nil {shown.shift+=app.scene_shift}
+    views[0]=gate_view(shown)
     if locals.ptr!=nil && seats.ptr!=nil && seats.local_count>1 {
         view_count=min(seats.local_count,len(views))
         for &own,i in locals.items[:view_count] {views[i]=gate_view(own)}
@@ -303,7 +332,20 @@ portals_render :: proc(
             gate_lights_add(&gates,erender.rect_desc(world,core.at(rects,row),assets),.Rect)
         }
     }
-    erender.frame_node(renderer,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state})
+    portals_node(state,renderer,extras,views[:view_count])
+}
+
+// The pass of the portals of the frame. It asks for nested views, which cost every view of the frame, only while
+// one of those views or of those drawn into a texture looks into a gate large enough in it.
+@(private)
+portals_node :: proc(state:^Portals_Gpu,renderer:^erender.Renderer,extras:^host.Frame_Extras,views:[]Gate_View) {
+    state.nested=false
+    for gate in state.gates[:state.count] {
+        for view in views {state.nested||=gate_nested(gate,view)}
+        for &drawn in extras.texture_views[:extras.texture_view_count] {state.nested||=gate_nested(gate,gate_view(texture_view(drawn.camera,drawn.rect)))}
+    }
+    uses:=[1]erender.Render_Use{{resource=.Nested_Views,access=.Write}}
+    erender.frame_node(renderer,{stage=.Mask,name="portals",uses=state.nested?uses[:]:nil,record=portals_record,user=state})
 }
 
 // The constants of the portals for a view whose places are relative to
@@ -333,6 +375,7 @@ portals_record :: proc(pass:^erender.Pass,user:rawptr) {
     if len(data)<size_of(Gpu_Portals) || state.pipeline==0 {return}
     constants:=constants_relative(state,pass.origin)
     mem.copy(raw_data(data),&constants,size_of(Gpu_Portals))
+    if !state.nested {return}
     of :: proc(gate:^Gate,origin:[3]f32) -> (plane:[4]f32,corners:[4][3]f32,view:erender.Nested_View) {
         // The plane of the opening, relative to the origin as the eye is.
         plane=erender.origin_plane_through(gate.plane,gate.entrance.position,origin)

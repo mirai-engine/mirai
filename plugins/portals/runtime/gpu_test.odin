@@ -118,6 +118,7 @@ a_surface_seen_only_in_a_mirror_keeps_its_reflectance_and_layers :: proc(t: ^tes
 	defer free(state)
 	state.gates[0] = mirror_gate({position = {0, 1, -3}, rotation = 1, scale = {2, 2, 1}})
 	state.count = 1
+	state.nested = true
 	state.constants.count = 1
 	for _ in 0 ..< 3 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
@@ -170,6 +171,7 @@ a_mirror_shows_the_body_of_the_player_and_never_its_viewmodel :: proc(t: ^testin
 	defer free(state)
 	state.gates[0] = mirror_gate({position = {0, 1.2, -2}, rotation = 1, scale = {3, 2.4, 1}})
 	state.count = 1
+	state.nested = true
 	state.constants.count = 1
 	for _ in 0 ..< 3 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
@@ -215,6 +217,7 @@ a_lit_floor_seen_in_a_mirror_is_lit_as_seen_directly :: proc(t: ^testing.T) {
 	defer free(state)
 	state.gates[0] = mirror_gate({position = {0, 1, -2}, rotation = 1, scale = {4, 2, 1}})
 	state.count = 1
+	state.nested = true
 	state.constants.count = 1
 	for _ in 0 ..< 4 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
@@ -290,6 +293,7 @@ portal_lit :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: i
 	defer free(state)
 	state.gates[0] = portal_gate(entrance, exit)
 	state.count = 1
+	state.nested = true
 	state.constants.count = 1
 	exits, throughs := [1]mm.Transform{exit}, [1]mm.Transform{through_of(entrance, exit)}
 	sizes := [1][2]f32{{2, 2}}

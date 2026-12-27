@@ -485,7 +485,8 @@ SPOT_MAX :: 89*mm.RAD_PER_DEG
 // What the renderer has of the world it was last given, which it cannot
 // answer itself: the entity of each instance and of each light, and those
 // that need something of every frame. The instances of the scene of the renderer are
-// those of drawn, at the same index, then the visual instances of the frame.
+// those of drawn, at the same index, then the visual instances of the frame
+// from the next multiple of DRAWN_BLOCK, with no instance between.
 // One per application: a world shown in place of another gives the renderer
 // everything again, as changes of every row.
 @(storage,life="host")
@@ -501,6 +502,9 @@ Render_Sync :: struct {
     under:[dynamic]core.Entity,   // scratch: the entities a table changed, and what hangs from them
     made:[dynamic]u32,            // scratch: the instances made again in the frame
     shown:[dynamic]gpu.Instance_Desc, // scratch: a run of them, as the renderer takes it
+    extras:[dynamic]gpu.Instance_Desc, // the visual instances as the renderer was last given them, from its instance extras_first
+    extras_first:int, // -1: it has none of them
+    extras_epoch:u64, // gpu.materials_epoch then
     lerping:[dynamic]core.Entity,  // drawn between their previous place and their transform (Drawn.lerp)
     deriving:[dynamic]core.Entity, // their rows derive from the values of their materials (Drawn.derives)
     replaced:[dynamic]core.Entity, // hidden while a visual instance is drawn in their place (Drawn.replaced)
@@ -529,6 +533,10 @@ Render_Sync :: struct {
     synced:bool,
     starved:bool, // a list had no memory in the frame (push)
 }
+
+// The instances of the world take room by this many, so what comes and goes
+// among them leaves the index of the visual instances, and the rows of the batches after them.
+DRAWN_BLOCK :: 256
 
 // What the sync keeps of the instance of an entity.
 Drawn :: struct {
@@ -934,7 +942,7 @@ render_sync :: proc(
             for e in users {instance_changed(sync,e)}
             continue
         }
-        if !whole && !reloaded && len(sync.deriving)>0 {
+        if change.kind==.Material && !whole && !reloaded && len(sync.deriving)>0 {
             if _,err:=map_insert(&sync.changed_materials,change.id,true);err!=nil {sync_fail(sync,r);return}
         }
     }
@@ -1010,16 +1018,17 @@ render_sync :: proc(
     // The renderer leaves where it is what did not move, and as it is what has the same tint.
     if len(sync.moved)>0 {gpu.scene_move(r,sync.moved[:],sync.moved_transforms[:],sync.moved_anchors[:])}
     if len(sync.tinted)>0 {gpu.scene_tint(r,sync.tinted[:],sync.tinted_colors[:],sync.tinted_emissions[:],sync.tinted_values[:])}
-    // The visual instances of the frame, after those of the world: the renderer leaves as it is each one it has, and what is past them goes.
+    // The visual instances of the frame, after those of the world.
     host.assets_commit(a)
-    if !gpu.scene_update(r,u32(len(sync.drawn.entities)),extras,true) {sync_fail(sync,r);return}
+    extras_given,kept:=extras_give(sync,r,extras)
+    if !kept {sync_fail(sync,r);return}
     // The derived rows in use, when a round of them was opened, some were derived or the visual instances show other rows than in the last one: those of the batches, of the instances that derive theirs and of the visual instances.
-    rows:=u64(len(extras))
-    for &instance in extras {
+    rows:=extras_given?u64(len(extras)):sync.extra_rows
+    if extras_given {for &instance in extras {
         rows=rows*31+u64(instance.material)
         for row in instance.slot_materials {rows=rows*31+u64(row)}
         for layer in instance.overlays.entries {rows=rows*31+u64(layer.material)}
-    }
+    }}
     if a.appearance!=sync.assets_appearance || a.stats.derived!=sync.derived || rows!=sync.extra_rows {
         if a.appearance==sync.assets_appearance {host.assets_appearance_begin(a)}
         batches_retain(a,r)
@@ -1146,6 +1155,7 @@ sync_changes :: proc(sync:^Render_Sync,t:Sync_Tables) -> (c:Sync_Changes,whole:b
 @(private)
 sync_forget :: proc(sync:^Render_Sync,r:^gpu.Renderer) {
     core.entity_map_clear(&sync.drawn)
+    sync.extras_first=-1
     for _,users in sync.mesh_users {delete(users)}
     clear(&sync.mesh_users)
     clear(&sync.changed_materials)
@@ -1160,6 +1170,35 @@ sync_forget :: proc(sync:^Render_Sync,r:^gpu.Renderer) {
     sync.starved=false
 }
 
+// Gives the renderer the visual instances of the frame from the block after
+// the instances of the world, those alone that are other than it has, and
+// takes what is past them. given: some were, or went.
+@(private)
+extras_give :: proc(sync:^Render_Sync,r:^gpu.Renderer,extras:[]gpu.Instance_Desc) -> (given,ok:bool) {
+    world:=len(sync.drawn.entities)
+    first:=mem.align_forward_int(world,DRAWN_BLOCK)
+    if !gpu.scene_absent(r,u32(world),u32(first)) {return}
+    // What an instance holds over the rows it shows is of their values then, and one refused asks for room again.
+    epoch:=gpu.materials_epoch(r)
+    stale:=epoch!=sync.extras_epoch
+    same:=first==sync.extras_first && gpu.scene_values_refused(r)==0
+    given=!same || len(extras)!=len(sync.extras)
+    had:=same?min(len(sync.extras),len(extras)):0
+    // A few that arrive over several frames do not copy the rest each time.
+    if count:=len(extras);(count>cap(sync.extras) || sync.extras==nil) && reserve(&sync.extras,count+max(16,count/4))!=nil {return}
+    if resize(&sync.extras,len(extras))!=nil {return}
+    sync.extras_first,sync.extras_epoch=first,epoch
+    for i:=0;i<len(extras); {
+        from:=i
+        for ;i<len(extras) && (i>=had || stale && extras[i].material_values.count>0 || extras[i]!=sync.extras[i] || !gpu.scene_instance_held(r,u32(first+i),extras[i]));i+=1 {}
+        if i==from {i+=1;continue}
+        if !gpu.scene_update(r,u32(first+from),extras[from:i]) {return}
+        copy(sync.extras[from:i],extras[from:i])
+        given=true
+    }
+    return given,gpu.scene_update(r,u32(first+len(extras)),nil,true)
+}
+
 // The renderer without lights, the last going first.
 @(private)
 lights_clear :: proc(r:^gpu.Renderer) {
@@ -1171,6 +1210,7 @@ lights_clear :: proc(r:^gpu.Renderer) {
 @(private)
 sync_fail :: proc(sync:^Render_Sync,r:^gpu.Renderer) {
     gpu.scene_update(r,0,nil,true)
+    sync.extras_first=-1
     sync.synced,sync.starved=false,false
 }
 

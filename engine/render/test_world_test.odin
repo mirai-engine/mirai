@@ -95,6 +95,10 @@ sync_fixture_destroy :: proc(f:^Sync_Fixture) {
     gpu.program_catalog_destroy(&f.renderer.programs)
 }
 
+// How many instances the renderer has, without the rows between those of the world and the visual ones.
+@(private)
+drawn_count :: proc(r:^gpu.Renderer) -> int {return len(r.scene.instances)-r.scene.absent_count}
+
 // A cube of the fixture's world at x.
 @(private)
 sync_cube :: proc(f:^Sync_Fixture,x:f32) -> core.Entity {

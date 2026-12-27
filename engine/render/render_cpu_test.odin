@@ -2,6 +2,7 @@ package render
 
 import "core:testing"
 import "core:mem"
+import "mirai:asset"
 import "mirai:host"
 import "mirai:core"
 import gpu "mirai:render"
@@ -152,4 +153,116 @@ sync_reuses_room_for_visual_instances_and_places_each_change_once :: proc(t:^tes
         testing.expect_value(t,track.total_allocation_count,before)
         testing.expect(t,touched==0 && len(f.sync.made)==0 && len(f.sync.moved)==0 && len(f.sync.tinted)==0)
     }
+}
+
+// The visual instances of a frame, as the chunks of a terrain, keep their index while the entities of the world
+// come and go within a block, so neither they nor the rows of the batches after them go to the GPU again.
+@(test)
+entities_that_come_and_go_leave_the_index_of_the_visual_instances :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    cubes:[dynamic]core.Entity
+    defer delete(cubes)
+    for i in 0..<DRAWN_BLOCK-2 {append(&cubes,sync_cube(f,f32(i)))}
+    extra:=gpu.Instance_Desc{mesh=f.assets.shapes[.Cube].handle,transform=1,tint=1}
+    frame :: proc(f:^Sync_Fixture,extra:gpu.Instance_Desc) -> int {
+        extra:=extra
+        for i in 0..<3 {extra.object_id=u64(1000001+i);host.extras_instance_add(&f.app.extras,extra)}
+        return sync_frame(f)
+    }
+    frame(f,extra)
+    f.renderer.settings.ground_chunks=1
+    s:=&f.renderer.scene
+    // A step past the block and back moves them once each way.
+    for c in ([]struct{come,go,first,touched:int}{{0,0,256,0},{1,0,256,1},{0,1,256,1},{1,1,256,1},{3,0,512,-1},{0,1,256,-1},{0,5,256,5},{0,0,256,0}}) {
+        for _ in 0..<c.go {core.destroy(&f.world.entities,pop(&cubes))}
+        for _ in 0..<c.come {append(&cubes,sync_cube(f,-1))}
+        length,revision:=len(s.instances),instance_revision(&f.renderer)
+        s.instances_dirty=false
+        touched:=frame(f,extra)
+        if !testing.expectf(t,drawn_count(&f.renderer)==len(cubes)+3 && len(s.instances)==c.first+3 && s.hidden_count==s.absent_count,"%v: %d instances, %d absent",c,len(s.instances),s.absent_count) {return}
+        for i in 0..<3 {testing.expect_value(t,instance_object(&f.renderer,c.first+i),u64(1000001+i))}
+        for i in len(cubes)..<c.first {testing.expect_value(t,instance_object(&f.renderer,i),0)}
+        testing.expectf(t,s.instances_dirty==(len(s.instances)!=length),"%v: the table goes whole only with another length",c)
+        testing.expectf(t,c.touched<0 || touched==c.touched,"%v: %d go",c,touched)
+        testing.expect(t,(instance_revision(&f.renderer)!=revision)==(c.come+c.go>0),"who keeps an index is told")
+        // What names a visual instance past those of the world finds it past the empty rows.
+        testing.expect(t,ground_chunk_set(&f.renderer,{},{instance=u32(len(cubes)+2),size=8,revision=1}),f.renderer.error)
+        testing.expect_value(t,f.renderer.ground.slots[0].chunk.instance,u32(c.first+2))
+    }
+}
+
+// A visual instance given again as it is costs a comparison: the renderer does not make its row again. One that
+// changed is made alone, and so is one whose mesh went while another took its handle.
+@(test)
+a_visual_instance_that_did_not_change_is_not_made_again :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    sync_cube(f,0)
+    corners:=[3]gpu.Mesh_Vertex{{position={0,0,0},normal={0,1,0}},{position={1,0,0},normal={0,1,0}},{position={0,0,1},normal={0,1,0}}}
+    mesh,_:=gpu.mesh_add(&f.renderer,corners[:],{0,1,2})
+    extras:[4]gpu.Instance_Desc
+    for &extra,i in extras {extra={object_id=u64(100+i),mesh=i==3?mesh:f.assets.shapes[.Cube].handle,transform=1,tint=1}}
+    s:=&f.renderer.scene
+    // Which rows a frame makes again: a row made has its box back.
+    made :: proc(f:^Sync_Fixture,extras:[]gpu.Instance_Desc) -> (rows:[4]bool) {
+        s:=&f.renderer.scene
+        for extra in extras {host.extras_instance_add(&f.app.extras,extra)}
+        before:=len(s.instances)
+        if before>DRAWN_BLOCK {for &item in s.tlas_items[DRAWN_BLOCK:] {item.min=-77}}
+        sync_frame(f)
+        for &item,i in s.tlas_items[DRAWN_BLOCK:] {rows[i]=item.min!=-77}
+        return
+    }
+    testing.expect_value(t,made(f,extras[:]),[4]bool{true,true,true,true})
+    testing.expect_value(t,made(f,extras[:]),[4]bool{})
+    extras[1].tint={1,0,0}
+    extras[2].transform[1,3]=4
+    was:=s.instances[DRAWN_BLOCK+2].world
+    testing.expect_value(t,made(f,extras[:]),[4]bool{false,true,true,false})
+    testing.expect(t,s.instances[DRAWN_BLOCK+2].prev_world==was,"it is drawn in motion from where it was")
+    testing.expect_value(t,made(f,extras[:]),[4]bool{})
+    testing.expect(t,gpu.mesh_remove(&f.renderer,mesh))
+    again,_:=gpu.mesh_add(&f.renderer,corners[:],{0,1,2})
+    testing.expect_value(t,again,mesh)
+    testing.expect_value(t,made(f,extras[:]),[4]bool{false,false,false,true})
+    testing.expect(t,s.instances[DRAWN_BLOCK+3].meta.w&gpu.INSTANCE_FLAG_HIDDEN==0,"the new mesh is drawn")
+    testing.expect_value(t,made(f,extras[:2]),[4]bool{})
+    testing.expect_value(t,drawn_count(&f.renderer),3)
+    // Another world in between takes its place: all are given again.
+    f.sync.synced=false
+    testing.expect_value(t,made(f,extras[:2]),[4]bool{true,true,false,false})
+}
+
+// Only a material that changed can change what an entity derives of its materials: the meshes and textures that
+// stream in and out ask nothing of the entities that derive theirs.
+@(test)
+a_mesh_that_goes_is_no_change_of_material :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    material,made:=host.assets_material_generate(&f.assets,asset.MATERIAL_DEFAULTS)
+    e:=sync_cube(f,0)
+    test_world_settle(&f.world)
+    core.edit(&f.world.meshes,e).material=material
+    core.add(&f.world.values,e,Material_Values{color={0,1,0,0.5}})
+    sync_frame(f)
+    testing.expect(t,made && len(f.sync.deriving)==1)
+    // Its cuts would ask the device what it takes.
+    f.assets.renderer=nil
+    mesh,published:=host.assets_mesh_generate(&f.assets,{positions={{0,0,0},{1,0,0},{0,0,1}},indices={0,2,1}})
+    testing.expect(t,published && host.assets_mesh_release(&f.assets,mesh))
+    f.assets.renderer=&f.renderer
+    sync_frame(f)
+    testing.expect_value(t,cap(f.sync.changed_materials),0)
+    info:=asset.MATERIAL_DEFAULTS
+    info.roughness=0.25
+    // An edit is told while some row derives from a material.
+    _,derived:=host.assets_material_derive(&f.assets,host.assets_material_values(&f.assets,0))
+    testing.expect(t,derived)
+    testing.expect(t,host.assets_material_set(&f.assets,material,info,nil))
+    sync_frame(f)
+    testing.expect(t,cap(f.sync.changed_materials)>0,"the material does")
 }

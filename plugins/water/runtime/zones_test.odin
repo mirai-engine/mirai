@@ -111,7 +111,7 @@ a_water_without_a_fluid_is_a_zone_and_no_second_surface :: proc(t:^testing.T) {
     f.renderer=new(render.Renderer)
     defer free(f.renderer)
     red,dark,far:=zone_look({0.9,0.3,0.2}),zone_look({0.2,0.2,0.2},sun=0,sky=0.25,priority=2,blend=4),zone_look({1,1,1})
-    red.caustics=3
+    red.caustics,red.start_distance=3,7
     sea:=zoned_place(f,WATER_DEFAULT,volume.plane(),{},phys.Fluid{density=1025})
     cave:=zoned_place(f,dark,volume.capsule(6,20),{0,-60,0})
     kelp:=zoned_place(f,red,volume.box({30,30,30}),{0,-40,0})
@@ -132,6 +132,7 @@ a_water_without_a_fluid_is_a_zone_and_no_second_surface :: proc(t:^testing.T) {
         loss:=absorption(w.look)
         testing.expectf(t,z.volume==volume.gpu_volume(w.v,{w.at,1,1},w.look.zone),"zone %d where its Volume is: %v",i,z.volume)
         testing.expectf(t,z.loss==loss && linalg.length(z.scatter-loss*w.look.scatter_color)<1e-6 && z.diffuse_share==diffuse_share(w.look),"zone %d takes and scatters as its Water",i)
+        testing.expect_value(t,f.state.zone_starts[i],w.look.start_distance)
         testing.expect(t,z.caustics==w.look.caustics && z.sun_scale==w.look.sun_scale && z.ambient_scale==w.look.ambient_scale)
     }
     testing.expect(t,core.problem_find(&f.host.problems,lake,"water.zone")!=nil && core.problem_find(&f.host.problems,cave,"water.zone")==nil && core.problem_find(&f.host.problems,kelp,"water.zone")==nil)

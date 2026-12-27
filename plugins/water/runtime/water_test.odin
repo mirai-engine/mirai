@@ -450,6 +450,50 @@ the_water_that_wins_over_the_eye_says_where_it_starts :: proc(t:^testing.T) {
     }
 }
 
+// A zone over the eye says where the water starts in place of the one around, by its weight there, or adds to it;
+// one the eye is out of, or without a water over the eye, changes nothing. The fog of the water waits as far.
+@(test)
+a_zone_over_the_eye_says_where_the_water_starts :: proc(t:^testing.T) {
+    Zone :: struct {at:[3]f32,start:f32,zone:volume.Zone}
+    cave,fog_over,omitted:=Zone{{},12,{}},Zone{{},3,{mode=.Add,priority=1}},Zone{{},0,{}}
+    for c in ([]struct{name:string,sea:f32,zones:[]Zone,dry:bool,clear,most:f32}{
+        {"no zone",5,{},false,5,5},
+        {"a cave clearer than the sea",0,{cave},false,12,12},
+        {"a cave that starts nearer",40,{cave},false,12,40},
+        {"omitted, from the eye",40,{omitted},false,0,40},
+        {"none says any",0,{omitted},false,0,0},
+        {"halfway into its blend",4,{{{},12,{blend=10}}},false,8,12},
+        {"one adds over the other",0,{cave,fog_over},false,15,15},
+        {"the eye is out of it",5,{{{500,0,0},12,{}}},false,5,12},
+        {"no water over the eye",5,{cave},true,0,12},
+    }) {
+        state:=new(Water_Gpu)
+        defer free(state)
+        entities:core.Entities
+        waters:core.Table(Water)
+        defer {core.entities_destroy(&entities);core.table_destroy(&waters)}
+        sea:=core.create(&entities)
+        core.table_append(&waters,sea,Water{start_distance=c.sea})
+        state.kept[0]={entity=sea,top=10,desc={shape=.Plane,density=1000,position={0,10,0}}}
+        state.count,state.ripple_body=1,-1
+        // A dry room under the sea, where the eye is under its surface without the physics.
+        box:=mm.Transform{{0,0,0},mm.QUAT_IDENTITY,{4,4,4}}
+        state.rooms[0]={box=box,priority=c.dry?-1:9,media={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(box)))}}
+        state.room_count=1
+        for z,i in c.zones {
+            state.zones[i]=zone_media({},volume.gpu_volume(volume.box({5,5,5}),{z.at,1,1},z.zone))
+            state.zone_starts[i]=z.start
+        }
+        state.zone_count=len(c.zones)
+        r:=new(render.Renderer)
+        defer free(r)
+        eye_place(state,core.read(&waters),{},r,{})
+        got:=r.eye_media[0].clear if r.eye_medium_count>0 else 0
+        testing.expectf(t,abs(got-c.clear)<1e-4,"%s: clear to %v m, not %v",c.name,got,c.clear)
+        testing.expectf(t,zones_start_most(state,c.sea)==c.most,"%s: the fog waits to %v m, not %v",c.name,zones_start_most(state,c.sea),c.most)
+    }
+}
+
 // The surface over the eye takes the ripples the sheet draws: an eye 5 cm under the still surface but under
 // a crest of 20 cm is under the water, as the sheet it sees is over it.
 @(test)

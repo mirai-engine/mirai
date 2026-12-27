@@ -1,9 +1,11 @@
 package host
 
+import "core:slice"
 import "core:testing"
 import "core:time"
 import "mirai:core"
 import "mirai:platform"
+import "mirai:std/base"
 
 @(private)
 @(test_world)
@@ -23,6 +25,59 @@ clock_test_frame :: proc(app:^App,w:^Clock_Test_World,wait:time.Duration) -> f32
     app_frame_begin(app)
     app_editor_frame(app,w,nil)
     return app.time-before
+}
+
+// What a world gives the renderer is a part of the frame beside that of the loop that runs it, in a game, in the
+// editor and in a world both run; a loop without its Render has none.
+@(test)
+the_extraction_of_a_world_is_not_time_of_its_loop :: proc(t:^testing.T) {
+    when !base.PROFILE_COMPILED {return}
+    w:Clock_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
+    zone :: proc(app:rawptr,name:string) {base.profile_end(profile_part(cast(^App)app,name))}
+    for loop in core.Loop {
+        info.loops[loop][.Ui]=proc(_,_,_,app:rawptr) {zone(app,"tools")}
+        info.loops[loop][.Render]=proc(_,_,_,app:rawptr) {zone(app,"sync")}
+    }
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    app:=App{info=info,platform=p,tick_dt=1.0/60,max_ticks=8,allocator=context.allocator}
+    defer delete(app.worlds)
+    defer profile_release(&app)
+    Case :: struct {name:string,run:proc(app:^App,w:rawptr),loops:[]string,extracted:int}
+    for c in ([]Case{
+        {"game",proc(app:^App,w:rawptr) {app_game_frame(app,w)},{"game"},1},
+        {"editor",proc(app:^App,w:rawptr) {app_editor_frame(app,w,nil)},{"editor"},1},
+        {"played in the editor",proc(app:^App,w:rawptr) {app_game_frame(app,w,ALL_PHASES-{.Render});app_editor_frame(app,w,nil,played=true)},{"game","editor"},1},
+        {"a simulation alone",proc(app:^App,w:rawptr) {app_game_frame(app,w,{.Input,.Fixed})},{"game"},0},
+    }) {
+        app.played_count=0
+        if !testing.expect(t,profile_start(&app,1)) {return}
+        profile_frame_open(&app)
+        c.run(&app,&w)
+        profile_frame_end(&app,false)
+        recording:=profile_recording(&app)
+        parts:[dynamic]string
+        defer delete(parts)
+        // A zone ends after those in it: the part of one is the next at depth 1.
+        inside:=""
+        for zone in recording.zones {
+            switch {
+            case zone.name=="tools" || zone.name=="sync": inside=zone.name
+            case zone.depth==1:
+                append(&parts,zone.name)
+                testing.expectf(t,(inside=="sync")==(zone.name=="extract"),"%s: %q ran in %q",c.name,inside,zone.name)
+                inside=""
+            }
+        }
+        extracted:=0
+        for part in parts {if part=="extract" {extracted+=1}}
+        testing.expectf(t,extracted==c.extracted && len(parts)==len(c.loops)+extracted,"%s: %v",c.name,parts)
+        for loop in c.loops {testing.expectf(t,slice.contains(parts[:],loop),"%s: %q is no part of %v",c.name,loop,parts)}
+    }
 }
 
 @(test)

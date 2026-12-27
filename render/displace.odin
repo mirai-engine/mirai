@@ -109,7 +109,7 @@ displaced_reconcile :: proc(r: ^Renderer) {
 	for i in 0 ..< len(s.instances) {
 		inst := s.instances[i]
 		mesh := inst.meta.x & INSTANCE_MESH_MASK
-		if int(mesh) >= len(s.meshes) {continue}
+		if instance_absent(inst) || int(mesh) >= len(s.meshes) {continue}
 		cur_pose := s.instance_pose[i] if i < len(s.instance_pose) else 0
 		if cur_pose != 0 && !pose_displaced(s, cur_pose) {continue}
 		has := cur_pose != 0

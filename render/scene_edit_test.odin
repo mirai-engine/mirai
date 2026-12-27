@@ -421,6 +421,58 @@ scene_update_replaces_geometry_and_classification_and_keeps_other_rows :: proc(t
     testing.expect_value(t,r.scene.overlay_count,0)
 }
 
+// A row without an instance is neither drawn, met by rays nor classed by the mesh its empty word names, and one
+// that takes it later is all there: in the tree, in the counts and at rest.
+@(test)
+rows_without_an_instance_draw_nothing_until_one_takes_them :: proc(t:^testing.T) {
+    r:=new(Renderer);defer free(r)
+    r.allocator=context.allocator
+    scene_init(r)
+    defer scene_destroy(r)
+    vertices,indices:=edit_grid(4,2)
+    defer delete(vertices);defer delete(indices)
+    // The first mesh of the scene is all glass: an empty row is not one of it.
+    handle,_:=edit_add(r,vertices[:],indices[:],{1,1})
+    testing.expect_value(t,handle,Mesh_Handle(0))
+    clear_glass:=DEFAULT_MATERIAL
+    clear_glass.opacity,clear_glass.alpha_mode=0.5,.Blend
+    materials_set(r,{clear_glass})
+    solid,_:=edit_add(r,vertices[:],indices[:],{0,0})
+    desc :: proc(mesh:Mesh_Handle,object:u64,x:f32) -> Instance_Desc {
+        m:=Mat4(1);m[0,3]=x
+        return {object_id=object,mesh=mesh,transform=m,tint=1}
+    }
+    s:=&r.scene
+    in_tree :: proc(s:^Scene_State,index:u32) -> bool {return slice.contains(s.tlas_refs[:],index)}
+    check :: proc(t:^testing.T,s:^Scene_State,held:[]bool,loc:=#caller_location) {
+        tlas_settle(s)
+        absent:=0
+        for there,i in held {
+            if !there {absent+=1}
+            testing.expectf(t,in_tree(s,u32(i))==there && instance_absent(s.instances[i])!=there && (s.hw_instances[i].mask_flags!=0)==there,"row %d holds one: %v",i,!there,loc=loc)
+        }
+        testing.expect(t,len(s.instances)==len(held) && s.absent_count==absent && s.hidden_count==absent && len(s.translucent)==0,loc=loc)
+    }
+    testing.expect(t,scene_update(r,0,{desc(solid,1,0),desc(solid,2,5)}) && scene_absent(r,2,4) && scene_update(r,4,{desc(solid,3,9)},true))
+    check(t,s,{true,true,false,false,true})
+    testing.expect(t,s.bounds_max.x==10 && scene_instance_at(r,1)==1 && scene_instance_at(r,2)==4)
+    _,_,placed:=scene_instance_placed(r,2)
+    testing.expect(t,!placed)
+    // The same rows again are nothing to do.
+    revision:=s.instance_revision
+    s.tlas_dirty=false
+    testing.expect(t,scene_absent(r,2,4) && s.instance_revision==revision && !s.tlas_dirty)
+    // The classes of every row are made again, as when a mesh shows.
+    mesh_visibility_changed(r)
+    check(t,s,{true,true,false,false,true})
+    // One takes a row, without an identity of its own, and another leaves one.
+    s.instances_dirty=false
+    testing.expect(t,scene_update(r,2,{desc(solid,0,30)}) && scene_absent(r,1,2))
+    check(t,s,{true,false,true,false,true})
+    testing.expect(t,!s.instances_dirty && s.instances[2].prev_world==s.instances[2].world && s.bounds_max.x==31)
+    testing.expect(t,mesh_remove(r,solid) && scene_update(r,0,nil,true) && s.absent_count==0 && s.hidden_count==0)
+}
+
 @(test)
 scene_sparse_edits_keep_the_slots_of_mixed_materials_after_view_sort :: proc(t: ^testing.T) {
 	r := new(Renderer)

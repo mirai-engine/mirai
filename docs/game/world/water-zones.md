@@ -9,7 +9,9 @@ looks there, as a red kelp forest or a dark cave of the same sea. It changes wha
 and scatters of the light (`attenuation_color`, `attenuation_distance`, `scatter_color`), its
 `caustics`, the sun left in it by `sun_scale` and, by `ambient_scale`, the light of the sky that
 reaches what no GI probes light: 0 in a cave, or the sky tints its walls and the arms of the
-player. The surface keeps the look of its `Fluid`.
+player. `start_distance` too, for a camera in the zone: 0, its default, begins the water at the
+camera even where the sea around stays clear for some metres, so repeat the value of the sea to
+keep it. The surface keeps the look of its `Fluid`.
 
 ```sh
 P="mirai rpc --project ."

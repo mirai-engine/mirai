@@ -279,6 +279,7 @@ Assets :: struct {
 
 Assets_Structure_Change :: struct {
     id:base.Asset_Id,
+    kind:Assets_Kind, // of id
     draw_only:bool, // a retired generated resource with no collision data
 }
 // Changes of structure kept for whoever looks at them by id: past them a reader rebuilds
@@ -286,7 +287,7 @@ Assets_Structure_Change :: struct {
 ASSETS_STRUCTURE_LOG :: 1024
 
 @(private)
-assets_structure_changed :: proc(a:^Assets,id:base.Asset_Id={},draw_only:=false) {
+assets_structure_changed :: proc(a:^Assets,id:base.Asset_Id={},kind:=Assets_Kind.Mesh,draw_only:=false) {
     if a.structure_logged!=a.structure {a.structure_change_count=0}
     a.structure+=1
     a.structure_logged=a.structure
@@ -294,7 +295,7 @@ assets_structure_changed :: proc(a:^Assets,id:base.Asset_Id={},draw_only:=false)
         copy(a.structure_changes[:],a.structure_changes[1:])
         a.structure_change_count-=1
     }
-    a.structure_changes[a.structure_change_count]={id,draw_only}
+    a.structure_changes[a.structure_change_count]={id,kind,draw_only}
     a.structure_change_count+=1
 }
 
@@ -1365,7 +1366,7 @@ assets_mesh_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     a.stats.meshes-=1
     a.stats.generated-=1
     a.revision+=1
-    assets_structure_changed(a,id,draw_only)
+    assets_structure_changed(a,id,draw_only=draw_only)
     return true
 }
 
@@ -1654,7 +1655,7 @@ assets_arrivals_settle :: proc(a:^Assets) -> (changed:bool) {
     for &material in a.materials {
         if material.row==0 || !material.waiting || !assets_material_row_update(a,&material) {continue}
         changed=true
-        if a.stats.derived>0 {assets_structure_changed(a,material.id)}
+        if a.stats.derived>0 {assets_structure_changed(a,material.id,.Material)}
     }
     return
 }
@@ -1746,7 +1747,7 @@ assets_texture_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     a.stats.textures-=1
     a.stats.generated-=1
     a.revision+=1
-    assets_structure_changed(a,id,draw_only=true)
+    assets_structure_changed(a,id,.Texture,draw_only=true)
     return true
 }
 
@@ -1958,7 +1959,7 @@ assets_material_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     a.stats.generated-=1
     a.materials_dirty=true
     a.revision+=1
-    assets_structure_changed(a,id,draw_only=true)
+    assets_structure_changed(a,id,.Material,draw_only=true)
     return true
 }
 
@@ -2280,7 +2281,7 @@ assets_material_set :: proc(a:^Assets,id:base.Asset_Id,info:asset.Material_Info,
     material.parameter_count=count
     copy(assets_material_parameters(a,material),parameters)
     assets_material_row_update(a,material)
-    if a.stats.derived>0 {assets_structure_changed(a,id)}
+    if a.stats.derived>0 {assets_structure_changed(a,id,.Material)}
     return true
 }
 
@@ -2568,7 +2569,7 @@ assets_reload :: proc(a:^Assets,id:base.Asset_Id) -> bool {
         }
     }
     if ok || removed {a.revision+=1}
-    if rebuild {assets_structure_changed(a)} else if derived {assets_structure_changed(a,id)}
+    if rebuild {assets_structure_changed(a)} else if derived {assets_structure_changed(a,id,.Material)}
     assets_commit(a)
     if !ok {
         assets_fail(a,id,ref.kind,problem,detail)
@@ -2778,14 +2779,14 @@ assets_unload :: proc(a:^Assets,gone:[]base.Asset_Id) -> int {
         }
         delete_key(&a.index,id)
         assets_errors_forget(a,id)
+        // Each by its id: what no scope reached, which a consumer holding other
+        // assets passes over.
+        assets_structure_changed(a,id,ref.kind)
     }
     if materials {assets_parameters_compact(a)}
     a.stats.unloads+=len(gone)
     a.materials_dirty=true
     a.revision+=1
-    // Each by its id: what no scope reached, which a consumer holding other
-    // assets passes over.
-    for id in gone {assets_structure_changed(a,id)}
     assets_commit(a)
     return len(gone)
 }

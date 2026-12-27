@@ -340,8 +340,8 @@ released_materials_reach_only_the_instances_showing_their_own_layers :: proc(t:^
     sync_frame(f)
     sync_frame(f)
     s:=&f.renderer.scene
-    if !testing.expect(t,len(s.overlays)==3) {return}
-    for layer in s.overlays {testing.expect(t,layer.count==1)}
+    if !testing.expect(t,len(s.overlays)-s.absent_count==3) {return}
+    for e in f.sync.drawn.entities {testing.expect(t,s.overlays[instance_of(&f.sync,e)].count==1)}
     for id in ids[:2] {testing.expect(t,host.assets_material_release(&f.assets,id))}
     testing.expect_value(t,sync_frame(f),2)
     kept:=0

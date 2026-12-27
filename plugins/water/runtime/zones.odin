@@ -11,7 +11,8 @@ import phys "plugins:physics/runtime"
 // Volume and no Fluid. Each point of the water in it takes and scatters light
 // as the zone says, by its weight there (render.Media_Zone), wherever the eye
 // is: what lies behind it through the surface or from inside, the shafts, the
-// light of the sun and its caustics on what is under it, the light around of the sky. A frame takes the
+// light of the sun and its caustics on what is under it, the light around of the sky. Its start_distance alone is
+// of the eye: that of an eye in the zone. A frame takes the
 // render.MEDIA_ZONES nearest the view, whichever way it looks: what of the light is kept over frames would
 // start again with each turn of the camera. The surface keeps the look of its Fluid.
 
@@ -42,6 +43,27 @@ zones_caustic :: proc "contextless" (state:^Water_Gpu) -> bool {
     return false
 }
 
+// Water.start_distance for an eye at a point of a water of this one: that of the zones over it there, by their
+// weight, as what they take of the light.
+@(private)
+zones_start :: proc "contextless" (state:^Water_Gpu,start:f32,at:[3]f32) -> f32 {
+    start:=start
+    for z,i in state.zones[:state.zone_count] {
+        w:=volume.gpu_volume_weight(z.volume,at)
+        start+=(z.volume.kind.y!=0?state.zone_starts[i]:state.zone_starts[i]-start)*w
+    }
+    return start
+}
+
+// The most zones_start gives anywhere. The fog begins there or, nearer, where the water is no longer clear to
+// the eye of its view (fog.Medium.start_distance).
+@(private)
+zones_start_most :: proc "contextless" (state:^Water_Gpu,start:f32) -> f32 {
+    start:=start
+    for z,i in state.zones[:state.zone_count] {start=z.volume.kind.y!=0?start+state.zone_starts[i]:max(start,state.zone_starts[i])}
+    return start
+}
+
 // The zones of the frame: the nearest to the eye and, of those as near when there are more than fit, those in
 // front of it, in the order they apply where they meet. What of the light was kept over frames is taken again
 // where one came, went or changed, and nowhere else.
@@ -50,7 +72,7 @@ zones_place :: proc(
     state:^Water_Gpu,renderer:^render.Renderer,waters:^core.Table(Water,.Read),fluids:^core.Table(phys.Fluid,.Read),at:volume.Where,
     view:core.View,problems:^core.Problems,time:core.Time,frame:core.Frame_Time,
 ) {
-    Found :: struct {hit:volume.Hit,entity:core.Entity,distance:f32,ahead:bool,zone:render.Media_Zone,bounds:mm.Aabb}
+    Found :: struct {hit:volume.Hit,entity:core.Entity,distance:f32,ahead:bool,zone:render.Media_Zone,bounds:mm.Aabb,start:f32}
     eye,forward:=view.position,mm.quat_forward(view.rotation)
     found:[render.MEDIA_ZONES]Found
     count:=0
@@ -69,7 +91,7 @@ zones_place :: proc(
         if own,_:=core.get(at.volumes,e);time.playing && own.shape!=.Unbounded {
             if world,posed:=core.get(at.worlds,e);posed {pose=render.drawn_transform(world,frame)}
         }
-        entry:=Found{hit=volume.hit_of(row,v,pose,nil,look.zone,1),entity=e,bounds=volume.bounds(v,pose)}
+        entry:=Found{hit=volume.hit_of(row,v,pose,nil,look.zone,1),entity=e,bounds=volume.bounds(v,pose),start=max(look.start_distance,0)}
         entry.zone=zone_media(optics_of(look),volume.gpu_volume(v,pose,look.zone))
         entry.distance=linalg.length(linalg.max(linalg.max(entry.bounds.min-eye,eye-entry.bounds.max),[3]f32{}))
         entry.ahead=linalg.dot(linalg.max((entry.bounds.min-eye)*forward,(entry.bounds.max-eye)*forward),[3]f32{1,1,1})>0
@@ -98,7 +120,7 @@ zones_place :: proc(
         found[j]=entry
     }
     before,bounds,had:=state.zones,state.zone_bounds,state.zone_count
-    for entry,i in found[:count] {state.zones[i],state.zone_bounds[i]=entry.zone,entry.bounds}
+    for entry,i in found[:count] {state.zones[i],state.zone_bounds[i],state.zone_starts[i]=entry.zone,entry.bounds,entry.start}
     state.zone_count=count
     relight :: proc(renderer:^render.Renderer,some:[]render.Media_Zone,bounds:[]mm.Aabb,others:[]render.Media_Zone) {
         search: for zone,i in some {

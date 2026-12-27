@@ -53,7 +53,7 @@ Water :: struct {
     caustics:f32 `mirai:"min=0,max=4"`,              // how much the pattern of light under the surface changes the light of the sun: 1 as the surface makes it; over 1 only its bright lines grow, which adds light
     caustics_size:f32 `mirai:"min=0.25,max=8"`,       // how much wider that pattern is than the small waves of the surface make it: wider, its light and shade lie farther apart and it stays plain deeper down. A spectral ocean makes its own
     caustics_speed:f32 `mirai:"min=0,max=4"`,         // of the speed of real waves of that size, how fast it moves; Fluid_Waves do not change it. A spectral ocean moves its own
-    start_distance:f32 `mirai:"min=0,unit=m"`,       // of a water with a Fluid, from a camera under its surface: nearer than this the view through it is clear, and past it the water absorbs and scatters as it says (0: from the eye). What light comes down through it, and its look from above, stay
+    start_distance:f32 `mirai:"min=0,unit=m"`,       // from a camera under the surface, or in a zone of the water: nearer than this the view through it is clear, and past it the water absorbs and scatters as it says (0: from the eye). What light comes down through it, and its look from above, stay
     loss_map:base.Asset_Id `mirai:"section=Map,kind=.tex"`, // of a water with a Fluid, from place to place over map_bounds: rgb the 1/m it absorbs in place of its attenuation, a what its caustics are times
     scatter_map:base.Asset_Id `mirai:"kind=.tex"`,   // the same of what it scatters: rgb the 1/m, no more than it absorbs, in place of its scatter_color, a what the light of the sun is times in it
     map_bounds:[4]f32 `mirai:"unit=m"`,              // of the maps in the world: x and z of their lowest corner, then their size along x and z; past it their border goes on
@@ -261,6 +261,7 @@ Water_Gpu :: struct {
     room_count:int,
     zones:[render.MEDIA_ZONES]render.Media_Zone, // where the water of the frame is another, in the order they apply (zones.odin)
     zone_bounds:[render.MEDIA_ZONES]mm.Aabb,     // of each, in the world; without end where it has none
+    zone_starts:[render.MEDIA_ZONES]f32,         // of each, its Water.start_distance
     zone_count:int,
     time:f64,     // s of the simulation the waves of the frame are at
     wet:bool,     // some water of the frame has what is under it shown
@@ -766,7 +767,7 @@ water_render :: proc(
         // around. The fog adds the shafts of the sun and local lights in the water.
         taken:=absorption(look)
         density,color:=scattering(taken,look.scatter_color)
-        medium:=fog.Medium{box=box,density=density,color=color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,glass=true,shade=taken,start_distance=look.start_distance}
+        medium:=fog.Medium{box=box,density=density,color=color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,glass=true,shade=taken,start_distance=zones_start_most(state,look.start_distance)}
         if desc.shape==.Round {medium.shape=shape}
         pending[pending_count]={medium=medium,body=-1}
         pending_count+=1
@@ -909,6 +910,7 @@ eye_place :: proc(state:^Water_Gpu,waters:^core.Table(Water,.Read),physics:core.
         render.frame_solid_top(renderer,u64(info.entity),base.name_hash("water"),at,surface,cuts[:count])
     }
     // The view exposes for the light that comes down around an eye under the surface.
+    if under!=nil {clear=zones_start(state,clear,at)}
     render.frame_eye_medium(renderer,at,found && eye.density>0?eye.height-at.y:0,clear)
 }
 

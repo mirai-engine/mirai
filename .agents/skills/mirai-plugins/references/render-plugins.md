@@ -112,6 +112,9 @@ travel, hole or lights.
 - **Travel.** In the fixed step, before the camera, a `Traveler` that crossed from the front moves
   with its velocity ([jump][jump]). `Move_Input` turns by itself; aim of your own turns by
   `Crossing.turn`.
+- **Cost.** The frame asks for `Nested_Views` only while a view, or one drawn into a texture, looks
+  into a portal that may cover `NESTED_PIXELS`: asking poses every skin and lifts the far plane that
+  thick water sets. Its rays and lights go on without it.
 - **Streamed exit.** With `exit_section`, a `Scene_Reference`, the portal leads nowhere (whole wall,
   nothing seen, no travel) until that section is loaded and on. `preload` puts a `Streaming_Source`
   on the section and on the exit while a traveler of this end is that near, which brings a `Spatial`

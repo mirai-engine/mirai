@@ -1546,7 +1546,9 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> (int, boo
 	members := s.tlas_members[:]
 	for &h, i in s.hw_instances {
 		blas: rhi.Accel
-		if i < len(s.instance_pose) && s.instance_pose[i] != 0 {
+		if instance_absent(s.instances[i]) {
+			// Without a BLAS it is inactive.
+		} else if i < len(s.instance_pose) && s.instance_pose[i] != 0 {
 			if p := pose_get(s, s.instance_pose[i]); p != nil {blas = p.blas}
 		} else {
 			mesh := s.instances[i].meta.x

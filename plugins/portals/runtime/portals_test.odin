@@ -7,6 +7,7 @@ import "mirai:core"
 import inp "mirai:engine/input"
 import erender "mirai:engine/render"
 import scene "mirai:engine/scene"
+import "mirai:host"
 import phys "plugins:physics/runtime"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -626,6 +627,47 @@ more_portals_than_fit_rank_by_what_the_views_look_into :: proc(t:^testing.T) {
     // Fewer gates leave no hole among them.
     slots=gate_slots(now[8:12],last[:])
     for slot in slots[:4] {testing.expect(t,slot>=0 && slot<4)}
+}
+
+// Nested views cost every view of a frame: it asks for them only while one of its views, or of those drawn into
+// a texture, looks into a portal that is some pixels tall in it. The gates go to the shaders all the same.
+@(test)
+a_portal_no_view_sees_or_a_tiny_one_asks_for_no_nested_views :: proc(t:^testing.T) {
+    back:=mm.quat_axis_angle({0,1,0},math.PI)
+    look:=core.View{rotation=1,fov=1,size={1600,900}}
+    away,shifted,wide:=look,look,look
+    away.rotation=back
+    shifted.shift={0.5,0}
+    wide={rotation=1,projection=.Orthographic,height=10,size={1600,900}}
+    small:=wide
+    small.height=1000
+    Case :: struct {name:string,at:mm.Transform,view:core.View,texture:bool,nested:bool}
+    for c in ([]Case{
+        {"near and in front",{{0,0,-5},1,{2,2,1}},look,false,true},
+        {"behind the camera",{{0,0,5},1,{2,2,1}},look,false,false},
+        {"beside the view",{{40,0,-5},1,{2,2,1}},look,false,false},
+        {"inside the view as the window shifts it",{{-6,0,-4},1,{2,2,1}},shifted,false,true},
+        {"outside it without the shift",{{-6,0,-4},1,{2,2,1}},look,false,false},
+        {"from behind its front",{{0,0,-5},back,{2,2,1}},look,false,false},
+        {"100 m away",{{0,0,-100},1,{2,2,1}},look,false,true},
+        {"a few pixels",{{0,0,-400},1,{2,2,1}},look,false,false},
+        {"as far and large",{{0,0,-400},1,{40,40,1}},look,false,true},
+        {"at the eye",{{0,0,0},1,{2,2,1}},look,false,true},
+        {"orthographic",{{0,0,-400},1,{2,2,1}},wide,false,true},
+        {"orthographic, a few pixels",{{0,0,-5},1,{2,2,1}},small,false,false},
+        {"seen by a monitor alone",{{0,0,-5},1,{2,2,1}},away,true,true},
+        {"behind the monitor too",{{0,0,5},1,{2,2,1}},look,true,false},
+    }) {
+        state,r,extras:=new(Portals_Gpu),new(erender.Renderer),new(host.Frame_Extras)
+        defer {free(state);free(r);free(extras)}
+        normal:=mm.quat_rotate(c.at.rotation,[3]f32{0,0,1})
+        state.gates[0]={entrance=c.at,exit=c.at,plane={normal.x,normal.y,normal.z,-linalg.dot(normal,c.at.position)}}
+        state.count=1
+        if c.texture {testing.expect(t,erender.view_texture_draw(extras,1,look,1600,900))}
+        portals_node(state,r,extras,{gate_view(c.view)})
+        testing.expectf(t,.Mask in r.node_stages,"%s: the gate goes to the shaders",c.name)
+        testing.expectf(t,(.Nested_Views in r.node_uses)==c.nested && state.nested==c.nested,"%s: nested views asked for: %v",c.name,!c.nested)
+    }
 }
 
 // The walls that open are those near the travelers, whoever looks and from

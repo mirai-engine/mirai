@@ -169,14 +169,14 @@ meshes_created_before_their_world_transform_become_visible_and_visual_instances_
         if pass==2 || pass==3 {
             testing.expectf(t,green>100,"the transient preview has geometry (%d green pixels)",green)
             if green>0 {testing.expect(t,pass==2?green_x/green>width/2:green_x/green<width/2)}
-            testing.expect_value(t,len(app.renderer.scene.instances),2)
+            testing.expect_value(t,drawn_count(app.renderer),2)
             // Color, light and fade are of the instance: they derive no material row.
             testing.expect_value(t,app.assets.stats.derived,0)
             testing.expect_value(t,len(sync.drawn.entities),1)
         } else {testing.expect_value(t,green,0)}
         testing.expect_value(t,w.entities.alive,2) // the mesh and the sky
     }
-    testing.expect_value(t,len(app.renderer.scene.instances),1)
+    testing.expect_value(t,drawn_count(app.renderer),1)
     positions:=[4]geom.Vec3{{-0.5,-0.5,0},{0.5,-0.5,0},{-0.5,0.5,0},{0.5,0.5,0}}
     indices:=[6]u32{0,1,2,2,1,3}
     uv0:=[4]geom.Vec2{{0.25,0.5},{0.25,0.5},{0.25,0.5},{0.25,0.5}}
@@ -233,11 +233,11 @@ meshes_created_before_their_world_transform_become_visible_and_visual_instances_
         if pass<4 {
             testing.expectf(t,red==0 && green>100,"replacement %d hides the source and samples UV1 (%d red, %d green)",pass,red,green)
             if green>0 {testing.expect(t,pass==2?green_x/green<width/2:green_x/green>width/2)}
-            testing.expect_value(t,app.renderer.scene.hidden_count,1)
-            testing.expect_value(t,app.renderer.scene.instances[1].meta.z,u32(u64(e)))
+            testing.expect_value(t,app.renderer.scene.hidden_count-app.renderer.scene.absent_count,1)
+            testing.expect_value(t,app.renderer.scene.instances[DRAWN_BLOCK].meta.z,u32(u64(e)))
         } else {
             testing.expect(t,red>100 && green==0,"retiring the generated preview restores the source")
-            testing.expect_value(t,app.renderer.scene.hidden_count,0)
+            testing.expect_value(t,app.renderer.scene.hidden_count-app.renderer.scene.absent_count,0)
             testing.expect_value(t,app.assets.stats.generated,0)
             testing.expect_value(t,app.assets.stats.derived,0)
         }
@@ -332,7 +332,7 @@ hiding_and_showing_update_what_hangs_from_it_without_a_new_scene :: proc(t:^test
             if int(color[0])>int(color[1])+60 && int(color[0])>int(color[2])+60 {red+=1}
         }
         delete(pixels)
-        testing.expect_value(t,len(app.renderer.scene.instances),2)
+        testing.expect_value(t,drawn_count(app.renderer),2)
         hidden_count:=[6]int{0,2,0,1,2,0}
         testing.expectf(t,app.renderer.scene.hidden_count==hidden_count[pass],"pass %d hides %d instances",pass,app.renderer.scene.hidden_count)
         testing.expectf(t,pass==1 || pass==4?red==0:red>100,"pass %d draws %d red pixels",pass,red)
@@ -399,7 +399,7 @@ meshes_that_come_and_go_change_only_their_instances :: proc(t:^testing.T) {
         }
         delete(pixels)
         testing.expectf(t,len(sync.drawn.entities)==counts[pass],"pass %d draws %d meshes",pass,len(sync.drawn.entities))
-        testing.expect_value(t,len(app.renderer.scene.instances),len(sync.drawn.entities)+1)
+        testing.expect_value(t,drawn_count(app.renderer),len(sync.drawn.entities)+1)
         for e,at in sync.drawn.entities {
             testing.expect_value(t,instance_of(&sync,e),at)
             testing.expect_value(t,app.renderer.scene.instances[at].meta.z,u32(u64(e)))
@@ -460,10 +460,10 @@ a_scene_without_memory_is_empty_until_a_frame_makes_it :: proc(t:^testing.T) {
         host.app_frame_end(app)
         if done=sync.synced;done {break}
         refused=true
-        testing.expectf(t,len(app.renderer.scene.instances)==0,"a scene refused with %d requests served is empty",served)
+        testing.expectf(t,drawn_count(app.renderer)==0,"a scene refused with %d requests served is empty",served)
     }
     testing.expect(t,done && refused,"refused without memory, and with it it is made")
-    testing.expect_value(t,len(app.renderer.scene.instances),3)
+    testing.expect_value(t,drawn_count(app.renderer),3)
     testing.expect_value(t,rhi.device_validation_errors(app.device),0)
 }
 

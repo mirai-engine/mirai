@@ -672,7 +672,8 @@ GROUND_CHUNKS_MAX :: gpu.GROUND_CHUNKS_MAX
 
 // Registers a chunk of the ground of the world shown, so that what stands on
 // it reads its color (mirai_ground_color of the material programs): the
-// instance that draws it (instance_of), the square of the world it covers,
+// instance that draws it (instance_of, or how many the world draws plus the
+// index of a visual instance of the frame), the square of the world it covers,
 // GROUND_TEXELS samples a side, at every height or in a slab of them, and a
 // revision that changes when what it shows does. The renderer bakes it, and again with another revision. The
 // chunks are those of one regular grid; every one is given again when the
@@ -680,7 +681,10 @@ GROUND_CHUNKS_MAX :: gpu.GROUND_CHUNKS_MAX
 // that grid, with the error of the renderer, and for one past the chunks the
 // renderer keeps at once, which reads as ground without a color.
 ground_chunk_set :: proc(renderer:^Renderer,world:core.World_Id,chunk:Ground_Chunk) -> bool {
-    return renderer!=nil && gpu.ground_chunk_set(renderer,world_key(world),chunk)
+    if renderer==nil {return false}
+    chunk:=chunk
+    chunk.instance=gpu.scene_instance_at(renderer,chunk.instance)
+    return gpu.ground_chunk_set(renderer,world_key(world),chunk)
 }
 
 // Lets go of the chunk at a place; false without one.
