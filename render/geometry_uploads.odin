@@ -76,6 +76,7 @@ Geometry_Uploads :: struct {
 	entries:        [GEOMETRY_UPLOADS]Geometry_Upload,
 	next:           int, // first slot to try on the next turn
 	serial:         u64,
+	waiting:        bool, // generated geometry still needs a slot
 	textures_spent: u64, // of UPLOAD_FRAME_BYTES, what the levels of textures took in the frame being recorded
 }
 
@@ -99,9 +100,11 @@ mesh_uploading :: proc(r: ^Renderer, mesh: Mesh_Handle) -> bool {
 
 @(private)
 mesh_pending :: proc "contextless" (s: ^Scene_State, mesh: u32, drawing := true) -> bool {
-	if s.tlas_off && int(mesh) < len(s.meshes) {
+	if int(mesh) < len(s.meshes) {
 		m := &s.meshes[mesh]
-		if m.blas_retry != 0 && !ray_cut_traceable(m^, ray_cut_always(m^), true) {return true}
+		if m.upload_waiting {return true}
+		if s.tlas_off && m.blas_retry != 0 &&
+		   !ray_cut_traceable(m^, ray_cut_always(m^), true) {return true}
 	}
 	e := mesh_transfer(s, mesh)
 	return e != nil && !(drawing && e.draw)
@@ -116,6 +119,10 @@ mesh_transfer :: proc "contextless" (s: ^Scene_State, mesh: u32) -> ^Geometry_Up
 // Whether the inputs of the native BLAS of a mesh still go to the GPU.
 @(private)
 inputs_queued :: proc "contextless" (s: ^Scene_State, mesh: u32) -> bool {
+	if int(mesh) < len(s.meshes) {
+		m := &s.meshes[mesh]
+		if m.upload_waiting && m.rays[0].input_indices != 0 {return true}
+	}
 	for &e in s.uploads.entries {if e.active && e.inputs && !e.done && u32(e.request.mesh) == mesh {return true}}
 	return false
 }
@@ -141,7 +148,7 @@ mesh_add_over_frames :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: 
 	render_zone(r, "mesh reserve")
 	later: Geometry_Upload
 	if handle, ok = mesh_register(r, g, given_words, ahead, &later); !ok {return}
-	request = upload_start(r, later)
+	request = upload_start(r, &later)
 	if r.transfers != nil {
 		transfer_event(r, .Mesh_Queued, u32(handle), upload_bytes(&later), request.serial, caller = caller)
 	}
@@ -183,7 +190,22 @@ upload_make :: proc(s: ^Scene_State, handle: Mesh_Handle, from: ^Upload_From = n
 		upload_add(&e, {pool = .Node, first = ray.bvh_root, count = ray.bvh_node_count, fill = fill, source = slice_bytes(cut.nodes)})
 		upload_add(&e, {pool = .Triangle, first = ray.triangle_offset, count = ray.triangle_count, fill = fill, source = slice_bytes(cut.triangles)})
 	}
+	if from == nil {
+		for ray, k in m.rays[:m.ray_count] {
+			if ray.input_indices == 0 || ray.blas != 0 {continue}
+			e.inputs = true
+			upload_inputs(&e, ray, u8(k), true)
+		}
+	}
 	return
+}
+
+@(private = "file")
+upload_inputs :: proc(e: ^Geometry_Upload, ray: Mesh_Ray_Record, cut: u8, prepared: bool) {
+	upload_add(e, {pool = .Vertex, first = ray.input_vertex, count = ray.input_vertices,
+		fill = .Inputs, ray = cut, filled = ray.input_vertices if prepared else 0})
+	upload_add(e, {pool = .Index, first = ray.input_index, count = ray.input_indices,
+		fill = .Inputs, ray = cut, filled = ray.input_indices if prepared else 0})
 }
 
 // The bytes of a range, and those of one of its elements.
@@ -206,21 +228,62 @@ upload_bytes :: proc "contextless" (e: ^Geometry_Upload) -> (bytes: u64) {
 	return
 }
 
-// Takes the ranges of e out of the dirty ranges, which the next publication
-// would send whole, into the queue. The caller has checked for room.
+// Generated geometry already lives in the pools. A burst can outlast the
+// queue without borrowing the producer's memory or uploading dirty ranges.
 @(private)
-upload_start :: proc(r: ^Renderer, e: Geometry_Upload) -> Mesh_Upload {
+upload_generated :: proc(r: ^Renderer, handle: Mesh_Handle, caller := #caller_location) {
 	s := &r.scene
+	e := upload_make(s, handle)
+	// A mesh that waits for its first instance must not occupy a slot.
+	wait := r.hardware_rt && mesh_rays_wait(s.meshes[handle])
+	request := upload_start(r, &e, wait)
+	if request == {} {
+		s.meshes[handle].upload_waiting = true
+		s.uploads.waiting ||= !wait
+	} else if r.transfers != nil {
+		transfer_event(r, .Mesh_Queued, u32(handle), upload_bytes(&e), request.serial, caller = caller)
+	}
+}
+
+@(private)
+uploads_admit :: proc(r: ^Renderer, frame: bool) {
+	s := &r.scene
+	if !s.uploads.waiting || frame && !mesh_upload_room(r) {return}
+	s.uploads.waiting = false
+	shown := false
+	for &m, i in s.meshes {
+		if !m.upload_waiting || r.hardware_rt && mesh_rays_wait(m) {continue}
+		if frame && !mesh_upload_room(r) {s.uploads.waiting = true;break}
+		m.upload_waiting = false
+		if frame {
+			upload_generated(r, Mesh_Handle(i))
+		} else {
+			// An immediate publication drains even the meshes outside the queue.
+			e := upload_make(s, Mesh_Handle(i))
+			for range in e.ranges[:e.count] {
+				range_add(&s.pool_dirty[range.pool], {range.first, range.count})
+			}
+			if mesh_shown(r, u32(i)) {shown = true}
+		}
+	}
+	if shown {mesh_visibility_changed(r)}
+}
+
+// Detach the ranges even when a generated mesh has to wait for a slot.
+@(private)
+upload_start :: proc(r: ^Renderer, e: ^Geometry_Upload, wait := false) -> Mesh_Upload {
+	s := &r.scene
+	for range in e.ranges[:e.count] {
+		range_remove(&s.pool_dirty[range.pool], {range.first, range.count})
+	}
+	if wait {return {}}
 	for &slot in s.uploads.entries {
 		if slot.active {continue}
-		slot = e
+		slot = e^
 		slot.active = true
 		slot.start = transfer_start(r)
 		s.uploads.serial += 1
 		slot.request.serial = s.uploads.serial
-		for range in slot.ranges[:slot.count] {
-			range_remove(&s.pool_dirty[range.pool], {range.first, range.count})
-		}
 		s.geometry_dirty = true
 		return slot.request
 	}
@@ -242,26 +305,58 @@ geometry_upload_budget :: proc "contextless" (s: ^Scene_State) -> u64 {
 	return UPLOAD_FRAME_BYTES - min(s.uploads.textures_spent, UPLOAD_FRAME_BYTES)
 }
 
+// A streamed cut serially unpacks pages into shared scratch. Charge more
+// for it than for triangles decoded directly from the vertex pool.
+BLAS_DECODE_TRIANGLES :: 1 << 14
+STREAM_DECODE_COST :: 4
+BLAS_BUILD_TRIANGLES :: 1 << 15
+
+@(private = "file")
+decode_cost :: proc(m: ^Mesh_Record) -> u32 {
+	return STREAM_DECODE_COST if m.stream != nil else 1
+}
+
+// Builds are indivisible. Allow a mesh over the limit only on its own.
+@(private = "file")
+build_fits :: proc(built, triangles: u32) -> bool {
+	return built == 0 || triangles <= BLAS_BUILD_TRIANGLES - min(built, BLAS_BUILD_TRIANGLES)
+}
+
 // Continue after the last slot served so that reusing a low slot cannot
 // starve later ones. At most budget bytes. held: what the buffer of each
 // pool holds; a range past it waits for the pool to grow, and the next mesh
 // goes meanwhile. An entry whose ranges all went is done. What the copies
 // took.
 @(private)
-geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, held: [Mesh_Pool]int, budget: u64) -> (spent: u64, ok: bool) {
+geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, held: [Mesh_Pool]int,
+                              budget: u64, frame := true) -> (spent: u64, ok: bool) {
 	render_zone(r, "deferred fill")
 	s := &r.scene
 	first := s.uploads.next
+	decode, built := u32(BLAS_DECODE_TRIANGLES), u32(0)
 	// A refinement added during publication may have filled an earlier hole.
 	for i in 0..<2 * GEOMETRY_UPLOADS {
 		slot := (first + i) % GEOMETRY_UPLOADS
 		e := &s.uploads.entries[slot]
 		if !e.active || e.done || e.draw != (i < GEOMETRY_UPLOADS) {continue}
+		m := &s.meshes[e.request.mesh]
+		triangles: u32
+		if frame && e.inputs {
+			for ray in m.rays[:m.ray_count] {triangles += ray.input_indices / 3}
+			if !build_fits(built, triangles) {return spent, true}
+		}
 		for e.at < e.count {
 			range := e.ranges[e.at]
 			_, element := upload_range_bytes(range)
 			reach := u32(clamp(held[range.pool] - int(range.first), 0, int(range.count)))
 			count := u32(min(u64(reach - min(e.sent, reach)), (budget - spent) / element))
+			if frame && range.fill == .Inputs && range.pool == .Vertex && range.filled < range.count {
+				// A partial copy can already have decoded the last triangle.
+				cost := decode_cost(m)
+				ready := range.filled - e.sent
+				count = min(count, ready + decode / cost * 9)
+				if count > ready {decode -= ((count - ready + 8) / 9) * cost}
+			}
 			if count > 0 {
 				s.uploads.next = (slot + 1) % GEOMETRY_UPLOADS
 				upload_fill(s, e, &e.ranges[e.at], e.sent + count, s.pages.jobs)
@@ -279,6 +374,7 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 			e.at, e.sent = e.at + 1, 0
 		}
 		e.done = e.at == e.count
+		if e.done {built += triangles}
 	}
 	return spent, true
 }
@@ -324,15 +420,15 @@ upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, 
 			e.page += 1
 		}
 	case .Inputs:
-		m := s.meshes[e.request.mesh]
-		ray := m.rays[range.ray]
-		p := record_pooled(s, m)
-		primitives := s.indices[ray.table_word:][:ray.table_count]
 		if range.filled >= until {return}
 		if range.pool == .Vertex {
+			m := s.meshes[e.request.mesh]
+			ray := m.rays[range.ray]
+			p := record_pooled(s, m)
+			primitives := s.indices[ray.table_word:][:ray.table_count]
 			end := (until + 8) / 9
 			input := Input_Decode{p, primitives[range.filled / 9:end], s.vertices[range.first:][range.filled:end * 9]}
-			// Streamed meshes decode root pages through a single shared scratch (pooled_page_block).
+			// Streamed meshes decode non-root pages through a single shared scratch (pooled_page_block).
 			if p.stream == nil && js != nil && jobs.worker_count(js) > 1 && len(input.primitives) > INPUT_GRAIN {
 				jobs.parallel_for(js, jobs.OWNER, len(input.primitives), INPUT_GRAIN, input_decode, &input)
 			} else {
@@ -381,12 +477,11 @@ blas_inputs_queue :: proc(r: ^Renderer, mesh: u32, staged: ^Geometry_Upload, tab
 			upload_add(&e, {pool = .Index, first = ray.table_word, count = ray.table_count})
 		}
 		if ray.blas != 0 || ray.input_indices == 0 {continue}
-		upload_add(&e, {pool = .Vertex, first = ray.input_vertex, count = ray.input_vertices, fill = .Inputs, ray = u8(k)})
-		upload_add(&e, {pool = .Index, first = ray.input_index, count = ray.input_indices, fill = .Inputs, ray = u8(k)})
+		upload_inputs(&e, ray, u8(k), false)
 	}
 	if staged == nil {
 		e.refinement = !r.hardware_rt || ray_cut_traceable(m, ray_cut_always(m), true)
-		return upload_start(r, e).serial
+		return upload_start(r, &e).serial
 	}
 	e.active, e.request, e.start = true, staged.request, staged.start
 	staged^ = e
@@ -423,13 +518,19 @@ geometry_uploads_install :: proc(r: ^Renderer) {
 // Bytes after the rows, before any optional cut a view might request.
 @(private)
 first_draw_bytes :: proc(r: ^Renderer, e: ^Geometry_Upload) -> u64 {
-	if e.inputs || e.at != 0 || e.sent != 0 || r.scene.migrating {return 0}
+	if e.refinement || e.at != 0 || e.sent != 0 || r.scene.migrating {return 0}
 	m := &r.scene.meshes[e.request.mesh]
 	cut := ray_cut_always(m^)
 	if !r.hardware_rt {
 		return upload_bytes(e) if ray_cut_traceable(m^, cut, false) else 0
 	}
-	if !native_cut_available(m, cut) {return 0}
+	if !native_cut_available(m, cut) || mesh_rays_wait(m^) {return 0}
+	if e.inputs {
+		for range in e.ranges[:e.count] {
+			if range.fill == .Inputs && range.filled < range.count {return 0}
+		}
+		return upload_bytes(e)
+	}
 	return upload_bytes(e) + u64(m.rays[cut].table_count) * BLAS_INPUT_BYTES
 }
 
@@ -450,13 +551,20 @@ geometry_first_draw :: proc(r: ^Renderer, budget: u64) {
 		for range in s.mesh_dirty {rows += u64(range.count) * size_of(Gpu_Mesh)}
 	}
 	room := budget - min(budget, rows)
+	decode, built := u32(BLAS_DECODE_TRIANGLES), u32(0)
 	changed := false
 	for i in 0..<GEOMETRY_UPLOADS {
 		e := &s.uploads.entries[(s.uploads.next + i) % GEOMETRY_UPLOADS]
 		if !e.active || e.done {continue}
 		mesh := u32(e.request.mesh)
 		bytes := first_draw_bytes(r, e) if room > 0 else 0
-		if bytes == 0 || bytes > room {
+		triangles, cost: u32
+		if r.hardware_rt && bytes > 0 {
+			m := &s.meshes[mesh]
+			triangles = m.rays[ray_cut_always(m^)].table_count
+			if !e.inputs {cost = triangles * decode_cost(m)}
+		}
+		if bytes == 0 || bytes > room || cost > decode || !build_fits(built, triangles) {
 			room = 0
 			if e.draw {
 				e.draw, s.batch.built = false, false
@@ -465,6 +573,8 @@ geometry_first_draw :: proc(r: ^Renderer, budget: u64) {
 			continue
 		}
 		room -= bytes
+		decode -= cost
+		built += triangles
 		if e.draw {continue}
 		mesh_filled(s, mesh)
 		e.draw = true
@@ -484,7 +594,8 @@ geometry_uploads_retire :: proc(r: ^Renderer, drawing := false) {
 		changed = true
 		mesh := u32(e.request.mesh)
 		m := s.meshes[mesh]
-		if !e.refinement && !ray_cut_traceable(m, ray_cut_always(m), r.hardware_rt) {
+		if !e.refinement && !mesh_rays_wait(m) &&
+		   !ray_cut_traceable(m, ray_cut_always(m), r.hardware_rt) {
 			if m.blas_retry != 0 && m.blas_retry > s.released {
 				transfer_event(r, .Mesh_Cancelled, mesh, 0, e.request.serial, e.start)
 				e = {}
@@ -500,6 +611,7 @@ geometry_uploads_retire :: proc(r: ^Renderer, drawing := false) {
 		if reveal && mesh_shown(r, mesh) {shown = true}
 	}
 	if shown {mesh_visibility_changed(r)}
+	uploads_admit(r, true)
 	// Continuous instance edits or refused optional cuts need not delay the switch.
 	if !drawing && s.migrating && changed {
 		for &m in s.meshes {
@@ -512,6 +624,7 @@ geometry_uploads_retire :: proc(r: ^Renderer, drawing := false) {
 // A mesh leaves the queue: it goes, or all of them do (handle -1).
 @(private)
 geometry_uploads_cancel :: proc(r: ^Renderer, handle: i64 = -1) {
+	if handle < 0 {r.scene.uploads.waiting = false}
 	for &e in r.scene.uploads.entries {
 		if e.active && (handle < 0 || i64(e.request.mesh) == handle) {
 			transfer_event(r, .Mesh_Cancelled, u32(e.request.mesh), 0, e.request.serial, e.start)

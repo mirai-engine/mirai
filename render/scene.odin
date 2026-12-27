@@ -468,7 +468,6 @@ Scene_State :: struct {
 	geometry_staging:     [rhi.MAX_FRAMES_IN_FLIGHT + 1]rhi.Buffer, // one per frame in flight, which a frame writes while the GPU may still copy from that of the frame before, and the last for the copies waited for between frames
 	pool_moves:           [Mesh_Pool]Pool_Move,
 	pool_refused:         [Mesh_Pool]Pool_Refusal,
-	pools_grown:          bit_set[Mesh_Pool], // since the last publication
 	migrating:            bool, // building native cuts while the software tracer still draws
 	released:             u64, // bytes of meshes, batches, BLASes and textures let go: what the GPU refused may fit after
 	refused:              Geometry_Refused,
@@ -1607,7 +1606,7 @@ geometry_blas_inputs :: proc(r: ^Renderer, frame: bool) -> (left: bool) {
 		if e.draw {room -= min(room, first_draw_bytes(r, &e) + size_of(Gpu_Mesh))}
 	}
 	for &m, index in s.meshes {
-		if m.vertex_count == 0 || m.blas_retry > s.released {continue}
+		if m.vertex_count == 0 || m.upload_waiting || m.blas_retry > s.released {continue}
 		staged := mesh_transfer(s, u32(index))
 		if staged != nil && !staged.done && !staged.draw {
 			if frame {
@@ -1628,7 +1627,7 @@ geometry_blas_inputs :: proc(r: ^Renderer, frame: bool) -> (left: bool) {
 		cost := blas_inputs_cost(r, &m) if tables else int(m.triangle_count)
 		if tables && cost == 0 {continue}
 		if frame && (!required || s.migrating) && triangles > 0 &&
-		   triangles + cost > BLAS_INPUT_TRIANGLES {left = true;continue}
+		   triangles + cost > BLAS_BUILD_TRIANGLES {left = true;continue}
 		queued := frame && (staged != nil || s.migrating || m.blas_retry != 0 || !required)
 		if queued && staged == nil && !mesh_upload_room(r) {left = true;continue}
 		if !tables && !mesh_rays_complete(r, u32(index), false) {
@@ -1660,8 +1659,6 @@ geometry_blas_inputs :: proc(r: ^Renderer, frame: bool) -> (left: bool) {
 	}
 	return
 }
-
-BLAS_INPUT_TRIANGLES :: 1<<18 // of the meshes whose native BLAS a frame builds, before the next mesh waits
 
 // The meshes whose rows test other slots than their BLASes hold apart
 // (Mesh_Record.tested) take them, and their BLASes and inputs go, to be built
@@ -1873,6 +1870,7 @@ GEOMETRY_STAGING_KEPT :: u64(64) << 20
 // goes, and shows when it returns.
 renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slot := 0) -> bool {
 	s := &r.scene
+	if cmd == nil {uploads_admit(r, false)}
 	dirty := s.geometry_dirty
 	// Words written in place (the values of an instance) go without a BLAS or TLAS to build.
 	written := len(s.skin_influences.dirty) > 0 || len(s.morph_ranges.dirty) > 0 || len(s.morph_deltas.dirty) > 0 || s.skin_influences.dirty_all || s.morph_ranges.dirty_all || s.morph_deltas.dirty_all
@@ -1897,17 +1895,6 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	base.profile_end(zone)
 	if !ok {set_error(r, "geometry buffers: %s", rhi.device_error(d)); return false}
 	if new_meshes {clear(&s.mesh_dirty);range_add(&s.mesh_dirty,{0,u32(len(s.meshes))})}
-	grown := s.pools_grown
-	s.pools_grown = {}
-	// A BLAS a pose refits reads the pools it was made over: new ones make it again.
-	for handle in s.pose_active {
-		p := pose_get(s, handle)
-		if p == nil {continue}
-		if grown & {.Vertex} != {} {p.dirty = true}
-		if p.blas != 0 && grown & {.Vertex, .Index} != {} {
-			rhi.accel_destroy(d, p.blas); p.blas = 0; p.retrace = true; s.tlas_dirty = true
-		}
-	}
 	copies:=make([dynamic]Geometry_Copy,context.temp_allocator)
 	if !geometry_copies_add(r,&copies,s.vertex_buffer,s.vertices[:held[.Vertex]],s.pool_dirty[.Vertex][:]) ||
 	   !pages_copies_add(r,&copies,held[.Vertex]) ||
@@ -1935,7 +1922,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 				if at >= range.first && at - range.first < range.count {rows += size_of(Gpu_Mesh)}
 			}
 		}
-		spent,taken:=geometry_uploads_take(r,&copies,held,budget)
+		spent,taken:=geometry_uploads_take(r,&copies,held,budget,cmd!=nil)
 		if !taken {s.uploads=queued;return false}
 		if r.transfers!=nil {r.transfers.deferred_bytes+=spent+rows}
 	}
@@ -2716,6 +2703,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		head:=s.meshes[desc.mesh].first_instance
 		s.instance_next[index],s.instance_prev[index]=head,-1
 		if head>=0 {s.instance_prev[head]=i32(index)}
+		s.uploads.waiting ||= mesh.upload_waiting
 		s.geometry_dirty ||= mesh.rays_on_show && mesh.rays[0].blas==0
 		s.meshes[desc.mesh].first_instance=i32(index)
 		pose_link_instance(s, index, pose_handle)

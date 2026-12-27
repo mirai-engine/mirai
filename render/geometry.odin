@@ -56,6 +56,7 @@ Mesh_Record :: struct {
 	rays:                            [asset.MESH_RAY_LEVELS]Mesh_Ray_Record,
 	ray_count:                       u32,
 	first_instance:                  i32,
+	upload_waiting:                  bool, // pooled geometry waiting for a transfer slot
 	rays_on_show:                    bool, // it has no native BLAS until an instance shows it (Mesh_Ahead.on_show)
 	skin_binding:                    ^Skin_Binding,
 	tangent_weld_first:              u32,
@@ -302,6 +303,7 @@ Mesh_Ahead :: struct {
 	slab_axes: u32,
 	lod_reach: f32,
 	positions, indices: []u32, // generated geometry, indexed per cluster for its mandatory cut
+	generated: bool, // the producer releases the source at registration
 	on_show:   bool, // no batch draws the mesh and it can wait long for an instance: its native BLAS waits too
 	input_ms: f32,
 }
@@ -311,9 +313,10 @@ Mesh_Ahead :: struct {
 // of its pages in keep, where it lives until the mesh goes: one any thread
 // frees in. Any thread. False without memory or for geometry that does not
 // hold together, with what it made kept: the renderer makes the rest or
-// refuses it. For generated meshes published immediately, prepare compact
+// refuses it. For generated meshes, prepare compact
 // native inputs here so the owner can recycle its geometry after registration.
 mesh_ahead_make :: proc(g: asset.Mesh_Geometry, slots: int, software: bool, keep: mem.Allocator, allocator := context.allocator, generated := false) -> (ahead: Mesh_Ahead, ok: bool) {
+	ahead.generated = generated
 	ahead.rays = mesh_rays_build(g, software, allocator) or_return
 	if slots < 1 || !mesh_geometry_check(g, slots) {return}
 	if len(g.page_data) > 0 && g.root_page > 0 {
@@ -469,14 +472,16 @@ cut_tree :: proc(g: asset.Mesh_Geometry, cut: ^Mesh_Ray_Cut, allocator: mem.Allo
 // root alone, and the others come and go (pages.odin). given_words is the material word
 // of each slot (the row of the material table, and its source slot << 24);
 // none is one slot of row 0. ahead: what a job made of it (mesh_ahead_make),
-// whose stream it takes; nil, or without cuts, makes it here. A load
-// transaction: the GPU takes it with the next frame or
-// renderer_commit_geometry. False for geometry that does not hold together
+// whose stream it takes. The next frame uploads file geometry. Generated
+// geometry shares the deferred budget. renderer_commit_geometry between
+// frames drains both. False for geometry that does not hold together
 // or more than asset.MESH_MAX_SLOTS slots.
 mesh_add_geometry :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, ahead: ^Mesh_Ahead = nil, caller := #caller_location) -> (Mesh_Handle, bool) {
 	render_zone(r, "mesh register")
 	handle, ok := mesh_register(r, g, given_words, ahead, nil)
-	if ok && r.transfers != nil {
+	if ok && ahead != nil && ahead.generated {
+		upload_generated(r, handle, caller)
+	} else if ok && r.transfers != nil {
 		e := upload_make(&r.scene, handle)
 		transfer_event(r, .Mesh, u32(handle), upload_bytes(&e), caller = caller)
 	}

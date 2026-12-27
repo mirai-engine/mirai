@@ -325,6 +325,7 @@ Pose_Slot :: struct {
 	triangle_count:     u32,
 	levels:             [SKIN_REFIT_DEPTH]Skin_Level,
 	blas:               rhi.Accel,
+	blas_buffers:       [2]rhi.Buffer, // inputs retained by the native refit descriptor
 	blas_index_word:    u32, // pose-private index range only when first_vertex > 0
 	blas_index_count:   u32,
 	refits:             int,
@@ -2216,6 +2217,13 @@ poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
+// Growth copies the old pool at identical offsets. A built BLAS is still
+// traceable, but its next refit must use the current buffer handles.
+@(private)
+pose_blas_needs_create :: proc(s: ^Scene_State, p: ^Pose_Slot) -> bool {
+	return p.blas == 0 || p.blas_buffers != [2]rhi.Buffer{s.vertex_buffer, s.index_buffer}
+}
+
 // What a pose traced by hardware asks of its BLAS: its first build, a build
 // again after SKIN_REBUILD_INTERVAL refits while the frame has rebuilds left,
 // else a refit.
@@ -2308,10 +2316,15 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3, trace: b
 		}
 		p.trace = true
 		if r.hardware_rt {
-			fresh_blas := p.blas == 0
+			fresh_blas := pose_blas_needs_create(s, p)
 			if fresh_blas {
+				if p.blas != 0 {
+					rhi.accel_destroy(r.device, p.blas)
+					p.blas, s.tlas_dirty = 0, true
+				}
 				if desc, ok := pose_blas_desc(r, p); ok {
 					p.blas = rhi.blas_create(r.device, desc)
+					p.blas_buffers = {desc.vertex_buffer, desc.index_buffer}
 				}
 			}
 			if p.blas != 0 {

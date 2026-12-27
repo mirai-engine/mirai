@@ -414,3 +414,24 @@ a_pose_blas_is_built_refit_and_built_again_as_counted :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, selected, [Pose_Blas]u32{.New = 0, .Refit = 3, .Rebuilt = SKIN_REBUILDS_PER_FRAME})
 }
+
+@(test)
+pool_growth_keeps_a_resting_pose_traceable_until_it_moves :: proc(t: ^testing.T) {
+	r := uploads_renderer()
+	defer uploads_free(r)
+	s := &r.scene
+	p := Pose_Slot{blas = 1, blas_buffers = {2, 3}, first_instance = 0}
+	s.vertex_buffer, s.index_buffer = 2, 3
+	defer {s.vertex_buffer, s.index_buffer = 0, 0}
+	append(&s.instances, Gpu_Instance{})
+	append(&s.instance_pose_next, i32(-1))
+	for buffers in ([][2]int{{2, 3}, {4, 3}, {2, 5}, {4, 5}}) {
+		s.vertex_buffer = auto_cast buffers[0]
+		s.index_buffer = auto_cast buffers[1]
+		p.dirty = false
+		testing.expect(t, !pose_traced(r, &p, nil) && p.blas == 1)
+		p.dirty = true
+		testing.expect(t, pose_traced(r, &p, nil))
+		testing.expect_value(t, pose_blas_needs_create(s, &p), buffers != [2]int{2, 3})
+	}
+}

@@ -719,6 +719,7 @@ gpu_deferred_geometry_draws_and_traces_together :: proc(t: ^testing.T) {
 				ray := r.scene.meshes[reference].rays[0]
 				testing.expect(t, ray.input_vertices > 0 && ray.input_vertices < ray.table_count * 9)
 			}
+			if !testing.expect(t, renderer_commit_geometry(r), r.error) {return}
 			desc.mesh = reference
 			scene_given(r, {desc}, nil, sun, sky)
 			if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
@@ -776,7 +777,8 @@ gpu_native_migration_keeps_software_coverage_and_can_reverse :: proc(t: ^testing
 		peak_bytes: u64
 		variant := camera
 		start := time.tick_now()
-		for i in 1..=24 {
+		decode_frames := COUNT * int(g.levels[0].triangle_count) / BLAS_DECODE_TRIANGLES
+		for i in 1..=decode_frames + GEOMETRY_UPLOADS {
 			report: Transfer_Report
 			r.transfers = &report
 			if i == 2 {variant.forward = {0, 1, 0}} else {variant = camera}

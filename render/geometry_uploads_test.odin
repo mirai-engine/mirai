@@ -380,7 +380,8 @@ the_blas_inputs_of_a_mesh_larger_than_a_frame_go_over_frames :: proc(t: ^testing
 	}
 	at_once: [2][]u32
 	js: jobs.Job_System
-	if !testing.expect(t, jobs.system_init(&js, {threads = 3, allocator = runtime.heap_allocator()})) {return}
+	ready := jobs.system_init(&js, {threads = 3, allocator = runtime.heap_allocator()})
+	if !testing.expect(t, ready) {return}
 	defer jobs.system_destroy(&js)
 	for run in 0..<3 {
 		frame := run > 0
@@ -429,7 +430,13 @@ the_blas_inputs_of_a_mesh_larger_than_a_frame_go_over_frames :: proc(t: ^testing
 		sent: u64
 		frames := 0
 		s.geometry_dirty = false
-		for ; frames < 100 && uploads_frame(t, r, UPLOAD_FRAME_BYTES / 2, held, &sent); frames += 1 {}
+		decoded := u32(0)
+		for ; frames < 100 && uploads_frame(t, r, UPLOAD_FRAME_BYTES / 2, held, &sent); frames += 1 {
+			filled := s.uploads.entries[0].ranges[0].filled / 9
+			left := ray.table_count - decoded
+			testing.expect_value(t, filled - decoded, min(u32(BLAS_DECODE_TRIANGLES), left))
+			decoded = filled
+		}
 		testing.expect_value(t, sent, u64(ray.input_vertices + ray.input_indices) * 4)
 		testing.expectf(t, frames > 1 && !inputs_queued(s, u32(big)), "over %d frames", frames)
 		testing.expect(t, s.geometry_dirty && mesh_uploading(r, big), "the build must succeed before publication")
@@ -487,4 +494,150 @@ meshes_finishing_together_update_visibility_once :: proc(t: ^testing.T) {
 		for z in zones[:n] {if z.name == "mesh visibility" {updates += 1}}
 		testing.expect_value(t, updates, 1)
 	}
+}
+
+// The fine cut spans compressed pages outside the root. With workers
+// available, each turn still has a single owner of the page scratch.
+@(test)
+streamed_inputs_with_workers_resume_with_exact_corners :: proc(t: ^testing.T) {
+	g, built := streamed_sheet(160)
+	if !testing.expect(t, built) {return}
+	js: jobs.Job_System
+	ready := jobs.system_init(&js, {threads = 3, allocator = runtime.heap_allocator()})
+	if !testing.expect(t, ready) {return}
+	defer jobs.system_destroy(&js)
+	r := uploads_renderer()
+	defer uploads_free(r)
+	s := &r.scene
+	s.pages.jobs, r.hardware_rt = &js, true
+	mesh, _, added := mesh_add_over_frames(r, g, nil)
+	if !testing.expect(t, added && jobs.worker_count(&js) > 1) {return}
+	m := &s.meshes[mesh]
+	if !testing.expect(t, m.stream != nil && m.stream.cut_missing[0] > 0) {return}
+	sent: u64
+	uploads_frame(t, r, max(u64), uploads_held(s), &sent)
+	m.rays[0].wanted = r.frame + 1
+	geometry_blas_inputs(r, true)
+	e := mesh_transfer(s, u32(mesh))
+	if !testing.expect(t, e != nil && e.inputs) {return}
+	limit :: BLAS_DECODE_TRIANGLES / STREAM_DECODE_COST
+	triangles, frames := u32(0), 0
+	for !e.done && frames < 100 {
+		budget := u64(UPLOAD_FRAME_BYTES)
+		if frames == 0 {budget = 37 * 4} // split a triangle between copies
+		if !testing.expect(t, uploads_frame(t, r, budget, uploads_held(s), &sent)) {return}
+		filled := u32(0)
+		for range in e.ranges[:e.count] {
+			if range.fill == .Inputs && range.pool == .Vertex {filled += range.filled / 9}
+		}
+		testing.expect(t, filled - triangles <= limit)
+		if frames == 1 {testing.expect_value(t, filled - triangles, u32(limit))}
+		triangles = filled
+		frames += 1
+	}
+	ray := m.rays[0]
+	if !testing.expect(t, frames > 2 && e.done && ray.table_count > limit) {return}
+	positions := mem.slice_data_cast([]Vec3, s.vertices[ray.input_vertex:][:ray.input_vertices])
+	indices := s.indices[ray.input_index:][:ray.input_indices]
+	for primitive, i in s.indices[ray.table_word:][:ray.table_count] {
+		a, b, c := primitive_positions(g, primitive)
+		for want, j in ([3]Vec3{a, b, c}) {
+			at := 3 * i + j
+			if !testing.expect(t, indices[at] == u32(at) && positions[at] == want) {return}
+		}
+	}
+}
+
+// More generated chunks than slots, each small enough to pair by bytes
+// but too large to pair by build triangles. The source goes away at once.
+@(test)
+generated_geometry_shares_the_upload_and_build_budgets :: proc(t: ^testing.T) {
+	r := uploads_renderer()
+	defer uploads_free(r)
+	r.hardware_rt = true
+	s := &r.scene
+	g, built := uploads_grid(96)
+	ahead, ready := mesh_ahead_make(g, 1, false, context.allocator, generated = true)
+	defer mesh_ahead_destroy(&ahead)
+	if !testing.expect(t, built && ready) {return}
+	COUNT :: GEOMETRY_UPLOADS + 2
+	meshes: [COUNT]Mesh_Handle
+	defer for mesh in meshes {if int(mesh) < len(s.meshes) {s.meshes[mesh].rays[0].blas = 0}}
+	for &mesh in meshes {
+		ok: bool
+		mesh, ok = mesh_add_geometry(r, g, nil, &ahead)
+		if !testing.expect(t, ok && mesh_uploading(r, mesh)) {return}
+	}
+	indices := slice.clone(ahead.indices, context.temp_allocator)
+	mesh_ahead_destroy(&ahead)
+	for ranges in s.pool_dirty {testing.expect_value(t, len(ranges), 0)}
+	bytes := upload_bytes(&s.uploads.entries[0])
+	testing.expect(t, s.uploads.waiting && 2 * bytes < UPLOAD_FRAME_BYTES)
+	testing.expect(t, 2 * g.levels[0].triangle_count > BLAS_BUILD_TRIANGLES)
+	total: u64
+	// Leave a partial input range in flight before the full build turns.
+	first := &s.uploads.entries[0]
+	partial := bytes - 4
+	geometry_first_draw(r, partial)
+	uploads_frame(t, r, partial, uploads_held(s), &total)
+	testing.expect(t, !first.done && total == partial && inputs_queued(s, u32(meshes[0])))
+	for frame in 0..<COUNT {
+		geometry_uploads_install(r)
+		geometry_blas_inputs(r, true)
+		visible := 0
+		for mesh in meshes {if !mesh_pending(s, u32(mesh)) {visible += 1}}
+		testing.expect(t, visible == frame || visible == frame + 1)
+		sent: u64
+		if !testing.expect(t, uploads_frame(t, r, UPLOAD_FRAME_BYTES, uploads_held(s), &sent)) {return}
+		testing.expect(t, sent == bytes || sent == bytes - partial)
+		total += sent
+		builds := 0
+		for mesh in meshes {
+			ray := &s.meshes[mesh].rays[0]
+			if ray.blas != 0 || inputs_queued(s, u32(mesh)) {continue}
+			testing.expect(t, slice.equal(indices, s.indices[ray.input_index:][:ray.input_indices]))
+			ray.blas = 1 // stand in for a successful native build
+			builds += 1
+		}
+		testing.expect_value(t, builds, 1)
+		geometry_uploads_retire(r)
+		blas_inputs_release(r)
+	}
+	testing.expect_value(t, total, COUNT * bytes)
+	testing.expect(t, !s.uploads.waiting && !geometry_uploads_left(s))
+	for mesh in meshes {testing.expect(t, !mesh_uploading(r, mesh))}
+}
+
+@(test)
+generated_meshes_waiting_for_instances_share_the_first_draw_decode_budget :: proc(t: ^testing.T) {
+	r := uploads_renderer()
+	defer uploads_free(r)
+	r.hardware_rt = true
+	s := &r.scene
+	g, built := uploads_grid(80)
+	ahead, ready := mesh_ahead_make(g, 1, false, context.allocator, generated = true)
+	defer mesh_ahead_destroy(&ahead)
+	if !testing.expect(t, built && ready) {return}
+	ahead.on_show = true
+	a, one := mesh_add_geometry(r, g, nil, &ahead)
+	b, two := mesh_add_geometry(r, g, nil, &ahead)
+	geometry_uploads_install(r)
+	testing.expect(t, one && two && !geometry_uploads_left(s))
+	if !testing.expect(t, scene_given(r, {
+		{object_id = 1, mesh = a, transform = 1},
+		{object_id = 2, mesh = b, transform = 1},
+	}, nil, {}, {})) {return}
+	geometry_uploads_install(r)
+	testing.expect_value(t, s.hidden_count, 1)
+	geometry_blas_inputs(r, true)
+	sent: u64
+	uploads_frame(t, r, UPLOAD_FRAME_BYTES, uploads_held(s), &sent)
+	testing.expect(t, !inputs_queued(s, u32(a)) && inputs_queued(s, u32(b)))
+	decoded := u32(0)
+	for &e in s.uploads.entries {
+		for range in e.ranges[:e.count] {
+			if range.fill == .Inputs && range.pool == .Vertex {decoded += range.filled / 9}
+		}
+	}
+	testing.expect_value(t, decoded, u32(BLAS_DECODE_TRIANGLES))
 }

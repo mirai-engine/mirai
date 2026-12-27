@@ -187,7 +187,6 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 		transfer_event(r, .Growth, u32(pool), change)
 	}
 	buffer^ = grown
-	s.pools_grown += {pool}
 	if pool == .Vertex {s.vertices_made += 1}
 	s.geometry_dirty = true
 	return true
