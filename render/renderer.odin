@@ -362,6 +362,8 @@ Pipeline_Id :: enum {
 	Shadow_Receivers, Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // what the receivers of a view read of the maps of the sun, the cull of the maps by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
 	Glass_Layer, Glass_Layer_Layers, Glass_Layer_Dark, Glass_Layer_Layers_Dark, // the peel, with the layers of its materials and, dark, without emission (glass_layer_pipeline)
 	Glass_Filter, Glass, Glass_Light, Glass_Mapped, Glass_Points, Glass_Levels,
+	Water_Depth, Water_Points, Water_Light, Water, Water_Mapped, // the surfaces of water (water.odin): where they are, their points and the light of those, and each pixel lit, with rays or with the maps of the sun alone
+	Layer_Split, // what of the glass layers lies on a side of the water (layer_split.comp)
 	Glass_Overflow, // what lies past the glass layers, lit, where the layers draw the lit blends (translucent.frag with lit)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
@@ -424,6 +426,8 @@ Frame_Targets :: struct {
 	distortion_source:       rhi.Texture, // while a wet layer still needs the original scene copy
 	subsurface:              [2]rhi.Texture, // of the pixels with a subsurface, the light to spread and that light spread across the view (subsurface.comp); made when the view first shows one
 	aux_depth:               rhi.Texture, // depth attachment of nested cameras or blends sampling the opaque depth
+	water_zbuffer:           rhi.Texture, // D32: the nearest surface of water at each pixel, which its light tests as equal (water.odin); made while the view draws one
+	water_points_z:          rhi.Texture, // the same at the points of its light
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	using contact_targets: struct {
 		contact_raw:             rhi.Texture, // RG32 uint: the normal, the bent normal and the share the contact occlusion hides at each point, before the mean around it (contact_ao.comp); only with contact occlusion
@@ -479,6 +483,11 @@ Targets :: struct {
 	glass_effect:            rhi.Texture, // filtered background during blending, then the effect alone
 	glass_zbuffer:           rhi.Texture,
 	glass_points:            rhi.Texture, // the light of a layer of glass at one point of each 2x2 pixels (glass_points.comp)
+	water:                   bool, // the view drew water: its targets are backed (transient_key)
+	water_depth:             rhi.Texture, // R32 float: linear depth of the nearest surface of water, its tag in the last bits (water_pass.slang); 0 where there is none
+	water_points:            [3]rhi.Texture, // the surface, the layers and the depth of the water at one point of each 2x2 pixels (water_points.frag), whose light goes to glass_points and glass_probes
+	layer_near, layer_far:   rhi.Texture, // the ends of the interval of a pass between the water and the glass layers (layer_split.comp)
+	layer_nearest:           rhi.Texture, // the nearest of the water and the glass layers, in a view of both
 	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the layers
 	distorted:               bool, // the frame before of the view drew distortion: it keeps its targets
 	direct_scale:            u32, // the pixels across a point of the direct targets
@@ -1259,6 +1268,9 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	overflow := translucent
 	overflow.fragment_constants, overflow.name = {TRANSLUCENT_FRAG_LIT}, "glass overflow"
 	graphics(list, r, .Glass_Overflow, overflow)
+	compute(list, r, .Layer_Split, .Layer_Split_Comp)
+	traced(list, r, .Water_Light, .Water_Light_Comp, .Water_Light_Hw_Comp)
+	water_pipelines_list(r, list)
 	translucent.fragment_constants = {TRANSLUCENT_FRAG_COST}
 	graphics(list, r, .Translucent_Cost, translucent, required = false)
 	decal := rhi.Graphics_Pipeline_Desc{
@@ -1786,7 +1798,8 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost:
 		return .Debug, true
-	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Layer_Dark, .Glass_Layer_Layers_Dark, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels, .Glass_Overflow:
+	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Layer_Dark, .Glass_Layer_Layers_Dark, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels, .Glass_Overflow,
+	     .Water_Depth, .Water_Points, .Water_Light, .Water, .Water_Mapped, .Layer_Split:
 		return .Glass, true
 	case .Decal, .Decal_Emissive:
 		return .Decals, true

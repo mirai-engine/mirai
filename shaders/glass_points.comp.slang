@@ -67,7 +67,7 @@ void mark_copy(uint word, uint2 groups, bool start, bool extend) {
 }
 
 void glass_dispatch(uint rows, uint needs) {
-    uint through = 4u * params.layer;
+    uint through = 4u * params.slot;
     uint previous = 0u, marked = 0u;
     if (rows != 0u) InterlockedMax(layer_through[through + 1u], rows, previous);
     if (needs != 0u) InterlockedOr(layer_through[through + 3u], needs, marked);
@@ -141,7 +141,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         }
         if (params.copy_levels == 0u) break;
         bool through = (bits & GBUFFER_GLASS_THROUGH) != 0u;
-        copy = copy || params.medium != 0u || through;
+        copy = copy || layer_in_medium() || through;
         // A sheet can scatter even below the mirror cutoff. Exits use
         // ordinary scene_through, including its roughness cutoff.
         bool sheet = !leaving && (bits & GBUFFER_GLASS_SHEET) != 0u;

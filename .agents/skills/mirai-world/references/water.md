@@ -10,6 +10,8 @@ Simulated fluids are the external plugin `fluids`
 
 - `Water` is optional: it sets color, clarity and foam. Without a `.mat` the material is derived, a
   [glass](../../mirai-rendering/references/materials.md#glass) with the program `Water_Surface`.
+- The surface instances carry `water`, so the renderer draws them in their
+  [own passes](../../mirai-rendering/references/materials.md#water), in order with submerged glass.
 - **`Water.opacity`** is of the view that enters: it lowers the transmission of the derived glass
   and tints it, and `clear_exit` keeps the sky whole from below. At 1 the surface is no glass.
 - **`Water.start_distance`** is of the view from under the surface. `water_eyes` gives it to

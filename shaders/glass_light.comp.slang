@@ -16,6 +16,7 @@
 #include "glass_pass.slang"
 #include "direct_samples.slang"
 #include "aerial.slang"
+#include "glass_surface.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -140,61 +141,6 @@ float solid_exit(Material m, Glass g, uint instance, inout float3 direction, out
     return path;
 }
 
-// The view that leaves a solid through its inside face: `way` through the
-// solid along the reflection, and the light `around` that comes back by it.
-// Resolve the two sides of the critical angle over a pixel. Fresnel is
-// continuous at the critical angle but its slope there is unbounded.
-float3 glass_leave(int2 p, float2 uv, float depth, Glass g, Material m, Solid_Way way, float3 around) {
-    float covered = saturate(g.alpha);
-    float3 face = (1.0 - covered) * scene.Load(int3(p, 0)).rgb + covered * g.emission;
-    if (!(covered > 0.0)) return face;
-    float cosine = saturate(dot(g.view, g.normal));
-    float eta = 1.0 / max(m.ior, 1e-3);
-    float critical = sqrt(saturate(1.0 - eta * eta));
-    float width = 0.5 * (frame.footprint.y + g.roughness * g.roughness);
-    float reflection = fresnel_dielectric(cosine, eta);
-    if (abs(cosine - critical) < width && critical > 0.0) {
-        float share = saturate(0.5 + (cosine - critical) / (2.0 * width));
-        cosine = min(1.0, 0.5 * (critical + cosine + width));
-        reflection = lerp(1.0, fresnel_dielectric(cosine, eta), share);
-    }
-    if (reflection < 1.0) {
-        float3 tangent = -g.view + dot(g.view, g.normal) * g.normal;
-        float3 outside = tangent * m.ior - g.normal * sqrt(saturate(1.0 - m.ior * m.ior * (1.0 - cosine * cosine)));
-        face += covered * scene_refracted(g.position, normalize(outside), depth, g.roughness, uv)
-            * surface_exit(m, g.base_color, reflection);
-    }
-    float3 inside = around * way.through + way.sent;
-    return face + covered * inside * reflection;
-}
-
-// Keep the local light tree out of the pixel bindings. The atlas answers
-// every mapped front. Thin backs can recover light across other thin faces.
-float3 glass_sun(Shading s) {
-    float3 light = 0.0;
-    uint sides = !MIRAI_GLASS_LIGHT_FRONT && SHADOW_RAYS && shading_transmits(s) ? 2u : 1u;
-    [loop]
-    for (uint side = 0u; side < sides; side++) {
-        bool thin = side != 0u;
-        Shading face = thin ? shading_back(s) : s;
-        float3 sun;
-        if (!direct_sun(face, 1.0, true, sun)) continue;
-        float mapped = sun_shadow_seen(face.position, face.normal, true);
-        float3 visible = mapped;
-#ifndef MIRAI_NO_SHADOW_RAYS
-        if (mapped < (thin ? 1.0 : 0.0)) {
-            float3 origin = offset_origin(face.position, face.normal, view_bias(eye_distance(face.position)));
-            float3 dir = frame.sun_direction.xyz;
-            uint crossed;
-            visible = trace_shadow(origin, dir, sun_reach(origin, dir), true, thin, face.diffuse, crossed);
-            if (mapped >= 0.0) visible = mapped + (1.0 - mapped) * (crossed != 0u ? visible : 0.0);
-        }
-#endif
-        light += sun * visible;
-    }
-    return light;
-}
-
 float3 glass_lit(Glass g, Shading s, Points_Seen seen, float3 around, float covered) {
     return (glass_sun(s) + g.emission + seen.light * glass_point_reflectance(s) + around) * covered;
 }
@@ -240,12 +186,12 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     if (lit) own = glass_lit(g, s, seen, indirect_compose(s, light), covered);
     Air_Between air = air_between(uv, length(g.position - frame.camera_position.xyz));
     // Lit blends outside a medium need no scene copy.
-    if (MIRAI_GLASS_BLEND || (!(m.transmission > 0.0) && params.medium == 0u)) {
+    if (MIRAI_GLASS_BLEND || (!(m.transmission > 0.0) && !layer_in_medium())) {
         glass_coverage(p, covered);
         return own * air.kept + (1.0 - covered) * out_color[p].rgb + covered * air.sent;
     }
     // Without a request of the layer there may be no copy, and the pixel still holds what is behind it.
-    bool copied = params.medium != 0u || (bits & GBUFFER_GLASS_THROUGH) != 0u;
+    bool copied = layer_in_medium() || (bits & GBUFFER_GLASS_THROUGH) != 0u;
     float3 sharp = copied ? scene.Load(int3(p, 0)).rgb : finite_or_zero(out_color[p].rgb);
     float4 effect = 0.0;
     float3 behind = sharp;

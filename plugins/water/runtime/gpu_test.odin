@@ -994,6 +994,102 @@ a_dry_room_seen_from_above_clips_the_surface_per_fragment :: proc(t: ^testing.T)
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
+// A pane that reflects nothing and lets through what `filter` says.
+@(private = "file")
+pane_of :: proc(f: ^Gpu_Fixture, filter: [3]f32, at: [3]f32, size: [2]f32) -> (pane: gpu.Instance_Desc, ok: bool) {
+	desc := host.assets_material_values(&f.assets, 0)
+	desc.alpha_mode, desc.opacity, desc.transmission, desc.thickness = .Blend, 1, 1, 0
+	desc.base_color, desc.roughness, desc.specular_factor = filter, 0, 0
+	row := host.assets_material_derive(&f.assets, desc) or_return
+	return {object_id = 31, mesh = f.cube, material = gpu.Material_Handle(row), tint = 1, transform = mm.transform_matrix({at, mm.QUAT_IDENTITY, {size.x, 0.05, size.y}})}, true
+}
+
+// Glass and the water are in order at each pixel: a pane over the surface
+// filters all the water shows, one under it only what is under it, and a clear
+// one changes nothing on either side, since the wet way behind it stays whole.
+@(test)
+a_pane_on_each_side_of_the_surface_filters_what_lies_behind_it :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 6, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.waters, sea, Water{attenuation_color = {0.3, 0.6, 0.8}, attenuation_distance = 4, scatter_color = {0.1, 0.4, 0.5}})
+	camera := gpu.Camera{position = {0, 12, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 40, exposure = gpu.UNIT_EXPOSURE}
+	bed := gpu.Instance_Desc{object_id = 22, mesh = f.cube, tint = {0.9, 0.9, 0.9}, transform = mm.transform_matrix({{0, 0, 0}, mm.QUAT_IDENTITY, {20, 0.4, 20}})}
+	light := Frame_Light{sky = {1, 1, 1}}
+	OVER, UNDER :: f32(8), f32(4)
+	centre :: proc(t: ^testing.T, f: ^Gpu_Fixture, light: Frame_Light, shown: []gpu.Instance_Desc, camera: gpu.Camera) -> (seen: [3]f32, ok: bool) {
+		pixels := water_frame(t, f, light, shown, camera = camera) or_return
+		delete(pixels)
+		return light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2), true
+	}
+	water, ok := centre(t, f, light, {bed}, camera)
+	if !ok {return}
+	for height in ([]f32{OVER, UNDER}) {
+		clear_pane, made := pane_of(f, 1, {0, height, 0}, 3)
+		red_pane, dyed := pane_of(f, {1, 0, 0}, {0, height, 0}, 3)
+		if !testing.expect(t, made && dyed) {return}
+		through, seen := centre(t, f, light, {bed, clear_pane}, camera)
+		if !seen {return}
+		for channel in 0 ..< 3 {
+			testing.expectf(t, abs(through[channel] - water[channel]) < 0.03 * water[channel], "clear pane at %v: %v, water alone %v", height, through, water)
+		}
+		red, filtered := centre(t, f, light, {bed, red_pane}, camera)
+		if !filtered {return}
+		if height == OVER {
+			testing.expectf(t, red.b < 0.01 * water.b && abs(red.r - water.r) < 0.03 * water.r, "a pane over the water filters all of it: %v of %v", red, water)
+		} else {
+			// The surface reflects and the water over the pane scatters in front of it.
+			testing.expectf(t, red.b > 0.05 * water.b && red.b < 0.9 * water.b, "a pane under the water filters only what is under it: %v of %v", red, water)
+		}
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
+// The view into a dry room under the sea loses only the water over its roof,
+// with a window there or a mere opening.
+@(test)
+a_sunken_dry_room_is_as_clear_through_its_window_as_through_an_opening :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea, room := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 8, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.waters, sea, Water{attenuation_color = {0.3, 0.6, 0.8}, attenuation_distance = 4})
+	camera := gpu.Camera{position = {0, 12, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 40, exposure = gpu.UNIT_EXPOSURE}
+	floor := gpu.Instance_Desc{object_id = 23, mesh = f.cube, tint = {0.9, 0.9, 0.9}, transform = mm.transform_matrix({{0, 1, 0}, mm.QUAT_IDENTITY, {3, 0.2, 3}})}
+	light := Frame_Light{sky = {1, 1, 1}}
+	at_centre :: proc(t: ^testing.T, f: ^Gpu_Fixture, light: Frame_Light, shown: []gpu.Instance_Desc, camera: gpu.Camera) -> (seen: [3]f32, ok: bool) {
+		pixels := water_frame(t, f, light, shown, camera = camera) or_return
+		delete(pixels)
+		return light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2), true
+	}
+	wet, ok := at_centre(t, f, light, {floor}, camera)
+	if !ok {return}
+	core.add(&w.fluids, room, phys.Fluid{density = 0, priority = 8})
+	core.add(&w.volumes, room, volume.box({2, 3, 2})) // y 1 to 7: a metre of water over it
+	core.add(&w.transforms, room, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	open, opened := at_centre(t, f, light, {floor}, camera)
+	window, made := pane_of(f, 1, {0, 7.03, 0}, 3.6)
+	if !opened || !testing.expect(t, made) {return}
+	glazed, seen := at_centre(t, f, light, {floor, window}, camera)
+	if !seen {return}
+	testing.expectf(t, open.r > 1.5 * wet.r, "the dry way takes nothing: %v, all of it wet %v", open, wet)
+	for channel in 0 ..< 3 {
+		testing.expectf(t, abs(glazed[channel] - open[channel]) < 0.03 * open[channel], "through the window %v, through the opening %v", glazed, open)
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // A frame without water makes no textures of the ripples and records no pass for them: the water costs
 // nothing where there is none.
 @(test)
@@ -1244,11 +1340,12 @@ the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 		light := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
 		testing.expectf(t, light.r > 0.1 && abs(light.r - light.b) < 0.05 * light.b, "%v, sky reflection %v", mode, light)
 		// F0, before the view angle and the reflection of the sky.
-		surface := f.renderer.main.targets.glass[0].surface
-		texels := make([][4]u32, WIDTH * HEIGHT, context.temp_allocator)
+		surface := f.renderer.main.targets.water_points[0]
+		COLUMNS, ROWS :: (WIDTH + 1) / 2, (HEIGHT + 1) / 2
+		texels := make([][4]u32, COLUMNS * ROWS, context.temp_allocator)
 		if !testing.expect(t, rhi.texture_read(f.device, surface, slice.to_bytes(texels)),
 			rhi.device_error(f.device)) {return}
-		specular := texels[HEIGHT / 2 * WIDTH + WIDTH / 2].y
+		specular := texels[ROWS / 2 * COLUMNS + COLUMNS / 2].y
 		r := (WATER_IOR - 1) / (WATER_IOR + 1)
 		f0 := mm.rgba8_to_linear(specular).rgb
 		for channel in f0 {

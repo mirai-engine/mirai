@@ -217,6 +217,7 @@ INSTANCE_RAY_SHIFT :: abi.INSTANCE_RAY_SHIFT
 // meta.x bit 26: the instance casts no shadow by ray or map (Instance_Desc.shadowless).
 INSTANCE_UNSHADOWED :: abi.INSTANCE_UNSHADOWED
 INSTANCE_FLAG_GLASS :: abi.INSTANCE_FLAG_GLASS
+INSTANCE_WATER :: abi.INSTANCE_WATER
 // meta.x bit 28: a slot of the instance is a decal: it is in the decals of
 // the scene (decals.odin), whose order changes with its mesh and materials.
 INSTANCE_FLAG_DECAL :: abi.INSTANCE_FLAG_DECAL

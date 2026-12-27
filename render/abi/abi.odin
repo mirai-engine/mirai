@@ -98,6 +98,7 @@ SKY_BAKE_WIDTH :: 2048
 // The constants of a frame (Gpu_Frame).
 VIEW_CAPACITY        :: 4
 NESTED_VIEW_CAPACITY :: 4
+WATER_SURFACES_MAX   :: 16 // surfaces of water a view draws once a pixel (render/water.odin)
 VOLUME_CASCADES_MAX  :: 6
 OCCLUDER_CHANGES_MAX :: 16
 LIGHT_MOVES_MAX      :: 16
@@ -125,8 +126,9 @@ INSTANCE_UNSHADOWED         :: u32(1) << 26
 // of that body alone draws, at the place render.Gpu_Frame.viewmodel gives it,
 // and which casts no shadow and is in no ray structure.
 INSTANCE_VIEWMODEL          :: u32(1) << 29
-#assert(INSTANCE_VIEWMODEL & (INSTANCE_MESH_MASK | 3 << INSTANCE_RAY_SHIFT | INSTANCE_UNSHADOWED | INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) == 0)
+#assert(INSTANCE_VIEWMODEL & (INSTANCE_MESH_MASK | 3 << INSTANCE_RAY_SHIFT | INSTANCE_UNSHADOWED | INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL | INSTANCE_WATER) == 0)
 INSTANCE_FLAG_GLASS         :: u32(1) << 27
+INSTANCE_WATER              :: u32(1) << 30 // the surface of a body of water (render.Instance_Desc.water)
 INSTANCE_FLAG_DECAL         :: u32(1) << 28
 INSTANCE_FLAG_HIDDEN        :: 1
 INSTANCE_FLAG_COLLAPSED     :: 2

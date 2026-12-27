@@ -411,6 +411,28 @@ LODs arrive prebuilt from import
   pane keeps the background motion. Only one solid medium can enclose the camera per view.
   Forward overflow surfaces have no screen refraction. Glass has no dispersion.
 
+### Water
+
+`render/water.odin` draws the surfaces an extension marks with `Instance_Desc.water`: open meshes
+of one solid glass (`Translucent.water`); any other keeps the glass layers. A pixel shows the
+nearest one alone, so the water takes no peel, G-buffer nor overflow.
+
+- **Passes:** `water depth` writes its Z and the linear depth, whose last bits say which surface it
+  is and whether the view leaves the water (`water_tagged`). `water points` draws the material at
+  one point of each 2x2 pixels and `water light` gives those the lamps and probes. `water shade`
+  tests that Z as `Equal` and lights each pixel once, forward, with the optics of a sheet
+  (`sheet_through`).
+- **Order with glass:** `layer_split.comp` cuts the peeled layers by the water at each pixel. Those
+  behind it are shaded first (`Water_Side.Under`), with the wet way behind them already taken, and
+  the water then ends at them. Those in front go over it. Additive blends and the `Blend` stage run
+  in the intervals between. `water_may_cover` skips the first group.
+- Dry rooms take their part out of the wet way (`wet_path`).
+- **Constants of `water.frag` matter:** a fragment that holds the material, the read of the probe
+  volume and the view from inside costs twice as much on Apple GPUs without running them. Lamps are
+  in the compute pass for the same reason.
+- One water shows at a pixel: a crest or a lake behind the nearest surface does not. Past
+  `WATER_SURFACES_MAX` (16) the farthest ones go to the glass layers.
+
 ### Glass in rays
 
 Scene rays skip fully blended instances. An ordinary pane casts no shadow. The water plugin can

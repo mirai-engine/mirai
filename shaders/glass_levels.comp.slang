@@ -78,6 +78,8 @@ float4 reduce_tile(int bank, int stride, int2 size, int2 p) {
 void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     int2 origin = int2(group.xy) * 8;
     int2 size = max(params.source_size >> 1, int2(1));
+    // A dispatch of the groups of the view has more than a level needs.
+    if (any(int2(group.xy) >= max(size >> 3, int2(1)))) return;
     int2 left = size - origin;
     int2 span = select(left < 16, left, int2(8));
     for (int y = int(tid.y); y < span.y; y += 8) {

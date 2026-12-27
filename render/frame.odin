@@ -92,7 +92,7 @@ Pass :: struct {
 	instance_count: u32,
 	batch_slots:    u32, // instance slots of the batches drawn, after the instances
 
-	draw, draw_forward, draw_glass, draw_overlays: bool, // draw_glass: the glass layers, of glass and lit blends (translucent_in_layers)
+	draw, draw_forward, draw_glass, draw_water, draw_overlays: bool, // draw_water: the surfaces of water (water.odin); draw_glass: the glass layers, of glass and lit blends (translucent_in_layers)
 	glass_refracts: bool, // a visible entry of the layers lets light through (Translucent.glass): the layers read the scene from a copy
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
 	draw_cursor, cluster_cursor: u32, // the draws and the clusters the passes of the view took so far of the lists of cluster_draws.odin
@@ -106,7 +106,10 @@ Pass :: struct {
 	blended: bool,       // a pass of it drew in reactive (Blend stage, additive forward blends): TAA reads the coverage drawn
 	composed: bool,      // this view wrote Composition in a translucent pass
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
-	glass_layer: int, // the near face of a rear Blend pass
+	layer_near, layer_limit: rhi.Texture, // the ends of the interval of a Lit or Blend pass: the layer it is behind or in front of, and the one its interval ends at (blend_depth.slang)
+	waters: [WATER_SURFACES_MAX]u32, // of translucent, the surfaces of water the view draws once a pixel, nearest first
+	water_count: int,
+	glass_under: bool, // some of the glass layers may lie behind the water
 	wet_blend: bool, // effects may draw between an open medium and the scene
 	media_fields: Media_Fields, // offered in Mask and consumed by the media of this view
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
@@ -1029,7 +1032,7 @@ media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) {
 			f.detail_footprint.zw = {v.loss, v.reach}
 		}
 		// A displaced sample can read a different ray behind a refractor.
-		if p.glass_refracts || p.glass_medium != 0 || !(v.opaque > 0) {continue}
+		if p.glass_refracts || p.draw_water || p.glass_medium != 0 || !(v.opaque > 0) {continue}
 		if far := media_opaque_depth(v.opaque, r.settings.media); far > f.camera_position.w && far < f.camera_forward.w {
 			axis := f.camera_forward.xyz
 			f.frustum[4] = {-axis.x, -axis.y, -axis.z, linalg.dot(axis, eye) + far}
@@ -1141,6 +1144,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if p.draw && transparency {
 		translucency_in_frustum(p, &f)
 		if p.draw_glass && !(ensure_glass_targets(p) && ensure_glass_tiles(p)) {return false}
+		if p.draw_water && !ensure_water_targets(p) {return false}
 	}
 	p.draw_overlays = p.draw && transparency && s.overlay_count > 0
 	p.blend = transparency && stage_asked(r, .Blend)
@@ -1149,14 +1153,14 @@ view_begin :: proc(p: ^Pass) -> bool {
 		shared_target_release(r, t.depth_copy)
 		t.depth_copy = 0
 	}
-	if p.draw_forward || p.draw_glass || p.blend && r.blend_reads_opaque {
+	if p.draw_forward || p.draw_glass || p.draw_water || p.blend && r.blend_reads_opaque {
 		if !aux_depth(p) {return false}
 	} else if !nested && t.aux_depth != 0 {
 		shared_target_release(r, t.aux_depth)
 		t.aux_depth = 0
 	}
-	p.wet_blend &&= p.draw_glass && r.blend_reads_depth && f.media.counts.x != 0 &&
-	                (p.glass_refracts || p.glass_medium != 0)
+	p.wet_blend &&= (p.draw_glass || p.draw_water) && r.blend_reads_depth && f.media.counts.x != 0 &&
+	                (p.glass_refracts || p.draw_water || p.glass_medium != 0)
 	t.glass_wet ||= p.wet_blend
 	if p.draw {media_visibility(p, &f)}
 	scale := s.light_scale if s.light_scale > 0 else 1
@@ -1510,7 +1514,7 @@ pass_visibility :: proc(p: ^Pass) -> bool {
 	threads := p.instance_count + p.batch_slots
 	occlusion := threads > 0
 	clip := p.camera.clip_plane != {}
-	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), groups((t.width + 1) / 2, 8), groups((t.height + 1) / 2, 8)} if p.draw_glass else {}
+	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), groups((t.width + 1) / 2, 8), groups((t.height + 1) / 2, 8)} if p.draw_glass || p.draw_water else {}
 	p.pyramid_previous = t.hiz_valid && !t.hiz_partial
 	if r.probe.instance > 0 {r.probe.eye = p.camera.position}
 	// The batches the GPU fills draw what the Instances stage of this view writes alone.
@@ -2048,11 +2052,11 @@ lit_run :: proc(p: ^Pass) -> bool {
 	}
 	inspect_opaque(p)
 	if view_inspected(p.inspection) || !stage_asked(p.r, .Lit) {return true}
-	if p.draw_glass {
+	if p.draw_glass || p.draw_water {
 		glass_layers(p)
-		p.glass_layered = p.draw_glass
+		p.glass_layered = p.draw_glass || p.draw_water
 	}
-	if p.glass_layered {side_run(p, .Lit, .Behind)} else {stage_run(p, .Lit)}
+	if p.glass_layered {side_run(p, .Lit, .Behind, layer_nearest(p))} else {stage_run(p, .Lit)}
 	return true
 }
 
@@ -2077,13 +2081,18 @@ blend_depth :: proc(p: ^Pass, sampled: rhi.Texture) -> rhi.Texture {
 pass_transparent :: proc(p: ^Pass) -> bool {
 	if p.draw_overlays {overlay_pass(p)}
 	distortion_targets_settle(p.r, p.t)
-	if p.draw_glass && !p.glass_layered {glass_layers(p)}
-	if p.draw_glass {
-		if !glass_shade(p) {return false}
-		if p.glass_layered {side_run(p, .Lit, .Front)}
+	if (p.draw_glass || p.draw_water) && !p.glass_layered {glass_layers(p)}
+	if p.draw_glass || p.draw_water {
+		if p.draw_water {
+			if p.draw_glass && p.glass_under && !glass_shade(p, .Under) {return false}
+			if !water_shade(p) {return false}
+		}
+		if p.draw_glass && !glass_shade(p, .Over if p.draw_water else .None) {return false}
+		nearest := layer_nearest(p)
+		if p.glass_layered {side_run(p, .Lit, .Front, nearest)}
 		glass_inside(p)
-		translucent_forward(p, 0, p.t.glass[0].depth)
-		if p.blend {side_run(p, .Blend, .Front)}
+		translucent_forward(p, 0, nearest)
+		if p.blend {side_run(p, .Blend, .Front, nearest)}
 	} else {
 		glass_inside(p)
 		translucent_forward(p, 0, 0)
@@ -2102,11 +2111,11 @@ pass_transparent :: proc(p: ^Pass) -> bool {
 }
 
 @(private)
-side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side, layer := 0) {
-	p.glass, p.glass_layer = side, layer
+side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side, near: rhi.Texture = 0, limit: rhi.Texture = 0) {
+	p.glass, p.layer_near, p.layer_limit = side, near, limit
 	stage_run(p, stage)
 	if stage == .Blend {distortion_apply(p)}
-	p.glass, p.glass_layer = .All, 0
+	p.glass, p.layer_near, p.layer_limit = .All, 0, 0
 }
 
 // The same sheet decision that TAA takes while loading a tile, for a
@@ -2116,7 +2125,7 @@ side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side, layer := 0) {
 temporal_inputs :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	uses := p.plan.resolve_inputs
-	if p.draw_glass && p.glass_refracts && (.Depth in uses || .Motion in uses) {
+	if (p.draw_glass && p.glass_refracts || p.draw_water) && (.Depth in uses || .Motion in uses) {
 		rhi.cmd_timestamp(cmd, "temporal sheet")
 		// The sheet replaces hardware Z. Post and readback still need the opaque
 		// surface behind it. Blends have finished with their read-only copy.
@@ -2129,7 +2138,7 @@ temporal_inputs :: proc(p: ^Pass) {
 		pass.depth = {texture = t.depth, load = .Load, store = .Store}
 		rhi.cmd_begin_render_pass(cmd, &pass)
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Temporal_Sheet if p.motion else .Temporal_Sheet_Still])
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass[0].depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, layer_nearest(p))
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.composition)
 		rhi.cmd_draw(cmd, 3)
 		rhi.cmd_end_render_pass(cmd)
@@ -2165,7 +2174,7 @@ pass_taa :: proc(p: ^Pass, spatial := false) {
 	// Of the Direct stage of this frame: a custom pass in its place leaves none.
 	marks := .Direct in p.plan.stages && t.direct_marks != 0
 	params := Params{history_valid = 1 if t.taa_valid else 0, feedback = 0.1, clip_gamma = 1.25, reactive = 1 if p.blended else 0, shadows = 1 if marks else 0}
-	params.glass, params.composed = u32(p.draw_glass), u32(p.composed)
+	params.glass, params.composed = u32(p.draw_glass || p.draw_water), u32(p.composed)
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Taa])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, p.shown)
@@ -2179,7 +2188,7 @@ pass_taa :: proc(p: ^Pass, spatial := false) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.taa_frames[0 if spatial else p.current])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.direct_marks if marks else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.composition if p.composed else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[0].depth if p.draw_glass else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, texture_or_dummy(r, layer_nearest(p)))
 	rhi.cmd_dispatch(cmd, groups(t.resolved_width, 8), groups(t.resolved_height, 8))
 	p.shown = output
 	t.taa_valid = !spatial

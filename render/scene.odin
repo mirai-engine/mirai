@@ -83,6 +83,7 @@ Instance_Desc :: struct {
 	owner: u8,                 // 1 + the local slot whose body it is: a view of that slot that hides its body fades it out; 0: none
 	viewmodel: bool,           // with an owner: of its viewmodel, which the view of that slot alone draws (viewmodel.odin)
 	shadowless: bool,          // it casts no shadow: the rays that see surfaces meet it, the shadow rays and the maps do not
+	water: bool,               // the surface of a body of water: a pixel shows its nearest one alone, over what lies under it (water.odin); an open mesh of one solid glass, else it is drawn as any other
 	kind: Draw_Kind,           // what it is, for the counts of the frames
 }
 
@@ -190,6 +191,8 @@ Translucent :: struct {
 	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend: the glass layers draw it (translucent_in_layers)
 	before:          bool, // of the view drawing it: nearer than every glass where it covers, so in front of the nearest layer
 	medium:          u32,  // the row plus one of a blended material of it with a medium (material_solid), 0 none: the camera can be in it
+	water:           bool, // the surface of a body of water (Instance_Desc.water)
+	single:          bool, // of the view drawing it: the pass of the water draws it (water.odin), not the glass layers
 	layered:         bool, // a material of it the glass layers may draw has layers: they keep them in a target
 	transmits:       bool, // a material of it the glass layers may draw may transmit diffusely (its own layers or its program's): glass_light lights its back
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
@@ -511,6 +514,7 @@ Scene_State :: struct {
 	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
 	programs_used:        u32, // ids with rows there
 	programs_arrived:     bool, // a program got its first row: the next frame asks for its pipelines (programs_ask)
+	water_programs:       [POINTS_PROGRAM_WORDS]u64, // the Surface programs a surface of water has shown: only they have stages of the water (programs_listed)
 	glass_arrived:        bool, // an instance with glass came: the next frame asks ahead for the pipelines of glass left for later (feature_ahead)
 	programmed_rows:      u32, // rows with a Surface program
 	materials_dirty:      bool,                      // the whole table goes to the GPU
@@ -1159,6 +1163,8 @@ instance_lists_set :: proc(s: ^Scene_State, index: u32, a: Instance_Alpha) {
 	listed(s, &s.writers, .Writers, Surface_Writer{index, a.needs}, shown && a.needs != {})
 	entry := a.translucent
 	entry.instance, entry.mesh = index, inst.meta.x & INSTANCE_MESH_MASK
+	entry.water = inst.meta.x & INSTANCE_WATER != 0 && entry.slots == 1 && entry.glass && entry.medium != 0 && s.meshes[entry.mesh].flags & MESH_FLAG_CLOSED == 0
+	if shown && entry.water {program_bit_set(&s.water_programs, entry.program)}
 	listed(s, &s.translucent, .Translucent, entry, shown && a.blended)
 	s.glass_arrived ||= shown && a.blended && entry.glass
 }
@@ -2735,6 +2741,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 			cut = was << INSTANCE_RAY_SHIFT if kept else u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT
 		}
 		if desc.shadowless {cut |= INSTANCE_UNSHADOWED}
+		if desc.water {cut |= INSTANCE_WATER}
 		// A viewmodel is in no layer and casts no shadow: no view, map or ray meets it but by its list (viewmodel.odin).
 		viewmodel := desc.owner != 0 && desc.viewmodel && viewmodel_keep(s, index, true)
 		if !viewmodel {viewmodel_keep(s, index, false)}

@@ -68,8 +68,12 @@ struct Media_Water {
 };
 
 // Whether some water of the frame changes from place to place, by zones or by maps.
-bool media_varies() { return any(frame.media.band_texture.yz != 0u); }
-bool media_mapped(int body) { return body >= 0 && any(frame.media.bodies[body].maps.xy != MEDIA_MAP_NONE); }
+// A pass that knows it does not (MIRAI_MEDIA_EVEN) holds none of the walks.
+#ifndef MIRAI_MEDIA_EVEN
+#define MIRAI_MEDIA_EVEN false
+#endif
+bool media_varies() { return !MIRAI_MEDIA_EVEN && any(frame.media.band_texture.yz != 0u); }
+bool media_mapped(int body) { return !MIRAI_MEDIA_EVEN && body >= 0 && any(frame.media.bodies[body].maps.xy != MEDIA_MAP_NONE); }
 
 float4 media_map(int body, uint which, float3 position) {
     float4 place = frame.media.bodies[body].map_place;
@@ -419,6 +423,10 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
     r.toward = sun;
 #ifdef MIRAI_DRY_VIEW
     if (MIRAI_DRY_VIEW) return r;
+#endif
+    // The light on the outside of the only water of the frame crosses none.
+#ifdef MIRAI_SUN_OPEN
+    if (MIRAI_SUN_OPEN) return r;
 #endif
     uint count = frame.media.counts.x;
     if (count == 0u) return r;

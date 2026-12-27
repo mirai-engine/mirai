@@ -142,7 +142,7 @@ ribbon_place :: proc(state:^Water_Gpu,app:^host.App,physics:core.Ref(phys.Physic
     instance,usable:=render.mesh_instance(app.assets,{mesh=r.mesh},mm.MAT4_IDENTITY)
     if !usable {return}
     instance.material=render.Material_Handle(material)
-    instance.object_id,instance.copy_owner=u64(info.entity),base.name_hash("water")
+    instance.object_id,instance.copy_owner,instance.water=u64(info.entity),base.name_hash("water"),true
     render.instance_add(&app.extras,instance)
 }
 

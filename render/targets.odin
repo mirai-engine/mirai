@@ -12,6 +12,7 @@ Transient_Target :: enum u8 {
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
 	Glass_Surface, Glass_Meta, Glass_Depth, Glass_Layers,
 	Glass_Surface_2, Glass_Meta_2, Glass_Depth_2, Glass_Layers_2,
+	Water_Depth, Water_Surface, Water_Layers, Water_Points, Layer_Near, Layer_Far, Layer_Nearest,
 }
 
 // Raster attachment order. Only layered materials need the last target.
@@ -68,6 +69,13 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Glass_Meta_2      = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass metadata 2"},
 	.Glass_Depth_2     = {.Glass, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth 2"},
 	.Glass_Layers_2    = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers 2"},
+	.Water_Depth       = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_DRAWN, "water depth"},
+	.Water_Surface     = {.Glass_Points, .Half, .RGBA32_Uint, TRANSIENT_DRAWN, "water points surface"},
+	.Water_Layers      = {.Glass_Points, .Half, .RGBA32_Uint, TRANSIENT_DRAWN, "water points layers"},
+	.Water_Points      = {.Glass_Points, .Half, .R32_Float, TRANSIENT_DRAWN, "water points depth"},
+	.Layer_Near        = {.Glass_Points, .Scene, .R32_Float, TRANSIENT_WRITTEN, "layer interval near"},
+	.Layer_Far         = {.Glass_Points, .Scene, .RG32_Float, TRANSIENT_WRITTEN, "layer interval far"},
+	.Layer_Nearest     = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_WRITTEN, "nearest layer"},
 }
 #assert(len(Transient_Target) <= rhi.HEAP_TEXTURES)
 #assert(GLASS_LAYERS_MAX == 2)
@@ -123,6 +131,13 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Glass_Meta, .Glass_Meta_2:         return &t.glass[int(target == .Glass_Meta_2)].meta
 	case .Glass_Depth, .Glass_Depth_2:       return &t.glass[int(target == .Glass_Depth_2)].depth
 	case .Glass_Layers, .Glass_Layers_2:     return &t.glass[int(target == .Glass_Layers_2)].layers
+	case .Water_Depth:       return &t.water_depth
+	case .Water_Surface:     return &t.water_points[0]
+	case .Water_Layers:      return &t.water_points[1]
+	case .Water_Points:      return &t.water_points[2]
+	case .Layer_Near:        return &t.layer_near
+	case .Layer_Far:         return &t.layer_far
+	case .Layer_Nearest:     return &t.layer_nearest
 	}
 	return nil
 }
@@ -169,9 +184,11 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 			for target in layer[:count] {active += {target}}
 		}
 		key.glass_emission = t.glass_emission && t.glass_count > 0
-		if t.glass_count > 0 {active += {.Glass_Points, .Glass_Probes}}
+		if t.glass_count > 0 || t.water {active += {.Glass_Points, .Glass_Probes}}
+		if t.water {active += {.Water_Depth, .Water_Surface, .Water_Layers, .Water_Points}}
+		if t.water && t.glass_count > 0 {active += {.Layer_Near, .Layer_Far, .Layer_Nearest}}
 		if t.glass_wet {active += {.Glass_Effect}}
-		if t.glass_count > 0 || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
+		if t.glass_count > 0 || t.water || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
 	}
 	if postprocess_active(p, false) || .Image_Next in r.node_uses {active += {.Post_Hdr, .Post_Hdr_2}}
 	if postprocess_active(p, true) {active += {.Post_Ldr, .Post_Ldr_2}}

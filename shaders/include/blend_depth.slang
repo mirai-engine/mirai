@@ -1,4 +1,6 @@
-// Water_Depth binds this peel and, for two intervals, the other peel.
+// Water_Depth binds the layer an interval starts behind and here the other
+// layer: farther, it ends the interval; nearer, the fog starts at it. Between
+// the water and the glass layers red is the end and green the nearest layer.
 #ifndef MIRAI_BLEND_DEPTH_SLANG
 #define MIRAI_BLEND_DEPTH_SLANG
 #include "depth.slang"
@@ -30,7 +32,8 @@ bool blend_side(uint pass, int2 pixel, float depth, out float from) {
 // Fog is composited up to the nearest pane once. Water is integrated
 // one interval at a time, up to the pane in front of the fragment.
 Media_Between blend_media(Texture3D<float4> media, Media_Grid grid, int2 pixel, float3 position, float from) {
-    float other = from > 0.0 && grid.valid != 0u ? blend_limit.Load(int3(pixel, 0)).r : 0.0;
+    float2 ends = from > 0.0 && grid.valid != 0u ? blend_limit.Load(int3(pixel, 0)).rg : float2(0.0);
+    float other = ends.y > 0.0 ? ends.y : ends.x;
     float fog_from = other > 0.0 ? min(other, from) : from;
     return media_over(media, grid, position, fog_from, from);
 }

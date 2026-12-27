@@ -12,15 +12,17 @@ GLASS_LAYERS_MAX :: 2
 // Cull starts the view and point dispatches. Points mark each layer's through
 // dispatch, a pair for the scene copy and each mip batch (after and before
 // wet effects), and the 8x8 tiles it covers, whose list follows them.
-// Their storage range starts at an offset any device can bind.
+// Their storage range starts at an offset any device can bind. In a view with
+// water the layers go through them twice, those behind it and those before.
 GLASS_DISPATCH_POINTS :: 16
 GLASS_DISPATCH_THROUGH :: 256
-GLASS_DISPATCH_COPY :: GLASS_DISPATCH_THROUGH + 16 * GLASS_LAYERS_MAX
+GLASS_DISPATCH_SLOTS :: 2 * GLASS_LAYERS_MAX
+GLASS_DISPATCH_COPY :: GLASS_DISPATCH_THROUGH + 16 * GLASS_DISPATCH_SLOTS
 GLASS_DISPATCH_PAIR :: 32
 GLASS_MIP_BATCHES :: (rhi.MAX_TEXTURE_MIPS - 1 + DEPTH_PYRAMID_BATCH - 1) / DEPTH_PYRAMID_BATCH
 GLASS_DISPATCH_LAYER :: GLASS_DISPATCH_PAIR * (1 + GLASS_MIP_BATCHES)
-GLASS_DISPATCH_TILES :: GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * GLASS_LAYERS_MAX
-GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_TILES + 16 * GLASS_LAYERS_MAX // what each frame clears: the list of tiles starts here
+GLASS_DISPATCH_TILES :: GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * GLASS_DISPATCH_SLOTS
+GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_TILES + 16 * GLASS_DISPATCH_SLOTS // what each frame clears: the list of tiles starts here
 
 Glass_Layer :: struct {
 	surface:  rhi.Texture, // base color, metallic, F0, F90, normal, roughness, alpha and flags
@@ -29,13 +31,14 @@ Glass_Layer :: struct {
 	layers:   rhi.Texture, // the layers of the material (gbuffer_layers_pack), while a blended instance has them
 }
 
-// Whether the glass layers draw an entry: its glass and its lit blends. In
+// Whether the glass layers draw an entry: its glass, but for the surfaces of
+// water of the view (water.odin), and its lit blends. In
 // the layers the blended surfaces nearest the eye are in order at each
 // pixel, with what the Blend stage draws between them, and
 // glass_light.comp lights them; past the layers, the overflow pass does.
 @(private)
 translucent_in_layers :: proc "contextless" (entry: Translucent) -> bool {
-	return entry.glass || entry.lit_blend
+	return !entry.single && (entry.glass || entry.lit_blend)
 }
 
 // Whether the forward pass draws an entry in front of and between the
@@ -98,7 +101,7 @@ ensure_glass_tiles :: proc(p: ^Pass) -> bool {
 destroy_glass_targets :: proc(r: ^Renderer, t: ^Targets) {
 	if t.glass_zbuffer != 0 {rhi.texture_destroy(r.device, t.glass_zbuffer)}
 	t.glass, t.glass_zbuffer = {}, 0
-	t.glass_count, t.glass_materials, t.glass_emission, t.glass_wet = 0, false, false, false
+	t.glass_count, t.glass_materials, t.glass_emission, t.glass_wet, t.water = 0, false, false, false, false
 	// The view that distorts keeps it.
 	if t.scene_copy != 0 && t.distortion == 0 {
 		shared_target_release(r, t.scene_copy)
@@ -212,13 +215,16 @@ translucent_draw_room :: proc "contextless" (entry: Translucent) -> int {
 translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	p.translucent = glass_visible(p, f)
 	blends := false
+	water_in_frustum(p)
+	p.draw_water = p.water_count > 0
 	for &entry in p.translucent {
 		in_layers, forward := translucent_in_layers(entry), translucent_in_forward(entry)
 		p.blend_draw_room += translucent_draw_room(entry)
-		p.glass_transmits ||= in_layers && entry.transmits
+		p.glass_transmits ||= (in_layers || entry.single) && entry.transmits
 		p.draw_forward ||= forward
 		p.draw_glass ||= in_layers
-		p.glass_refracts ||= entry.glass
+		p.glass_refracts ||= in_layers && entry.glass
+		p.glass_under ||= p.draw_water && in_layers && water_may_cover(p, entry.box, f.camera_position.xyz)
 		p.glass_material_layers ||= in_layers && entry.layered
 		// Batches do not say whether a blend of theirs has a medium.
 		solid := entry.medium != 0 || int(entry.instance) >= len(p.r.scene.instances)
@@ -228,8 +234,8 @@ translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	// Keep a lit blend in front of refracting glass from taking its only layer.
 	p.glass_layers = clamp(int(p.r.settings.glass_layers) + (1 if blends && p.glass_refracts else 0), 1, GLASS_LAYERS_MAX)
 	// Glass the device has no pipelines for is not drawn (renderer_feature says why).
-	if (p.draw_glass || p.glass_medium != 0) && !renderer_feature(p.r, .Glass) {
-		p.draw_glass, p.glass_refracts, p.glass_medium = false, false, 0
+	if (p.draw_glass || p.draw_water || p.glass_medium != 0) && !renderer_feature(p.r, .Glass) {
+		p.draw_glass, p.draw_water, p.glass_refracts, p.glass_medium = false, false, false, 0
 	}
 	translucent_before_glass(p, f)
 }
@@ -242,7 +248,7 @@ GLASS_TILES :: 32
 // nearest layer has fragments of them to draw.
 @(private = "file")
 translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
-	if !p.draw_glass || !p.draw_forward {return}
+	if !p.draw_glass && !p.draw_water || !p.draw_forward {return}
 	eye, forward := f.camera_position.xyz, f.camera_forward.xyz
 	margin := 2 / linalg.max(f.resolution, Vec2{1, 1})
 	// The nearest and farthest view depth (fragment_depth) of a box and the tiles it covers.
@@ -260,7 +266,7 @@ translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	nearest: [GLASS_TILES * GLASS_TILES]f32
 	slice.fill(nearest[:], max(f32))
 	for entry in p.translucent {
-		if !translucent_in_layers(entry) {continue}
+		if !translucent_in_layers(entry) && !entry.single {continue}
 		near, _, lo, hi := span(entry.box, f, eye, forward, margin)
 		for y in lo.y ..= hi.y {
 			for &tile in nearest[y * GLASS_TILES:][lo.x:hi.x + 1] {tile = min(tile, near)}
@@ -403,6 +409,13 @@ glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipelin
 	rhi.cmd_end_render_pass(cmd)
 }
 
+// The nearest of the glass layers and the water, 0 without any.
+@(private)
+layer_nearest :: proc "contextless" (p: ^Pass) -> rhi.Texture {
+	if p.draw_water {return p.t.layer_nearest if p.draw_glass else p.t.water_depth}
+	return p.t.glass[0].depth if p.draw_glass else 0
+}
+
 // Dry cuts can keep a medium active well above its surface. Only a camera
 // near or below that surface can see a back face as an exit.
 @(private)
@@ -416,9 +429,13 @@ glass_layers :: proc(p: ^Pass) {
 	rhi.cmd_timestamp(cmd, "glass layers")
 	if !translucent_draws_record(p) {
 		// While the lists grow, no stage may sample unwritten layers.
-		p.draw_glass, p.draw_forward = false, false
+		p.draw_glass, p.draw_water, p.draw_forward = false, false, false
 		return
 	}
+	if p.draw_water {water_depth(p)}
+	if !p.draw_glass {return}
+	defer if p.draw_water {layer_split(p, .Nearest)}
+	if p.draw_water {rhi.cmd_timestamp(cmd, "glass layers")}
 	targets := GLASS_TARGETS
 	for k in 0 ..< p.glass_layers {
 		nearer := t.glass[k - 1].depth if k > 0 else r.dummy_texture
@@ -457,7 +474,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	// for glass points, even when it records no draws of its own.
 	light_grid_record(r, cmd)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
-	if !p.draw_glass && !translucent_draws_record(p) {return}
+	if !p.draw_glass && !p.draw_water && !translucent_draws_record(p) {return}
 	#assert((RUN_COMMANDS * asset.MESH_MAX_SLOTS + 1) * 3 <= rhi.MAX_RENDER_PASS_COMMANDS)
 	pass := rhi.Render_Pass_Desc{color_count = 3, name = "translucent forward", area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.display, load = .Load, store = .Store}
@@ -481,7 +498,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, texture_or_dummy(r, far_layer))
 	// Behind the glass the fog from the eye to its nearest layer is laid later over it all (fog_apply).
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media if media != 0 else r.dummy_volume)
-	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, texture_or_dummy(r, t.glass[0].depth if near_layer != 0 else 0))
+	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, texture_or_dummy(r, layer_nearest(p) if near_layer != 0 else 0))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, or_dummy(r, s.light_grid_buffer))
 	params_forward := rhi.frame_alloc(r.device, size_of(Params))
 	if params_forward.ptr == nil {return}
@@ -544,15 +561,22 @@ glass_mapped :: proc "contextless" (p: ^Pass) -> bool {
 }
 
 @(private)
-glass_shade :: proc(p: ^Pass) -> bool {
+glass_shade :: proc(p: ^Pass, side: Water_Side) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	layers := p.glass_layers
-	translucent_forward(p, t.glass[layers - 1].depth, 0, true)
+	// What lies past the layers, on this side of the water.
+	switch side {
+	case .None:  translucent_forward(p, t.glass[layers - 1].depth, 0, true)
+	case .Over:  translucent_forward(p, t.glass[layers - 1].depth, t.water_depth, true)
+	case .Under:
+		layer_split(p, .Past, layers - 1)
+		translucent_forward(p, t.layer_near, 0, true)
+	}
 	if !p.composed {set_error(r, "glass overflow: %s", rhi.device_error(r.device)); return false}
 
 	rhi.cmd_timestamp(cmd, "glass")
 	params, media := glass_params(p)
-	through := p.glass_refracts || p.glass_medium != 0
+	through := p.glass_refracts || p.glass_medium != 0 || side == .Under
 	if through {params.copy_levels = glass_scene_levels(t)}
 	modes: rhi.Shader_Constants
 	if !p.glass_material_layers {modes += {GLASS_LIGHT_COMP_UNLAYERED}}
@@ -573,16 +597,26 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		points = pipeline_of(r, .Glass_Points, local, local)^
 	}
 	if points != 0 {params.tile_list = (GLASS_DISPATCH_SIZE - GLASS_DISPATCH_THROUGH) / 4}
+	params.side = u32(side)
 	effect := t.glass_effect if p.wet_blend else r.dummy_texture
 	for k := layers - 1; k >= 0; k -= 1 {
-		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}
-		rows := u64(GLASS_DISPATCH_THROUGH + 16 * k)
-		tiles := u64(GLASS_DISPATCH_TILES + 16 * k)
-		snapshot := u64(GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * k)
-		params.layer = u32(k)
+		near := t.glass[k].depth
+		deeper := t.glass[k + 1].depth if k + 1 < layers else rhi.Texture(0)
+		// Of two layers the other one: it ends the interval or starts the fog.
+		limit := t.glass[1 - k].depth if layers == 2 else near
+		if side != .None {
+			layer_split(p, .Under if side == .Under else .Over, k)
+			near, deeper, limit = t.layer_near, t.layer_far, t.layer_far
+		}
+		if k < layers - 1 {translucent_forward(p, near, deeper)}
+		slot := k + (GLASS_LAYERS_MAX if side == .Over else 0)
+		rows := u64(GLASS_DISPATCH_THROUGH + 16 * slot)
+		tiles := u64(GLASS_DISPATCH_TILES + 16 * slot)
+		snapshot := u64(GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * slot)
+		params.layer, params.slot = u32(k), u32(slot)
 		params.copy_word = u32((snapshot - GLASS_DISPATCH_THROUGH) / 4)
 		params.tile_word = u32((tiles - GLASS_DISPATCH_THROUGH) / 4)
-		glass_layer_bind(p, k, media)
+		glass_layer_bind(p, k, media, near)
 		if points != 0 {
 			rhi.cmd_timestamp(cmd, "glass points")
 			rhi.cmd_bind_pipeline(cmd, points)
@@ -596,7 +630,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 			if p.wet_blend {
 				// Preserve the raw background, then attenuate it before effects blend.
 				params.snapshot = 3
-				glass_snapshot(p, &params, effect, snapshot + 16)
+				glass_snapshot(p, &params, effect, near, deeper, snapshot + 16)
 				rhi.cmd_timestamp(cmd, "glass background")
 				params.snapshot = 2
 				rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass])
@@ -605,12 +639,12 @@ glass_shade :: proc(p: ^Pass) -> bool {
 				rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
 				rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, rows)
 			}
-			side_run(p, .Blend, .Behind, k)
-			glass_layer_bind(p, k, media)
+			side_run(p, .Blend, .Behind, near, limit)
+			glass_layer_bind(p, k, media, near)
 		}
 		if through {
 			params.snapshot = 1
-			glass_snapshot(p, &params, effect, snapshot)
+			glass_snapshot(p, &params, effect, near, deeper, snapshot)
 		}
 		rhi.cmd_timestamp(cmd, "glass shade")
 		rhi.cmd_bind_pipeline(cmd, light)
@@ -630,7 +664,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 }
 
 @(private)
-glass_snapshot :: proc(p: ^Pass, params: ^Glass_Params, effect: rhi.Texture, snapshot: u64) {
+glass_snapshot :: proc(p: ^Pass, params: ^Glass_Params, effect, near, deeper: rhi.Texture, snapshot: u64) {
 	r, cmd, t := p.r, p.cmd, p.t
 	k := int(params.layer)
 	rhi.cmd_timestamp(cmd, "glass snapshot")
@@ -640,11 +674,11 @@ glass_snapshot :: proc(p: ^Pass, params: ^Glass_Params, effect: rhi.Texture, sna
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, effect)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.scene_copy, 0)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.opaque_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[k + 1].depth if k + 1 < p.glass_layers else t.opaque_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, texture_or_dummy(r, deeper))
 	rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, snapshot)
 	if params.copy_levels > 1 {
 		glass_scene_levels_record(p, snapshot, params.copy_levels)
-		glass_peel_bind(cmd, t.glass[k])
+		glass_peel_bind(p, t.glass[k], near)
 	}
 }
 
@@ -659,8 +693,9 @@ glass_scene_levels :: proc(t: ^Targets) -> u32 {
 }
 
 // Each group reduces its tile through up to four levels (glass_levels.comp).
+// whole: the groups of the view, those past a level left out by the shader.
 @(private)
-glass_scene_levels_record :: proc(p: ^Pass, snapshot: u64, levels: u32) {
+glass_scene_levels_record :: proc(p: ^Pass, snapshot: u64, levels: u32, whole := false) {
 	r, cmd, t := p.r, p.cmd, p.t
 	Params :: struct {source_size: [2]i32, first, count: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass_Levels])
@@ -682,7 +717,7 @@ glass_scene_levels_record :: proc(p: ^Pass, snapshot: u64, levels: u32) {
 			rhi.cmd_bind_texture(cmd, SLOT_PASS1 + i, unused[i - count])
 		}
 		offset += GLASS_DISPATCH_PAIR
-		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, offset)
+		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0 if whole else offset)
 	}
 }
 
@@ -699,9 +734,15 @@ Glass_Params :: struct {
 	copy_word, copy_levels, wet_blend: u32,
 	tile_word: u32, // of the dispatch of the tiles of the layer, from GLASS_DISPATCH_THROUGH
 	tile_list: u32, // of the first tile, or 0 while no point pass lists them
-	pad: [2]u32,
+	slot: u32, // of the layer among the dispatches: those behind the water, then the others
+	side: u32, // Water_Side of the layers shaded
+	waters: u32, // surfaces of water the view draws
+	can_exit: u32, // the camera may see the inside face of the solid it is in
+	panes: u32, // the view has glass layers too: some may lie behind the water
+	water_pass: u32, // the layer of the pass is the water
 	cuts: Solid_Cuts,
 	media: Media_Grid,
+	water: [WATER_SURFACES_MAX][2]u32, // the row and the instance of each
 }
 
 @(private)
@@ -713,27 +754,32 @@ glass_params :: proc(p: ^Pass) -> (Glass_Params, rhi.Texture) {
 		medium = p.glass_medium, medium_row = p.glass_medium_row,
 		medium_top = p.glass_medium_top, layers = u32(p.glass_layers) if p.draw_glass else 0,
 		cuts = p.glass_cuts, wet_blend = u32(p.wet_blend), media = grid,
+		waters = u32(p.water_count) if p.draw_water else 0, water = water_table(p),
 	}, media if media != 0 else p.r.dummy_volume
 }
 
 @(private)
-glass_peel_bind :: proc(cmd: ^rhi.Command_List, layer: Glass_Layer) {
+glass_peel_bind :: proc(p: ^Pass, layer: Glass_Layer, near: rhi.Texture) {
+	cmd := p.cmd
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, p.t.water_depth if p.draw_water else p.r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, layer.surface)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, layer.meta)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, layer.depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS4, near)
 }
 
 @(private)
-glass_layer_bind :: proc(p: ^Pass, k: int, media: rhi.Texture) {
+glass_layer_bind :: proc(p: ^Pass, k: int, media, near: rhi.Texture) {
 	r, cmd, t := p.r, p.cmd, p.t
+	near := near
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media)
 	layer := t.glass[k]
 	if !p.draw_glass {
 		// The eye path still runs when the boundary is outside the frustum.
 		layer = {r.dummy_layers, r.dummy_layers, t.opaque_depth, r.dummy_layers}
+		near = layer.depth
 	}
 	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, layer.layers if p.glass_material_layers else r.dummy_layers)
-	glass_peel_bind(cmd, layer)
+	glass_peel_bind(p, layer, near)
 }
 
 // The camera under some instance of glass may be inside it: what the solid
@@ -745,7 +791,7 @@ glass_inside :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "glass inside")
 	params, media := glass_params(p)
-	glass_layer_bind(p, 0, media)
+	glass_layer_bind(p, 0, media, t.glass[0].depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)

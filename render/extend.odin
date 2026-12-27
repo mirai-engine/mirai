@@ -845,15 +845,10 @@ pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, prev
 	case .Opaque_Depth: texture = t.opaque_depth
 	case .Direct:       texture = t.direct
 	case .Water_Depth:
-		layer := t.glass[p.glass_layer]
-		texture = layer.depth if s.glass != .All && layer.depth != 0 else dummy
+		texture = p.layer_near if s.glass != .All && p.layer_near != 0 else dummy
 		if s.stage == .Blend || s.stage == .Effect {
-			// The other peel ends a near interval or starts the fog for a far one.
-			other := texture
-			if s.glass == .Behind && p.glass_layers == 2 {
-				other = t.glass[1 - p.glass_layer].depth
-			}
-			rhi.cmd_bind_texture(p.cmd, SLOT_GLASS_DEPTH, other)
+			// The other end of the interval, and where the fog in front of the layers starts.
+			rhi.cmd_bind_texture(p.cmd, SLOT_GLASS_DEPTH, p.layer_limit if s.glass == .Behind && p.layer_limit != 0 else texture)
 		}
 	case .Reactive:
 		if s.stage == .Lit {

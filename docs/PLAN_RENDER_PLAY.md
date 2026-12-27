@@ -40,8 +40,9 @@ numbers on another workload; they do not replace the sustained run.
   can need a target the base materials omit.
 - **Lights.** Exact lists for cells that fit, shared with glass and probe hits, on a grid of the
   world, not of the camera: off-grid lighting cost more than the smaller grid saved.
-- **Water and glass.** Keep the general peel for layers that overlap. Each pixel keeps its own
-  surface response even where probe light is shared at 2×2. No SSR.
+- **Water and glass.** Keep the general peel for layers that overlap. Water declared by its plugin
+  takes a single layer of its own, whatever its waves, ordered with the glass at each pixel. Each
+  pixel keeps its own surface response even where probe light is shared at 2×2. No SSR.
 - **Shadows.** Cull by receiver tiles and by the finer sun rings. A cache of the moving sun atlas
   could skip only about 1% of raster triangles.
 - **Reconstruction.** TAA is the default and the reference. MetalFX won its own pass and still did

@@ -92,7 +92,7 @@ distortion_targets_settle :: proc(r: ^Renderer, t: ^Targets) {
 		shared_target_release(r, t.distortion_source)
 		t.distortion_source = 0
 	}
-	if t.glass_zbuffer == 0 && t.scene_copy != 0 {
+	if t.glass_zbuffer == 0 && t.water_zbuffer == 0 && t.scene_copy != 0 {
 		shared_target_release(r, t.scene_copy)
 		t.scene_copy = 0
 	}

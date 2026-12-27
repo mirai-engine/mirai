@@ -143,6 +143,7 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			// Dark glass peels serve non-emissive rows alone; any Surface program widens meta (glass_emits).
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
 			if item.id == .Glass_Layer_Dark || item.id == .Glass_Layer_Layers_Dark {continue}
+			if water_program_stage(item.id) && !program_bit_has(&r.scene.water_programs, program.id) {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
 			if code == nil {continue}
 			entry, found := program_graphics_entry(r, item.target, program.id)
