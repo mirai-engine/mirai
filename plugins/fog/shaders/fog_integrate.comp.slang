@@ -33,6 +33,8 @@
 [[vk::binding(SLOT_PASS2, 0)]] Texture3D<float4> medium_now : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 #endif
 
+[[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> column_reach : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
+
 // A 1:4:1 filter and cubic reconstruction each contribute 1/3 cell^2
 // of variance per axis. Drop the missing outer weight at a clamped edge.
 float3 fog_tent(uint2 column, uint z) {
@@ -153,7 +155,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     float near = 0.0;
     float field_depth = 0.0;
     float4 glass = float4(0.0, 0.0, 0.0, -1.0);
-    for (uint z = 0u; z < fog.grid.z; z++) {
+    // Past what the column and those around it see, every slice holds what the
+    // last seen one does: whatever reads there finds the same fog.
+    float reach = column_reach.Load(int3(id.xy, 0)).r;
+    uint z = 0u;
+    for (; z < fog.grid.z && !fog_slice_hidden(z, reach); z++) {
         float far = fog_slice_depth(float(z + 1u));
         float length = (far - near) * stretch;
 #ifdef FOG_FIELDS
@@ -176,11 +182,24 @@ void main(uint3 id : SV_DispatchThreadID) {
         near = far;
         seen[int3(id.xy, z)] = integrated;
     }
+    if (z < fog.grid.z) {
+        for (uint k = z; k < fog.grid.z + fog.far; k++) seen[int3(id.xy, k)] = integrated;
+#ifdef FOG_FIELDS
+        if (field_depth > 0.0) {
+            for (uint k = z; k < fog.grid.z; k++) medium_now[uint3(id.xy, k)] = float4(0.0, 0.0, min(field_depth, 65000.0), 0.0);
+        }
+#endif
+        return;
+    }
     float3 eye_ray = view_direction(uv);
     float3 end = position_from_depth(uv, fog.distance);
     float3 around = media_ambient(end, -eye_ray);
     float3 a = position_from_depth(uv, fog.distance);
     for (uint j = 0u; j < fog.far; j++) {
+        if (fog_slice_hidden(fog.grid.z + j, reach)) {
+            seen[int3(id.xy, fog.grid.z + j)] = integrated;
+            continue;
+        }
         float3 b = j + 1u < fog.far ? position_from_depth(uv, fog_far_depth(j)) : a + eye_ray * FOG_ENDLESS;
         float4 slice = fog_beyond(a, b, eye_ray, around, fog_tent(id.xy, fog.grid.z + j));
         fog_accumulate(ray, distance(ray.origin, a), distance(ray.origin, b), slice, integrated, glass);

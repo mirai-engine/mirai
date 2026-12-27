@@ -179,7 +179,9 @@ fog.medium_add(media, {
 - **How it draws.** A froxel grid near ([media
   grid](../../mirai-rendering/references/settings.md#media-grid)) and slices to the sky. Only blocks
   the eye can see are lit, with history that resets on a cut or where lights, casters or sun
-  changed. The result is the frame's `Media`, shared with particles, and is composited around the
+  changed. Rays go only to blocks the range and cone of a light with shadows reach
+  (`fog_cut_reaches`). Behind what a column and its neighbors see, `Media` repeats the last seen
+  slice. The result is the frame's `Media`, shared with particles, and is composited around the
   nearest layer of glass.
 - **Limits.** World panels draw after it, without fog; only the nearest glass splits it; far slices
   have neither local lights nor wisps; the sun is a point; lights through portals do not reach it.

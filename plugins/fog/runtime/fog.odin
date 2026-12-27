@@ -306,6 +306,8 @@ FOG_PIPELINE_NAMES :: [Fog_Pipeline]string{
 // The cells of a block of the passes of the cells, along each axis
 // (fog_cells.slang FOG_BLOCK).
 @(private) BLOCK :: 4
+// The columns of blocks a group of fog_blocks takes, along each axis (fog_blocks.comp FOG_SEEN_BLOCKS).
+@(private) SEEN_BLOCKS :: 2
 // A side of the noise of the wisps, texels (fog.slang FOG_NOISE_SIDE).
 @(private) NOISE_SIDE :: 66
 
@@ -671,12 +673,13 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     if ok,_:=render.pass_buffer(pass,2,DISPATCH);!ok {return}
     empty:=DISPATCH_EMPTY
     if !render.pass_buffer_write(pass,DISPATCH,0,&empty,size_of(empty)) {return}
+    render.pass_timestamp(pass,"fog blocks")
     render.pass_resource(pass,0,medium.resource)
     render.pass_resource(pass,1,words.resource)
     render.pass_resource(pass,4,light.resource)
     render.pass_pipeline(pass,state.pipelines[.Blocks])
     if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,3,rows) {return}
-    render.pass_dispatch(pass,blocks.x,blocks.y)
+    render.pass_dispatch(pass,(blocks.x+SEEN_BLOCKS-1)/SEEN_BLOCKS,(blocks.y+SEEN_BLOCKS-1)/SEEN_BLOCKS)
     // The rays, at a cell for each 2 x 2 x 1.
     if ok,_:=render.pass_texture_shape(pass,rays);!ok {return}
     if ok,_:=render.pass_texture_shape(pass,sun_rays);!ok {return}
@@ -723,7 +726,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
         render.pass_dispatch_indirect(pass,DISPATCH,u64(offset_of(Gpu_Dispatch,groups))+u64(lit==.Lit_Cut?1:0)*size_of([3]u32))
     }
     // From the eye along each column, through the grid and past it: the light that reaches it and what is let through.
-    if !render.pass_resource(pass,0,light.resource) || !render.pass_resource(pass,2,medium.resource) {return}
+    if !render.pass_resource(pass,0,light.resource) || !render.pass_resource(pass,2,medium.resource) || !render.pass_resource(pass,4,reach.resource) {return}
     render.pass_timestamp(pass,"fog integrate")
     render.pass_pipeline(pass,pipelines[.Integrate])
     if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,3,rows) {return}

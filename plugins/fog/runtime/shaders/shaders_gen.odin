@@ -143,6 +143,7 @@ SLOT_FOG_INTEGRATE_SEEN :: 1 // RWTexture3D
 SLOT_FOG_INTEGRATE_MEDIUM_NOW :: 2 // Texture3D
 SLOT_FOG_INTEGRATE_FOG_VOLUMES :: 3 // StructuredBuffer
 fog_integrate_upload_fog_volumes :: proc(pass:^mirai_render.Pass,rows:[]Fog_Volume) -> bool {return mirai_render.pass_upload(pass,SLOT_FOG_INTEGRATE_FOG_VOLUMES,raw_data(rows),len(rows)*size_of(Fog_Volume))}
+SLOT_FOG_INTEGRATE_COLUMN_REACH :: 4 // Texture2D
 
 // fog_lit.comp.slang
 fog_lit_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {

@@ -33,6 +33,47 @@
 
 groupshared uint fog_block_bits;
 
+// The lists of a cell can stand a group for lights before reaching its leaves
+// (grid_lights_lighting), so bound the root by its own reach.
+bool fog_root_reaches(uint root, float3 center, float radius) {
+    Light_Node node = light_nodes[root];
+    float3 delta = node.center_radius.xyz - center;
+    float reach = node.power_reach.w + radius;
+    return node.scattering > 0.0 && dot(delta, delta) < reach * reach;
+}
+
+// Whether the cut of the lights with shadows (light_cut) may give a point of
+// the sphere any light: one of them reaches it by its range and its cone, or
+// so many may be in range of a point that groups stand for them, which light
+// past the cones of their lights. It counts them as light_cut does.
+bool fog_cut_reaches(float3 center, float radius) {
+    uint depth = 0u;
+    uint at = 0u;
+    uint known = 0u;
+    [loop]
+    while (true) {
+        Light_Node node = light_nodes[at];
+        float distance = length(node.center_radius.xyz - center);
+        if (distance < node.power_reach.w + radius && node.scattering > 0.0) {
+            if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
+                // From a leaf that walk holds no group to open.
+                if (lights_reach_sphere_under(at, center, radius, LIGHT_SHARE_SCATTERED)) return true;
+            } else {
+                if (distance - radius + node.center_radius.w <= 0.9 * node.range_low) known += node.flags >> LIGHT_NODE_COUNT_SHIFT;
+                if (known > MEDIA_LIGHT_BUDGET || depth >= LIGHT_TREE_DEPTH || !light_node_opens(node, at)) return true;
+                light_pending[depth] = node.child;
+                depth++;
+                at++;
+                continue;
+            }
+        }
+        if (depth == 0u) return false;
+        depth--;
+        at = light_pending[depth];
+    }
+    return false;
+}
+
 bool fog_change_reaches(uint i, float3 center, float radius) {
     float4 sphere = frame.scatter_changes[i];
     float3 delta = sphere.xyz - center;
@@ -53,7 +94,7 @@ uint fog_block_lights(float3 center, float3 extent) {
             if (fog_change_reaches(i, center, radius)) flags |= FOG_BLOCK_CHANGED;
     }
     if (frame.light_nodes != 0u) {
-        if (fog_root_reaches(0u, center, radius)) flags |= FOG_BLOCK_LOCAL | FOG_BLOCK_SHADOWED;
+        if (fog_cut_reaches(center, radius)) flags |= FOG_BLOCK_LOCAL | FOG_BLOCK_SHADOWED;
         if (frame.shadowless_lights != 0u && fog_root_reaches(frame.shadowless_lights, center, radius)) flags |= FOG_BLOCK_LOCAL;
     }
     if (frame.dynamic_lights.x != 0u) {

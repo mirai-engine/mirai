@@ -82,6 +82,10 @@ float fog_far_depth(uint j) { return media_far_depth(fog_grid(), j); }
 // Of the cells of the grid and those past it (fog_lit and fog_far_light keep the light of both).
 float fog_cell_depth(float s) { return media_cell_depth(fog_grid(), s); }
 
+// Whether a slice lies behind everything its column and those around it see
+// (fog_reach.comp), with one to spare for those the media are read between.
+bool fog_slice_hidden(uint z, float reach) { return fog_cell_depth(float(z) - 1.0) > reach; }
+
 // Metres along the view taken for without end: what a medium there lets through is none.
 static const float FOG_ENDLESS = 1e7;
 

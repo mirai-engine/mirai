@@ -363,21 +363,8 @@ uint2 fog_group_volumes(float3 center, float3 extent) {
     return WaveActiveBitOr(bits);
 }
 
-// The light trees can approximate a group before reaching its leaves, so
-// bound the roots by their own reach.
-bool fog_root_reaches(uint root, float3 center, float radius) {
-    Light_Node node = light_nodes[root];
-    float3 delta = node.center_radius.xyz - center;
-    float reach = node.power_reach.w + radius;
-    return node.scattering > 0.0 && dot(delta, delta) < reach * reach;
-}
-
 #ifdef FOG_REACH
-// Whether the cell lies behind everything its column and those around it see,
-// with a slice to spare for the slices the grid is read between.
-bool fog_hidden(uint3 id) {
-    return fog_cell_depth(float(id.z) - 1.0) > column_reach.Load(int3(id.xy, 0)).r;
-}
+bool fog_hidden(uint3 id) { return fog_slice_hidden(id.z, column_reach.Load(int3(id.xy, 0)).r); }
 #endif
 
 #ifdef FOG_HISTORY

@@ -7,15 +7,15 @@
 // whatever the frame before found. A block a local light reaches, or one
 // that glows, is seen through more (FOG_BRIGHT_DEPTH): a lamp in it may be
 // that much brighter than what lights the rest. Past the grid, its slices
-// are seen as what lies behind its end is. A group for each column of blocks;
-// its word gets FOG_BLOCK_SEEN, and past the grid it is made here. Each block
-// the eye sees with a medium goes on the lists fog_lit_cut and fog_lit light
+// are seen as what lies behind its end is. The word of a block gets
+// FOG_BLOCK_SEEN, and past the grid it is made here. Each block the eye sees
+// with a medium goes on the lists fog_lit_cut and fog_lit light
 // (fog_cells.slang FOG_LIST_*); the cells of the other blocks of the grid get
 // no light here, which they keep.
 #include "fog.slang"
 #define FOG_VOLUMES_SLOT SLOT_PASS3
 #include "fog_cells.slang"
-#define MIRAI_GROUP_X 8
+#define MIRAI_GROUP_X 16
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
@@ -29,15 +29,17 @@
 static const float FOG_SEEN_DEPTH = 6.9;
 static const float FOG_BRIGHT_DEPTH = 11.5;
 
-// The columns a block blends with: its own and one more on each side.
-#define FOG_SEEN_SIDE (FOG_BLOCK + 2u)
+// A group takes FOG_SEEN_BLOCKS x FOG_SEEN_BLOCKS columns of blocks, which
+// share what lies before them: their cells and one more on each side.
+#define FOG_SEEN_BLOCKS 2u
+#define FOG_SEEN_SIDE (FOG_SEEN_BLOCKS * FOG_BLOCK + 2u)
 #define FOG_SEEN_COLUMNS (FOG_SEEN_SIDE * FOG_SEEN_SIDE)
 // The front of each block of the grid along each of those columns, and its
 // end: render.MEDIA_SLICES_MAX slices at most.
 #define FOG_SEEN_FRONTS (128u / FOG_BLOCK + 1u)
 groupshared float fog_fronts[FOG_SEEN_COLUMNS][FOG_SEEN_FRONTS];
-// A bit for each block of the grid in the column that is lit.
-groupshared uint fog_lit_blocks;
+// A bit for each block of the grid that is lit, by column of blocks.
+groupshared uint fog_lit_blocks[FOG_SEEN_BLOCKS * FOG_SEEN_BLOCKS];
 
 // A block onto a list, and the groups of its dispatch to cover it.
 void fog_list_add(uint list, uint3 block) {
@@ -58,13 +60,16 @@ float fog_glass_least(Fog_Ray ray, float at) {
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index : SV_GroupIndex) {
+void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+    const uint threads = MIRAI_GROUP_X * MIRAI_GROUP_Y;
+    const uint places = FOG_SEEN_BLOCKS * FOG_SEEN_BLOCKS;
     uint grid_blocks = fog_blocks_along(fog.grid.z);
     uint far_blocks = fog_blocks_along(fog.far);
-    if (index == 0u) fog_lit_blocks = 0u;
-    if (all(thread.xy < uint2(FOG_SEEN_SIDE, FOG_SEEN_SIDE))) {
-        uint column_at = thread.x + FOG_SEEN_SIDE * thread.y;
-        int2 column = clamp(int2(group.xy * FOG_BLOCK + thread.xy) - 1, int2(0), int2(fog.grid.xy) - 1);
+    uint2 across = fog_grid_blocks().xy;
+    uint2 first = group.xy * FOG_SEEN_BLOCKS;
+    if (index < places) fog_lit_blocks[index] = 0u;
+    if (index < FOG_SEEN_COLUMNS) {
+        int2 column = clamp(int2(first * FOG_BLOCK + uint2(index % FOG_SEEN_SIDE, index / FOG_SEEN_SIDE)) - 1, int2(0), int2(fog.grid.xy) - 1);
         float2 uv = (float2(column) + 0.5) / float2(fog.grid.xy);
         // Metres along the ray of the column for each metre of depth.
         float stretch = length(view_ray(uv));
@@ -73,36 +78,47 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index 
         float near = 0.0;
         for (uint z = 0u; z < fog.grid.z; z++) {
             if (z % FOG_BLOCK == 0u) {
-                fog_fronts[column_at][min(z / FOG_BLOCK, FOG_SEEN_FRONTS - 1u)] = depth + fog_glass_least(ray, near * stretch);
+                fog_fronts[index][min(z / FOG_BLOCK, FOG_SEEN_FRONTS - 1u)] = depth + fog_glass_least(ray, near * stretch);
             }
             float far = fog_slice_depth(float(z + 1u));
             depth += medium_now.Load(int4(column, int(z), 0)).a * (far - near) * stretch;
             near = far;
         }
-        fog_fronts[column_at][min(grid_blocks, FOG_SEEN_FRONTS - 1u)] = depth + fog_glass_least(ray, near * stretch);
+        fog_fronts[index][min(grid_blocks, FOG_SEEN_FRONTS - 1u)] = depth + fog_glass_least(ray, near * stretch);
     }
     GroupMemoryBarrierWithGroupSync();
-    for (uint b = index; b < grid_blocks + far_blocks; b += MIRAI_GROUP_X * MIRAI_GROUP_Y) {
+    for (uint k = index; k < places * (grid_blocks + far_blocks); k += threads) {
+        uint place = k % places, b = k / places;
+        uint2 inside = uint2(place % FOG_SEEN_BLOCKS, place / FOG_SEEN_BLOCKS);
+        uint3 at = uint3(first + inside, b);
+        if (any(at.xy >= across)) continue;
         uint front = min(min(b, grid_blocks), FOG_SEEN_FRONTS - 1u);
+        uint corner = FOG_BLOCK * (inside.x + FOG_SEEN_SIDE * inside.y);
         float least = FLT_MAX;
-        for (uint c = 0u; c < FOG_SEEN_COLUMNS; c++) least = min(least, fog_fronts[c][front]);
-        uint3 at = uint3(group.xy, b);
+        for (uint y = 0u; y < FOG_BLOCK + 2u; y++) {
+            for (uint x = 0u; x < FOG_BLOCK + 2u; x++) least = min(least, fog_fronts[corner + x + FOG_SEEN_SIDE * y][front]);
+        }
         uint word = b < grid_blocks ? blocks[at] : (fog_sun_lights() ? FOG_BLOCK_MEDIUM : 0u);
         float most = (word & (FOG_BLOCK_LOCAL | FOG_BLOCK_GLOWS)) != 0u ? FOG_BRIGHT_DEPTH : FOG_SEEN_DEPTH;
         if ((word & FOG_BLOCK_MEDIUM) != 0u && least < most) word |= FOG_BLOCK_SEEN;
         blocks[at] = word;
         if (b < grid_blocks && (word & (FOG_BLOCK_MEDIUM | FOG_BLOCK_SEEN)) == (FOG_BLOCK_MEDIUM | FOG_BLOCK_SEEN)) {
-            InterlockedOr(fog_lit_blocks, 1u << b);
+            InterlockedOr(fog_lit_blocks[place], 1u << b);
             fog_list_add(FOG_LIST_LIT, at);
             if ((word & FOG_BLOCK_SHADOWED) != 0u && frame.light_nodes != 0u) fog_list_add(FOG_LIST_CUT, at);
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    // A thread for each cell of a block.
-    uint3 cell = uint3(group.xy * FOG_BLOCK, 0u) + uint3(index & 3u, (index >> 2u) & 3u, index >> 4u);
-    if (any(cell.xy >= fog.grid.xy)) return;
+    // A thread for each two cells along the view of a layer of blocks.
+    const uint side = FOG_SEEN_BLOCKS * FOG_BLOCK;
+    uint2 inside = uint2(index % side, (index / side) % side);
+    uint2 cell = first * FOG_BLOCK + inside;
+    if (any(cell >= fog.grid.xy)) return;
+    uint lit = fog_lit_blocks[inside.x / FOG_BLOCK + FOG_SEEN_BLOCKS * (inside.y / FOG_BLOCK)];
     for (uint b = 0u; b < grid_blocks; b++) {
-        uint3 id = uint3(cell.xy, b * FOG_BLOCK + cell.z);
-        if ((fog_lit_blocks & (1u << b)) == 0u && id.z < fog.grid.z) light_now[id] = float4(0.0);
+        if ((lit & (1u << b)) != 0u) continue;
+        uint z = b * FOG_BLOCK + 2u * (index / (side * side));
+        if (z < fog.grid.z) light_now[uint3(cell, z)] = float4(0.0);
+        if (z + 1u < fog.grid.z) light_now[uint3(cell, z + 1u)] = float4(0.0);
     }
 }

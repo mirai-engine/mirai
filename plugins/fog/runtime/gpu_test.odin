@@ -862,9 +862,9 @@ glass_shaft_density_covers_only_the_wet_part_of_a_slice :: proc(t: ^testing.T) {
 
 // The cells of a grid as the last frame left them, as floats; nil without it.
 @(private = "file")
-fog_grid_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, name := "fog light") -> [][4]f32 {
+fog_grid_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, name := "fog light", of := render.Render_Resource.None) -> [][4]f32 {
 	rhi.device_wait_idle(f.device)
-	resource := gpu.resource_declare(&f.renderer, name)
+	resource := of if of != .None else gpu.resource_declare(&f.renderer, name)
 	for entry in f.renderer.main.extension_textures {
 		if entry.resource != resource {continue}
 		halves := make([][4]f16, int(entry.desc.width * entry.desc.height * max(entry.desc.depth, 1)), context.temp_allocator)
@@ -1673,6 +1673,149 @@ a_cave_keeps_the_day_out_of_its_fog_and_not_its_lamps :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, light[0] > 0.01, "%s lights the fog outside a cave: %v", c.name, light[0])
 		testing.expectf(t, abs(light[1] / light[0] - c.kept) < 0.08, "%s: %v of it in the cave, not %v", c.name, light[1] / light[0], c.kept)
+	}
+	expect_clean(t, f.device)
+}
+
+// The words of the blocks of the grid (fog_cells.slang FOG_BLOCK_*) that have all of some bits, as the last frame left them.
+@(private = "file")
+fog_blocks_with :: proc(t: ^testing.T, f: ^Gpu_Fixture, bits: u32) -> (count: int) {
+	rhi.device_wait_idle(f.device)
+	resource := gpu.resource_declare(&f.renderer, "fog blocks")
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
+	for entry in f.renderer.main.extension_textures {
+		if entry.resource != resource {continue}
+		words := make([]u32, int(entry.desc.width * entry.desc.height * entry.desc.depth), context.temp_allocator)
+		if !testing.expect(t, rhi.texture_read(f.device, entry.textures[0], mem.slice_to_bytes(words)), rhi.device_error(f.device)) {return}
+		for word in words[:int(entry.desc.width * entry.desc.height * ((grid.cells.z + BLOCK - 1) / BLOCK))] {count += int(word & bits == bits)}
+		return
+	}
+	testing.expect(t, false, "missing fog blocks")
+	return
+}
+
+// The depth along the view of slice coordinate s of the grid, metres.
+@(private = "file")
+slice_depth :: proc(grid: gpu.Media_Grid, s: f32) -> f32 {
+	return grid.scale * (math.pow(1 + grid.distance / grid.scale, s / f32(grid.cells.z)) - 1)
+}
+
+// A spotlight with shadows that turns lights every cell its cone holds, the
+// frame it gets there, and none well out of it; only the blocks its cone may
+// reach take its rays, fewer than those a lamp of the same range does.
+@(test)
+a_turning_spotlight_lights_its_whole_cone_and_asks_no_rays_out_of_it :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -30}, {200, 200, 1}), tint = {0, 0, 0}}
+	gpu.scene_update(r, 0, {wall}, true)
+	gpu.scene_set_environment(r, {}, {})
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	haze := Fog_Volume{sun_scale = 1, ambient_scale = 1, density = 0.05, color = {1, 1, 1}}
+	places := []volume.Volume{volume.box({0.5, 0.5, 0.5})}
+	poses := []mm.Transform{{position = {0, 0, -12}, rotation = 1, scale = {60, 60, 23}}}
+	at := [3]f32{0.4, -0.3, -10}
+	RANGE, CONE :: f32(8), f32(0.4)
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
+	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
+	lamp := gpu.Light_Desc{position = at, color = 1, intensity = 400, range = RANGE, radius = 0.05, indirect = 1, scattering = 1}
+	gpu.scene_light_update(r, 0, lamp)
+	for i in 0 ..< 2 {fog_frame(t, f, camera, 0, {haze}, places, poses, cut = i == 0)}
+	round := fog_blocks_with(t, f, 1 | 2)
+	testing.expect(t, round > 0, "a lamp asks for rays")
+	lamp.cone, lamp.inner = CONE, 0.5
+	STEPS :: 16
+	for step in 0 ..< STEPS {
+		turn := f32(step) * math.TAU / STEPS
+		axis := linalg.normalize([3]f32{math.cos(turn), 0.6 * math.sin(3 * turn), math.sin(turn)})
+		lamp.direction = axis
+		gpu.scene_light_update(r, 0, lamp)
+		fog_frame(t, f, camera, 0, {haze}, places, poses)
+		cells := fog_grid_read(t, f)
+		if cells == nil {return}
+		inside, dark, leaked := 0, 0, 0
+		tan := math.tan(f32(math.PI / 6))
+		for z in 0 ..< d {
+			depth := slice_depth(grid, f32(z) + 0.5)
+			for y in 0 ..< h {
+				for x in 0 ..< w {
+					across := [2]f32{2 * (f32(x) + 0.5) / f32(w) - 1, 1 - 2 * (f32(y) + 0.5) / f32(h)}
+					away := [3]f32{across.x * tan * f32(WIDTH) / HEIGHT * depth, across.y * tan * depth, -depth} - at
+					distance := linalg.length(away)
+					if distance < 0.5 || distance > 0.9 * RANGE {continue}
+					angle := math.acos(clamp(linalg.dot(away / distance, axis), -1, 1))
+					cell := cells[(z * h + y) * w + x]
+					if angle < 0.9 * CONE {inside += 1; dark += int(cell.a < 1 || !(cell.g > 0))}
+					if angle > 2 * CONE {leaked += int(cell.g > 0)}
+				}
+			}
+		}
+		testing.expectf(t, inside > 20 && dark == 0, "step %d: %d of the %d cells in the cone are dark", step, dark, inside)
+		testing.expectf(t, leaked == 0, "step %d: %d cells out of the cone are lit", step, leaked)
+		asked := fog_blocks_with(t, f, 1 | 2)
+		testing.expectf(t, asked > 0 && 2 * asked < round, "step %d: %d blocks ask for its rays, %d those of a lamp of its range", step, asked, round)
+		free_all(context.temp_allocator)
+	}
+	expect_clean(t, f.device)
+}
+
+// Past a wall every slice of the media holds what the last seen one does, also
+// those past the grid, whatever fog there is behind it; the frame the wall
+// goes, the image is the one it settles on, with no halo.
+@(test)
+the_media_stop_at_a_wall_and_come_back_whole_when_it_goes :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	back := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -400}, {2000, 2000, 1}), tint = {0, 0, 0}}
+	wall := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, 0, -10}, {200, 200, 1}), tint = {0, 0, 0}}
+	// The left half of the view, whose edge shows what is behind.
+	half := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({-100, 0, -10}, {200, 200, 1}), tint = {0, 0, 0}}
+	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.3, 0.9, 0.2}), color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}, {})
+	gpu.scene_light_update(r, 0, {position = {2, 1, -14}, color = {1, 0.5, 0.2}, intensity = 200, range = 12, radius = 0.05, indirect = 1, scattering = 1})
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 1000, exposure = gpu.UNIT_EXPOSURE}
+	haze := Fog_Volume{sun_scale = 1, ambient_scale = 1, density = 0.01, color = {1, 1, 1}, anisotropy = 0.4}
+	places := []volume.Volume{volume.box({0.5, 0.5, 0.5})}
+	poses := []mm.Transform{{position = {0, 0, -195}, rotation = 1, scale = {2000, 2000, 400}}}
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
+	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z + grid.cells.w)
+	gpu.scene_update(r, 0, {back, wall}, true)
+	for i in 0 ..< 4 {fog_frame(t, f, camera, 0, {haze}, places, poses, cut = i == 0)}
+	media := fog_grid_read(t, f, of = .Media)
+	if media == nil {return}
+	first := 0
+	for slice_depth(grid, f32(first - 1)) <= 9.6 {first += 1}
+	apart, fogged := 0, 0
+	for i in 0 ..< w * h {
+		held := media[(first - 1) * w * h + i]
+		fogged += int(held.a < 1 && held.g > 0)
+		for z in first ..< d {apart += int(media[z * w * h + i] != held)}
+	}
+	testing.expectf(t, first < int(grid.cells.z) && fogged == w * h && apart == 0, "%d cells past the wall differ from the last seen, %d of %d columns hold fog", apart, fogged, w * h)
+	for cover in ([2]gpu.Instance_Desc{wall, half}) {
+		gpu.scene_update(r, 0, {back, cover}, true)
+		for _ in 0 ..< 12 {fog_frame(t, f, camera, 0, {haze}, places, poses)}
+		gpu.scene_update(r, 0, {back}, true)
+		fog_frame(t, f, camera, 0, {haze}, places, poses)
+		shown, ok := capture(t, f)
+		if !ok {return}
+		for _ in 0 ..< 24 {fog_frame(t, f, camera, 0, {haze}, places, poses)}
+		settled, settled_ok := capture(t, f)
+		if !settled_ok {return}
+		worst: f32
+		for y in 0 ..< HEIGHT {
+			for x in 0 ..< WIDTH {worst = max(worst, abs(luma(shown, x, y) - luma(settled, x, y)))}
+		}
+		mean := block(settled, {0, 0}, {WIDTH, HEIGHT})
+		testing.expectf(t, mean > 10 && worst < 0.05 * mean + 2, "the frame the wall goes, a pixel is %.1f of 255 from where it settles, over a mean of %.1f", worst, mean)
+		delete(shown.pixels)
+		delete(settled.pixels)
+		free_all(context.temp_allocator)
 	}
 	expect_clean(t, f.device)
 }
