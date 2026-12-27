@@ -18,10 +18,8 @@ integrate_velocities_avx2_task :: proc(data:rawptr,first,last,worker:int) {integ
 @(enable_target_feature="avx2")
 integrate_positions_avx2_task :: proc(data:rawptr,first,last,worker:int) {integrate_positions_task(data,first,last,worker)}
 @(enable_target_feature="avx2")
-solver_bodies_avx2_task :: proc(data:rawptr,first,last,worker:int) {solver_bodies_task(data,first,last,worker)}
-@(enable_target_feature="avx2")
-collide_hulls_avx2 :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache,exact:bool) -> f32 {
-    return collide_hulls_lanes(m,a,b,xf,speculative,cache,exact)
+collide_hulls_avx2 :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache) -> f32 {
+    return collide_hulls_lanes(m,a,b,xf,speculative,cache)
 }
 @(enable_target_feature="avx2")
 joint_blocks_prepare_avx2_task :: proc(data:rawptr,first,last,worker:int) {joint_blocks_prepare_task(data,first,last,worker)}

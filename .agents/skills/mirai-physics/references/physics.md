@@ -77,9 +77,8 @@ the characters, events, sleep, breakables.
   tasks once more for processors with AVX2 (`Step.avx2`); both give the same bits, so what they
   call with lanes has to be inlined and nothing may fuse a product and a sum.
 - **Narrow phase** (`narrow.odin`): a pair keeps its manifolds until a point of B moves
-  `CARRY_DISTANCE` in the frame of A (less for round shapes). Shapes known to be a `gap` apart stay
-  apart until they move that much, and two hulls while the face of their last search parts them.
-  Only the rest go through `contact_update`.
+  `CARRY_DISTANCE` in the frame of A (less for round shapes), and shapes known to be a `gap` apart
+  stay apart until they move that much. Only the rest go through `contact_update`.
 - **Awake contacts** are walked in order of slot (`Step.awake_contacts`), which is memory order.
 - **Broad phase:** the moved proxies enter the tree at once, and its rebuild, by the middle of the
   longest side, runs in parts that do not depend on the workers. Whatever makes a shape look again

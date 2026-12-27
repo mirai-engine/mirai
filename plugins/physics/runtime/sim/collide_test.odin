@@ -275,8 +275,8 @@ the_search_of_two_hulls_finds_the_axis_that_parts_them_most :: proc(t:^testing.T
             }
         }
         m,wide:Local_Manifold
-        found:=collide_hulls(&m,&a,&b,xf,SPECULATIVE,nil,false,true)
-        testing.expect_value(t,collide_hulls(&wide,&a,&b,xf,SPECULATIVE,nil,avx2,true),found)
+        found:=collide_hulls(&m,&a,&b,xf,SPECULATIVE)
+        testing.expect_value(t,collide_hulls(&wide,&a,&b,xf,SPECULATIVE,nil,avx2),found)
         testing.expectf(t,m.count==wide.count && m.normal==wide.normal && m.points==wide.points,"round %v: AVX2 gives another manifold",round)
         if round%3==0 && most>max(faces,SPECULATIVE)+1e-3 {by_edges_of_triangles+=1}
         testing.expectf(t,(found>SPECULATIVE)==(most>SPECULATIVE) || abs(most-SPECULATIVE)<1e-3,"round %v: %v against %v",round,found,most)

@@ -380,7 +380,7 @@ heightfield_cell :: proc "contextless" (field:^Heightfield,column,row:int) -> (t
     clusters,flat:[1+EXTRA_MANIFOLDS]Triangle_Cluster,
     count,flat_count:int,
     turn:Mat3,   // of the shape, in the frame of the mesh
-    middle:Vec3, // of the box of its hull, in the same frame
+    middle,half:Vec3, // of the box of its hull: its center in the same frame, and half its sides in its own
     lanes:Hull_Lane_Storage, // of its hull, when it has none
 }
 
@@ -390,7 +390,8 @@ collector_begin :: proc "contextless" (collector:^Triangle_Collector,body:^Conve
     collector.count,collector.flat_count=0,0
     if body.type!=.Box && body.type!=.Hull {return}
     collector.turn=q_matrix(xf.q)
-    collector.middle=collector.turn*body.hull.reach.center+xf.p
+    box:=body.hull.aabb
+    collector.middle,collector.half=collector.turn*(0.5*(box.min+box.max))+xf.p,0.5*(box.max-box.min)
     if body.hull.lanes==nil {
         hull_lanes_fill(&body.hull,raw_data(collector.lanes[:]))
         body.hull.lanes=collector.lanes[:]
@@ -400,8 +401,8 @@ collector_begin :: proc "contextless" (collector:^Triangle_Collector,body:^Conve
 // Whether the box of the hull shows that it is all in front of a triangle by more than the speculative distance, all
 // behind it, or away from the box about the triangle in its own frame.
 @(private)
-triangle_far :: proc "contextless" (collector:^Triangle_Collector,hull:^Hull,a,b,c,normal:Vec3,speculative:f32) -> bool {
-    half:=hull.reach.half
+triangle_far :: proc "contextless" (collector:^Triangle_Collector,a,b,c,normal:Vec3,speculative:f32) -> bool {
+    half:=collector.half
     back:=intrinsics.transpose(collector.turn)
     across:=back*normal
     height:=dot(collector.middle-a,normal)
@@ -435,7 +436,7 @@ triangle_feature_active :: proc "contextless" (a,b,c,point:Vec3,flags:u8) -> boo
 triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,body:^Convex,xf:Transform,a,b,c:Vec3,flags:u8,index,surface:u32,speculative:f32,bounds:Aabb) #no_bounds_check {
     normal:=normalize(cross(b-a,c-a))
     if normal=={} {return}
-    if (shape.type==.Box || shape.type==.Hull) && triangle_far(collector,&body.hull,a,b,c,normal,speculative+shape.radius) {return}
+    if (shape.type==.Box || shape.type==.Hull) && triangle_far(collector,a,b,c,normal,speculative+shape.radius) {return}
     storage:Triangle_Hull=---
     triangle:=triangle_hull(&storage,a,b,c)
     m:Local_Manifold=---

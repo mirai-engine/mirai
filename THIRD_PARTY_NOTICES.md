@@ -84,9 +84,9 @@ are kept here and, where the license asks for it, in the header of the file.
   an idea of Dirk Gregorius and Cairn Overturf that Box3D uses; in `ccd.odin`, so is the rule for
   what slides over a mesh. Game.
 - **bbox3d** (MIT; © 2026 José García), <https://github.com/Joseluk/bbox3d>.
-  `hulls_apart` of `narrow.odin`, the edges and sides of `collide.odin` in
-  `plugins/physics/runtime/sim`, and `dynamic_tree_collide_subtrees` and `tree_leaves_split` of
-  `std/spatial/dynamic_tree.odin`, adapted. Game.
+  The edges left out by the nearest vertex in `plugins/physics/runtime/sim/collide.odin`, and
+  `dynamic_tree_collide_subtrees` and `tree_leaves_split` of `std/spatial/dynamic_tree.odin`,
+  adapted. Game.
 - **Jolt Physics** (MIT; © 2021 Jorrit Rouwe), <https://github.com/jrouwe/JoltPhysics>.
   `gjk.odin`, `mesh.odin` and `contact.odin` of `plugins/physics/runtime/sim`, and the scale
   checks of `plugins/physics/runtime/step.odin` and `geometry.odin`. Game.
