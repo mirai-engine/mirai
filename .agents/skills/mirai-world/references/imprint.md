@@ -12,12 +12,14 @@ must not pass 1 or it is unstable.
 ## Stamps
 
 `Imprint_Stamp` on what steps casts a ray down each tick. `stride` 0 leaves a furrow; above 0,
-alternate footprints.
+alternate footprints. Without a `radius` it takes that, its `bottom` and its `reach` from the
+`Collider` of its entity as it lies on the ground (`stamp_fit`); what it gives stays.
 
 ## What is drawn
 
 - `Imprint_Ground` on the ground draws a deformable copy of its mesh, and of what hangs from it,
-  inside the region: that covers terrain without knowing it.
+  inside the region: that covers terrain without knowing it. It is written every frame while stamps
+  press and, with `live` in `Auto`, while the world has a flat grid `fluid`.
 - `Imprint_Surface` adds fine detail and color to materials of a mesh. Terrain layers do not run
   programs, so there only the vertices move.
 - **Physics does not sink.** What the grid says is presentation.

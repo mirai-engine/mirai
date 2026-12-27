@@ -563,3 +563,25 @@ a_body_leaves_a_wake_on_its_way :: proc(t:^testing.T) {
     wakes_step(wakes,{},{1000,0},0.5,1,{boat})
     for wake in wakes {if !testing.expect_value(t,wake,0) {return}}
 }
+
+// What the light under the water spares follows the graphics of the machine until Water_Settings say it: the
+// physical side from Medium up, and nothing of it at Low.
+@(test)
+the_light_under_the_water_spares_what_the_graphics_do :: proc(t:^testing.T) {
+    at :: proc(quality:render.Graphics_Quality) -> render.Graphics_Settings {
+        g:=render.GRAPHICS_SETTINGS_DEFAULT
+        render.graphics_preset_apply(&g,quality)
+        return g
+    }
+    testing.expect_value(t,water_savings({},at(.Low)),Water_Savings{true,true,true})
+    for quality in ([]render.Graphics_Quality{.Medium,.High,.Ultra}) {testing.expect_value(t,water_savings({},at(quality)),Water_Savings{})}
+    // Each follows what it adds to, whatever the preset.
+    custom:=at(.High)
+    custom.volumetric_fog=.Low
+    testing.expect_value(t,water_savings({},custom),Water_Savings{shafts_even=true})
+    custom=at(.High)
+    custom.shadows=.Off
+    testing.expect_value(t,water_savings({},custom),Water_Savings{sharp=true,unrippled=true})
+    testing.expect_value(t,water_savings({shafts_unpatterned=.Off,caustics_sharp=.Off,light_unrippled=.Off},at(.Low)),Water_Savings{})
+    testing.expect_value(t,water_savings({shafts_unpatterned=.On,light_unrippled=.On},at(.Ultra)),Water_Savings{shafts_even=true,unrippled=true})
+}

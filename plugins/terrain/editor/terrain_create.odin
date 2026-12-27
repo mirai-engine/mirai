@@ -54,11 +54,16 @@ terrain_creation_panel :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.W
         heightmap_fields(s,tool)
     }
     if kit.property(ctx,"Spacing") {if ui.number_field(ctx,ui.id(ctx,"cell"),&cell,{min=0.01,max=100,has_min=true,has_max=true,speed=0.05,unit="m"}).changed {tool.cell=f32(cell)}}
-    if kit.property(ctx,"Chunk cells") {if ui.number_field(ctx,ui.id(ctx,"chunk"),&chunk,{min=terrain.CHUNK_CELLS_MIN,max=terrain.CHUNK_CELLS_MAX,has_min=true,has_max=true,speed=1}).changed {tool.chunk_cells=int(chunk)}}
+    samples_made:=[3]int{tool.samples,tool.create_kind==.Volume?tool.depth:1,tool.samples}
+    chunk_auto:=tool.chunk_cells==0
+    if chunk_auto {chunk=f64(terrain.chunk_cells_of(samples_made))}
+    // Its own count, once it is typed, until Auto takes it back.
+    if kit.property(ctx,"Auto chunks") {if ui.checkbox(ctx,ui.id(ctx,"chunk_auto"),&chunk_auto) {tool.chunk_cells=chunk_auto?0:int(chunk)}}
+    if !chunk_auto {if kit.property(ctx,"Chunk cells") {if ui.number_field(ctx,ui.id(ctx,"chunk"),&chunk,{min=terrain.CHUNK_CELLS_MIN,max=terrain.CHUNK_CELLS_MAX,has_min=true,has_max=true,speed=1}).changed {tool.chunk_cells=int(chunk)}}}
     // What it makes, in metres and chunks; the view shows its outline.
     if !heightmap {
         side:=f32(max(tool.samples,2)-1)*tool.cell
-        chunks:=(max(tool.samples,2)-1+max(tool.chunk_cells,1)-1)/max(tool.chunk_cells,1)
+        chunks:=(max(tool.samples,2)-1+int(chunk)-1)/max(int(chunk),1)
         size:=fmt.tprintf("%.0f × %.0f m, %d × %d chunks",side,side,chunks,chunks)
         if tool.create_kind==.Volume {size=fmt.tprintf("%.0f × %.0f × %.0f m",side,f32(max(tool.depth,2)-1)*tool.cell,side)}
         if kit.property(ctx,"Size") {ui.label(ctx,size,ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))}

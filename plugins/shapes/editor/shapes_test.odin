@@ -11,6 +11,7 @@ import "mirai:editor/api"
 import "mirai:editor/history"
 import "mirai:host"
 import volume "mirai:engine/volume"
+import phys "plugins:physics/runtime"
 import shapes "plugins:shapes/runtime"
 import mm "mirai:std/math"
 
@@ -23,9 +24,11 @@ Shapes_Test_World :: struct {
     transforms:core.Table(core.Transform),
     parents:core.Table(core.Parent),
     brushes:core.Table(shapes.Shape_Brush),
+    lays:core.Table(shapes.Spline_Mesh),
     shapes:core.Table(shapes.Shape),
     splines:core.Table(volume.Spline),
     volumes:core.Table(volume.Volume),
+    colliders:core.Table(phys.Collider),
 }
 
 // A scene with the tables a shape entity uses, edited by a session of its own.
@@ -548,4 +551,35 @@ a_path_moves_in_space_and_bends_by_the_tangents_of_its_points :: proc(t:^testing
     core.add(&w.volumes,e,volume.outline(2))
     test_world_settle(w)
     testing.expect(t,run(s,{op=.Leave,at=at,to=to}) && path(w,e)==start,"a loop has no curve")
+}
+
+// The Auto collider of a mesh laid along a curve becomes External, whichever of the two came first, with its
+// surface; a kind that was chosen stays, and so does the collider of what lies along none.
+@(test)
+a_mesh_along_a_curve_collides_bent :: proc(t:^testing.T) {
+    for c in ([]struct{name:string,kind:phys.Collider_Kind,lay,lay_first:bool,now:phys.Collider_Kind}{
+        {"laid after",.Auto,true,false,.External},{"laid before",.Auto,true,true,.External},
+        {"a chosen kind",.Mesh,true,false,.Mesh},{"a chosen box",.Box,true,true,.Box},{"no curve",.Auto,false,false,.Auto},
+    }) {
+        f:=new(Shapes_Test)
+        defer free(f)
+        if !shapes_test_open(t,f) {return}
+        defer shapes_test_close(f)
+        s,w:=&f.session,&f.world
+        e:=shapes_test_shape(f,{})
+        collider:=phys.COLLIDER_DEFAULT
+        collider.kind,collider.friction=c.kind,0.2
+        give :: proc(s:^editor.Session,e:core.Entity,name:string,value:rawptr) {
+            table:=editor.component_table(s,name)
+            editor.component_add(s,e,table,value)
+            curve_collider_companion(s,e,table)
+        }
+        lay:=shapes.SPLINE_MESH_DEFAULT
+        if c.lay && c.lay_first {give(s,e,"Spline_Mesh",&lay)}
+        give(s,e,"Collider",&collider)
+        if c.lay && !c.lay_first {give(s,e,"Spline_Mesh",&lay)}
+        test_world_settle(w)
+        held,has:=core.get(&w.colliders,e)
+        testing.expectf(t,has && held.kind==c.now && held.friction==0.2,"%s: %v",c.name,held.kind)
+    }
 }

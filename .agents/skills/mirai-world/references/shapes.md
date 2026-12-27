@@ -11,7 +11,8 @@ Plugin `shapes`: solids from a polygon with brushes, ribbons along a `volume.Spl
 - Mesh and collider are of a derived child that is never saved. A source that fails keeps the
   previous mesh. Replay reattaches the cached mesh to the restored child or recreates a
   missing child. Ribbon mesh identity includes the sampled ground points.
-- The bevel is only drawn: collision uses the sharp prism.
+- The bevel is only drawn: collision uses the sharp prism. A `Round` one without `bevel_segments`
+  takes as few as stay within `BEVEL_TOLERANCE` of its arc.
 
 ## Static and dynamic
 
@@ -35,7 +36,7 @@ and never rises by them; one that levelling leaves no length is a cusp, not `Aut
 
 `Spline_Mesh` repeats the mesh of its entity along its `Spline` (rails, pipes, ropes). Each copy is
 a derived child with a `Bend`, one Hermite segment that the GPU bends; `pcg_shapes` makes them too.
-To collide it needs a `Collider` of kind `External`.
+To collide it needs a `Collider` of kind `External`: the editor makes one that is `Auto` that.
 
 A world keeps one copy for each entity it draws bent, up to `BEND_BUDGET`; it makes room as they
 come, not in frames that stay as they are. The copies of what is hidden or draws no mesh any more go

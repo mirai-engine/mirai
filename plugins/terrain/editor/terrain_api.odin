@@ -34,7 +34,7 @@ Create_Params :: struct {
     samples:u32 `mirai:"optional,min=3,max=16385,label=Samples on a side over x and z"`,
     depth:u32 `mirai:"optional,min=3,max=16385,label=Samples along y of a volume"`,
     spacing:f32 `mirai:"optional,min=0.01,max=100,unit=m,label=Between two samples"`,
-    chunk_cells:u32 `mirai:"optional,min=4,max=256,label=Cells on a side of a chunk"`,
+    chunk_cells:u32 `mirai:"optional,min=4,max=256,label=Cells on a side of a chunk; omitted: 32, or more where the terrain has too many of those"`,
     heightmap:[512]u8 `mirai:"text,optional,label=A .png (16-bit too), .tga, .bmp, .r16 or .raw (0 to 1) or .r32 (as they are) of the project whose values it takes scaled and offset in place of samples"`,
     height_scale:f32 `mirai:"optional,unit=m,label=How far the white of the heightmap stands over its black"`,
     height_offset:f32 `mirai:"optional,unit=m,label=The height of its black"`,
@@ -84,7 +84,7 @@ Layer_Params :: struct {
     detile:f32 `mirai:"optional,min=0,max=1,label=How far its repeats shift against each other where a noise of the world says"`,
     variation:f32 `mirai:"optional,min=0,max=1,label=How much a slow noise of the world darkens and brightens it"`,
     far_tiling:f32 `mirai:"optional,min=0,unit=m,label=Over which its textures repeat far away; 0: tiling everywhere"`,
-    automatic:bool `mirai:"optional,label=It covers where the slope and the height are in its ranges"`,
+    automatic:bool `mirai:"optional,label=It covers where the slope and the height are in its ranges; omitted: once one of them is given"`,
     slope:[2]f32 `mirai:"optional,label=Degrees of its rule"`,
     height:[2]f32 `mirai:"optional,label=Metres of its rule in the terrain"`,
     softness:[2]f32 `mirai:"optional,label=Degrees and metres past the ranges over which it fades out"`,
@@ -174,7 +174,7 @@ Terrain_Heightmap_Result :: struct {
 @(private)
 terrain_api_register :: proc(s:^editor.Session) {
     editor.tool_entry(s,"terrain","Terrain",ui.icon_user(u8(editor.User_Icon.Terrain)),{key=.T,set=true})
-    create_defaults:=Create_Params{samples=65,depth=17,spacing=1,chunk_cells=32,height_scale=32}
+    create_defaults:=Create_Params{samples=65,depth=17,spacing=1,height_scale=32}
     edit_defaults:=Edit_Params{radius=4,strength=0.5,passes=1,interval=2,riser=0.25,scale=8,talus=35,sides=2}
     layer_defaults:=Layer_Params{tiling=terrain.LAYER_DEFAULT.tiling}
     interior_defaults:=Interior_Params{wave_scale=16}
@@ -514,9 +514,11 @@ layer_values :: proc(call:^api.Call,p:^Layer_Params,layer:^terrain.Terrain_Layer
     if editor.tool_call_given(call,"detile") {layer.detile=p.detile}
     if editor.tool_call_given(call,"variation") {layer.variation=p.variation}
     if editor.tool_call_given(call,"far_tiling") {layer.far_tiling=p.far_tiling}
-    if editor.tool_call_given(call,"automatic") {layer.auto.enabled=p.automatic}
-    if editor.tool_call_given(call,"slope") {layer.auto.slope={math.to_radians(min(p.slope.x,p.slope.y)),math.to_radians(max(p.slope.x,p.slope.y))}}
-    if editor.tool_call_given(call,"height") {layer.auto.height={min(p.height.x,p.height.y),max(p.height.x,p.height.y)}}
+    slope,height:=editor.tool_call_given(call,"slope"),editor.tool_call_given(call,"height")
+    // A range is of the rule: giving one turns it on, unless automatic says otherwise.
+    if editor.tool_call_given(call,"automatic") {layer.auto.enabled=p.automatic} else if slope || height {layer.auto.enabled=true}
+    if slope {layer.auto.slope={math.to_radians(min(p.slope.x,p.slope.y)),math.to_radians(max(p.slope.x,p.slope.y))}}
+    if height {layer.auto.height={min(p.height.x,p.height.y),max(p.height.x,p.height.y)}}
     if editor.tool_call_given(call,"softness") {layer.auto.softness={math.to_radians(max(p.softness.x,0)),max(p.softness.y,0)}}
     if !terrain.layer_valid(layer^) {api.call_fail(call,api.INVALID_PARAMS,"The layer is out of range: tiling above 0, height_blend, detile and variation from 0 to 1, displacement from 0 to 4 m, far_tiling from 0 to 10000 m, slope from 0 to 90 degrees");return false}
     return true

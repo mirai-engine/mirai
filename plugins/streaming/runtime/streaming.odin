@@ -17,6 +17,12 @@ import "mirai:std/spatial"
 // streams its own: the state of a Spatial section does not travel. Only what
 // moved is looked at again. When sources move, include current residents
 // even if the new positions and predictions are far from their boxes.
+//
+// Sections that take longer to load than Source.ahead looks (scene.SOURCE_PREFETCH)
+// are asked for sooner: they load off around where the motion of each source
+// takes it in the time the last ones took (Section_Latency), so a fast vehicle
+// or a slow disk finds them there. What turns on, and what loads around a source
+// that stands still, stays within the distances of the settings.
 
 @(storage,life="setting")
 Streaming_Settings :: struct {
@@ -25,6 +31,16 @@ Streaming_Settings :: struct {
 }
 
 STREAMING_SETTINGS_DEFAULT :: Streaming_Settings{active=40,load=80}
+
+LATENCY_MAX :: f32(4) // s: how far ahead of a source the slowest loads have sections asked for
+LATENCY_WAITS :: 16   // sections whose load is timed at once
+
+// How long the sections of this end take from being asked for to being loaded, their turn among the others too.
+Section_Latency :: struct {
+    seconds:f32, // of the last ones: a slower one counts at once, faster ones bring it down little by little
+    waits:[LATENCY_WAITS]Section_Wait,
+}
+Section_Wait :: struct {entity:core.Entity,waited:f32}
 
 // What streaming_sections last looked at.
 @(storage,life="world_host")
@@ -38,6 +54,7 @@ Streaming_Seen :: struct {
     proxies:[dynamic]i32,
     residents,dirty:[dynamic]u64, // bits in reference order, including pending unloads
     ready:bool,
+    latency:Section_Latency,
 }
 
 streaming_seen_free :: proc(seen:^Streaming_Seen) {
@@ -66,8 +83,52 @@ section_index :: proc(seen:^Streaming_Seen,n:int) -> bool {
     return true
 }
 
+// Times the section of e from here on, while there is room to.
+@(private)
+latency_begin :: proc "contextless" (l:^Section_Latency,e:core.Entity) {
+    free:^Section_Wait
+    for &wait in l.waits {
+        if wait.entity==e {return}
+        if wait.entity==core.NONE && free==nil {free=&wait}
+    }
+    if free!=nil {free^={entity=e}}
+}
+
+// A frame of the sections that are timed. One no longer wanted, or that failed, says nothing.
+@(private)
+latency_step :: proc(l:^Section_Latency,references:^core.Table(scene.Scene_Reference,.Read),dt:f32) {
+    for &wait in l.waits {
+        if wait.entity==core.NONE {continue}
+        r,found:=core.get(references,wait.entity)
+        if !found || r.streamed==.Unloaded || r.scene=={} || r.failed==r.scene {wait={};continue}
+        if r.loaded!=r.scene {
+            wait.waited+=max(dt,0)
+            l.seconds=max(l.seconds,min(wait.waited,LATENCY_MAX))
+            continue
+        }
+        l.seconds+=(min(wait.waited,LATENCY_MAX)-l.seconds)*0.25
+        wait={}
+    }
+}
+
+// Where the motion of the sources takes them past Source.ahead while a section loads: half of the way there
+// and all of it. None when sections load within that, nor of a source that stands still.
+@(private)
+sources_lead :: proc "contextless" (sources:^scene.Streaming_Sources,latency:f32,lead:^scene.Streaming_Sources) {
+    lead.count=0
+    further:=min(latency,LATENCY_MAX)-scene.SOURCE_PREFETCH
+    if !(further>0) {return}
+    for source in sources.items[:clamp(sources.count,0,scene.SOURCES_MAX)] {
+        way:=(source.ahead-source.position)*(further/scene.SOURCE_PREFETCH)
+        if !(linalg.length2(way)>scene.SOURCE_MOVE*scene.SOURCE_MOVE) {continue}
+        lead.items[lead.count]={source.ahead+0.5*way,source.ahead+way,source.distance}
+        lead.count+=1
+    }
+}
+
 @(step="frame",loops="game editor",after="scene_sources",before="scene_sections")
-streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:^core.Table(scene.Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),settings:core.Ref(Streaming_Settings),seen:^Streaming_Seen,requests:^scene.Section_Requests) {
+streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:^core.Table(scene.Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),settings:core.Ref(Streaming_Settings),seen:^Streaming_Seen,requests:^scene.Section_Requests,frame:core.Frame_Time) {
+    latency_step(&seen.latency,references,frame.dt)
     s:=settings.ptr!=nil?settings.ptr^:STREAMING_SETTINGS_DEFAULT
     if sources.ptr==nil || s.load<=0 {return}
     moved:=core.changes(worlds,&seen.worlds)
@@ -78,6 +139,8 @@ streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:
     travel:=sources.ptr.revision!=seen.sources
     if !rebuild && !travel && !moved.written && !edited.written && len(moved.gone)==0 {return}
     keep:=scene.RESIDENT_KEEP*max(1,s.active/s.load)
+    lead:scene.Streaming_Sources
+    sources_lead(sources.ptr,seen.latency.seconds,&lead)
     seen.sources,seen.settings=sources.ptr.revision,s
     if rebuild {seen.ready=section_index(seen,n)}
     if !rebuild {
@@ -120,13 +183,15 @@ streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:
     }
     if travel && !rebuild {
         base.bits_or(seen.dirty[:],seen.dirty[:],seen.residents[:])
-        for source in sources.items[:clamp(sources.ptr.count,0,scene.SOURCES_MAX)] {
-            // A source override may exceed any individual section distance.
-            r:=max(source.distance,0)*keep*1.000001
-            for point,i in ([2][3]f32{source.position,source.ahead}) {
-                if i==1 && point==source.position {continue}
-                query:=spatial.dynamic_tree_query(&seen.tree,{point-r,point+r})
-                for _,row in spatial.tree_query_next(&query) {base.bits_set(seen.dirty[:],int(row))}
+        for set in ([2]^scene.Streaming_Sources{sources.ptr,&lead}) {
+            for source in set.items[:clamp(set.count,0,scene.SOURCES_MAX)] {
+                // A source override may exceed any individual section distance.
+                r:=max(source.distance,0)*keep*1.000001
+                for point,i in ([2][3]f32{source.position,source.ahead}) {
+                    if i==1 && point==source.position {continue}
+                    query:=spatial.dynamic_tree_query(&seen.tree,{point-r,point+r})
+                    for _,row in spatial.tree_query_next(&query) {base.bits_set(seen.dirty[:],int(row))}
+                }
             }
         }
     }
@@ -147,15 +212,22 @@ streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:
         load:=reference.distance>0?reference.distance:s.load
         half:=reference.extents*linalg.abs(pose.scale)
         want:=scene.Section_State.Unloaded
+        placed_at:=mm.transform_matrix({pose.position,pose.rotation,{1,1,1}})
         if within_reach(sources.ptr,pose.position,linalg.length(half),load,keep) {
-            near:=scene.sources_near(sources.ptr,mm.transform_matrix({pose.position,pose.rotation,{1,1,1}}),load)
+            near:=scene.sources_near(sources.ptr,placed_at,load)
             nearest:=scene.box_near(&near,-half,half)
             switch {
             case s.active>0 && scene.resident(nearest*s.load/s.active,reference.streamed==.Active): want=.Active
             case scene.resident(nearest,reference.streamed!=.Unloaded):                             want=.Loaded
             }
         }
-        if want!=reference.streamed {scene.section_stream(requests,e,want)}
+        if want==.Unloaded && lead.count>0 && within_reach(&lead,pose.position,linalg.length(half),load,keep) {
+            near:=scene.sources_near(&lead,placed_at,load)
+            if scene.resident(scene.box_near(&near,-half,half),reference.streamed!=.Unloaded) {want=.Loaded}
+        }
+        if want==reference.streamed {continue}
+        if reference.streamed==.Unloaded && reference.loaded!=reference.scene {latency_begin(&seen.latency,e)}
+        scene.section_stream(requests,e,want)
     }
 }
 

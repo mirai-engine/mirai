@@ -55,6 +55,9 @@ What streams follows two storages, both with hysteresis:
 
 - Drives `Spatial` sections from the sources and passes awake bodies between sections as they cross.
   Navigation keeps the tiles of inactive sections. `streaming.status` shows the state.
+- Loads slower than `SOURCE_PREFETCH` are asked for as far along the motion of each source as the
+  last ones took (`latency` of the status), up to 4 s. What turns on keeps the distance of the
+  settings.
 - **Far mesh:** while a section is inactive a single mesh of its static opaque parts stands for it.
   Shipped games cook it; in development it is built on demand (`cook/far`). Nothing but
   `streaming_far` may name the id of a far mesh: a `Mesh_Renderer` or a load list that did would

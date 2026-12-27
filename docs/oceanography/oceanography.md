@@ -122,9 +122,11 @@ four at a time. Each Fourier fluid keeps 2 MB of grids, made with the fluid (nev
 ### Quality settings of the light, measured
 
 Dev editor, RX 580, 1440 × 900, 120 frames a run, two runs a setting in alternating order. Each
-spares GPU time for less of the light under the water; their defaults are the physical side.
+spares GPU time for less of the light under the water. `Auto`, their default, is the physical side
+but where the graphics settings are at `Low`: `volumetric_fog` for the shafts, `shadows` for the
+rest.
 
-| Setting (`Water_Settings`) | Off (default) | Cost of the physical side |
+| Setting (`Water_Settings`) | Off | Cost of the physical side |
 | --- | --- | --- |
 | `shafts_unpatterned` | shafts carry the caustic pattern ([T] §7.2.2) | 0.5 ms of `fog light` (3.2 against 2.65) |
 

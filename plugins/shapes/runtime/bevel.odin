@@ -20,7 +20,9 @@ import "mirai:std/geom"
 @(private) MITER_LIMIT :: 4
 // The part of an edge, of a gap across the shape and of the depth that a clamped bevel leaves.
 @(private) BEVEL_KEEP :: 0.1
-@(private) BEVEL_SEGMENTS_DEFAULT :: 4
+// How far the chords of a Round bevel without a count of its own run inside its arc, m: what the eye finds no corner in at arm's length.
+@(private) BEVEL_TOLERANCE :: f32(0.001)
+@(private) BEVEL_SEGMENTS_LEAST :: 2
 @(private) BEVEL_TRIES :: 10
 // Edge passes after which insets that still collapse an edge are halved by the check.
 @(private) BEVEL_PASSES :: 64
@@ -31,6 +33,17 @@ import "mirai:std/geom"
 @(private)
 Bevel_Ring :: struct {across,along,out,up:f32}
 
+// The segments of a Round bevel: its count, or without one, the fewest whose chords stay within
+// BEVEL_TOLERANCE of a quarter circle of its size, 1-cos(pi/4n) of it.
+@(private)
+bevel_segments_of :: proc "contextless" (s:^Shape) -> int {
+    if s.bevel_segments>0 {return int(s.bevel_segments)}
+    for n in BEVEL_SEGMENTS_LEAST..<BEVEL_SEGMENTS {
+        if s.bevel*(1-math.cos(0.25*math.PI/f32(n)))<=BEVEL_TOLERANCE {return n}
+    }
+    return BEVEL_SEGMENTS
+}
+
 // The rings of the profile of an Outline from the cap to the side, in
 // temporary memory; none without a bevel.
 @(private)
@@ -39,8 +52,7 @@ bevel_rings :: proc(s:^Shape) -> (rings:[]Bevel_Ring,error:Shape_Error) {
     if s.bevel==0 {return nil,.None}
     switch s.bevel_profile {
     case .Round:
-        n:=int(s.bevel_segments)
-        if n==0 {n=BEVEL_SEGMENTS_DEFAULT}
+        n:=bevel_segments_of(s)
         if n>BEVEL_SEGMENTS {return nil,.Invalid}
         rings=make([]Bevel_Ring,n+1,context.temp_allocator)
         for k in 0..=n {

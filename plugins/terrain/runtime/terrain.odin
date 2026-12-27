@@ -51,12 +51,12 @@ Terrain_Settings :: struct {
     chunks:u32 `mirai:"advanced"`, // pieces the terrains show, chunks and nodes of their quadtrees: past it, the farthest show coarser nodes
     samples:u32 `mirai:"advanced"`,
     requests:u32 `mirai:"advanced"`, // edits, layer changes and saves a tick can ask for, and digs it reports; past it they are dropped and reported
-    collision_distance:f32 `mirai:"unit=m"`, // a terrain collides only within it of a simulation source (scene.Simulation_Sources) and under its bodies; whatever it is, only what Physics_Settings has room for collides; 0: no distance
-    resident_distance:f32 `mirai:"unit=m"`,  // chunks farther from every streaming source (scene.Streaming_Sources) let go of their mesh and pages, and nodes of the quadtree show in their place; a terrain collides with its chunks around its simulation sources and its bodies, and with nodes over the rest; 0: every chunk stays
+    collision_distance:f32 `mirai:"unit=m"`, // a terrain collides only within it of a simulation source (scene.Simulation_Sources) and under its bodies; whatever it is, only what Physics_Settings has room for collides; 0: everywhere, or of Volumes with more to collide with than that room, what fits around the simulation sources (volumes_reach); below 0: everywhere
+    resident_distance:f32 `mirai:"unit=m"`,  // chunks farther from every streaming source (scene.Streaming_Sources) let go of their mesh and pages, and nodes of the quadtree show in their place; a terrain collides with its chunks around its simulation sources and its bodies, and with nodes over the rest; 0: every chunk stays while the pages of every source fit in samples, else those that fit around a source (resident_reach); below 0: every chunk stays
     displacement_distance:f32 `mirai:"unit=m"`, // Heightfield chunks at level 0 within it of the view raise the heights of the textures of their layers (Terrain_Layer.displacement); 0: none
-    displacement_detail:u32 `mirai:"max=4,advanced"`, // times a cell of a displaced chunk splits in two along each side
+    displacement_detail:u32 `mirai:"max=4,advanced"`, // times a cell of a displaced chunk splits in two along each side; 0: until it is DISPLACEMENT_CELL wide (displacement_detail_of)
 }
-TERRAIN_SETTINGS_DEFAULT :: Terrain_Settings{sources=16,chunks=4096,samples=8*1024*1024,requests=256,displacement_distance=32,displacement_detail=3}
+TERRAIN_SETTINGS_DEFAULT :: Terrain_Settings{sources=16,chunks=4096,samples=8*1024*1024,requests=256,displacement_distance=32}
 
 @(storage)
 Terrain_Data :: struct {
@@ -106,6 +106,7 @@ Data_Source :: struct {
     edits:[]u64, // fingerprints of the changes affecting each piece, independent of page residency
     borders:[]u32, // and of those a terrain beside it reads, by zone of each chunk on a side (border_first)
     content:u64, // the same changes over the whole source
+    whole_cost:int, // source_whole_cost as it was loaded
     dirty:[]bool,    // by chunk and node
     pending:[dynamic]u32,
     leaving:[PAGES_LEAVING][2][3]int `mirai:"transient"`, // regions of samples something stopped reading: their pages may go (pages_leave)
@@ -283,7 +284,8 @@ Terrain_Resident :: struct {
     lod_simulation_count,lod_source_count:int,
     lod_seen:core.Seen,    // the transforms
     marks:u64,        // advances when what the levels or the unloaded ground are chosen from changes: a page another terrain reads, a source, an owner, a chunk that empties, fills or goes (levels_follow)
-    lod_distances:[2]f32, // collision and resident of Terrain_Settings then
+    lod_distances:[2]f32, // collision and resident of Terrain_Settings then, the resident one as settings_reach gives it
+    volumes_reach:f32,    // of this call: how far from a simulation source Volumes collide when the settings leave it to them; 0: everywhere
     focus:Terrain_Focus,  // then
     room:Collider_Room,
     cut:bool,               // what the owners show is to be chosen again: the cuts or what is built changed
@@ -656,6 +658,7 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     if error!=nil {return false}
     entry.pending,error=make([dynamic]u32,0,total,allocator)
     if error!=nil {return false}
+    entry.whole_cost=source_whole_cost(&entry.source)
     for &version in entry.versions {version=entry.change}
     for &version in entry.nodes {version=entry.change}
     s:=&entry.source
@@ -681,7 +684,7 @@ entry_copy :: proc(target,entry:^Data_Source) -> bool {
     if resize(&dst.scratch,len(src.scratch))!=nil {return false}
     copy(dst.scratch[:],src.scratch[:])
     dst.dug=src.dug
-    target.ground,target.content=entry.ground,entry.content
+    target.ground,target.content,target.whole_cost=entry.ground,entry.content,entry.whole_cost
     target.id,target.stamp,target.change=entry.id,entry.stamp,entry.change
     target.whole=true
     return true
@@ -905,6 +908,7 @@ data_reload :: proc(data:^Terrain_Data,entry:^Data_Source,a:^host.Assets,problem
         data_entry_free(entry);entry^=replacement
     } else {
         source_destroy(&entry.source);entry.source=next
+        entry.whole_cost=source_whole_cost(&entry.source)
         if change.changed {data_mark(entry,change)}
     }
     data.samples=u32(int(data.samples)-before+source_cost(&entry.source))

@@ -1453,7 +1453,6 @@ terrain_update :: proc(
         core.report(problems,core.NONE,"terrain.memory","out of memory for the list of %d terrain sources of Terrain_Settings.sources; no terrain shows until it fits: free memory, or lower it",max(settings.sources,1))
         return
     }
-    data.settings.resident_distance=settings.resident_distance
     if len(data.entries)==0 && len(data.unread)==0 {data.registry=app.assets.registry.revision}
     // Other data: what the resident of the World it was copied from built for it, or nothing.
     if (!resident.ready || resident.epoch!=data.epoch) && !resident_sync(resident,data,app.assets,app.allocator,problems) {return}
@@ -1519,6 +1518,9 @@ terrain_update :: proc(
         }
     }
     base.profile_end(zone)
+    // What follows chooses with every source there is.
+    settings:=settings_reach(settings,data,terrains,worlds)
+    data.settings.resident_distance=settings.resident_distance
     terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)
     if time.playing {
         // Entering Play from an edited World retires editor picking children.

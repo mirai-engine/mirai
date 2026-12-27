@@ -328,6 +328,25 @@ bevels_round_the_rims_without_folding :: proc(t:^testing.T) {
     }
 }
 
+// A Round bevel takes the segments its size needs: a small one few, a large one enough that its chords stay
+// within a millimetre of its arc, up to the most. A count of its own stays whatever its size.
+@(test)
+a_round_bevel_takes_the_segments_its_size_needs :: proc(t:^testing.T) {
+    for c in ([]struct{bevel:f32,given:u8,segments:int}{{0.002,0,2},{0.02,0,3},{0.1,0,6},{0.5,0,13},{4,0,BEVEL_SEGMENTS},{4,3,3},{0.002,9,9}}) {
+        s:=SHAPE_DEFAULT
+        s.bevel,s.bevel_segments=c.bevel,c.given
+        rings,error:=bevel_rings(&s)
+        if !testing.expectf(t,error==.None && len(rings)==c.segments+1,"%v: %d rings",c,len(rings)) {continue}
+        if c.given>0 || c.segments==BEVEL_SEGMENTS {continue}
+        // The middle of each chord, from the center of the arc.
+        for k in 0..<c.segments {
+            a,b:=rings[k],rings[k+1]
+            middle:=0.5*[2]f32{2-a.across-b.across,2-a.along-b.along}
+            testing.expectf(t,s.bevel*(1-linalg.length(middle))<=1.01*BEVEL_TOLERANCE,"%v: chord %d",c,k)
+        }
+    }
+}
+
 // What a bevel keeps of the mesh it changes: closed, facing its normals, within the prism that collides, and a cap and a band that cover the outline once from the front.
 @(private="file")
 bevel_holds :: proc(t:^testing.T,s:^Shape,g:^Shape_Geometry,name:string) {

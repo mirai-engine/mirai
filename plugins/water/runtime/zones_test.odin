@@ -237,12 +237,29 @@ the_maps_of_a_water_are_under_its_zones :: proc(t:^testing.T) {
         got:=optics_at(own,albedo,c.maps,zones,c.at)
         testing.expectf(t,linalg.length(got.loss-c.loss)<1e-5 && linalg.length(got.scatter-c.scatter)<1e-5 && abs(got.sun_scale-c.sun)<1e-5 && abs(got.caustics-c.caustics)<1e-5,"%s: %v",c.name,got)
     }
-    // Without room in the world for them they are none, and the Water says so.
-    problems:core.Problems
-    look:=WATER_DEFAULT
-    testing.expect(t,water_maps(nil,1,look,&problems)=={} && problems.count==0)
-    look.loss_map={1,2}
-    testing.expect(t,water_maps(nil,1,look,&problems)=={} && core.problem_find(&problems,1,"water.map")!=nil)
+    // Without a size they lie over the box of a fluid that ends; over a sea they are none, and the Water says so.
+    sea:=phys.Fluid_Info{bounds={{-1000,-1000,-1000},{1000,0,1000}},desc={shape=.Plane}}
+    pool:=phys.Fluid_Info{bounds={{-6,-2,10},{2,0,40}},desc={shape=.Prism}}
+    dome:=pool
+    dome.desc.shape=.Round
+    Placed :: struct {name:string,info:phys.Fluid_Info,given,bounds:[4]f32}
+    for c in ([]Placed{
+        {"a pool or a lake",pool,{},{-6,10,8,30}},
+        {"a round pool",dome,{},{-6,10,8,30}},
+        {"a pool with its own",pool,{1,2,3,4},{1,2,3,4}},
+        {"a sea with its own",sea,{1,2,3,4},{1,2,3,4}},
+        {"a sea",sea,{},{}},
+        {"a pool half said",pool,{1,2,3,0},{}},
+    }) {
+        problems:core.Problems
+        look:=WATER_DEFAULT
+        look.map_bounds=c.given
+        testing.expect(t,water_maps(nil,1,look,c.info,&problems)=={} && problems.count==0)
+        look.loss_map={1,2}
+        if c.bounds=={} {
+            testing.expectf(t,water_maps(nil,1,look,c.info,&problems)=={} && core.problem_find(&problems,1,"water.map")!=nil,"%s",c.name)
+        } else {testing.expectf(t,water_map_bounds(look,c.info)==c.bounds,"%s: %v",c.name,water_map_bounds(look,c.info))}
+    }
 }
 
 // At each point the water is that of its body with the zones over it by their weight there, over their blend

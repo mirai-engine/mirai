@@ -114,7 +114,7 @@ Frame_Light :: struct {
 waters_render :: proc(f: ^Gpu_Fixture, view: core.View, settings := Water_Settings{}) {
 	w := &f.world
 	waters := core.read(&w.waters)
-	water_render(&f.state, &f.media, waters, {&w.state}, settings, view, &f.app, {}, {}, {}, core.read(&w.volumes), core.read(&w.worlds), {&f.seats}, core.read(&w.fluids), core.read(&w.parents), nil, &f.host.problems)
+	water_render(&f.state, &f.media, waters, {&w.state}, settings, erender.GRAPHICS_SETTINGS_DEFAULT, view, &f.app, {}, {}, {}, core.read(&w.volumes), core.read(&w.worlds), {&f.seats}, core.read(&w.fluids), core.read(&w.parents), nil, &f.host.problems)
 	water_eyes(&f.state, waters, {&w.state}, view, {&f.locals}, {&f.seats}, &f.renderer)
 }
 
@@ -1890,20 +1890,20 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	blurred := planes(t, f)
 	Case :: struct {name: string, settings: Water_Settings, brighter: bool}
 	cases := []Case{
-		{"caustics_sharp", {caustics_sharp = true}, false},
-		{"light_unrippled", {light_unrippled = true}, false},
+		{"caustics_sharp", {caustics_sharp = .On}, false},
+		{"light_unrippled", {light_unrippled = .On}, false},
 	}
 	for c in cases {
 		pixels, ok := frame(t, f, light, shown, c.settings)
 		if !ok {continue}
 		defer delete(pixels)
-		if c.settings.caustics_sharp {
+		if c.settings.caustics_sharp == .On {
 			sharp := planes(t, f)
 			testing.expectf(t, sharp[3] > 1.1 * blurred[3] && sharp[4] > 1.1 * blurred[4], "%s: planes that vary by %v, blurred by the sun by %v", c.name, sharp, blurred)
 			continue
 		}
 		start, end := low, high
-		if c.settings.light_unrippled {
+		if c.settings.light_unrippled == .On {
 			// At 26 m from the camera the central 24 pixels span 6 m of
 			// floor. Only that patch receives light through the local drop.
 			centre := [2]int{WIDTH / 2, HEIGHT / 2}

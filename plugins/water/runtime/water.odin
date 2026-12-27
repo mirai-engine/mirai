@@ -56,7 +56,7 @@ Water :: struct {
     start_distance:f32 `mirai:"min=0,unit=m"`,       // from a camera under the surface, or in a zone of the water: nearer than this the view through it is clear, and past it the water absorbs and scatters as it says (0: from the eye). What light comes down through it, and its look from above, stay
     loss_map:base.Asset_Id `mirai:"section=Map,kind=.tex"`, // of a water with a Fluid, from place to place over map_bounds: rgb the 1/m it absorbs in place of its attenuation, a what its caustics are times
     scatter_map:base.Asset_Id `mirai:"kind=.tex"`,   // the same of what it scatters: rgb the 1/m, no more than it absorbs, in place of its scatter_color, a what the light of the sun is times in it
-    map_bounds:[4]f32 `mirai:"unit=m"`,              // of the maps in the world: x and z of their lowest corner, then their size along x and z; past it their border goes on
+    map_bounds:[4]f32 `mirai:"unit=m"`,              // of the maps in the world: x and z of their lowest corner, then their size along x and z; past it their border goes on. Without size: the box of a Fluid that ends, seen from above
     foam_bias:f32 `mirai:"section=Foam,min=-1,max=1"`, // of a spectral ocean: foam gathers where the Jacobian of its surface is under it; 0 where the crests fold over (Tessendorf eq. 45)
     foam_rate:f32 `mirai:"min=0"`,                   // how fast it gathers, a second, for each unit the Jacobian is under foam_bias
     foam_decay:f32 `mirai:"min=0,unit=s"`,           // it, and the wake of a body on any water, fades by 1/e in this long
@@ -72,10 +72,25 @@ Water :: struct {
 @(storage,life="setting")
 Water_Settings :: struct {
     surface_program:[asset.MATERIAL_NAME_BYTES]u8 `mirai:"text"`,
-    // Quality: each spares GPU time for less of the light under the water; off, the physical side.
-    shafts_unpatterned:bool `mirai:"section=Quality"`, // the shafts of the sun in the water are even, not gathered and spread as the caustics are ([T] 7.2.2): spares about 0.5 ms of the fog's light on an RX 580
-    caustics_sharp:bool,     // the caustic planes are as sharp as a point sun makes them, not blurred by the disc of the sun: spares about 0.05 ms
-    light_unrippled:bool,    // the light under the water crosses the surface as if the ripples the bodies make were not on it: spares the focus of the ripples
+    // Quality: each spares GPU time for less of the light under the water; off, the physical side (water_savings).
+    shafts_unpatterned:Water_Saving `mirai:"section=Quality"`, // the shafts of the sun in the water are even, not gathered and spread as the caustics are ([T] 7.2.2): spares about 0.5 ms of the fog's light on an RX 580
+    caustics_sharp:Water_Saving, // the caustic planes are as sharp as a point sun makes them, not blurred by the disc of the sun: spares about 0.05 ms
+    light_unrippled:Water_Saving, // the light under the water crosses the surface as if the ripples the bodies make were not on it: spares the focus of the ripples
+}
+
+// Auto: on where the graphics settings of the machine already spare what it adds to.
+Water_Saving :: enum u8 {Auto,On,Off}
+
+// What the light under the water of a frame spares.
+Water_Savings :: struct {shafts_even,sharp,unrippled:bool}
+
+// What Water_Settings spare on a machine of these graphics: what they say, and of what is Auto the shafts with
+// the coarsest cells of the fog, which are wider than the pattern, and the sharper sun and the ripples with the
+// shadows of the sun at their coarsest.
+water_savings :: proc "contextless" (settings:Water_Settings,graphics:render.Graphics_Settings) -> Water_Savings {
+    on :: proc "contextless" (saving:Water_Saving,auto:bool) -> bool {return saving==.Auto?auto:saving==.On}
+    coarse:=graphics.shadows<=.Low
+    return {on(settings.shafts_unpatterned,graphics.volumetric_fog==.Low),on(settings.caustics_sharp,coarse),on(settings.light_unrippled,coarse)}
 }
 
 CAUSTIC_CASCADE :: 2 // the cascade of a spectral ocean whose maps make its caustic pattern, one repeat of its patch
@@ -284,8 +299,7 @@ Water_Gpu :: struct {
     ripple_cell:f32,          // m of a cell of their grid
     rippled:bool,             // ripples holds those of a water this frame (of ripple_body, or of a river)
     ripple_textures:bool,     // ocean_textures has the textures of the ripples (ripples_prepare)
-    sharp:bool,       // Water_Settings.caustics_sharp
-    unrippled:bool,   // Water_Settings.light_unrippled
+    savings:Water_Savings,
     sun_radius:f32,   // radians, of the renderer
     looks:[CAPACITY]Water_Look,
     look_count:int,
@@ -644,19 +658,29 @@ box_bounds :: proc "contextless" (box:mm.Transform) -> mm.Aabb {
     return mm.aabb_transform(mm.aabb_from_center({},{0.5,0.5,0.5}),mm.transform_matrix(box))
 }
 
+// Where the maps of a water lie, seen from above: its map_bounds, or without a size, the box of a fluid that
+// ends. Of a sea nothing says it: no size.
+@(private)
+water_map_bounds :: proc "contextless" (look:Water,info:phys.Fluid_Info) -> [4]f32 {
+    if look.map_bounds.zw!={} || info.desc.shape==.Plane {return look.map_bounds}
+    low,high:=info.bounds.min.xz,info.bounds.max.xz
+    return {low.x,low.y,high.x-low.x,high.y-low.y}
+}
+
 // The maps of a water, or none without them or without room in the world for them.
 @(private)
-water_maps :: proc(assets:^host.Assets,e:core.Entity,look:Water,problems:^core.Problems) -> (maps:render.Media_Map) {
+water_maps :: proc(assets:^host.Assets,e:core.Entity,look:Water,info:phys.Fluid_Info,problems:^core.Problems) -> (maps:render.Media_Map) {
     if look.loss_map=={} && look.scatter_map=={} {return}
-    if !(look.map_bounds.z>0) || !(look.map_bounds.w>0) {
-        core.report(problems,e,"water.map","its Water has maps that cover nothing; give map_bounds the lowest x and z of the map and its size along x and z, in metres")
+    bounds:=water_map_bounds(look,info)
+    if !(bounds.z>0) || !(bounds.w>0) {
+        core.report(problems,e,"water.map","its Water has maps that cover nothing, as a sea has no end to fit them to; give map_bounds the lowest x and z of the map and its size along x and z, in metres")
         return
     }
     texture :: proc(assets:^host.Assets,id:base.Asset_Id) -> render.Texture_Handle {
         entry:=host.assets_texture_image(assets,id)
         return entry!=nil && !entry.failed?entry.handle:0
     }
-    return {loss=texture(assets,look.loss_map),scatter=texture(assets,look.scatter_map),low=look.map_bounds.xy,size=look.map_bounds.zw}
+    return {loss=texture(assets,look.loss_map),scatter=texture(assets,look.scatter_map),low=bounds.xy,size=bounds.zw}
 }
 
 // The water of the frame: its surfaces as instances, its media into the fog,
@@ -664,7 +688,7 @@ water_maps :: proc(assets:^host.Assets,e:core.Entity,look:Water,problems:^core.P
 @(step="render",loops="game editor",before="render_sync")
 water_render :: proc(
     state:^Water_Gpu,media:^fog.Fog_Media,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),
-    settings:Water_Settings,view:core.View,app:^host.App,time:core.Time,frame:core.Frame_Time,id:core.World_Id,
+    settings:Water_Settings,graphics:render.Graphics_Settings,view:core.View,app:^host.App,time:core.Time,frame:core.Frame_Time,id:core.World_Id,
     places:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),seats:core.Ref(input.Seats),
     sources:^core.Table(phys.Fluid,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),problems:^core.Problems,
 ) {
@@ -794,7 +818,7 @@ water_render :: proc(
         materials[state.count]=made.row
         state.kept[state.count]=info
         state.waves[state.count]=desc.waves
-        optics:=Body_Optics{linalg.clamp(look.scatter_color,0,1),water_maps(app.assets,info.entity,look,problems)}
+        optics:=Body_Optics{linalg.clamp(look.scatter_color,0,1),water_maps(app.assets,info.entity,look,info,problems)}
         if was_wet && state.count<previous {
             medium_change(app.renderer,state.bodies[state.count],body,state.boxes[state.count],box,state.optics[state.count],optics)
         }
@@ -812,7 +836,7 @@ water_render :: proc(
             state.ocean.slot=0
         }
     }
-    state.sharp,state.unrippled=settings.caustics_sharp,settings.light_unrippled
+    state.savings=water_savings(settings,graphics)
     water_media(state,media,pending[:pending_count],view)
     // The views of several players at this machine are not the view of the frame: each may hold the surface.
     views:=seats.ptr!=nil && seats.local_count>1
@@ -845,7 +869,7 @@ water_render :: proc(
             if state.focused {state.pipelines.focus=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_ripple_caustics",name="water ripple focus"})}
         }
         if state.band_body>=0 {state.pipelines.band=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_band",name="water band"})}
-        media_publish(state,app.renderer,settings.shafts_unpatterned)
+        media_publish(state,app.renderer,state.savings.shafts_even)
         if state.caustic || state.band_body>=0 {render.frame_node(app.renderer,{stage=.Simulate,name="water under",record=under_record,user=state})}
     }
     // Over the glass: the line of a surface the near plane may cross.
@@ -1047,7 +1071,7 @@ light_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer,view:core.View)
         return texture^!=0
     }
     if state.caustic && !(held(renderer,&t.caustics[0],CAUSTIC_TEXELS,"water caustics") && held(renderer,&t.caustics[1],CAUSTIC_TEXELS,"water caustics deepest")) {state.caustic=false}
-    state.focused=state.caustic && state.ripple_body>=0 && state.ripple_body==state.pattern_body && !state.unrippled &&
+    state.focused=state.caustic && state.ripple_body>=0 && state.ripple_body==state.pattern_body && !state.savings.unrippled &&
         held(renderer,&t.focus[0],RIPPLE_FOCUS_TEXELS,"water ripple focus") && held(renderer,&t.focus[1],RIPPLE_FOCUS_TEXELS,"water ripple focus deepest")
     for b,i in state.bodies[:state.count] {
         if state.unbanded {break}
@@ -1182,7 +1206,7 @@ over_record :: proc(pass:^render.Pass,user:rawptr) {
 bodies_bind :: proc(pass:^render.Pass,state:^Water_Gpu) -> bool {
     params:=Gpu_Params{count=u32(state.count),lens=LENS_WIDTH,ior=state.ior,caustic_body=state.caustic_body,
         caustic_cascade=CAUSTIC_CASCADE,caustic_side=state.caustic_side,
-        flags=(state.sharp?WATER_CAUSTICS_SHARP:0)|(state.unrippled?WATER_LIGHT_UNRIPPLED:0),sun_radius=state.sun_radius,caustic_pace=state.caustic_pace,
+        flags=(state.savings.sharp?WATER_CAUSTICS_SHARP:0)|(state.savings.unrippled?WATER_LIGHT_UNRIPPLED:0),sun_radius=state.sun_radius,caustic_pace=state.caustic_pace,
         band_body=i32(state.band_body),band_texel=BAND_TEXEL,
         band_low={f32(state.band_low.x-f64(pass.origin.x)),f32(state.band_low.y-f64(pass.origin.z))}}
     bodies:=bodies_relative(state,pass.origin)

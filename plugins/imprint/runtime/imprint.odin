@@ -4,6 +4,7 @@ import "core:math"
 import "core:math/linalg"
 import "mirai:core"
 import erender "mirai:engine/render"
+import "mirai:engine/volume"
 import "mirai:host"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -29,6 +30,7 @@ import vfx "plugins:vfx/runtime"
 // stands on it.
 
 IMPRINT_GRID :: "imprint"
+FLUID_GRID :: "fluid" // what Imprint takes deposits from (shaders/imprint.slang)
 CHANNEL_STAMPS :: "stamps"
 
 GROUND_CAPACITY :: 256  // meshes drawn displaced at once, over every Imprint_Ground
@@ -43,7 +45,14 @@ REFRESH :: u64(16)      // frames between the writes of a field that only fills 
 Imprint_Ground :: struct {
     depth_max:f32 `mirai:"min=0,unit=m"`, // the deepest the surface goes under its rest: its boxes grow by it
     rise_max:f32 `mirai:"min=0,unit=m"`,  // the highest it rises over its rest
-    live:bool,                            // written every frame: a fluid deposits into the grid without stamps
+    live:Imprint_Live,
+}
+
+// When its vertices are written every frame, not only while stamps press.
+Imprint_Live :: enum u8 {
+    Auto,   // while the world has the flat grid fluid, which deposits into the field without stamps
+    Always,
+    Stamps, // never but for the stamps: a field that only fills back is written every REFRESH frames
 }
 
 IMPRINT_GROUND_DEFAULT :: Imprint_Ground{depth_max=0.4,rise_max=0.15}
@@ -53,7 +62,7 @@ IMPRINT_GROUND_DEFAULT :: Imprint_Ground{depth_max=0.4,rise_max=0.15}
 // physics has under its bottom (the colliders, at rest).
 @(component,description="Presses into the imprints of the world where it touches the ground: a rut while it slides or rolls, footprints with a stride.")
 Imprint_Stamp :: struct {
-    radius:f32 `mirai:"min=0,unit=m"`,
+    radius:f32 `mirai:"min=0,unit=m"`,  // 0: it, and the bottom and reach left at 0, are those of the Collider of its entity (stamp_fit)
     depth:f32 `mirai:"min=0,unit=m"`,  // how far it presses the ground it stands on
     bottom:f32 `mirai:"unit=m"`,       // how far under its entity it touches the ground
     reach:f32 `mirai:"min=0,unit=m"`,  // over the ground from where it starts to press
@@ -63,7 +72,53 @@ Imprint_Stamp :: struct {
     length:f32 `mirai:"min=0,unit=m"`, // of a footprint along where it goes
 }
 
-IMPRINT_STAMP_DEFAULT :: Imprint_Stamp{radius=0.3,depth=0.15,reach=0.1,berm=0.3}
+IMPRINT_STAMP_DEFAULT :: Imprint_Stamp{depth=0.15,berm=0.3}
+STAMP_RADIUS :: f32(0.3)  // m, of one that fits no Collider: a person's
+STAMP_REACH :: f32(1.0/3) // of its radius
+
+// A stamp as it presses: one without a radius takes the shape its Collider has over the ground, at the pose of
+// its entity. Its radius is the smaller side of what lies on the ground, whichever way it is turned or rolls: a
+// wheel presses as wide as its tread. bounds: of a Collider that takes its shape from a mesh
+// (phys.collider_bounds). What the stamp gives stays.
+stamp_fit :: proc "contextless" (stamp:Imprint_Stamp,collider:phys.Collider,has:bool,bounds:mm.Aabb,bounded:bool,pose:mm.Transform) -> Imprint_Stamp {
+    if stamp.radius>0 {return stamp}
+    fitted:=stamp
+    fitted.radius=STAMP_RADIUS
+    shape:volume.Volume
+    half:[3]f32
+    size:=linalg.abs(collider.size)
+    if has {
+        #partial switch collider.kind {
+        case .Box:      shape,half=volume.box(size),size
+        case .Sphere:   shape,half=volume.sphere(size.x),{size.x,size.x,size.x}
+        case .Capsule:  shape,half=volume.capsule(size.x,size.y),{size.x,size.x+size.y,size.x}
+        case .Cylinder: shape,half=volume.cylinder(size.x,size.y),{size.x,size.y,size.x}
+        }
+    }
+    low:f32
+    switch {
+    case half!={}:
+        placed:=pose
+        placed.position+=mm.quat_rotate(pose.rotation,collider.center*pose.scale)
+        low=volume.bounds(shape,placed).min.y
+        // The side that stands up is not on the ground.
+        half*=linalg.abs(pose.scale)
+        up,most:=0,f32(-1)
+        for axis in 0..<3 {
+            along:[3]f32
+            along[axis]=1
+            if rise:=abs(mm.quat_rotate(pose.rotation,along).y);rise>most+1e-4 {up,most=axis,rise}
+        }
+        fitted.radius=min(half[(up+1)%3],half[(up+2)%3])
+    case bounded:
+        low=bounds.min.y
+        fitted.radius=0.5*min(bounds.max.x-bounds.min.x,bounds.max.z-bounds.min.z)
+    case: low=pose.position.y
+    }
+    if fitted.bottom==0 {fitted.bottom=pose.position.y-low}
+    if !(fitted.reach>0) {fitted.reach=fitted.radius*STAMP_REACH}
+    return fitted
+}
 
 // What a stamp is in the channel (shaders/imprint.slang): values.x how far
 // it presses, y its berm, z STAMP_RUT or STAMP_PRINT and w the length of a
@@ -111,13 +166,22 @@ stride_print :: proc "contextless" (stride:^Stride,stamp:Imprint_Stamp,at,forwar
 // swept from where it was the tick before or, with a stride, a print each
 // stride it goes.
 @(step="fixed",loops="game editor",stage="end")
-imprint_stamps :: proc(steps:^Imprint_Steps,stamps:^core.Table(Imprint_Stamp,.Read),worlds:^core.Table(core.World_Transform,.Read),physics:core.Ref(phys.Physics_State),births:^core.Births,time:core.Time,frame:core.Frame_Time) {
+imprint_stamps :: proc(steps:^Imprint_Steps,stamps:^core.Table(Imprint_Stamp,.Read),worlds:^core.Table(core.World_Transform,.Read),colliders:^core.Table(phys.Collider,.Read),physics:core.Ref(phys.Physics_State),births:^core.Births,time:core.Time,frame:core.Frame_Time) {
     dt:=time.dt if time.playing else frame.dt
     steps.tick+=1
     if !(dt>0) || core.count(stamps)==0 {return}
     placed:=core.join(stamps,worlds)
-    for e,stamp,world in core.each_joined(&placed) {
-        if !(stamp.radius>0) || !(stamp.depth>0) {continue}
+    for e,given,world in core.each_joined(&placed) {
+        if !(given.depth>0) {continue}
+        stamp:=given
+        if !(given.radius>0) {
+            collider,has:=core.get(colliders,e)
+            bounds:mm.Aabb
+            bounded:bool
+            if has && physics.ptr!=nil {bounds,bounded=phys.collider_bounds(physics,e)}
+            stamp=stamp_fit(given,collider,has,bounds,bounded,world.transform)
+        }
+        if !(stamp.radius>0) {continue}
         bottom:=world.transform.position-{0,stamp.bottom,0}
         // From a little over its bottom, down to what it stands on.
         lift:=min(stamp.radius,0.25)
@@ -213,7 +277,7 @@ imprint_render :: proc(
     state:^Imprint_Gpu,grounds:^core.Table(Imprint_Ground,.Read),meshes:^core.Table(erender.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),
     parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),hidden:^core.Table(erender.Hidden,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
     locals:^core.Table(core.Transform,.Read),cameras:^core.Table(erender.Camera,.Read),
-    steps:core.Ref(Imprint_Steps),sync:core.Ref(vfx.Particle_Sync),app:^host.App,frame:core.Frame_Time,id:core.World_Id,poses:^erender.Posed_Meshes,
+    grids:^core.Table(vfx.Particle_Grid,.Read),steps:core.Ref(Imprint_Steps),sync:core.Ref(vfx.Particle_Sync),app:^host.App,frame:core.Frame_Time,id:core.World_Id,poses:^erender.Posed_Meshes,
 ) {
     if state==nil || app.renderer==nil || app.assets==nil {return}
     state.world=erender.world_key(id)
@@ -224,6 +288,7 @@ imprint_render :: proc(
     state.pipeline=erender.stage_pipeline(app.renderer,{stage=.Geometry,shader="imprint_displace",name="imprint"})
     if has_field && state.pipeline!=0 && core.count(grounds)>0 && hierarchy.ptr!=nil {
         settling:=app.seconds-state.pressed_at<SETTLE
+        deposits:=fluid_deposits(grids)
         made:=erender.vertices_made(app.renderer)
         cell:=f64(place.cell_size)
         low:=[2]f64{f64(place.first.x)*cell,f64(place.first.y)*cell}
@@ -237,7 +302,7 @@ imprint_render :: proc(
             root:=core.entity_at(grounds,row)
             ground:=core.at(grounds,row)
             if erender.is_hidden(hidden,parents,root) {continue}
-            write:=settling || ground.live || state.frame%REFRESH==u64(row)%REFRESH
+            write:=settling || ground.live==.Always || ground.live==.Auto && deposits || state.frame%REFRESH==u64(row)%REFRESH
             // The entity and those under it, depth first, DEPTH deep at most.
             e,depth:=root,0
             for e!=core.NONE {
@@ -259,6 +324,16 @@ imprint_render :: proc(
         if displaced.valid && displaced.seen!=state.frame {displaced_drop(app.renderer,poses,&displaced)}
     }
     if state.job_count>0 {erender.frame_node(app.renderer,{stage=.Geometry,name="imprint",record=imprint_record,user=state})}
+}
+
+// Whether a fluid deposits into the imprints of the world: Imprint reads the grid of its name when it is flat.
+@(private)
+fluid_deposits :: proc(grids:^core.Table(vfx.Particle_Grid,.Read)) -> bool {
+    for row in 0..<core.count(grids) {
+        grid:=core.at(grids,row)
+        if grid.cells.y==1 && base.text_get(grid.name[:])==FLUID_GRID {return true}
+    }
+    return false
 }
 
 // A mesh under an Imprint_Ground: drawn through its copy, the posed mesh of

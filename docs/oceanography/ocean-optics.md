@@ -181,7 +181,7 @@ a half-cell patch: with the slopes of the waves alone, and with the waves plus t
 - **Computed** by finite differences, and capped at 6.
 - **To first order** it is $1/\det(I - (1 - 1/n)\,w\,\mathbf H)$, with $\mathbf H$ the Hessian of
   the ripples.
-- **Switch.** `light_unrippled`.
+- **Switch.** `light_unrippled` (`Auto`: on with `shadows` at `Low`).
 
 ## Sun shafts ([T] §7.2.2)
 

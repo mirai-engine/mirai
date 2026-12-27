@@ -21,12 +21,24 @@ Decal :: struct {
     fade:f32 `mirai:"min=0,max=1"`,  // facing below which the decal fades; 0 disables the fade
     order:i32,                       // of two decals over each other, the higher one is on top
     normal_map:base.Asset_Id,        // with Normal in writes: turns the normal of the surface, x along local X and y along local Z
-    writes:asset.Decal_Writes,       // what it changes of the surface: Surface gives it roughness, metallic and an occlusion of 1
+    writes:asset.Decal_Writes,       // what it changes of the surface: Surface gives it roughness, metallic and an occlusion of 1; none: what its other fields say (decal_writes)
     roughness:f32 `mirai:"min=0,max=1"`,
     metallic:f32 `mirai:"min=0,max=1"`,
 }
 
-DECAL_DEFAULT :: Decal{color={1,1,1,1},fade=0.35,writes={.Color,.Normal}}
+DECAL_DEFAULT :: Decal{color={1,1,1,1},fade=0.35}
+
+// What a decal changes of the surface: its writes, or without any, what its fields give a value to. The
+// alpha of the color is the opacity of all it writes, so it names no channel. One with no value in any is
+// a plain white one. A smooth surface of no metal is what those fields start at: only writes asks for it.
+decal_writes :: proc "contextless" (d:Decal) -> (writes:asset.Decal_Writes) {
+    if d.writes!={} {return d.writes&asset.DECAL_WRITES_ALL}
+    if d.texture!={} || d.color.rgb!={1,1,1} {writes+={.Color}}
+    if d.normal_map!={} {writes+={.Normal}}
+    if d.roughness>0 || d.metallic>0 {writes+={.Surface}}
+    if d.emission!={} {writes+={.Emission}}
+    return writes!={}?writes:{.Color}
+}
 
 // decal_box.slang
 @(private)
@@ -87,7 +99,7 @@ decals_render :: proc(
     for item in state.sorted {
         decal:=core.at(decals,item.row)
         world,_:=core.get(worlds,item.entity)
-        if !(abs(world.scale.x*world.scale.y*world.scale.z)>=1e-12) || decal.writes=={} {continue}
+        if !(abs(world.scale.x*world.scale.y*world.scale.z)>=1e-12) {continue}
         to_world:=mm.transform_matrix(world.transform)
         entry:=Gpu_Decal{
             to_box=mm.mat4_rows(linalg.inverse(to_world)),to_world=mm.mat4_rows(to_world),
@@ -98,7 +110,7 @@ decals_render :: proc(
         }
         entry.texture,entry.density=decal_texture(assets,decal.texture,world.scale)
         entry.normal_map,entry.normal_density=decal_texture(assets,decal.normal_map,world.scale)
-        writes:=decal.writes&asset.DECAL_WRITES_ALL
+        writes:=decal_writes(decal)
         if entry.normal_map==max(u32) {writes-={.Normal}}
         if writes=={} {continue}
         entry.writes=u32(transmute(u8)writes)

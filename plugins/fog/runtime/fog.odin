@@ -41,8 +41,8 @@ Fog_Volume :: struct {
     glow:[3]f32 `mirai:"min=0,unit=nit"`,        // the light it gives off on its own: where it is thick it shows this luminance, besides the light it scatters
     anisotropy:f32 `mirai:"min=-0.95,max=0.95"`, // above 0 it scatters forward, and a shaft glows more seen towards its light; below 0, back
     falloff:f32 `mirai:"min=0,unit=1/m"`,        // it thins with the height over the bottom of its Volume, where it has its density: by e every 1/falloff metres; none in a Plane, which has no bottom
-    variable:bool,                               // its density varies from place to place, in wisps and banks that drift and change by themselves; density is their mean
-    wisp_size:f32 `mirai:"min=0.1,unit=m"`,      // about how big its largest wisps are
+    variable:bool,                               // its density varies from place to place, in wisps and banks that drift and change by themselves; density is their mean. A wisp_size or a drift of its own says so too (fog_wisps)
+    wisp_size:f32 `mirai:"min=0,unit=m"`,        // about how big its largest wisps are; 0: none, unless it is variable
     drift:[3]f32 `mirai:"unit=m/s"`,             // how fast its wisps move, and where to
     start_distance:f32 `mirai:"min=0,unit=m"`,   // from the eye: nearer than this it holds no medium, so what lies near the camera is clear
     sun_scale:f32 `mirai:"min=0,max=4"`,         // what the light of the sun is times where media scatter it in this volume, water and its caustics too: 0 in a cave no shaft reaches; an Add zone dims it over what is below
@@ -51,6 +51,15 @@ Fog_Volume :: struct {
 }
 
 FOG_VOLUME_DEFAULT :: Fog_Volume{density=0.05,color={1,1,1},anisotropy=0.5,wisp_size=1.5,drift={0.5,0.05,0.2},sun_scale=1,ambient_scale=1,zone=volume.ZONE_DEFAULT}
+
+// How big the largest wisps of a fog are, m; 0: its density is even. It varies when it is variable, or once
+// its wisps have another size or drift than those a fog starts with.
+fog_wisps :: proc "contextless" (fog:Fog_Volume) -> f32 {
+    given:=fog.wisp_size>0 && (fog.wisp_size!=FOG_VOLUME_DEFAULT.wisp_size || fog.drift!={} && fog.drift!=FOG_VOLUME_DEFAULT.drift)
+    if !fog.variable && !given {return 0}
+    return fog.wisp_size>0?max(fog.wisp_size,WISP_SIZE_MIN):FOG_VOLUME_DEFAULT.wisp_size
+}
+@(private) WISP_SIZE_MIN :: f32(0.1)
 
 // The wisps of a variable volume are WISP_OCTAVES layers of noise, each
 // smaller than the one before (fog.slang FOG_WISP_SIZES). Each moves with
@@ -390,12 +399,13 @@ fog_gather :: proc(
 @(private)
 volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Transform,outline:[]mm.Path_Point) -> bool {
     color:=linalg.clamp(fog.color,0,1)
+    wisps:=fog_wisps(fog)
     points:volume.Gpu_Outlines
     entry:=Placed{drift=fog.drift,priority=fog.zone.priority,bounds=volume.bounds(place,at,outline),outline=i32(len(state.outlines))}
     entry.gpu={
         volume=volume.gpu_volume(place,at,fog.zone,outline,&points),
         medium={color.r*fog.density,color.g*fog.density,color.b*fog.density,fog.density},
-        params={fog.variable?1/max(fog.wisp_size,0.1):0,clamp(fog.anisotropy,-0.95,0.95),max(fog.falloff,0),at.position.y},
+        params={wisps>0?1/wisps:0,clamp(fog.anisotropy,-0.95,0.95),max(fog.falloff,0),at.position.y},
         glow={max(fog.glow.r,0),max(fog.glow.g,0),max(fog.glow.b,0),0},
         start={max(fog.start_distance,0),clamp(fog.sun_scale,0,4),clamp(fog.ambient_scale,0,4),0},
     }

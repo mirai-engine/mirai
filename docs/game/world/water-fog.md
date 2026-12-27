@@ -71,13 +71,14 @@ $P scene.write '{"entities":[
 sun and lights through it, in the `Volume` of its entity, of any shape with a border (`blend`,
 `priority`). Particles and smoke behind it are fogged as the scene is. The haze over the whole
 world, out to the sky, is not a fog: it is the air of the `Sky` (raise its `mie` for a hazier day).
-A `Fog_Volume` without a `Volume`, or with one of shape `Unbounded` or that the shaders do not
-weigh, fills nothing (`fog.volume`).
+A `Fog_Volume` added to an entity without a `Volume` brings a `Box` of 10 m. One spawned by code
+without it, or with a shape `Unbounded` or that the shaders do not weigh, fills nothing
+(`fog.volume`).
 
 ```sh
 $P scene.write '{"entities":[{"name":"Valley mist","position":[0,0,0],"components":{
   "Volume":{"shape":"Box","extents":[100,8,100]},"Fog_Volume":{"density":0.03,"falloff":0.2,
-  "variable":true,"wisp_size":20,"drift":[0.5,0,0.2]}}}]}'
+  "wisp_size":20,"drift":[0.5,0,0.2]}}}]}'
 ```
 
 - `density` is per metre, about the share of light stopped by each metre; the starting value is a
@@ -85,7 +86,9 @@ $P scene.write '{"entities":[{"name":"Valley mist","position":[0,0,0],"component
   seen through it. `falloff` thins it with height from its `density` at the bottom of its `Volume`
   (ground mist): put the bottom of the box where the mist is thickest. A `Plane` has no bottom, so
   it does not thin.
-- `variable` makes wisps and banks that drift and change by themselves; `density` is their mean.
+- A `wisp_size` or a `drift` of its own makes wisps and banks that drift and change by themselves;
+  `density` is their mean. `variable` makes them at their starting size, and a `wisp_size` of 0
+  without it, none.
 - `glow` (nits) is light the fog gives off on its own: where it is thick it shows that luminance
   over the light it scatters, as a haze lit from nowhere (a magic mist, the glow of a cave).
 - `sun_scale` and `ambient_scale` scale the sun and the light around (the sky, the probes) that fog

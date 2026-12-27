@@ -103,6 +103,15 @@ entity_has :: proc(w:core.World_Ref,e:core.Entity,$T:typeid) -> bool {
     return t!=nil && core.raw_row(core.raw(t),e)>=0
 }
 
+// The component of an entity as the edit that is open leaves it: the value it was given and waits for the world
+// to settle, or the one it has. What a plugin adds with a component looks here, as several may come at once.
+entity_given :: proc(w:core.World_Ref,e:core.Entity,$T:typeid) -> (value:T,ok:bool) {
+    t:=core.world_table_of(w,T)
+    if t==nil {return}
+    if added:=core.raw_added(core.raw(t),type_info_of(T),e);added!=nil {return (^T)(added)^,true}
+    return entity_get(w,e,T)
+}
+
 // The component of an entity, on or off.
 entity_get :: proc(w:core.World_Ref,e:core.Entity,$T:typeid) -> (value:T,ok:bool) {
     t:=core.world_table_of(w,T)

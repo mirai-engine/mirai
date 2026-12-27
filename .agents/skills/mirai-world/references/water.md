@@ -43,7 +43,8 @@ Simulated fluids are the external plugin `fluids`
   never cull them by the frustum, since each one that comes or goes restarts the light kept over
   frames in its bounds. The view only breaks ties of distance past 16.
 - **Maps** (`Water.loss_map`, `scatter_map`, `map_bounds`): the same by `x` and `z`, one read of
-  each `.tex` at a point (`media_map`), under the zones. `media_water_at` is the one place that
+  each `.tex` at a point (`media_map`), under the zones. Without a size they take the box of a fluid
+  that ends (`water_map_bounds`). `media_water_at` is the one place that
   puts both together; `optics_at` of `zones_test.odin` is what the tests hold the pixels to. What
   knows a water only by where it is (its glass, its fog, the eye) finds it with `media_body_at`.
   `solid_way` spaces its samples by the loss it reads on the way, never by the length of the view:

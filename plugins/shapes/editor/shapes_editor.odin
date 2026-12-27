@@ -9,6 +9,7 @@ import "mirai:editor/history"
 import "mirai:host"
 import erender "mirai:engine/render"
 import volume "mirai:engine/volume"
+import phys "plugins:physics/runtime"
 import shapes "plugins:shapes/runtime"
 import "mirai:std/base"
 import "mirai:std/geom"
@@ -566,4 +567,22 @@ mode_set :: proc(s:^editor.Session,tool:^Shapes_Tool,mode:Shapes_Mode) {
     tool.mode=mode
     tool.hover,tool.pick=CORNER_HOVER_NONE,{}
     editor.tool_take(s,TOOL)
+}
+
+@(storage)
+Shapes_Components :: struct {provider:editor.Component_Provider}
+
+SHAPES_COMPONENTS_DEFAULT :: Shapes_Components{provider={added=curve_collider_companion}}
+
+// A mesh laid along a curve collides bent through a Collider of kind External: one that is Auto, as the mesh
+// it shows brings it, becomes that. Another kind stays, and spline_meshes_update says what it collides with.
+@(private)
+curve_collider_companion :: proc(s:^editor.Session,e:core.Entity,t:^core.Table_Info) {
+    if t==nil || t.type!=shapes.Spline_Mesh && t.type!=phys.Collider {return}
+    w:=editor.editing_world(s)
+    collider,has:=editor.entity_given(w,e,phys.Collider)
+    _,laid:=editor.entity_given(w,e,shapes.Spline_Mesh)
+    if !has || !laid || collider.kind!=.Auto {return}
+    collider.kind=.External
+    editor.component_add(s,e,editor.component_table(s,"Collider"),&collider)
 }

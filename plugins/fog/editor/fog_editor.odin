@@ -1,6 +1,8 @@
 package fog_editor
 
+import "mirai:core"
 import "mirai:editor"
+import volume "mirai:engine/volume"
 import "mirai:ui"
 import fog "plugins:fog/runtime"
 
@@ -18,4 +20,18 @@ fog_cards_default :: proc() -> (cards:Fog_Cards) {
         ),
     }
     return
+}
+
+@(storage)
+Fog_Components :: struct {provider:editor.Component_Provider}
+
+FOG_COMPONENTS_DEFAULT :: Fog_Components{provider={added=fog_companion}}
+
+// A Fog_Volume fills the Volume of its entity: one given to an entity without a Volume brings a box.
+@(private)
+fog_companion :: proc(s:^editor.Session,e:core.Entity,t:^core.Table_Info) {
+    if t==nil || t.type!=fog.Fog_Volume {return}
+    if _,held:=editor.entity_given(editor.editing_world(s),e,volume.Volume);held {return}
+    box:=volume.VOLUME_DEFAULT
+    editor.component_add(s,e,editor.component_table(s,"Volume"),&box)
 }

@@ -18,7 +18,7 @@ $P terrain.create '{"name":"Hills","samples":257,"spacing":2,"height_scale":60}'
 $P terrain.edit '{"entity":"Hills","brush":"noise","at":[256,0,256],"radius":200,"scale":40}'
 $P terrain.edit '{"entity":"Hills","brush":"flatten","at":[0,0,0],"radius":12}'
 $P terrain.layer '{"entity":"Hills","material":"hills/grass.mat","tiling":4}'
-$P terrain.layer '{"entity":"Hills","material":"hills/rock.mat","automatic":true,"slope":[35,90]}'
+$P terrain.layer '{"entity":"Hills","material":"hills/rock.mat","slope":[35,90]}'
 ```
 
 - Kinds: `heightfield` (heights over x and z: hills, valleys, plains) and `volume` (solid and
@@ -37,14 +37,14 @@ $P terrain.layer '{"entity":"Hills","material":"hills/rock.mat","automatic":true
   with the brush (`terrain.edit_error_fix` says how to fix it), and what it took out comes in
   `Terrain_Digs`.
 - `terrain.layer` adds a material layer (up to 32) or changes the one named `layer` by its
-  material (its path or stem; `default` is one without a material); an `automatic` layer covers
-  where the slope (degrees) and `height` (metres) are in its ranges, so rock lands on steep faces
-  and grass on flat ones with no painting. `detile` (0 to 1) breaks the repeats of a large flat
-  layer, `variation` (0 to 1) darkens and brightens it slowly over the world and `far_tiling`
-  repeats it larger far away. Layer materials are `.mat`
-  assets. Import a PBR texture set ([assets](../assets.md)) and give their paths. The base
-  color, normal, metallic-roughness and occlusion maps share the layer tiling. Bind the same
-  texture for occlusion and metallic-roughness to read all three channels in one sample.
+  material (its path or stem; `default` is one without a material); one given a `slope` (degrees) or
+  a `height` (metres) is `automatic` and covers where the ground is in its ranges, so rock lands on
+  steep faces and grass on flat ones with no painting. `detile` (0 to 1) breaks the repeats of a
+  large flat layer, `variation` (0 to 1) darkens and brightens it slowly over the world and
+  `far_tiling` repeats it larger far away. Layer materials are `.mat` assets. Import a PBR texture
+  set ([assets](../assets.md)) and give their paths. The base color, normal, metallic-roughness and
+  occlusion maps share the layer tiling. Bind the same texture for occlusion and metallic-roughness
+  to read all three channels in one sample.
 - `terrain.sample {entity,at}` reads what is under a point; `terrain.heightmap` imports or exports a
   16-bit PNG; `terrain.resize` changes the samples.
 - `Terrain.solid` makes the ground collide (the default of a new one); a character walks on it.

@@ -17,6 +17,7 @@ SAMPLES_MAX :: 16385
 CHUNKS_MAX :: 1<<18
 CHUNK_CELLS_MIN :: 4
 CHUNK_CELLS_MAX :: 256
+CHUNK_CELLS_AUTO :: 32 // chunk_cells_of
 UV_METERS :: f32(4)
 SDF_BAND_CELLS :: f32(4)
 HEIGHT_LIMIT :: f32(100000)
@@ -99,8 +100,22 @@ source_allocate :: proc(s:^Source,info:Source_Info,allocator:=context.allocator)
     return true
 }
 
+// The cells on a side of the chunks of a source of that many samples that names none: CHUNK_CELLS_AUTO, which
+// terrains side by side share to join, or more where it reaches past CHUNKS_MAX chunks of them.
+chunk_cells_of :: proc "contextless" (samples:[3]int) -> int {
+    cells:=CHUNK_CELLS_AUTO
+    for ;cells<CHUNK_CELLS_MAX;cells*=2 {
+        chunks:=1
+        for n in samples {chunks*=max((clamp(n,1,SAMPLES_MAX)-2+cells)/cells,1)}
+        if chunks<=CHUNKS_MAX {break}
+    }
+    return cells
+}
+
+// A flat source; chunk_cells 0: chunk_cells_of its samples.
 source_make :: proc(s:^Source,kind:Source_Kind,samples:[3]int,cell:f32,chunk_cells:int,allocator:=context.allocator) -> bool {
     for n in samples {if n<1 || n>SAMPLES_MAX {return false}}
+    chunk_cells:=chunk_cells!=0?chunk_cells:chunk_cells_of(samples)
     if chunk_cells<CHUNK_CELLS_MIN || chunk_cells>CHUNK_CELLS_MAX {return false}
     info:=Source_Info{kind=kind,samples={u32(samples.x),u32(samples.y),u32(samples.z)},cell=cell,chunk_cells=u32(chunk_cells),layer_count=1,layers={0=LAYER_DEFAULT}}
     return source_allocate(s,info,allocator) && (kind!=.Volume || volume_box(s))

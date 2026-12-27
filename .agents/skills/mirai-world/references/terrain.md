@@ -26,7 +26,9 @@ saved.
 
 - What is drawn never collides. Collision is chosen each tick only from the state of the world
   (simulation sources, bodies, settings) and the locally adopted content generation.
-  With `collision_distance` and no simulation source, only what is under the bodies collides.
+  With `collision_distance` and no simulation source, only what is under the bodies collides. At 0,
+  Volumes with more surface than the physics has mesh slots collide around the simulation sources
+  (`volumes_reach`); below 0, everywhere.
   Pending ground has no collider. Prediction can fall until it loads or the server corrects it.
 - A game submits visual pieces as frame instances from `Terrain_Visual`. The editor keeps
   `Terrain_Chunk` children for picking. A dedicated server builds collision alone.
@@ -59,7 +61,7 @@ what was inside.
 ### Texture relief
 
 Near chunks of a Heightfield can move their vertices by the height in the alpha of the base color.
-Only drawn.
+Only drawn. Without `displacement_detail` the cell size of each source gives it.
 
 ## Tool
 
@@ -144,10 +146,12 @@ Counters and jobs:
 ## Tree and nodes
 
 A quadtree, or an octree for volumes, within the number of chunks of `Terrain_Settings`. What covers
-an area stays until its replacement is ready. With `resident_distance` pages stream too. An unloaded
-section keeps its far nodes without collision. Its unjoined Volume roots follow the camera
-frusta with a chunk of margin. A turn or a lens change updates that choice. All such sections
-share one background Volume build and leave cover slots for loaded terrain.
+an area stays until its replacement is ready. With `resident_distance` pages stream too; at 0 they
+do once the pages of every source pass `Terrain_Settings.samples`, as far as fits, and below 0 never
+(`reach.odin`, from the sources as they were loaded, the same on every end). An unloaded section
+keeps its far nodes without collision. Its unjoined Volume roots follow the camera frusta with a
+chunk of margin. A turn or a lens change updates that choice. All such sections share one background
+Volume build and leave cover slots for loaded terrain.
 
 ## Limits in open worlds
 

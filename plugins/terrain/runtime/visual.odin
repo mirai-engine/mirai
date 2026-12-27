@@ -233,6 +233,7 @@ visual_prepare :: proc(
         v.change=key
     }
     resident.pass+=1
+    settings:=settings_reach(settings,data,terrains,worlds)
     views:=lod_views_of(view,camera_views,app)
     // As the player moves nothing waits: what shows stays until its jobs end.
     resident.wait=opening || views.cut || !resident.looked

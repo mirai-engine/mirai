@@ -362,3 +362,29 @@ fog_wisps_stay_in_the_world_whatever_the_origin :: proc(t:^testing.T) {
         testing.expectf(t,abs((a.x-later.x)*size-moved)<1e-3,"layer %d moves %v m in a second along x",k,(a.x-later.x)*size)
     }
 }
+
+// The wisps a fog starts with are off; another size or drift of them turns them on, and a size of 0 off again
+// whatever the drift. variable has them on at any.
+@(test)
+a_fog_varies_once_its_wisps_are_edited :: proc(t:^testing.T) {
+    START :: FOG_VOLUME_DEFAULT
+    Case :: struct {name:string,variable:bool,size:f32,drift:[3]f32,wisps:f32}
+    for c in ([]Case{
+        {"as it starts",false,START.wisp_size,START.drift,0},
+        {"variable",true,START.wisp_size,START.drift,START.wisp_size},
+        {"another size",false,20,START.drift,20},
+        {"another drift",false,START.wisp_size,{3,0,0},START.wisp_size},
+        {"without drift",false,START.wisp_size,{},0},
+        {"no wisps",false,0,{3,0,0},0},
+        {"variable without a size",true,0,{},START.wisp_size},
+        {"finer than the noise",false,0.01,{},WISP_SIZE_MIN},
+    }) {
+        fog:=START
+        fog.variable,fog.wisp_size,fog.drift=c.variable,c.size,c.drift
+        testing.expectf(t,fog_wisps(fog)==c.wisps,"%s: %v",c.name,fog_wisps(fog))
+        state:Fog_Gpu
+        defer delete(state.volumes)
+        if !testing.expect(t,volume_gpu(&state,fog,volume.box(1),{rotation=1,scale=1},nil)) {continue}
+        testing.expectf(t,state.volumes[0].gpu.params.x==(c.wisps>0?1/c.wisps:0),"%s: %v",c.name,state.volumes[0].gpu.params)
+    }
+}

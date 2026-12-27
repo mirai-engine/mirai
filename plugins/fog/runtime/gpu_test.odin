@@ -146,7 +146,7 @@ fog_past_the_grid :: proc(t: ^testing.T, f: ^Gpu_Fixture, place: volume.Volume) 
 	HIGH :: f32(40)
 	forward := linalg.normalize([3]f32{0, -0.3, -1})
 	camera := gpu.Camera{position = {0, HIGH, 0}, forward = forward, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = gpu.UNIT_EXPOSURE}
-	haze := Fog_Volume{sun_scale = 1, ambient_scale = 1, density = 0.004, color = {1, 1, 1}, anisotropy = 0.3, wisp_size = 3}
+	haze := Fog_Volume{sun_scale = 1, ambient_scale = 1, density = 0.004, color = {1, 1, 1}, anisotropy = 0.3}
 	fogs := []Fog_Volume{haze}
 	places := []volume.Volume{place}
 	poses := []mm.Transform{{position = {0, 1000, 0}, rotation = 1, scale = 1}}

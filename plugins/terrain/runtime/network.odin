@@ -455,6 +455,8 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
     next.id=replay.source
     if entry!=nil {next.stamp,next.change=entry.stamp,entry.change+1} else {next.change=1}
     if !data_chunks_allocate(&next,allocator,data.jobs) {data_entry_free(&next);return result,.Out_Of_Memory}
+    // As both ends loaded it: the terrains stream the same on each.
+    if entry!=nil {next.whole_cost=entry.whole_cost}
     // A whole head can replace even an unedited grid of the same origin.
     s:=&next.source
     grid:=[6]u32{u32(s.kind),s.samples.x,s.samples.y,s.samples.z,s.chunk_cells,transmute(u32)s.cell}

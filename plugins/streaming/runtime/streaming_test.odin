@@ -61,7 +61,7 @@ a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
         sources.items[0]={position={x,0,0},ahead={x,0,0}}
         sources.count=1
         clear(&w.requests.queue.items)
-        streaming_sections(core.ref(sources),core.read(references),core.read(worlds),core.ref(settings),seen,requests)
+        streaming_sections(core.ref(sources),core.read(references),core.read(worlds),core.ref(settings),seen,requests,{})
         state:=core.at(references,0).streamed
         if len(w.requests.queue.items)>0 {state=w.requests.queue.items[0].state}
         core.edit(references,core.entity_at(references,0)).streamed=state
@@ -82,11 +82,91 @@ a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
     core.edit(&w.references,e).distance=0
     testing.expect_value(t,want(&w,90,&settings,&seen,&sources),scene.Section_State.Unloaded)
     // Once it looked, nothing is looked at again until a source or a section moves.
-    streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests)
+    streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests,{})
     clear(&w.requests.queue.items)
     sources.items[0].position,sources.items[0].ahead={25,0,0},{25,0,0}
-    streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests)
+    streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests,{})
     testing.expect_value(t,len(w.requests.queue.items),0)
+}
+
+// A section that takes longer to load than Source.ahead looks is asked for further along the motion of a source,
+// as far as the last ones took, and still turns on no sooner. What stands still, and loads that keep up, ask
+// for no more than the settings say.
+@(test)
+a_section_loads_as_far_ahead_as_loading_takes :: proc(t:^testing.T) {
+    SPEED :: f32(40)
+    Case :: struct {name:string,latency,speed,x:f32,now:scene.Section_State}
+    for c in ([]Case{
+        {"loads that keep up",0.5,SPEED,150,.Unloaded},
+        {"slow loads",3,SPEED,150,.Loaded},
+        {"slow loads, halfway there",3,SPEED,120,.Loaded},
+        {"slow loads, farther than they take",3,SPEED,230,.Unloaded},
+        {"the slowest that count",60,SPEED,220,.Loaded},
+        {"slow loads, farther than any counts",60,SPEED,270,.Unloaded},
+        {"slow loads behind it",3,SPEED,-90,.Unloaded},
+        {"slow loads, standing still",3,0,150,.Unloaded},
+        {"slow loads, near enough to turn on by where it goes",3,SPEED,60,.Active},
+        {"slow loads, near enough to turn on only where it goes later",3,SPEED,100,.Loaded},
+    }) {
+        w:Streaming_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        e:=core.create(&w.entities)
+        core.add(&w.references,e,scene.Scene_Reference{scene={1,1},rule=.Spatial,streamed=.Unloaded})
+        core.add(&w.worlds,e,core.World_Transform{transform={position={c.x,0,0},rotation=1,scale=1}})
+        test_world_settle(&w)
+        settings:=Streaming_Settings{active=20,load=50}
+        seen:=Streaming_Seen{latency={seconds=c.latency}}
+        defer streaming_seen_free(&seen)
+        sources:=scene.Streaming_Sources{count=1,revision=1}
+        sources.items[0]={ahead={c.speed*scene.SOURCE_PREFETCH,0,0}}
+        streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests,{})
+        state:=scene.Section_State.Unloaded
+        for request in w.requests.queue.items {state=request.state}
+        testing.expectf(t,state==c.now,"%s: %v",c.name,state)
+    }
+}
+
+// The time a section takes counts from when it is asked for until it is loaded: a slow one at once, faster ones
+// little by little, and one that goes or fails not at all.
+@(test)
+the_latency_follows_what_the_last_sections_took :: proc(t:^testing.T) {
+    w:Streaming_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=core.create(&w.entities)
+    core.add(&w.references,e,scene.Scene_Reference{scene={1,1},rule=.Spatial,streamed=.Unloaded})
+    core.add(&w.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
+    test_world_settle(&w)
+    seen:Streaming_Seen
+    defer streaming_seen_free(&seen)
+    sources:=scene.Streaming_Sources{count=1}
+    DT :: f32(0.25)
+    // Asked for by a source that arrives, and loaded after some frames; 0: never.
+    load :: proc(w:^Streaming_World,seen:^Streaming_Seen,sources:^scene.Streaming_Sources,e:core.Entity,frames:int,fails:=false) {
+        r:=core.edit(&w.references,e)
+        r.streamed,r.loaded,r.failed=.Unloaded,{},{}
+        sources.revision+=1
+        for i in 0..=frames {
+            core.queue_clear(&w.requests.queue)
+            if i==frames {
+                r=core.edit(&w.references,e)
+                if fails {r.failed=r.scene} else {r.loaded=r.scene}
+            }
+            streaming_sections(core.ref(sources),core.read(&w.references),core.read(&w.worlds),{},seen,&w.requests,{dt=DT})
+            for request in w.requests.queue.items {core.edit(&w.references,e).streamed=request.state}
+        }
+    }
+    near :: proc(a,b:f32) -> bool {return abs(a-b)<1e-4}
+    load(&w,&seen,&sources,e,9)
+    slow:=seen.latency.seconds
+    testing.expectf(t,near(slow,8*DT),"%v",slow)
+    load(&w,&seen,&sources,e,1)
+    testing.expectf(t,near(seen.latency.seconds,0.75*slow),"%v",seen.latency.seconds)
+    load(&w,&seen,&sources,e,1,fails=true)
+    testing.expectf(t,near(seen.latency.seconds,0.75*slow) && seen.latency.waits=={},"%v",seen.latency.seconds)
+    load(&w,&seen,&sources,e,100)
+    testing.expectf(t,near(seen.latency.seconds,LATENCY_MAX) && seen.latency.waits=={},"%v",seen.latency.seconds)
 }
 
 // The squared distance rounds up even though the exact box test rounds
@@ -106,7 +186,7 @@ the_sphere_does_not_drop_a_point_on_the_keep_boundary :: proc(t:^testing.T) {
     seen:Streaming_Seen
     defer streaming_seen_free(&seen)
     testing.expect_value(t,scene.box_distance({},{},p)/3,scene.RESIDENT_KEEP)
-    streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),{},&seen,&w.requests)
+    streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),{},&seen,&w.requests,{})
     testing.expect_value(t,len(w.requests.queue.items),0)
 }
 
@@ -416,7 +496,7 @@ moving_sources_and_edited_sections_keep_the_same_residents_as_all_boxes :: proc(
         {
             context.temp_allocator=context.allocator
             streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),
-                core.ref(&settings),&seen,&w.requests)
+                core.ref(&settings),&seen,&w.requests,{})
         }
         if stage>0 {testing.expect_value(t,tracker.total_allocation_count,before)}
         requests:=core.take(&w.requests.queue)
@@ -486,7 +566,7 @@ bench_section_sources :: proc(t:^testing.T) {
             sources.items[0]={position={x,0,1600},ahead={x+64,0,1600}}
             start:=time.tick_now()
             streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),
-                {},&seen,&w.requests)
+                {},&seen,&w.requests,{})
             if i>=0 {samples[i]=time.duration_milliseconds(time.tick_since(start))}
             for request in core.take(&w.requests.queue) {
                 core.edit(&w.references,request.entity).streamed=request.state

@@ -24,8 +24,9 @@ shifted to `Pass.origin`. Shared includes live in `engine/render/shaders`. Their
 of the view, so the surface is lit, shadowed and seen by GI with it
 ([materials](../../mirai-rendering/references/materials.md#decals)).
 
-- `writes` chooses the channels (`Color` and `Normal` by default). `Normal` needs a `normal_map`,
-  and `Emission` is in nits. `order` sorts them, after the scene's mesh decals.
+- `writes` chooses the channels; without any, those its fields give a value to (`decal_writes`).
+  `Normal` needs a `normal_map`, and `Emission` is in nits. `order` sorts them, after the scene's
+  mesh decals.
 - Not drawn on glass or in nested views.
 
 ## Deform
@@ -145,13 +146,14 @@ for c in crossings.items {
 ## Fog
 
 `Fog_Volume` is a medium in a [volume](../../mirai-gameplay/references/libraries.md#volume):
-`density` in 1/m, `color`, `glow` in nits, `anisotropy`, height `falloff` and `variable` wisps whose
-mean is `density`. An unbounded one is reported and fills nothing: the haze of the world is the
-`Sky`'s. `fog_gather` keeps every volume of the frame in the order it applies; each view takes up to
-64 its frustum meets (`fog_take`): plugin media first, then by priority and distance. With nested
-views it culls none. A zero-density `Replace` clears what is below it. `sun_scale` and
-`ambient_scale` scale the sun and the light around for every medium in the volume, never lamps or
-`glow`.
+`density` in 1/m, `color`, `glow` in nits, `anisotropy`, height `falloff` and wisps whose mean is
+`density`: with `variable`, or once their size or drift is edited (`fog_wisps`). The editor adds a
+box `Volume` with one on an entity without a volume. An unbounded one is reported and fills nothing:
+the haze of the world is the `Sky`'s. `fog_gather` keeps every volume of the frame in the order it
+applies; each view takes up to 64 its frustum meets (`fog_take`): plugin media first, then by
+priority and distance. With nested views it culls none. A zero-density `Replace` clears what is
+below it. `sun_scale` and `ambient_scale` scale the sun and the light around for every medium in the
+volume, never lamps or `glow`.
 
 ### Media from other plugins
 

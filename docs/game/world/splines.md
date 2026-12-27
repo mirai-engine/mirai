@@ -78,12 +78,13 @@ $P scene.write '{"entities":[{"name":"Rail","components":{
   "Mesh_Renderer":{"mesh":"props/rail/Rail.mesh"},"Spline_Mesh":{},
   "Spline":{"count":3,"points":[{"position":[0,1,0],"width":1},
     {"position":[0,2,-8],"width":1,"roll":0.3},{"position":[6,2,-14],"width":1}]},
-  "Collider":{"kind":"External"}}}]}'
+  "Collider":{}}}]}'
 ```
 
 - It follows the curve in the air: it does not lie on the ground as a road does.
-- The bent mesh collides when the `Collider` is `External`; another kind that reads the mesh would
-  collide with it straight, and says so in the problem `shapes.bend_collider`.
+- The bent mesh collides with a `Collider` of kind `External`, which one left in `Auto` becomes.
+  Another kind that reads the mesh would collide with it straight, and says so in the problem
+  `shapes.bend_collider`.
 - A mesh needs edges along its length to bend: one long box stays straight.
 - One `Spline_Mesh` lays up to 128 copies and a world bends up to 4096 meshes at once, each with
   vertices of its own. Past that they are drawn unbent and the problem `shapes.bend_budget` says how

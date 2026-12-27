@@ -433,7 +433,7 @@
                     },
                     {
                       "name": "caustics_sharp",
-                      "kind": "Checkbox",
+                      "kind": "Selector",
                       "look": {
                         "fill": "#1e2434",
                         "stroke": "#5a6e96",
@@ -449,8 +449,9 @@
                         }
                       },
                       "bind_value": "Water_Settings.caustics_sharp",
-                      "width": 18,
-                      "height": 18
+                      "width": 150,
+                      "height": 26,
+                      "text": "Auto|On|Off"
                     }
                   ]
                 },
@@ -474,7 +475,7 @@
                     },
                     {
                       "name": "shafts_unpatterned",
-                      "kind": "Checkbox",
+                      "kind": "Selector",
                       "look": {
                         "fill": "#1e2434",
                         "stroke": "#5a6e96",
@@ -490,8 +491,9 @@
                         }
                       },
                       "bind_value": "Water_Settings.shafts_unpatterned",
-                      "width": 18,
-                      "height": 18
+                      "width": 150,
+                      "height": 26,
+                      "text": "Auto|On|Off"
                     }
                   ]
                 },
@@ -515,7 +517,7 @@
                     },
                     {
                       "name": "light_unrippled",
-                      "kind": "Checkbox",
+                      "kind": "Selector",
                       "look": {
                         "fill": "#1e2434",
                         "stroke": "#5a6e96",
@@ -531,8 +533,9 @@
                         }
                       },
                       "bind_value": "Water_Settings.light_unrippled",
-                      "width": 18,
-                      "height": 18
+                      "width": 150,
+                      "height": 26,
+                      "text": "Auto|On|Off"
                     }
                   ]
                 }

@@ -37,6 +37,8 @@ import "base:runtime"
 
 DISPLACEMENT_MAX :: f32(4)   // metres a layer raises its highest texel over its lowest, at most
 DISPLACED_CAPACITY :: 64     // chunks displaced at once: the nearest
+DISPLACEMENT_CELL :: f32(0.125) // m: how wide the cells of a displaced chunk get near the view, the bumps its textures tell apart
+DISPLACEMENT_CELLS :: 256    // on a side of a displaced chunk, the most its own detail gives it
 DISPLACED_BUILDS :: 2        // displaced chunks built in a frame
 DISPLACEMENT_FADE :: f32(0.5)    // the part of the distance over which the relief fades out
 DISPLACEMENT_STEP :: f32(1.0/32) // the part of the distance the place it is measured from moves by
@@ -150,6 +152,17 @@ displaced_detail :: proc "contextless" (finest:u8,near,distance:f32) -> u8 {
     return u8(clamp(int(finest)-fewer,1,int(finest)))
 }
 
+// The finest detail of the displaced chunks of a source: that of the settings, or without one, the splits
+// that take its cells to DISPLACEMENT_CELL, within DISPLACEMENT_CELLS a side.
+@(private)
+displacement_detail_of :: proc "contextless" (detail:u32,cell:f32,chunk_cells:u32) -> u8 {
+    if detail>0 {return u8(min(detail,DISPLACEMENT_DETAIL_MAX))}
+    splits:=u32(1)
+    for splits<DISPLACEMENT_DETAIL_MAX && cell/f32(u32(1)<<splits)>DISPLACEMENT_CELL && chunk_cells<<(splits+1)<=DISPLACEMENT_CELLS {splits+=1}
+    return u8(splits)
+}
+@(private) DISPLACEMENT_DETAIL_MAX :: 4
+
 @(private)
 Displace_Placement :: struct {anchor:mm.Vec3,world:mm.Mat4}
 
@@ -230,7 +243,6 @@ terrain_displace :: proc(
            item.entity==candidate.entity && item.source==candidate.source {item.seen=d.frame}
     }
     for &item in d.displaced {if item.entity!=core.NONE && item.seen!=d.frame {displaced_release(assets,renderer,poses,&item)}}
-    finest:=u8(clamp(settings.displacement_detail,1,4))
     for &candidate in kept {
         item:=displaced_find(d,candidate.owner,candidate.coord)
         if item==nil {
@@ -240,7 +252,10 @@ terrain_displace :: proc(
         }
         item.extra=candidate.extra
         item.source,item.distance,item.seen=candidate.source,candidate.distance,d.frame
-        item.detail=displaced_detail(finest,candidate.distance,distance)
+        if entry:=data_find(source_data,candidate.source);entry!=nil {
+            finest:=displacement_detail_of(settings.displacement_detail,entry.source.cell,entry.source.chunk_cells)
+            item.detail=displaced_detail(finest,candidate.distance,distance)
+        }
         if item.placement!=candidate.placement {
             item.placement=candidate.placement
             item.params={}
@@ -312,6 +327,7 @@ terrain_displace :: proc(
             item.params={}
             item.rest,item.copy,item.rest_min,item.rest_max,item.made=rest.handle,copy,low,high,0
         }
+        finest:=displacement_detail_of(settings.displacement_detail,entry.source.cell,entry.source.chunk_cells)
         params:=displace_params(assets,&entry.source,&item,finest,anchor,reach)
         if params!=item.params || made!=item.made || item.settle {
             m:=item.placement.world

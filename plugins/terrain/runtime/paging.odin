@@ -161,6 +161,20 @@ source_region_cost :: proc "contextless" (s:^Source,low,high:[3]int) -> int {
     return cost(&s.field,low,high)+cost(&s.weights,low,high)+cost(&s.holes,low,high)+cost(&s.paint,low,high)
 }
 
+// What a source would count against Terrain_Settings.samples with every page
+// in memory: source_cost, and the pages that are in their blocks.
+source_whole_cost :: proc(s:^Source) -> int {
+    absent :: proc "contextless" (g:^Grid($T)) -> (count:int) {
+        if !g.paged {return}
+        for slot in 0..<len(g.blocks) {
+            id:=grid_id(g,slot)
+            if id>=0 && grid_absent(g,id) {_,n:=grid_page_extent(g,id);count+=n}
+        }
+        return
+    }
+    return source_cost(s)+absent(&s.field)+absent(&s.weights)+absent(&s.holes)+absent(&s.paint)
+}
+
 // The inclusive region of samples of page index of a grid of a source.
 source_page_region :: proc "contextless" (s:^Source,grid:Grid_Kind,index:int) -> (low,high:[3]int) {
     switch grid {

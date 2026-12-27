@@ -65,7 +65,7 @@ Shape :: struct {
     uv_scale:[2]f32 `mirai:"min=0"`, // texture repeats per meter along u and along v; 0: 1
     bevel:f32 `mirai:"min=0,unit=m"`, // of the polygon: how far its caps are inset and its rims fall; 0: none
     bevel_profile:Bevel_Profile,
-    bevel_segments:u8 `mirai:"min=0,max=16"`, // of a Round bevel; 0: 4
+    bevel_segments:u8 `mirai:"min=0,max=16"`, // of a Round bevel; 0: as few as keep it within BEVEL_TOLERANCE of its arc (bevel_segments_of)
     bevel_point_count:u8 `mirai:"hidden"`,
     // Of a Points bevel, between the cap (1,0) and the side (0,1): how far in
     // from the side and how far down from the cap, in parts of bevel; the

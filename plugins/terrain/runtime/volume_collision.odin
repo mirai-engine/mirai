@@ -195,7 +195,7 @@ volume_coming :: proc "contextless" (place:^Ground_Place,soon:[][3]f32,low,high:
 @(private)
 volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,o:u32,entry:^Data_Source,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,pass:u32) {
     s,q:=&entry.source,&owner.quad
-    place:=ground_place(s,worlds,owner.entity,sources,settings)
+    place:=ground_place(s,worlds,owner.entity,sources,settings,resident.volumes_reach)
     if !place.ok {return}
     chunks:=q.first[1]
     grounds:=&source.grounds

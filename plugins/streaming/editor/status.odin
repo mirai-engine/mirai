@@ -16,6 +16,7 @@ STREAMING_API_DEFAULT :: Streaming_Api{provider={register=streaming_api_register
 
 Streaming_Status_Result :: struct {
     active,load:f32 `mirai:"unit=m,label=Streaming_Settings: a section turns on, or loads off, this near a source"`,
+    latency:f32 `mirai:"unit=s,label=What the last sections took from asked for to loaded: past 1 s they are asked for that far along the motion of each source, up to 4 s"`,
     revision:u64 `mirai:"label=Of the sources: grows when one comes, goes or moves"`,
     sources:[]Streaming_Source_Status,
     loads:[]Streaming_Load_Status `mirai:"label=Sections loading apart now, and far forms being read"`,
@@ -76,6 +77,7 @@ streaming_status :: proc(s:^editor.Session,call:^api.Call) {
     }
     loads:=make([dynamic]Streaming_Load_Status,call.allocator)
     if s.app!=nil {
+        if seen:=host.app_world_storage(s.app,w.data,streaming.Streaming_Seen);seen!=nil {r.latency=seen.latency.seconds}
         if l:=host.app_world_storage(s.app,w.data,scene.Section_Loads);l!=nil {
             add :: proc(loads:^[dynamic]Streaming_Load_Status,ids:^core.Table(core.Id),items:[]scene.Section_Load,far:bool) {
                 for item in items {

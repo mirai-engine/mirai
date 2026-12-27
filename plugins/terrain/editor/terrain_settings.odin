@@ -46,7 +46,8 @@ Terrain_Preferences :: struct {
     height_scale:f32 `mirai:"unit=m"`,
     height_offset:f32 `mirai:"unit=m"`,
     create_kind:terrain.Source_Kind,
-    samples,depth,chunk_cells:int,
+    samples,depth:int,
+    chunk_cells:int, // 0: terrain.chunk_cells_of its samples
     cell:f32 `mirai:"min=0.01,unit=m"`,
 }
 
@@ -55,7 +56,7 @@ TERRAIN_PREFERENCES_DEFAULT :: Terrain_Preferences{
     brushes={.Sculpt=BRUSH_DEFAULT,.Holes=BRUSH_DEFAULT,.Shapes=BRUSH_DEFAULT,.Paint=BRUSH_DEFAULT},
     interval=2,riser=0.25,noise_scale=8,talus=math.PI*35/180,target=1,tint={0.55,0.45,0.35},roughness=0.25,
     ramp_sides=2,blend=0.5,height_scale=32,
-    create_kind=.Heightfield,samples=65,depth=17,chunk_cells=32,cell=1,
+    create_kind=.Heightfield,samples=65,depth=17,cell=1,
 }
 
 @(storage)

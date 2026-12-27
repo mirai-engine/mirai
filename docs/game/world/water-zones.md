@@ -21,9 +21,10 @@ $P scene.write '{"entities":[{"name":"Jelly caves","position":[260,-90,0],"compo
 ```
 
 It is of the place, not of the camera: from outside it is a colored body of water, which changes
-over `zone.blend` metres inside its border. `Add` puts what it takes and scatters over what is
-below. Any shape but an `Outline` (`water.zone`); the 16 nearest the view are drawn, whichever
-way it looks.
+over `zone.blend` metres inside its border. A `Water` added to an entity with no `Volume`, `Fluid`
+or `Spline` brings a `Box`; for a river, name its `Fluid` or `Spline` before its `Water`. `Add` puts
+what it takes and scatters over what is below. Any shape but an `Outline` (`water.zone`); the 16
+nearest the view are drawn, whichever way it looks.
 
 ## Biomes of a whole sea
 
@@ -48,4 +49,5 @@ $P scene.write '{"entities":[{"name":"Sea","components":{"Water":{
   for clear water, whose losses are around 0.01 to 0.1 1/m; its `a` stays linear. An `.exr` imported
   with `--data --uncompressed`, or a texture made in code as `RGBA16F` ([look](look.md)), holds
   any value, `a` above 1 too.
-- One map without the other works. Without size in `map_bounds` they do nothing (`water.map`).
+- One map without the other works. Without size in `map_bounds` they cover the box of a lake or a
+  pool; over a sea, which has no end, they do nothing (`water.map`).

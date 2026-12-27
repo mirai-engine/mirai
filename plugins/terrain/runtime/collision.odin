@@ -94,6 +94,7 @@ ground_turn :: #force_inline proc "contextless" (time:core.Time) -> bool {return
 grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,meshes:^phys.Collider_Meshes,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
     resident.covered=pass
+    resident.volumes_reach=volumes_reach(resident,data,terrains,worlds,len(sources),settings,physics)
     resident.looks=volume_looks(data,resident,time.playing)
     // What this call writes is its own.
     defer {
@@ -245,7 +246,7 @@ ground_at :: proc(at:^Ground_At,data:^Terrain_Data,resident:^Terrain_Resident,wo
     at.owner=&resident.owners[owner]
     at.entry=data_find(data,at.owner.source)
     at.source=resident_source_find(resident,at.owner.source,at.owner.entity)
-    at.place=ground_place(&at.entry.source,worlds,at.owner.entity,sources,settings)
+    at.place=ground_place(&at.entry.source,worlds,at.owner.entity,sources,settings,resident.volumes_reach)
 }
 
 // A terrain as the simulation is about it: its sources and where they go, in
@@ -257,12 +258,12 @@ Ground_Place :: struct {
     scale:f32,   // m of the world in one of its source
     width:f32,   // of a chunk, in its source
     stream:bool, // it keeps as chunks only what its sources reach
-    distance:f32, // Terrain_Settings.collision_distance in its source; 0: none
+    distance:f32, // Terrain_Settings.collision_distance in its source, or of a Volume without one, volumes_reach; 0: none
     ok:bool,
 }
 
 @(private)
-ground_place :: proc(s:^Source,worlds:^core.Table(core.World_Transform,.Read),owner:core.Entity,sources:[]scene.Source,settings:Terrain_Settings) -> (place:Ground_Place) {
+ground_place :: proc(s:^Source,worlds:^core.Table(core.World_Transform,.Read),owner:core.Entity,sources:[]scene.Source,settings:Terrain_Settings,volumes:f32) -> (place:Ground_Place) {
     placed:=mm.MAT4_IDENTITY
     if world,known:=core.get(worlds,owner);known {placed=mm.transform_matrix(world.transform)}
     place.scale=max(linalg.length(placed[0].xyz),linalg.length(placed[1].xyz),linalg.length(placed[2].xyz))
@@ -272,7 +273,7 @@ ground_place :: proc(s:^Source,worlds:^core.Table(core.World_Transform,.Read),ow
     place.stream=settings.resident_distance>0
     // Without a resident distance no reach is read: every source is kept for its place.
     place.near=scene.sources_near_of(sources,placed,place.stream?settings.resident_distance:1)
-    if settings.collision_distance>0 {place.distance=settings.collision_distance/place.scale}
+    place.distance=max(settings.collision_distance,s.kind==.Volume?volumes:0)/place.scale
     place.ok=true
     return
 }
@@ -307,7 +308,7 @@ ground_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident
 @(private)
 grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,rank:i32,entry:^Data_Source,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,pass:u32) {
     s,q:=&entry.source,&owner.quad
-    place:=ground_place(s,worlds,owner.entity,sources,settings)
+    place:=ground_place(s,worlds,owner.entity,sources,settings,resident.volumes_reach)
     if !place.ok {return}
     chunks:=q.first[1]
     grounds:=&source.grounds
