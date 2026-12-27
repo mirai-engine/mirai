@@ -348,6 +348,25 @@ the_content_of_the_simulation_is_ready_before_the_first_tick_and_in_an_explicit_
     }
 }
 
+// What nothing in the World names yet keeps no explicit step, neither the one that asks nor those after, until
+// the World names it: that step has it.
+@(test)
+an_explicit_step_waits_for_what_is_asked_ahead_only_once_the_world_names_it :: proc(t:^testing.T) {
+    content:Content
+    app:=App{content=&content,allocator=context.allocator,content_policy=.Sync_Simulation}
+    if !testing.expect(t,jobs.system_init(&app.jobs,{threads=1})) {return}
+    defer jobs.system_destroy(&app.jobs)
+    work :: proc(value:^int,worker:int) {value^=worker+1}
+    job,named:Content_Job
+    values:[2]int
+    testing.expect(t,content_submit(&app,&job,work,&values[0],ahead=true))
+    testing.expect(t,!content_available(&app,&job) && values[0]==0,"no step waits for it")
+    testing.expect(t,content_submit(&app,&named,work,&values[1]) && content_available(&app,&named) && values[1]==1)
+    testing.expect(t,!content_barrier(&app,ahead=false) && !content_available(&app,&job))
+    content_due(&app,&job)
+    testing.expect(t,content_available(&app,&job) && values[0]!=0 && !content_barrier(&app),"the step that names it has it")
+}
+
 @(test)
 content_file_requires_an_asset_registry :: proc(t:^testing.T) {
     app:App

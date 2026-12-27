@@ -304,7 +304,7 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     // do not depend on how long a job takes. A frame that plays again follows what it did.
     if replay!=nil?replay.stepped:step {app.content_policy=.Sync_Simulation}
     defer app.content_policy=.Async
-    if app.content_policy==.Sync_Simulation && replay==nil {_=content_barrier(app)}
+    if app.content_policy==.Sync_Simulation && replay==nil {_=content_barrier(app,ahead=false)}
     loop:=core.Loop.Game
     frame:=platform.input_frame(app.platform)
     ref:=app_world_ref(app,world)

@@ -11,7 +11,8 @@ import "mirai:std/jobs"
 // Where the content a World asks for loads. A frame of the clock never waits:
 // a job loads it, and the ticks after the one that asked have it. An explicit
 // step has it in the tick that asks, so that its ticks repeat whatever the
-// time a job takes and whatever was loaded before. That of a scene whose first
+// time a job takes and whatever was loaded before, but for what is asked for
+// ahead: nothing in the World names it yet, and no tick waits. That of a scene whose first
 // tick is to come loads in jobs and is waited for (world_prepare).
 Content_Policy :: enum u8 {Async,Sync_Simulation}
 
@@ -31,18 +32,23 @@ Content_File :: struct {id:base.Asset_Id,stamp:File_Stamp,file:Assets_Source,tic
 
 // A file with one result per version. Entries stay at stable addresses
 // while the world, earlier predictions or workers can still read them.
+// ahead: for what the World will name, as a section that still loads.
 content_file :: proc(app:^App,files:^[dynamic]^$T,id:base.Asset_Id,kind:asset.Fourcc,
-    work:proc(data:^T,worker:int),ready:proc(app:^App,data:^T)=nil,replaces:=false) -> ^T {
+    work:proc(data:^T,worker:int),ready:proc(app:^App,data:^T)=nil,replaces:=false,ahead:=false) -> ^T {
     if app==nil || app.assets==nil || files==nil || work==nil {return nil}
     stamp:=file_stamp(app.assets,id)
-    for item in files^ {if item.id==id && item.stamp==stamp {return item}}
+    for item in files^ {
+        if item.id!=id || item.stamp!=stamp {continue}
+        if !ahead {content_due(app,&item.ticket)}
+        return item
+    }
     context.allocator=runtime.heap_allocator()
     item,err:=new(T)
     if err!=nil {return nil}
     if append(files,item)!=1 {free(item);return nil}
     item.id,item.stamp=id,stamp
     if record,ok:=asset.registry_find(&app.assets.registry,id);ok && record.kind==kind {
-        if !content_submit(app,&item.ticket,work,item,ready,{{id,&item.file}},replaces) {
+        if !content_submit(app,&item.ticket,work,item,ready,{{id,&item.file}},replaces,ahead) {
             pop(files)
             free(item)
             return nil
@@ -61,6 +67,7 @@ content_file_free :: proc(f:^Content_File) {
 Content_Job :: struct {
     adopted:u32,
     replaces:bool, // invalidates snapshots of the file version it replaces
+    ahead:bool,    // nothing in the World names it yet
     files:[dynamic]Content_Dependency,
     counter:jobs.Counter,
     system:^jobs.Job_System,
@@ -73,7 +80,7 @@ Content_Job :: struct {
 
 // Under .Sync_Simulation the job ran and its result is there when it returns: ask content_available. replaces:
 // it is made again of something else than its files, and invalidates snapshots as a new version of them does.
-content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),data:^T,ready:proc(app:^App,data:^T)=nil,inputs:[]Content_Input=nil,replaces:=false) -> (ok:bool) {
+content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),data:^T,ready:proc(app:^App,data:^T)=nil,inputs:[]Content_Input=nil,replaces:=false,ahead:=false) -> (ok:bool) {
     if app==nil || job==nil || job.link!=nil || work==nil || data==nil {return false}
     c:=app_content(app)
     if c==nil {return false}
@@ -96,11 +103,11 @@ content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),
         if append(&files,Content_Dependency{input.id,stamp})!=1 {return false}
         replaced||=prior.found
     }
-    job^={files=files,replaces=replaced,system=&app.jobs,next=c.pending,link=&c.pending,data=data,start=cast(jobs.Job_Proc)work}
+    job^={files=files,replaces=replaced,ahead=ahead,system=&app.jobs,next=c.pending,link=&c.pending,data=data,start=cast(jobs.Job_Proc)work}
     job.ready=cast(proc(app:^App,data:rawptr))ready
     if job.next!=nil {job.next.link=&job.next}
     c.pending=job
-    if app.content_policy==.Sync_Simulation {
+    if app.content_policy==.Sync_Simulation && !ahead {
         context.allocator=c.allocator if c.allocator.procedure!=nil else context.allocator
         job.start=nil
         work(data,jobs.OWNER)
@@ -109,6 +116,18 @@ content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),
         job.adopted=0
     }
     return true
+}
+
+// The World names what was asked for ahead: an explicit step has it from the tick that does.
+@(private)
+content_due :: proc(app:^App,job:^Content_Job) {
+    if job.link==nil || !job.ahead {return}
+    job.ahead=false
+    if app.content_policy!=.Sync_Simulation {return}
+    content_jobs_start(app.content)
+    jobs.wait(job.system,jobs.OWNER,&job.counter)
+    content_job_adopt(app,app.content,job)
+    job.adopted=0
 }
 
 // Synchronous geometry made from the World has no task and is always available.
@@ -143,13 +162,16 @@ content_jobs_adopt :: proc(app:^App,c:^Content) {
 }
 
 // Outside the steps of a loop: waits for everything the content loads in jobs
-// and publishes it, also what publishing it asks for. False without any.
-content_barrier :: proc(app:^App) -> (loaded:bool) {
+// and publishes it, also what publishing it asks for. ahead: what nothing in
+// the World names yet too. False without any.
+content_barrier :: proc(app:^App,ahead:=true) -> (loaded:bool) {
     c:=app.content
     if c==nil {return}
-    for c.pending!=nil {
+    for {
         content_jobs_start(c)
         job:=c.pending
+        for job!=nil && job.ahead && !ahead {job=job.next}
+        if job==nil {break}
         jobs.wait(job.system,jobs.OWNER,&job.counter)
         content_job_adopt(app,c,job)
         loaded=true

@@ -217,7 +217,9 @@ use; `.strings` live in `host/texts.odin`. The `generation` of an entry moves wh
   Keep the job at a stable address until its owner calls `host.content_cancel`.
 - **An explicit step** loads in the tick that asks (`Content_Policy.Sync_Simulation`), both
   animations and `content_submit`, so its ticks do not depend on what was loaded before. Ask
-  `content_available` after submitting instead of assuming the result is pending.
+  `content_available` after submitting instead of assuming the result is pending. What a section
+  that still loads will name is asked for with `ahead`: no step waits for it until the World names
+  it.
 - A missing font fails the `.ui` that names it. Fonts are never unloaded.
 
 ## Shaders at run time
