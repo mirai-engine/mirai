@@ -1604,7 +1604,7 @@ skin_update :: proc(r: ^Renderer, handle: Pose_Handle, palette: []Mat4, reset_mo
 			moved = true
 		}
 	}
-	if moved {skin_pool_mark(&s.skin_joints, p.joint_first, p.joint_count)}
+	if moved && !p.gated {skin_pool_mark(&s.skin_joints, p.joint_first, p.joint_count)}
 	if p.morph_weight_count > 0 {
 		mw := s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count]
 		mw_moved := false
@@ -1617,7 +1617,7 @@ skin_update :: proc(r: ^Renderer, handle: Pose_Handle, palette: []Mat4, reset_mo
 			}
 		}
 		if mw_moved {
-			skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)
+			if !p.gated {skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)}
 			moved = true
 		}
 	}
@@ -1634,7 +1634,7 @@ skin_update :: proc(r: ^Renderer, handle: Pose_Handle, palette: []Mat4, reset_mo
 			}
 		}
 		if p_moved {
-			skin_pool_mark(&s.skin_joints, p.part_joint_first, p.joint_count)
+			if !p.gated {skin_pool_mark(&s.skin_joints, p.part_joint_first, p.joint_count)}
 			moved = true
 		}
 		layers := part.layers & LAYERS_ALL
@@ -1644,6 +1644,7 @@ skin_update :: proc(r: ^Renderer, handle: Pose_Handle, palette: []Mat4, reset_mo
 			moved = true
 		}
 	}
+	if !moved && !p.fresh && p.has_skin_bounds && !p.has_external {return true}
 	// Compute conservative posed object-space AABB from per-joint bind bounds + morph reach.
 	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{-max(f32), -max(f32), -max(f32)}
 	any_bound := false
@@ -1801,7 +1802,7 @@ frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + T
 		cams[count] = view.camera; count += 1
 		window ||= view.texture == 0
 	}
-	if !window {
+	if !window && !(frame.offscreen && count > 0) {
 		if len(sides) > 0 {sides[count] = pose_side_planes(frame.camera, &r.main.targets)}
 		cams[count] = frame.camera; count += 1
 	}
@@ -1811,26 +1812,27 @@ frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + T
 
 // Whether a Pose_Slot is needed by any visible instance within conservative
 // camera screen-size, shadow, or GI probe-volume reach for the current frame.
-// Only bounded sway with no offscreen readers can be rejected by the side planes.
+// A skin outside the views and their sun caster volumes holds its last pose
+// for indirect rays. Its CPU joint bounds still follow the latest palette.
 @(private)
-pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera, sides: []mm.Frustum) -> bool {
+pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera, sides: []mm.Frustum, casters: [][2]mm.Frustum = nil) -> bool {
 	if frame.ui_only {return false}
 	if p.external_read {return true}
 	if p.first_instance < 0 {return false}
 	s := &r.scene
 	foci: u32
 	ddgi_min, ddgi_max: [2]Vec3
-	if r.settings.gi_enabled && r.ddgi.valid {
+	if !p.has_skin && r.settings.gi_enabled && r.ddgi.valid {
 		foci = r.ddgi.cascades / r.ddgi.levels
 		for i in 0 ..< foci {ddgi_min[i], ddgi_max[i] = ddgi_bounds(&r.ddgi, i)}
 	}
-	sun_reach := r.settings.sun_distance if (s.sun.enabled && r.settings.sun_shadows && !s.sun.shadowless && r.settings.sun_distance > 0) else f32(0)
+	sun_reach := r.settings.sun_distance if sun_maps_needed(r) else f32(0)
 
 	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
 		inst := s.instances[index]
 		if inst.meta.w & INSTANCE_FLAG_COLLAPSED != 0 {continue}
 		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 && inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
-		if len(cams) == 0 {return true}
+		if len(cams) == 0 || inst.meta.x & INSTANCE_VIEWMODEL != 0 {return true}
 		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
 		for i in 0 ..< foci {
 			a, b := ddgi_min[i], ddgi_max[i]
@@ -1838,11 +1840,16 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 			   low.z <= b.z && high.z >= a.z {return true}
 		}
 		radius := 0.5 * linalg.length(high - low)
-		casts_sun := sun_reach > 0 && inst.meta.x & INSTANCE_UNSHADOWED == 0
+		casts_sun := instance_casts(inst)
 		for cam, k in cams {
-			if k < len(sides) && !mm.frustum_overlaps_aabb(sides[k], {low, high}) {continue}
 			dist := linalg.length(cam.position - linalg.clamp(cam.position, low, high))
-			if casts_sun && dist <= sun_reach {return true}
+			if p.has_skin && r.settings.deformation_distance > 0 && dist > r.settings.deformation_distance {continue}
+			if k < len(casters) && casts_sun &&
+			   mm.frustum_overlaps_aabb(casters[k][0], {low, high}) &&
+			   mm.frustum_overlaps_aabb(casters[k][1], {low, high}) {return true}
+			if k < len(sides) && !mm.frustum_overlaps_aabb(sides[k], {low, high}) {continue}
+			if !p.has_skin && casts_sun && sun_reach > 0 && dist <= sun_reach {return true}
+			if p.has_skin && cam.layers & LAYERS_ALL != 0 && cam.layers & (inst.meta.w >> INSTANCE_LAYERS_SHIFT) == 0 {continue}
 			far_limit := cam.far if cam.far > 0 else max(f32)
 			switch cam.projection {
 			case .Custom:
@@ -1891,26 +1898,41 @@ pose_in_reach :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
 	return false
 }
 
-// Single batched compute skinning dispatch across all dirty/settling active poses,
-// plus dirty-range uploads of the persistent GPU bone & morph weight buffers.
+// Select before uploading joints. A potential sun caster can be outside
+// the view, but must lie in its extrusion toward the sun.
 @(private)
-poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, trace: bool) -> bool {
+poses_prepare :: proc(r: ^Renderer, frame: Frame_Desc, trace: bool) -> (job_count: int) {
 	s := &r.scene
+	if len(s.pose_active) == 0 {return}
 	cams_buf: [VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera
-	sides_buf: [len(cams_buf)]mm.Frustum
-	sides: []mm.Frustum
-	if !trace && !frame.ui_only && !r.settings.gi_enabled && !r.settings.sun_shadows {sides = sides_buf[:]}
-	cams := frame_cameras(r, frame, &cams_buf, sides)
-
+	sides: [len(cams_buf)]mm.Frustum
+	shadows: [len(cams_buf)][2]mm.Frustum
+	cams := frame_cameras(r, frame, &cams_buf, sides[:])
+	views := cams
+	if frame.detail.on && len(views) > 0 {views = views[:len(views)-1]}
+	casters: [][2]mm.Frustum
+	if sun_maps_needed(r) {
+		casters = shadows[:len(views)]
+		for &pair, i in casters {
+			planes: [12]Vec4
+			shadow_caster_planes(transmute([6]Vec4)sides[i], s.sun.direction, &planes)
+			pair = transmute([2]mm.Frustum)planes
+		}
+	}
 	// Gate visibility/distance per pose before uploading joint pools so newly
 	// awakened poses snap previous = current to avoid stale motion vectors.
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
-		if p == nil || mesh_pending(s, u32(p.source)) {continue}
-		p.external_written = false
-		// Initialize at least once. Only time can change a clean bounded sway.
-		reject := p.sways && p.reach > 0 && !p.fresh && !p.dirty
-		p.active_frame = pose_active_in_frame(r, p, frame, cams, sides if reject else nil)
+		if p == nil {continue}
+		p.trace, p.active_frame, p.external_written = false, false, false
+		if mesh_pending(s, u32(p.source)) {continue}
+		if p.has_skin {
+			p.active_frame = pose_active_in_frame(r, p, frame, views, sides[:], casters)
+		} else {
+			reject := p.sways && p.reach > 0 && !p.fresh && !p.dirty &&
+			          !trace && !r.settings.gi_enabled && !r.settings.sun_shadows
+			p.active_frame = pose_active_in_frame(r, p, frame, cams, sides[:] if reject else nil)
+		}
 		p.external_read = false
 		if !p.active_frame {
 			if p.dirty || p.settle || p.sways {
@@ -1922,33 +1944,64 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, tr
 		if p.gated {
 			p.gated = false
 			p.fresh = true
+			p.dirty ||= p.has_skin && p.settle
 			p.settle = false
 			if p.dirty || p.behind {p.retrace = true}
-			if p.has_skin {
-				j_changed := false
-				for &j in s.skin_joints.data[p.joint_first:][:p.joint_count] {
-					if j.previous != j.current {j.previous = j.current; j_changed = true}
-				}
-				if j_changed {skin_pool_mark(&s.skin_joints, p.joint_first, p.joint_count)}
-				if p.has_part && p.part_joint_first != GPU_NONE {
-					pj_changed := false
-					for &j in s.skin_joints.data[p.part_joint_first:][:p.joint_count] {
-						if j.previous != j.current {j.previous = j.current; pj_changed = true}
-					}
-					if pj_changed {skin_pool_mark(&s.skin_joints, p.part_joint_first, p.joint_count)}
-				}
-				if p.morph_weight_count > 0 {
-					mw_changed := false
-					for &w in s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count] {
-						if w.y != w.x {w.y = w.x; mw_changed = true}
-					}
-					if mw_changed {skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)}
-				}
-			}
+			if p.has_skin {skin_settle(s, p, true)}
 		}
 		pose_sway(r, p, cams)
+		if p.has_skin && p.binding != nil && (p.dirty || p.settle) {
+			job_count += int(p.dirty || !pose_preserve_previous(p)) + int(p.has_part)
+		}
 	}
+	return
+}
 
+@(private)
+pose_preserve_previous :: proc "contextless" (p: ^Pose_Slot) -> bool {
+	return (p.has_external || p.displaced_owned || p.moves) && !p.fresh
+}
+
+// While asleep only the CPU palette advances. Upload even equal rows on wake.
+@(private)
+skin_settle :: proc(s: ^Scene_State, p: ^Pose_Slot, wake: bool) {
+	for first in ([2]u32{p.joint_first, p.part_joint_first}) {
+		if first == GPU_NONE {continue}
+		changed := wake
+		for &j in s.skin_joints.data[first:][:p.joint_count] {
+			if j.previous != j.current {j.previous = j.current; changed = true}
+		}
+		if changed {skin_pool_mark(&s.skin_joints, first, p.joint_count)}
+	}
+	if p.morph_weight_count == 0 {return}
+	changed := wake
+	for &w in s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count] {
+		if w.y != w.x {w.y = w.x; changed = true}
+	}
+	if changed {skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)}
+}
+
+@(private)
+skin_dispatch_job :: proc(p: ^Pose_Slot, start: u32, part: bool) -> Skin_Dispatch_Job {
+	b := p.binding
+	previous := GPU_NONE if pose_preserve_previous(p) else p.previous_word
+	if part {previous = p.part_word + p.vertices_posed * POSED_WORDS}
+	return {
+		start_group = start, cluster_first = p.first_cluster, cluster_count = p.cluster_count,
+		mesh = u32(p.source), first_vertex = p.first_vertex,
+		output = p.part_word if part else p.posed_word, previous = previous,
+		joint_base = p.part_joint_first if part else p.joint_first,
+		influence_base = b.influence_first, morph_range_base = b.morph_range_first,
+		morph_delta_base = b.morph_delta_first, morph_weight_base = p.morph_weight_first,
+		morph_count = b.morph_count, morph_step = b.morph_step,
+	}
+}
+
+// Single batched compute dispatch across all dirty/settling active poses.
+@(private)
+poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, trace: bool) -> bool {
+	s := &r.scene
+	job_count := poses_prepare(r, frame, trace)
 	// Always sync persistent bone/morph buffers (only dirty ranges upload!).
 	if !skin_pool_upload(r, cmd, &s.skin_joints, "skin joints") {return false}
 	if !skin_pool_upload(r, cmd, &s.morph_weights, "morph weights") {return false}
@@ -1956,7 +2009,13 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, tr
 	if !skin_pool_ensure(r, &s.morph_ranges, "morph ranges") {return false}
 	if !skin_pool_ensure(r, &s.morph_deltas, "morph deltas") {return false}
 
-	jobs := make([dynamic]Skin_Dispatch_Job, context.temp_allocator)
+	jobs: []Skin_Dispatch_Job
+	job_mem: rhi.Transient
+	if job_count > 0 {
+		jobs, job_mem = rhi.frame_alloc_typed(r.device, Skin_Dispatch_Job, job_count)
+		if jobs == nil {return false}
+	}
+	written := 0
 	total_groups: u32
 	copied_prev := false
 
@@ -1966,53 +2025,17 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, tr
 		if !(p.dirty || p.settle) {continue}
 		// Poses with external deformers or //! vertex hooks preserve last frame's
 		// final posed vertices into previous_word before this frame overwrites posed_word.
-		preserve_prev := (p.has_external || p.displaced_owned || p.moves) && !p.fresh
+		preserve_prev := pose_preserve_previous(p)
 		if preserve_prev {
 			bytes := u64(p.vertices_posed) * POSED_WORDS * 4
 			rhi.cmd_copy_buffer(cmd, s.vertex_buffer, u64(p.posed_word) * 4, s.vertex_buffer, u64(p.previous_word) * 4, bytes)
 			copied_prev = true
 		}
 		if !p.has_skin || p.binding == nil {continue}
-		b := p.binding
-		// On a pure settle what an external deformer or a hook wrote stays as it was copied to its
-		// previous; the collapsed part, which the skin alone writes, settles as any skin does.
-		if p.dirty || !preserve_prev {
-			prev_out := GPU_NONE if preserve_prev else p.previous_word
-			append(&jobs, Skin_Dispatch_Job{
-				start_group = total_groups,
-				cluster_first = p.first_cluster,
-				cluster_count = p.cluster_count,
-				mesh = u32(p.source),
-				output = p.posed_word,
-				previous = prev_out,
-				first_vertex = p.first_vertex,
-				joint_base = p.joint_first,
-				influence_base = b.influence_first,
-				morph_range_base = b.morph_range_first,
-				morph_delta_base = b.morph_delta_first,
-				morph_weight_base = p.morph_weight_first,
-				morph_count = b.morph_count,
-				morph_step = b.morph_step,
-			})
-			total_groups += p.cluster_count
-		}
-		if p.has_part && p.part_word != GPU_NONE && p.part_joint_first != GPU_NONE {
-			append(&jobs, Skin_Dispatch_Job{
-				start_group = total_groups,
-				cluster_first = p.first_cluster,
-				cluster_count = p.cluster_count,
-				mesh = u32(p.source),
-				output = p.part_word,
-				previous = p.part_word + p.vertices_posed * POSED_WORDS,
-				first_vertex = p.first_vertex,
-				joint_base = p.part_joint_first,
-				influence_base = b.influence_first,
-				morph_range_base = b.morph_range_first,
-				morph_delta_base = b.morph_delta_first,
-				morph_weight_base = p.morph_weight_first,
-				morph_count = b.morph_count,
-				morph_step = b.morph_step,
-			})
+		for part in 0 ..= int(p.has_part) {
+			if part == 0 && !p.dirty && preserve_prev {continue}
+			jobs[written] = skin_dispatch_job(p, total_groups, part != 0)
+			written += 1
 			total_groups += p.cluster_count
 		}
 	}
@@ -2020,11 +2043,8 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, tr
 	if copied_prev {
 		rhi.cmd_barrier_buffer(cmd, s.vertex_buffer, .Transfer_Write)
 	}
-	if len(jobs) == 0 {return true}
+	if written == 0 {return true}
 
-	job_mem := rhi.frame_alloc(r.device, u64(len(jobs)) * size_of(Skin_Dispatch_Job), 16)
-	if job_mem.ptr == nil {return false}
-	mem.copy(job_mem.ptr, raw_data(jobs), len(jobs) * size_of(Skin_Dispatch_Job))
 	rhi.cmd_timestamp(cmd, "skin")
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Skin])
 	rhi.cmd_bind_transient(cmd, SLOT_PASS0, job_mem)
@@ -2036,7 +2056,7 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, tr
 	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
-	params := Skin_Dispatch_Params{count = u32(len(jobs)), total_groups = total_groups}
+	params := Skin_Dispatch_Params{count = u32(written), total_groups = total_groups}
 	set_params(cmd, &params)
 	dx := min(total_groups, SKIN_DISPATCH_X)
 	dy := (total_groups + SKIN_DISPATCH_X - 1) / SKIN_DISPATCH_X
@@ -2309,7 +2329,6 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3, trace: b
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
 		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
-		p.trace = false
 		if !pose_traced(r, p, eyes, trace) {
 			if p.dirty && !p.sways {p.behind = true}
 			continue
@@ -2400,27 +2419,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3, trace: b
 		p := pose_get(s, handle)
 		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
 		if !(p.dirty || p.settle || p.trace) {continue}
-		if p.has_skin && (p.dirty || p.settle) {
-			j_changed := false
-			for &j in s.skin_joints.data[p.joint_first:][:p.joint_count] {
-				if j.previous != j.current {j.previous = j.current; j_changed = true}
-			}
-			if j_changed {skin_pool_mark(&s.skin_joints, p.joint_first, p.joint_count)}
-			if p.has_part && p.part_joint_first != GPU_NONE {
-				pj_changed := false
-				for &j in s.skin_joints.data[p.part_joint_first:][:p.joint_count] {
-					if j.previous != j.current {j.previous = j.current; pj_changed = true}
-				}
-				if pj_changed {skin_pool_mark(&s.skin_joints, p.part_joint_first, p.joint_count)}
-			}
-			if p.morph_weight_count > 0 {
-				mw_changed := false
-				for &w in s.morph_weights.data[p.morph_weight_first:][:p.morph_weight_count] {
-					if w.y != w.x {w.y = w.x; mw_changed = true}
-				}
-				if mw_changed {skin_pool_mark(&s.morph_weights, p.morph_weight_first, p.morph_weight_count)}
-			}
-		}
+		if p.has_skin && (p.dirty || p.settle) {skin_settle(s, p, false)}
 		if p.trace {
 			p.retrace = false
 			p.behind = false

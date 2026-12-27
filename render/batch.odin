@@ -971,14 +971,15 @@ batch_count :: proc(r: ^Renderer) -> (batches, instances: int) {
 	return
 }
 
-// Appends the material rows the live batches draw with: their material and,
-// row+1, those of their slots.
-batches_materials :: proc(r: ^Renderer, out: ^[dynamic]u32) {
-	for &record in r.scene.batch.records {
-		if !record.used {continue}
-		append(out, u32(record.desc.material))
-		for row in record.desc.slot_materials {if row > 0 {append(out, row - 1)}}
+// The material and slot overrides of each live batch.
+batches_materials :: proc(r: ^Renderer, cursor: ^int) -> (material: Material_Handle, slots: [32]u32, ok: bool) {
+	records := r.scene.batch.records[:]
+	for cursor^ >= 0 && cursor^ < len(records) {
+		record := &records[cursor^]
+		cursor^ += 1
+		if record.used {return record.desc.material, record.desc.slot_materials, true}
 	}
+	return
 }
 
 // Raised by meshes_clear, which forgets every batch: whoever set them sets them again.

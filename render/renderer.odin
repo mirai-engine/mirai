@@ -74,7 +74,7 @@ Settings :: struct {
 	glass_layers:          u32,  // nearest blended surfaces of a pixel lit once per pixel with refraction (1 to GLASS_LAYERS_MAX); the ones behind are drawn forward
 	sun_radius:           f32, // angular radius of the sun, radians
 	ground_chunks:        u32, // chunks of terrain that keep the color of their ground at once (ground.odin), up to GROUND_CHUNKS_MAX: GROUND_CHUNK_BYTES each
-	deformation_distance: f32, // metres from an eye within which timed vertex programs run
+	deformation_distance: f32, // metres from an eye for skin updates and timed vertex programs
 	wind:                 bool, // ambient wind within the same radius (Gpu_Frame.cut.z)
 	contact_occlusion:    bool, // apply horizon occlusion to the probe gather at lighting points
 	subsurface:           bool, // allow screen-space diffusion in cinematic views

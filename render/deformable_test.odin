@@ -435,3 +435,79 @@ pool_growth_keeps_a_resting_pose_traceable_until_it_moves :: proc(t: ^testing.T)
 		testing.expect_value(t, pose_blas_needs_create(s, &p), buffers != [2]int{2, 3})
 	}
 }
+
+// The same selection that sizes the skin dispatch must follow every view and
+// keep the latest CPU palette while an animated mesh sleeps.
+@(test)
+skin_dispatch_follows_views_and_deformation_distance :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	if !testing.expect(t, scene_init(r)) {return}
+	defer scene_destroy(r)
+	r.settings = DEFAULT_SETTINGS
+	r.settings.deformation_distance = 30
+	r.main.targets.full_width, r.main.targets.width = 800, 800
+	r.main.targets.full_height, r.main.targets.height = 600, 600
+	vertices, indices, given := skin_test_geometry()
+	source, origins, added := test_mesh_add(r, vertices[:], indices[:])
+	if !testing.expect(t, added) {return}
+	morph := Morph_Data{ranges = make([]Morph_Range, len(origins), context.temp_allocator), count = 1}
+	pose, made := skin_create(r, source, test_by_cluster(origins, given[:]), 2, morph)
+	if !testing.expect(t, made) {return}
+	s := &r.scene
+	p := pose_get(s, pose)
+	desc := Instance_Desc{mesh = source, pose = pose, transform = 1, tint = 1}
+	sun := Sun_Desc{enabled = true, direction = {0, 1, 0}, illuminance = 1000, color = 1}
+	if !testing.expect(t, scene_given(r, {desc}, nil, sun, {})) {return}
+	near := Camera{position = {0, 1, 5}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60}
+	away, far, side := near, near, near
+	away.forward.z, far.position.z, side.position.x = 1, 40, 12
+	palette := [2]Mat4{1, 1}
+	palette[1][1, 3] = 1
+	testing.expect(t, skin_update(r, pose, palette[:], morph_weights = {0.25}))
+	skins_bounds(r)
+	p.trace = true
+	for cam in ([3]Camera{away, side, far}) {
+		testing.expect_value(t, poses_prepare(r, {camera = cam}, true), 0)
+		testing.expect(t, !p.active_frame && p.gated && p.dirty && !p.trace)
+	}
+	clear(&s.skin_joints.dirty)
+	clear(&s.morph_weights.dirty)
+	palette[1][1, 3] = 2
+	testing.expect(t, skin_update(r, pose, palette[:], morph_weights = {0.75}))
+	skins_bounds(r)
+	testing.expect_value(t, len(s.skin_joints.dirty) + len(s.morph_weights.dirty), 0)
+	desc.hidden = true
+	testing.expect(t, scene_update(r, 0, {desc}))
+	testing.expect_value(t, poses_prepare(r, {camera = near}, true), 0)
+	desc.hidden = false
+	testing.expect(t, scene_update(r, 0, {desc}))
+	frame := Frame_Desc{views = {{camera = away}, {camera = near, disabled = true}}}
+	testing.expect_value(t, poses_prepare(r, frame, true), 0)
+	frame.views[1].disabled = false
+	testing.expect_value(t, poses_prepare(r, frame, true), 1)
+	testing.expect(t, p.active_frame && !p.gated && p.fresh && p.retrace)
+	job := skin_dispatch_job(p, 0, false)
+	testing.expect(t, job.cluster_count == p.cluster_count && job.output == p.posed_word &&
+	                  job.previous == p.previous_word && job.influence_base == p.binding.influence_first)
+	joint := s.skin_joints.data[job.joint_base + 1]
+	testing.expect(t, joint.current == rows_3x4(palette[1]) && joint.previous == joint.current)
+	testing.expect_value(t, s.morph_weights.data[job.morph_weight_base], Vec2{0.75, 0.75})
+	testing.expect(t, len(s.skin_joints.dirty) > 0 && len(s.morph_weights.dirty) > 0)
+	pose_settled(p)
+	testing.expect_value(t, poses_prepare(r, {camera = near}, true), 0)
+	palette[1][1, 3] = 3
+	testing.expect(t, skin_update(r, pose, palette[:]))
+	testing.expect_value(t, poses_prepare(r, {camera = near}, true), 1)
+	testing.expect(t, s.skin_joints.data[job.joint_base+1].previous == joint.current && !p.fresh)
+	// Above the view along the light direction, it can still cast into the view.
+	below := near
+	below.position.y = -10
+	testing.expect_value(t, poses_prepare(r, {camera = below}, true), 1)
+	desc.shadowless = true
+	testing.expect(t, scene_update(r, 0, {desc}))
+	testing.expect_value(t, poses_prepare(r, {camera = below}, true), 0)
+	pose_mark_external_read(r, pose)
+	testing.expect_value(t, poses_prepare(r, {camera = far}, true), 1)
+	testing.expect_value(t, poses_prepare(r, {camera = far}, true), 0)
+}

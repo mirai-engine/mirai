@@ -1,6 +1,8 @@
 package render
 
 import "core:testing"
+import "core:mem"
+import "mirai:host"
 import "mirai:core"
 import gpu "mirai:render"
 
@@ -100,5 +102,54 @@ manual_ev100_matches_the_requested_gain :: proc(t:^testing.T) {
     for gain in ([]f32{0.05,1,16}) {
         actual:=gpu.exposure_of_ev100(ev100_for_gain(gain))
         testing.expectf(t,abs(actual/gain-1)<1e-5,"gain %v gives %v",gain,actual)
+    }
+}
+
+// A few visual instances arriving over several frames must not copy the entire scene each time.
+@(test)
+sync_reuses_room_for_visual_instances_and_places_each_change_once :: proc(t:^testing.T) {
+    track:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track,context.allocator)
+    defer mem.tracking_allocator_destroy(&track)
+    context.allocator=mem.tracking_allocator(&track)
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    cubes:[6145]core.Entity
+    for &e,i in cubes {e=sync_cube(f,f32(i))}
+    testing.expect_value(t,sync_frame(f),len(cubes))
+    testing.expect_value(t,len(f.sync.moved),0)
+    extra:=gpu.Instance_Desc{mesh=f.assets.shapes[.Cube].handle,transform=1,tint=1}
+    for count in 1..=16 {
+        for i in 0..<count {
+            extra.object_id=u64(i+1)
+            host.extras_instance_add(&f.app.extras,extra)
+        }
+        before,bytes:=track.total_allocation_count,track.total_memory_allocated
+        touched:=sync_frame(f)
+        testing.expectf(t,track.total_allocation_count==before,"%d extras: %d allocations, %d bytes",
+                        count,track.total_allocation_count-before,track.total_memory_allocated-bytes)
+        testing.expect_value(t,touched,1)
+    }
+    core.add(&f.world.values,cubes[5],MATERIAL_VALUES_DEFAULT)
+    core.add(&f.world.lives,cubes[5],Material_Live{})
+    sync_frame(f)
+    for i in 0..<32 {
+        for e in cubes[3:5] {
+            world:=core.edit(&f.world.worlds,e)
+            world.transform.position.y+=1
+            world.previous=world.transform
+        }
+        core.edit(&f.world.meshes,cubes[3]).shadows=i%2!=0
+        core.edit(&f.world.values,cubes[5]).color.x=f32(i)/32
+        core.edit(&f.world.lives,cubes[5])
+        before:=track.total_allocation_count
+        touched:=sync_frame(f)
+        if i>0 {testing.expect_value(t,track.total_allocation_count,before)}
+        testing.expect(t,touched==3 && len(f.sync.made)==1 && len(f.sync.moved)==1 && len(f.sync.tinted)==1)
+        before=track.total_allocation_count
+        touched=sync_frame(f)
+        testing.expect_value(t,track.total_allocation_count,before)
+        testing.expect(t,touched==0 && len(f.sync.made)==0 && len(f.sync.moved)==0 && len(f.sync.tinted)==0)
     }
 }

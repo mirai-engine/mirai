@@ -106,7 +106,6 @@ environment_scale :: proc "contextless" (sun:^gpu.Sun_Desc,sky:^gpu.Environment,
     light :: proc "contextless" (value:f32) -> f32 {return value if value>=0 && finite(value) else 0}
     if preview.ptr==nil || preview.sun==core.NONE {
         sun.illuminance=light(sun.illuminance*scale.sun)
-        if sun.illuminance==0 {sun.shadowless=true}
     }
     if preview.ptr==nil || preview.sky==core.NONE {
         for factor,i in scale.sky {

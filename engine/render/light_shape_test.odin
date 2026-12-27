@@ -79,6 +79,13 @@ sun_dims_with_the_height_of_the_view_only_when_asked :: proc(t: ^testing.T) {
 	core.add(&f.world.suns, e, Sun{color = {1, 1, 1}, illuminance = 1000, height_fade = {enabled = true, start = 50, end = -50, minimum = 0.2}})
 	sync_frame(f)
 	testing.expectf(t, abs(f.sync.sun.illuminance - 600) < 1e-3, "halfway down, 0.6 of its 1000 lux: %v", f.sync.sun)
+	sun := core.edit(&f.world.suns, e)
+	sun.shadows, sun.height_fade.minimum, sun.height_fade.end = true, 0, 0
+	sync_frame(f)
+	testing.expect(t, f.renderer.scene.sun.shadowless && f.renderer.scene.sun.illuminance == 0)
+	core.edit(&f.world.suns, e).height_fade.enabled = false
+	sync_frame(f)
+	testing.expect(t, !f.renderer.scene.sun.shadowless && f.renderer.scene.sun.illuminance == 1000)
 }
 
 // What of the light of each light bounces, what a fog scatters and whether it

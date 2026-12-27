@@ -514,7 +514,7 @@ Render_Sync :: struct {
     lit:[Light_Kind]core.Entity_Map(u32), // by entity with a light of the kind that shines: its light of the renderer
     sun:gpu.Sun_Desc,
     owned:[VIEW_SLOTS]core.Entity, // the bodies of View_Bodies the instances are marked with
-    round:u32, // of the frame: Drawn.replaced of what a visual instance replaces in it
+    round:u32, // stamps the instances replaced, placed or given material values in a frame
     assets_structure,assets_appearance:u64,
     material_epoch:u64, // gpu.materials_epoch when the values of the deriving instances were last given
     derived:int, // the derived rows there were after the last round of them
@@ -534,6 +534,7 @@ Render_Sync :: struct {
 Drawn :: struct {
     mesh:base.Asset_Id, // of its Mesh_Renderer when it was made: where it is in mesh_users
     replaced:u32, // the round a visual instance last replaced it in; 0: none does
+    placed,valued:u32, // last sync rounds that placed it and settled its material values
     derives:bool, // its rows or the values it holds come from those of its materials (named values, an alpha, layers): in deriving
     lerp:bool,    // in lerping
     shifted:bool, // a generated origin follows the drawing when its owner moves
@@ -944,6 +945,7 @@ render_sync :: proc(
         clear(&sync.changed_materials)
     }
 
+    sync.round=max(sync.round+1,1)
     // What is no longer drawn goes first, so that what follows finds every instance where it stays.
     for e in sync.changed {
         if at:=instance_of(sync,e);at>=0 && !instance_wanted(sync,a,t,e) && !instance_remove(sync,a,r,t,at,frame) {sync_fail(sync,r);return}
@@ -954,7 +956,6 @@ render_sync :: proc(
         if _,kept:=core.entity_map_put(&sync.drawn,e,Drawn{changed=true});!kept {sync_fail(sync,r);return}
     }
     // The mesh a visual instance starts or stops replacing is made again, hidden or shown.
-    sync.round=max(sync.round+1,1)
     for extra in extras {
         e:=core.Entity(extra.object_id)
         drawn:=core.entity_map_get(&sync.drawn,e)
@@ -996,18 +997,14 @@ render_sync :: proc(
     for i:=0;i<len(sync.made); {
         first:=sync.made[i]
         clear(&sync.shown)
-        for ;i<len(sync.made) && sync.made[i]==first+u32(len(sync.shown));i+=1 {
+        // Bound staging even when a whole world arrives. Reuse it across runs and frames.
+        for ;i<len(sync.made) && len(sync.shown)<128 && sync.made[i]==first+u32(len(sync.shown));i+=1 {
             instance,made:=instance_given(sync,a,t,int(sync.made[i]),frame)
             push(sync,&sync.shown,instance)
             if !made || sync.starved {sync_fail(sync,r);return}
         }
         host.assets_commit(a)
         if !gpu.scene_update(r,first,sync.shown[:]) {sync_fail(sync,r);return}
-    }
-    // After a world given whole, no copy of it is kept.
-    if whole {
-        delete(sync.shown)
-        sync.shown=nil
     }
     instances_moved(sync,t,c.worlds,frame,hierarchy)
     // The renderer leaves where it is what did not move, and as it is what has the same tint.
@@ -1056,6 +1053,7 @@ render_sync :: proc(
     given:=own
     given.illuminance*=sun_height_factor(fade,view.position.y)
     environment_scale(&given,&environment,light_scale,preview)
+    if given.enabled && given.illuminance==0 {given.shadowless=true}
     if given!=sync.sun || environment!=sync.environment {gpu.scene_set_environment(r,given,environment)}
     sync.sun=given
     sync.environment=environment
@@ -1417,6 +1415,7 @@ instance_given :: proc(sync:^Render_Sync,a:^host.Assets,t:Sync_Tables,at:int,fra
     derives:bool
     instance,derives=instance_make(a,t,e,static,world,frame,origin) or_return
     drawn:=&sync.drawn.values[at]
+    drawn.placed=sync.round
     // A slot at another origin is another surface, even when it reuses the same mesh.
     drawn.shifted=origin!={}
     if drawn.shifted {instance.copy_variant=base.hash64(mem.ptr_to_bytes(&origin))|1}
@@ -1440,7 +1439,8 @@ instance_given :: proc(sync:^Render_Sync,a:^host.Assets,t:Sync_Tables,at:int,fra
 @(private)
 values_settle_entity :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,e:core.Entity) {
     at:=instance_of(sync,e)
-    if at<0 || sync.drawn.values[at].changed {return}
+    if at<0 || sync.drawn.values[at].changed || sync.drawn.values[at].valued==sync.round {return}
+    sync.drawn.values[at].valued=sync.round
     static,has_mesh:=mesh_of(t.meshes,t.generated,e)
     values,live:=entity_values(t,e)
     made,usable:=mesh_instance(a,static,1,values,&live,entity_slots(t,e))
@@ -1790,11 +1790,16 @@ lights_settle :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Ta
     rows(sync,a,r,t,extras,t.rects,&c.rects,.Rect)
     rows(sync,a,r,t,extras,t.emissions,&c.emissions,.Rect)
     if core.count(t.points)+core.count(t.spots)+core.count(t.rects)+len(sync.light_owners)==0 {return}
-    // A place written or gone, or something hidden or shown above: of every kind the entity has.
+    // Removed light components settled above. Most moving entities have no light.
+    placed :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,extras:[]gpu.Instance_Desc,e:core.Entity) {
+        if core.has(t.points,e) {light_settle(sync,a,r,t,extras,e,.Point)}
+        if core.has(t.spots,e) {light_settle(sync,a,r,t,extras,e,.Spot)}
+        if core.has(t.rects,e) {light_settle(sync,a,r,t,extras,e,.Rect)}
+    }
     c.worlds.row=0
-    for e in c.worlds.gone {for kind in Light_Kind {light_settle(sync,a,r,t,extras,e,kind)}}
-    for row in core.each_changed(t.worlds,&c.worlds) {for kind in Light_Kind {light_settle(sync,a,r,t,extras,core.entity_at(t.worlds,row),kind)}}
-    for e in shaded {for kind in Light_Kind {light_settle(sync,a,r,t,extras,e,kind)}}
+    for e in c.worlds.gone {placed(sync,a,r,t,extras,e)}
+    for row in core.each_changed(t.worlds,&c.worlds) {placed(sync,a,r,t,extras,core.entity_at(t.worlds,row))}
+    for e in shaded {placed(sync,a,r,t,extras,e)}
     // The material a screen shows changes with what its mesh is drawn with: made again, or replaced in this frame.
     if core.count(t.emissions)==0 {return}
     for at in sync.made {light_settle(sync,a,r,t,extras,sync.drawn.entities[at],.Rect)}
@@ -1880,9 +1885,10 @@ instance_of :: proc(sync:^Render_Sync,e:core.Entity) -> int {return core.entity_
 // draw with: they stay as they were set, without being set again.
 @(private)
 batches_retain :: proc(a:^host.Assets,r:^gpu.Renderer) {
-    rows:=make([dynamic]u32,context.temp_allocator)
-    gpu.batches_materials(r,&rows)
-    for row in rows {host.assets_material_retain(a,row)}
+    cursor:=0
+    for material,slots in gpu.batches_materials(r,&cursor) {
+        instance_materials_retain(a,material,slots,{})
+    }
 }
 
 // Where the instances whose world rows were written since the last sync
@@ -1894,9 +1900,12 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
     c.row=0
     clear(&sync.moved);clear(&sync.moved_transforms);clear(&sync.moved_anchors)
     place :: proc(sync:^Render_Sync,t:Sync_Tables,world:core.World_Transform,at:int,frame:core.Frame_Time) {
+        drawn:=&sync.drawn.values[at]
+        if sync.round!=0 && drawn.placed==sync.round {return}
+        drawn.placed=sync.round
         e:=sync.drawn.entities[at]
         origin:mm.Vec3
-        if sync.drawn.values[at].shifted {
+        if drawn.shifted {
             origin=t.generated.values[core.row_of(t.generated,e)].origin
         }
         anchor,m:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,
@@ -1906,7 +1915,7 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
     for row in core.each_changed(t.worlds,&c) {
         e:=core.entity_at(t.worlds,row)
         at:=instance_of(sync,e)
-        if at<0 {continue}
+        if at<0 || sync.round!=0 && sync.drawn.values[at].placed==sync.round {continue}
         world:=core.at(t.worlds,row)
         lerp:=world.previous!=world.transform
         drawn:=&sync.drawn.values[at]

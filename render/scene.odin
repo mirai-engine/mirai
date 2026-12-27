@@ -2608,6 +2608,8 @@ instance_given :: proc "contextless" (inst:Gpu_Instance) -> Instance_Given {retu
 // those of what rays and glass need of them. False without memory.
 @(private="file")
 instances_reserve :: proc(s:^Scene_State,count:int) -> bool {
+    // A stream of individual arrivals would otherwise copy every table on each append.
+    count:=cap(s.instances) if count<=cap(s.instances) else count+max(16,count/4)
     return reserve(&s.instances,count)==nil && reserve(&s.instance_next,count)==nil && reserve(&s.instance_prev,count)==nil &&
            reserve(&s.instance_pose,count)==nil && reserve(&s.instance_pose_next,count)==nil && reserve(&s.instance_pose_prev,count)==nil &&
            reserve(&s.overlays,count)==nil && reserve(&s.instance_keys,count)==nil && reserve(&s.tlas_items,count)==nil &&
@@ -3149,6 +3151,7 @@ scene_lights_settle :: proc(r: ^Renderer) -> bool {
 // run out of memory. False without memory.
 @(private = "file")
 lights_reserve :: proc(s: ^Scene_State, count: int) -> bool {
+	count := cap(s.lights) if count <= cap(s.lights) else count + max(16, count / 4)
 	return reserve(&s.lights, count) == nil && reserve(&s.light_shadowless, count) == nil && light_tree_reserve(&s.light_tree, &s.light_keys, &s.light_leaves, count)
 }
 
