@@ -27,7 +27,7 @@ world_apply_area :: proc(w:^World,area:Area,force:Vec3,radial:=false,impulse:=fa
     if !finite(area.center,force) {return 0,false}
     box:=area.bounds
     for axis in 0..<3 {if !(box.min[axis]>=-max(f32) && box.max[axis]<=max(f32) && box.min[axis]<=box.max[axis]) {return 0,false}}
-    marks:=w.step.color_bits[:w.step.color_words]
+    marks:=w.step.area_marks
     for &word in marks {word=0}
     query:=spatial.dynamic_tree_query(&w.trees[DYNAMIC_TREE],box)
     for _,user in spatial.tree_query_next(&query) {

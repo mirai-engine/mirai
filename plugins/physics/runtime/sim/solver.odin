@@ -60,6 +60,8 @@ solver_inv_inertia :: #force_inline proc "contextless" (m:^Solver_Mass) -> Mat3 
 
 @(private) OVERFLOW_COLOR :: GRAPH_COLORS
 @(private) DYNAMIC_COLORS :: GRAPH_COLORS-4
+@(private) COLORS_FIXED :: max(u16) // in Step.colors_used, of a body constraints do not move
+#assert(GRAPH_COLORS<16)
 
 @(private)
 Step :: struct {
@@ -138,8 +140,8 @@ Step :: struct {
     joint_single_count:int,
     joint_solved:[]i32,     // every joint of the step, for the ones that break
     joint_solved_count:int,
-    color_bits:[]u64,
-    color_words:int,
+    colors_used:[]u16,      // per awake body: a bit for each color of its constraints, or COLORS_FIXED
+    area_marks:[]u64,       // a bit per body slot, for world_apply_area
     characters:[]Character_Solver,
     character_count:int,
     tire_solvers:[]Tire_Solver,
@@ -218,8 +220,8 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.joint_singles=alloc(Joint_Block(1),d.joint_capacity,a,&ok)
     st.joint_single_slots=alloc(i32,d.joint_capacity,a,&ok)
     st.joint_solved=alloc(i32,d.joint_capacity,a,&ok)
-    st.color_words=(d.body_capacity+63)/64
-    st.color_bits=alloc(u64,st.color_words*GRAPH_COLORS,a,&ok)
+    st.colors_used=alloc(u16,d.body_capacity,a,&ok)
+    st.area_marks=alloc(u64,(d.body_capacity+63)/64,a,&ok)
     st.characters=alloc(Character_Solver,d.character_capacity,a,&ok)
     st.tire_solvers=alloc(Tire_Solver,d.tire_joint_capacity,a,&ok)
     if !continuous_init(&st.ccd,d,a) {ok=false}
@@ -237,7 +239,7 @@ step_destroy :: proc(st:^Step,a:mem.Allocator) {
     delete(st.paired,a)
     delete(st.pair_workers,a);delete(st.pair_offsets,a)
     delete(st.pairs,a);delete(st.active,a);delete(st.narrowed,a);delete(st.awake_contacts,a);delete(st.visited,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory.blocks,a);delete(st.block_memory.warm,a);delete(st.block_memory.rare,a)
-    delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.color_bits,a)
+    delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.colors_used,a);delete(st.area_marks,a)
     delete(st.joint_blocks,a);delete(st.joint_lanes,a);delete(st.joint_scratch,a);delete(st.joint_singles,a)
     delete(st.joint_single_slots,a);delete(st.joint_solved,a)
     delete(st.characters,a);delete(st.tire_solvers,a);delete(st.wet,a);delete(st.clips,a)
@@ -415,9 +417,11 @@ solver_body_make :: proc "contextless" (w:^World,i:int) #no_bounds_check {
     drive:=&st.drives[i]
     drive^={scale={1,1,1,0,1,1,1,0}}
     st.masses[i]={}
+    st.colors_used[i]=COLORS_FIXED
     if body.type!=.Dynamic {return}
     inverse:=body_inv_inertia_world(body)
     st.masses[i]=solver_mass(body.inv_mass,inverse)
+    if body.inv_mass>0 {st.colors_used[i]=0}
     needs:Drive_Needs
     if body.flags&BODY_LOCKS!={} {needs+={.Locks}}
     if inertia_is_anisotropic(body.inertia,body.flags) {needs+={.Gyroscopic}}
@@ -448,30 +452,21 @@ union_join :: #force_inline proc "contextless" (parents:[]i32,a,b:i32) {
 // against static or kinematic bodies take the last colors, solved last, which keeps stacks firm.
 @(private)
 color_assign :: proc "contextless" (st:^Step,a,b:i32) -> int #no_bounds_check {
-    dynamic_a:=a>=0 && st.masses[a].inv_mass>0
-    dynamic_b:=b>=0 && st.masses[b].inv_mass>0
-    words:=st.color_words
-    if dynamic_a && dynamic_b {
-        wa,ma:=int(a>>6),u64(1)<<u64(a&63)
-        wb,mb:=int(b>>6),u64(1)<<u64(b&63)
-        for color in 0..<DYNAMIC_COLORS {
-            bits:=st.color_bits[color*words:]
-            if bits[wa]&ma!=0 || bits[wb]&mb!=0 {continue}
-            bits[wa]|=ma
-            bits[wb]|=mb
-            return color
-        }
-    } else if dynamic_a || dynamic_b {
-        body:=dynamic_a?a:b
-        word,mask:=int(body>>6),u64(1)<<u64(body&63)
-        for color:=GRAPH_COLORS-1;color>=1;color-=1 {
-            bits:=st.color_bits[color*words:]
-            if bits[word]&mask!=0 {continue}
-            bits[word]|=mask
-            return color
-        }
+    used_a,used_b:=a>=0?st.colors_used[a]:COLORS_FIXED,b>=0?st.colors_used[b]:COLORS_FIXED
+    if used_a!=COLORS_FIXED && used_b!=COLORS_FIXED {
+        free:=~(used_a|used_b)&(1<<DYNAMIC_COLORS-1)
+        if free==0 {return OVERFLOW_COLOR}
+        first:=free&-free
+        st.colors_used[a]|=first
+        st.colors_used[b]|=first
+        return int(intrinsics.count_trailing_zeros(free))
     }
-    return OVERFLOW_COLOR
+    // Of the two, the one that is not fixed; with both fixed no color is free. The first color is for pairs.
+    free:=~(used_a&used_b)&(1<<GRAPH_COLORS-2)
+    if free==0 {return OVERFLOW_COLOR}
+    color:=8*size_of(free)-1-int(intrinsics.count_leading_zeros(free))
+    st.colors_used[used_a!=COLORS_FIXED?a:b]|=1<<uint(color)
+    return color
 }
 
 // Lists the joints and manifolds to solve, grouped by color, and joins the islands they connect.
@@ -481,8 +476,6 @@ constraints_gather :: proc(w:^World) #no_bounds_check {
     for &cs in st.characters[:st.character_count] {
         if cs.standing && cs.ground>=0 {island_constraint(w,cs.body,cs.ground)}
     }
-    used_words:=(st.awake_count+63)/64
-    for color in 0..<GRAPH_COLORS {mem.zero_slice(st.color_bits[color*st.color_words:][:used_words])}
     counts:[GRAPH_COLORS+1]int
 
     st.joint_count=0

@@ -71,7 +71,8 @@ the characters, events, sleep, breakables.
   written in order of index.
 - **Soft step:** each substep solves with bias, integrates and relaxes without it. Restitution goes
   once at the end, so a deep overlap does not bounce.
-- **Colors:** contacts and joints share one graph, so each color is one dispatch.
+- **Colors:** contacts and joints share one graph, so each color is one dispatch. They are chosen
+  again every step from a mask per body (`Step.colors_used`), so they are scratch and not state.
 - **Lanes:** contacts are prepared, solved and stored eight at a time, and common joints solved,
   from structs laid out as rows of eight floats (their `#assert`s keep the layout). `avx2.odin` has
   the tasks once more for processors with AVX2 (`Step.avx2`); both give the same bits, so what they
