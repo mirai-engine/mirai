@@ -30,7 +30,7 @@ soft_make :: proc "contextless" (hertz,zeta,h:f32) -> Softness {
 @(private) Solver_Params :: struct {
     q0:Quat,          // rotation at the start of the step
     v0:Vec3,          // linear velocity at the start of the step
-    gyroscopic:b32,   // false when local inertia is isotropic or all angular axes are locked
+    _:u32,
     inertia:Solver_Mass, // local; without the mass
 }
 #assert(size_of(Solver_Params)==64 && offset_of(Solver_Params,inertia)==32)
@@ -112,7 +112,7 @@ Step :: struct {
     awake_contacts_stale:bool,
     active:[]i32,   // the contacts the step updates
     active_count:int,
-    narrowed:[]Narrow_Result, // of each of them, until the constraints are gathered
+    narrowed:[]Narrow_Result, // of each of them, until the events of the step
     visited:[]u64,  // which they are, a bit for each slot
     any_restitution:i32, // non-zero when any prepared contact has restitution > 0
     refs:[]Constraint_Ref,        // manifold of each lane of each block; contact -1 in an empty lane
@@ -456,13 +456,11 @@ solver_bodies_group :: #force_inline proc "contextless" (w:^World,start,count:in
     off:=local.xy*local.xy+local.xz*local.xz+local.yz*local.yz
     deviation:=dx*dx+dy*dy+dz*dz+2*off
     turns:=transmute(u8)simd.extract_msbs(dynamic_lanes&simd.lanes_gt(2*deviation,3*(ISOTROPIC_INERTIA_EPS*ISOTROPIC_INERTIA_EPS)*mean*mean))
-    gyroscopic:[WIDE]u32
     for bits:=turns;bits!=0;bits&=bits-1 {
         lane:=intrinsics.count_trailing_zeros(bits)
         angular_locks::Body_Flags{.Lock_Angular_X,.Lock_Angular_Y,.Lock_Angular_Z}
         if angular_locks<=w.bodies[st.awake[start+int(lane)]].flags {continue}
         needs[lane]+={.Gyroscopic}
-        gyroscopic[lane]=1
     }
     linear:=simd.select(dynamic_lanes,one/(one+h*d[0]),one)
     angular:=simd.select(dynamic_lanes,one/(one+h*d[1]),one)
@@ -474,7 +472,7 @@ solver_bodies_group :: #force_inline proc "contextless" (w:^World,start,count:in
     rows_store(masses,{i.xx,i.yy,i.zz,i.xy,i.xz,i.yz,inv_mass,zero})
     rows_store(scales,{linear,linear,linear,need,angular,angular,angular,zero})
     rows_store(adds,{dv.x,dv.y,dv.z,zero,dw.x,dw.y,dw.z,zero})
-    rows_store(poses,{q[0],q[1],q[2],q[3],v.x,v.y,v.z,transmute(F)intrinsics.unaligned_load((^#simd[WIDE]u32)(&gyroscopic))})
+    rows_store(poses,{q[0],q[1],q[2],q[3],v.x,v.y,v.z,zero})
     rows_store(inertias,{local.xx,local.yy,local.zz,local.xy,local.xz,local.yz,zero,zero})
 }
 
@@ -775,7 +773,7 @@ integrate_wet_velocity :: proc(w:^World,i,worker:int) #no_bounds_check {
         om=(body.w+h*angular_acceleration)*(1/(1+h*at.angular_damping))
     }
     body.v,body.w=v,om
-    if st.params[i].gyroscopic && om!={} {gyroscopic_group(st,i,1)}
+    if .Gyroscopic in transmute(Drive_Needs)st.drives[i].scale[3] && om!={} {gyroscopic_group(st,i,1)}
     if body.flags&BODY_LOCKS!={} {body.v,body.w=locks_apply(body.flags,body.v,body.w)}
 }
 

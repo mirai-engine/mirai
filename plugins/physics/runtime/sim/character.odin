@@ -124,6 +124,7 @@ Character :: struct {
     generation:u32, // odd while the slot is in use
     next_free:i32,
     held:bool,
+    _:[7]u8,
 }
 #assert(size_of(Character)==320)
 

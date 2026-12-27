@@ -249,12 +249,15 @@ the_search_of_two_hulls_finds_the_axis_that_parts_them_most :: proc(t:^testing.T
         return near-far
     }
     when ODIN_ARCH==.amd64 {avx2:=.avx2 in sysinfo.cpu_features()} else {avx2:=false}
-    apart,touching,by_edges:=0,0,0
+    apart,touching,by_edges,by_edges_of_triangles:=0,0,0,0
     for round in 0..<12000 {
         free_all(context.temp_allocator)
         a,made_a:=random_frustum()
         b,made_b:=random_frustum()
         if !testing.expect(t,made_a && made_b) {return}
+        // One in three is a triangle, as those of a mesh: a hull without lanes, volume or inner radius.
+        face:Triangle_Hull
+        if round%3==0 {a=triangle_hull(&face,a.vertices[0],a.vertices[1],a.vertices[len(a.vertices)-1])}
         way:=normalize(Vec3{rand.float32_range(-1,1),rand.float32_range(-1,1),rand.float32_range(-1,1)+0.01})
         turn:=normalize(Vec3{rand.float32_range(-1,1),rand.float32_range(-1,1),rand.float32_range(-1,1)+0.01})
         xf:=Transform{way*rand.float32_range(0.5,2.5),q_axis_angle(turn,rand.float32_range(0,6.28))}
@@ -275,6 +278,8 @@ the_search_of_two_hulls_finds_the_axis_that_parts_them_most :: proc(t:^testing.T
         found:=collide_hulls(&m,&a,&b,xf,SPECULATIVE,nil,false,true)
         testing.expect_value(t,collide_hulls(&wide,&a,&b,xf,SPECULATIVE,nil,avx2,true),found)
         testing.expectf(t,m.count==wide.count && m.normal==wide.normal && m.points==wide.points,"round %v: AVX2 gives another manifold",round)
+        if round%3==0 && most>max(faces,SPECULATIVE)+1e-3 {by_edges_of_triangles+=1}
+        testing.expectf(t,(found>SPECULATIVE)==(most>SPECULATIVE) || abs(most-SPECULATIVE)<1e-3,"round %v: %v against %v",round,found,most)
         if found>SPECULATIVE {
             apart+=1
             testing.expectf(t,m.count==0 && found<=most+1e-4,"round %v: %v apart with %v points, against %v",round,found,m.count,most)
@@ -285,5 +290,5 @@ the_search_of_two_hulls_finds_the_axis_that_parts_them_most :: proc(t:^testing.T
             if most< -0.01 {testing.expectf(t,m.count>0,"round %v: no points %v deep",round,-most)}
         }
     }
-    testing.expectf(t,apart>300 && touching>300 && by_edges>100,"%v apart, %v touching, %v by edges",apart,touching,by_edges)
+    testing.expectf(t,apart>300 && touching>300 && by_edges>100 && by_edges_of_triangles>100,"%v apart, %v touching, %v by edges, %v of triangles",apart,touching,by_edges,by_edges_of_triangles)
 }

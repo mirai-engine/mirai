@@ -130,7 +130,7 @@ toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     // Nor does what is no bullet need stopping while its center barely comes closer to the plane and stays well in front
     // of it, as sliding over the surface: the contacts hold it (Box3D's fast parallel movement).
     center_start,center_end:=dot(visit.center_start-a,normal),dot(visit.center_end-a,normal)
-    if center_start-center_end<visit.parallel && center_end>visit.parallel {return true}
+    if visit.parallel>0 && center_start-center_end<visit.parallel && center_end>visit.parallel {return true}
     height_start:=proxy_height(visit.proxy,visit.start,a,normal)
     height_end:=proxy_height(visit.proxy,visit.end,a,normal)
     if min(height_start,height_end)>clear {return true}
@@ -655,7 +655,8 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     contact:=&w.contacts[index]
     started:=.Started in contact.flags
     prepared:=int(contact.manifold_count) if bit_set_has(w.step.visited,index) else 0
-    contact_update(w,index)
+    // At the pose of the impact: what the contact had is not carried to it.
+    contact_update(w,index,false)
     if .Stopped in contact.flags {
         // A pair that began in this step has not said so yet: it begins and ends without events.
         if started {

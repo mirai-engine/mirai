@@ -93,33 +93,28 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
     return {{lo[0],lo[1],lo[2]},{hi[0],hi[1],hi[2]}}
 }
 
-// The box of some boxes and that of their centers.
-@(private) bvh_range_bounds :: #force_inline proc "contextless" (boxes:[]Aabb) -> (bounds,centroids:Aabb) {
-    lo,hi:=lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max)
-    first_center,last_center:=lo,hi
-    for &box in boxes {
-        a,c:=lanes(box.min),lanes(box.max)
-        lo,hi=min4(lo,a),max4(hi,c)
-        center:=a*0.5+c*0.5
-        first_center,last_center=min4(first_center,center),max4(last_center,center)
-    }
-    return bvh_box(lo,hi),bvh_box(first_center,last_center)
-}
-
 @(private) bvh_node_build :: proc(b:^Bvh_Builder, index,first,count,depth:int) {
     if count==1 {
         box:=b.boxes[first]
         b.nodes[index]={box.min,u32(first),box.max,1}
         return
     }
-    bounds,centroids:=bvh_range_bounds(b.boxes[first:][:count])
+    lo,hi:=lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max)
+    first_center,last_center:=lo,hi
+    for &box in b.boxes[first:][:count] {
+        a,c:=lanes(box.min),lanes(box.max)
+        lo,hi=min4(lo,a),max4(hi,c)
+        center:=a*0.5+c*0.5
+        first_center,last_center=min4(first_center,center),max4(last_center,center)
+    }
+    bounds,centroids:=bvh_box(lo,hi),bvh_box(first_center,last_center)
     node:=&b.nodes[index]
     node.min=bounds.min;node.max=bounds.max
     left:=depth<b.depth_limit?bvh_split(b,first,count,bounds,centroids,depth):0
     if left==0 {node.first=u32(first);node.count=u32(count);return}
     child:=max(b.node_count,2)
     b.node_count=child+2
-    node.first,node.count=u32(child),0
+    node.first=u32(child)
     bvh_node_build(b,child,first,left,depth+1)
     bvh_node_build(b,child+1,first+left,count-left,depth+1)
 }
@@ -136,7 +131,7 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
     extent:=centroids.max-centroids.min
     // A path this deep can only stay within the limit by halving the range at every level.
     if depth+bits.len(uint(count-1))<b.depth_limit {
-        Bin :: struct {lo,hi:F4, count,_:int}
+        Bin :: struct {lo,hi:F4, count:int}
         bin_count:=min(BVH_BINS,count)
         // Equal costs go to the most even split, then the earliest axis and bin.
         best_cost,best_scale:=max(f32),f32(0)
@@ -146,7 +141,7 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
             scale:=f32(bin_count)/extent[axis]
             if scale==0 {continue}
             bins:[BVH_BINS]Bin=---
-            for &bin in bins[:bin_count] {bin={lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max),0,0}}
+            for &bin in bins[:bin_count] {bin={lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max),0}}
             for box in boxes {
                 bin:=&bins[bvh_bin(box,axis,centroids.min[axis],scale,bin_count)]
                 bin.lo,bin.hi=min4(bin.lo,lanes(box.min)),max4(bin.hi,lanes(box.max))
@@ -266,9 +261,7 @@ bvh_validate :: proc(bvh:^Bvh) -> bool {
 
 // In both kinds of iterator `node` is a node the volume touches and that is still to be entered, or
 // BVH_NO_NODE to take the next pending one.
-// Without padding, as Tree_Query.
-Bvh_Query :: struct {lo,hi:F4, nodes:[^]Bvh_Node, order:[^]u32, node,count:i32, _:[2]i32, stack:[BVH_STACK_CAPACITY]i32}
-#assert(size_of(Bvh_Query)==64+size_of([BVH_STACK_CAPACITY]i32))
+Bvh_Query :: struct {nodes:[^]Bvh_Node, order:[^]u32, lo,hi:F4, node,count:i32, stack:[BVH_STACK_CAPACITY]i32}
 
 bvh_query :: proc(bvh:^Bvh, aabb:Aabb) -> Bvh_Query {
     q:Bvh_Query=---
@@ -300,8 +293,7 @@ bvh_query_next :: proc(q:^Bvh_Query) -> (primitives:[]u32, ok:bool) #no_bounds_c
 }
 
 // The caller may lower max_fraction between calls to clip what is left of the traversal.
-Bvh_Ray :: struct {using segment:Segment, nodes:[^]Bvh_Node, order:[^]u32, max_fraction:f32, node,count:i32, _:u32, stack:[BVH_STACK_CAPACITY]Cast_Entry}
-#assert(size_of(Bvh_Ray)==80+size_of([BVH_STACK_CAPACITY]Cast_Entry))
+Bvh_Ray :: struct {nodes:[^]Bvh_Node, order:[^]u32, using segment:Segment, max_fraction:f32, node,count:i32, stack:[BVH_STACK_CAPACITY]Cast_Entry}
 Bvh_Sweep :: distinct Bvh_Ray
 
 @(private) bvh_cast_init :: #force_inline proc(r:^Bvh_Ray, bvh:^Bvh, segment:Segment, max_fraction:f32, $SWEEP:bool) {

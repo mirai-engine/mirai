@@ -129,7 +129,7 @@ Body :: struct #align(64) {
     awake_prev,awake_next:i32, // neighbors in the list of the awake bodies, while Awake
     holds:u32,    // of body_hold: kinematic while any holds it
     own:Body_Type, // while held, the type it takes back when the last hold lets go
-    _:[6]u32,
+    _:[7]u32,
 }
 #assert(size_of(Body)==320 && offset_of(Body,center)==32 && offset_of(Body,local_center)==64)
 
@@ -280,7 +280,7 @@ Manifold_State :: struct {
 Contact_Edge :: struct {prev,next:i32}
 
 // The axis that decided the last narrow phase of two hulls, tried first at the next one.
-Sat_Kind :: enum u8 {None,Face_A,Face_B,Edges}
+Sat_Kind :: enum u32 {None,Face_A,Face_B,Edges}
 Sat_Cache :: struct {separation:f32,index_a,index_b:u16,kind:Sat_Kind}
 
 // Four cache lines: what a contact that barely moved needs of it is in the first three.

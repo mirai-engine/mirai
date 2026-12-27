@@ -56,7 +56,7 @@ narrow_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_
         if w.cut_count==0 {settled,seen=narrow_group(w,ids)}
         for i,lane in ids {
             contact:=&w.contacts[i]
-            if settled&(1<<uint(lane))==0 {contact_update(w,i,seen&(1<<uint(lane))!=0)}
+            if settled&(1<<uint(lane))==0 {contact_update(w,i,seen&(1<<uint(lane))==0)}
             st.narrowed[start+lane]=narrow_result(w,contact)
         }
     }
@@ -158,7 +158,7 @@ narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settle
             rows_store(pair==0?world_01:world_23,rows)
         }
         out:=rotate4(q_a,n)
-        // The surface goes along as bits, and what follows it is unused.
+        // The count goes along as bits. Only the triangles of a mesh, which are not here, have a surface.
         rows_store(world_heads,{out.x,out.y,out.z,head[3],{},{},{},{}})
         rows_store(world_solved,{})
     }

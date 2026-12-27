@@ -384,7 +384,7 @@ contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),warm:^
             lane_set3(&surface,lane,l.surface)
             if l.restitution!=0 {bounces=true}
             if l.push>0 || l.surface!={} {yields=true}
-            if l.turn_side!=0 {c.turned,rare.turn,rare.turn_side=true,l.turn,l.turn_side}
+            when N==1 {if l.turn_side!=0 {c.turned,rare.turn,rare.turn_side=true,l.turn,l.turn_side}}
             counts[lane]|=1<<8 // adjusted
             lanes_adjusted=true
         } else {

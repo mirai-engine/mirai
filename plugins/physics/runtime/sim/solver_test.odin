@@ -385,6 +385,36 @@ every_pair_that_meets_has_one_contact_through_churn_and_restore :: proc(t:^testi
     verify_pairs(t,&w)
 }
 
+// Two shapes that part while the pairs of a step do not fit find each other again when they come back.
+@(test)
+a_pair_that_parts_in_a_full_step_is_found_again :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w,64,4))
+    defer world_destroy(&w)
+    world_set_gravity(&w,{})
+    a,b:=test_body(&w,Sphere{0.5},{0,0,0}),test_body(&w,Sphere{0.5},{1.1,0,0})
+    body_a,_:=body_read(&w,a)
+    body_b,_:=body_read(&w,b)
+    world_step(&w,1.0/60)
+    testing.expect(t,contact_find(&w,body_a.shape_list,body_b.shape_list)>=0)
+    crowd:[8]Body_Handle
+    for &body,i in crowd {body=test_body(&w,Sphere{0.5},{20+f32(i)*0.05,0,0})}
+    for _ in 0..<4 {
+        body_set_velocity(&w,a,{-12,0,0},{})
+        world_step(&w,1.0/60)
+    }
+    testing.expect(t,contact_find(&w,body_a.shape_list,body_b.shape_list)<0)
+    for _ in 0..<4 {
+        body_set_velocity(&w,a,{12,0,0},{})
+        world_step(&w,1.0/60)
+    }
+    body_set_velocity(&w,a,{},{})
+    for body in crowd {body_destroy(&w,body)}
+    world_step(&w,1.0/60)
+    testing.expect(t,math.aabb_overlaps(w.shapes[body_a.shape_list].fat,w.shapes[body_b.shape_list].fat))
+    testing.expect(t,contact_find(&w,body_a.shape_list,body_b.shape_list)>=0)
+}
+
 // Isotropic bodies (spheres, cubes) skip the gyroscopic Newton solve while anisotropic bodies still tumble.
 @(test)
 isotropic_bodies_skip_gyroscopic_solve_while_anisotropic_bodies_tumble :: proc(t:^testing.T) {
@@ -406,7 +436,7 @@ isotropic_bodies_skip_gyroscopic_solve_while_anisotropic_bodies_tumble :: proc(t
     gyro_of :: proc(w:^World,h:Body_Handle) -> bool {
         slot:=body_slot(h)
         for s,i in w.step.awake[:w.step.awake_count] {
-            if s==slot {return bool(w.step.params[i].gyroscopic)}
+            if s==slot {return .Gyroscopic in transmute(Drive_Needs)w.step.drives[i].scale[3]}
         }
         return false
     }

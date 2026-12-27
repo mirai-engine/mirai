@@ -405,6 +405,9 @@ pairs_update :: proc(w:^World) {
             st.paired[i]=w.shapes[i].fat
         }
         w.moved_head=-1
+    } else {
+        // Nor do they count as found: a contact of theirs may end before they are.
+        for i in st.moved[:moved] {st.paired[i]=math.AABB_EMPTY}
     }
     // What the step moved it already rebuilt (proxies_update); this is for what was made or placed since.
     if dyn_tree.placed>0 && dyn_internal_count>=2 {
@@ -565,7 +568,7 @@ manifolds_carry :: proc "contextless" (w:^World,contact:^Contact,relative:Transf
 
 // Narrow phase of one contact. Writes only to the contact and its manifolds, so contacts update in parallel.
 @(private)
-contact_update :: proc(w:^World,index:i32,moved:=false) #no_bounds_check {
+contact_update :: proc(w:^World,index:i32,may_carry:bool) #no_bounds_check {
     contact:=&w.contacts[index]
     a,b:=&w.shapes[contact.shape_a],&w.shapes[contact.shape_b]
     stamp(w,contact)
@@ -591,7 +594,7 @@ contact_update :: proc(w:^World,index:i32,moved:=false) #no_bounds_check {
     // and cuts) always collides.
     carry:=!overlap && w.cut_count==0 && (a.flags+b.flags)&{.One_Way,.Twin}=={} && .Character not_in (body_a.flags+body_b.flags)
     count:int
-    if carry && !moved && pair_carries(contact,b,xf_b,relative) {
+    if carry && may_carry && pair_carries(contact,b,xf_b,relative) {
         count=int(contact.manifold_count)
         manifolds_carry(w,contact,relative,&locals,count)
         contact.flags+={.Carried}
@@ -775,7 +778,7 @@ contacts_update :: proc(w:^World) #no_bounds_check {
             contact:=&w.contacts[index]
             key=contact.edges[key&1].next
             if bit_set_has(st.visited,index) {continue}
-            contact_update(w,index)
+            contact_update(w,index,true)
             if .Stopped in contact.flags {contact_stopped(w,contact)}
             if .Disjoint in contact.flags {
                 contact_destroy(w,index,false)

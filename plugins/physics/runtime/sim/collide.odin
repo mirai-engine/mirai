@@ -366,6 +366,9 @@ hull_faces_query :: #force_inline proc "contextless" (hull,other:^Hull,own,point
     return
 }
 
+// Between faces as opposite as those of a triangle the arc goes half way around, and it may reach anything.
+@(private) OPPOSITE_COS :: -0.9999
+
 // The edges of a hull whose normals, those of the arc between its two faces, can reach `bound` in front of it at a
 // point: only they can be of the axis of an edge pair that parts the hulls by that much, with the point inside the
 // other one by the difference. They also have to reach `corner_bound` in front of `corner`, a vertex of the other
@@ -393,7 +396,7 @@ hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hul
             over:=low-group.cosine*high
             sine2:=1-group.cosine*group.cosine
             peaks:=simd.lanes_ge(over,Wide(0))&(simd.lanes_lt(sine2,Wide(1e-4))|simd.lanes_ge(over*over,(limit-high)*(limit+high)*sine2))
-            return transmute(u8)simd.extract_msbs(simd.lanes_ge(high,limit)|peaks)
+            return transmute(u8)simd.extract_msbs(simd.lanes_ge(high,limit)|peaks|simd.lanes_lt(group.cosine,Wide(OPPOSITE_COS)))
         }
         center,limit:=wide3_of(point),Wide(bound)
         near,near_limit:=wide3_of(corner),Wide(corner_bound)
@@ -409,8 +412,7 @@ hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hul
             p1,p2:=hull.planes[hull.edges[i].face],hull.planes[hull.edges[i+1].face]
             a1,a2:=plane_distance(p1,point),plane_distance(p2,point)
             high,low:=max(a1,a2),min(a1,a2)
-            if high<bound {
-                cosine:=dot(p1.n,p2.n)
+            if cosine:=dot(p1.n,p2.n);high<bound && cosine>=OPPOSITE_COS {
                 over:=low-cosine*high
                 if over<0 {continue}
                 sine2:=1-cosine*cosine
@@ -440,13 +442,14 @@ hull_edges_query :: #force_inline proc "contextless" (a:^Hull,edges_a,edges_b:^L
             cba,dba:=dot4(wide3_at(&edges_b.n1,group),along),dot4(wide3_at(&edges_b.n2,group),along)
             adc,bdc:=-dot4(u1,d2),-dot4(v1,d2)
             crossed:=simd.lanes_lt(cba*dba,zero)&simd.lanes_lt(adc*bdc,zero)&simd.lanes_gt(cba*bdc,zero)
-            PARALLEL :: 0.005
-            crossed&=simd.lanes_ge(simd.max(adc*adc,bdc*bdc),PARALLEL*PARALLEL*dot4(d2,d2))
             if simd.reduce_or(crossed)==0 {continue}
-            // They cross on the arc of A, between its two normals, and so out of A.
-            t:=simd.select(crossed,adc,zero)/simd.select(crossed,adc-bdc,Wide(1))
-            axis:=u1+(v1-u1)*[3]Wide{t,t,t}
-            axis*=1/simd.sqrt(dot4(axis,axis))
+            // From the edges and not from the normals of A: those of a triangle are opposite, and nothing is between.
+            axis:=cross4(along,d2)
+            l2:=dot4(axis,axis)
+            PARALLEL :: 0.005
+            crossed&=simd.lanes_ge(l2,PARALLEL*PARALLEL*length2(d1)*dot4(d2,d2))
+            out:=simd.select(simd.lanes_lt(dot4(axis,wide3_of(p1-a.center)),zero),Wide(-1),Wide(1))
+            axis*=out/simd.sqrt(simd.select(crossed,l2,Wide(1)))
             separation:=simd.select(crossed,dot4(axis,wide3_at(&edges_b.start,group)-start),Wide(min(f32)))
             for bits:=transmute(u8)simd.extract_msbs(simd.lanes_gt(separation,Wide(best.separation)));bits!=0;bits&=bits-1 {
                 lane:=int(intrinsics.count_trailing_zeros(bits))

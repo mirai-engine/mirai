@@ -323,3 +323,21 @@ ccd_subtracts_unused_gravity_and_lifts_clipped_body_rigidly_with_snapshot_determ
     world_step(&w,dt)
     testing.expect_value(t,world_hash(&w),after_hash)
 }
+
+// The center of a long bullet goes away from a mesh while its turn takes an end through it.
+@(test)
+ccd_stops_the_end_of_a_bullet_that_turns_into_a_mesh :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    floor,made:=test_grid_mesh(&w,4,8)
+    testing.expect(t,made)
+    test_static_shape(&w,floor)
+    bar:=test_body(&w,Box{{1,0.02,0.02}},{0,0.5,0})
+    body_set_bullet(&w,bar,true)
+    body_set_velocity(&w,bar,{0,0.6,0},{0,0,90})
+    world_step(&w,1.0/60)
+    position,rotation:=body_position(&w,bar),body_rotation(&w,bar)
+    lowest:=position.y-abs(q_rotate(rotation,{1,0,0}).y)
+    testing.expectf(t,lowest>-0.1,"an end is at %v",lowest)
+}
