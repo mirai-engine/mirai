@@ -2,7 +2,6 @@ package ragdoll
 
 import "core:math"
 import "core:math/linalg"
-import "core:slice"
 import "mirai:core"
 import phys "plugins:physics/runtime"
 import "mirai:std/base"
@@ -52,6 +51,39 @@ Ragdoll_Runtime :: struct {
     targets:[dynamic]anim.Bone_World_Target,   // the bones the bodies of a rig set
     read:[dynamic]core.Entity,                 // the rigs this plugin gave Pose_Read
 }
+
+// Dense row links are local to this world. Table stamps also advance on restore.
+@(storage,life="transient")
+Ragdoll_Index :: struct {
+    configs:core.Shape,
+    bones:core.Seen,
+    rigs:[dynamic]struct {first:i32,owns_read:bool},
+    next:[dynamic]i32,
+}
+
+@(private)
+ragdoll_index :: proc(index:^Ragdoll_Index,configs:^core.Table(Ragdoll,.Read),
+    bones:^core.Table(Ragdoll_Bone,.Read),problems:^core.Problems) -> bool {
+    shape,seen:=index.configs,index.bones
+    if !(core.reshaped(configs,&shape) | core.touched(bones,&seen)) {return true}
+    if resize(&index.rigs,core.count(configs))!=nil ||
+       resize(&index.next,core.count(bones))!=nil {
+        core.report(problems,core.NONE,"ragdoll.memory",
+            "out of memory to index ragdoll bodies; free memory or reduce their number")
+        return false
+    }
+    for &rig in index.rigs {rig={first=-1}}
+    // Prepend backwards so requests and overlapping pose targets retain table order.
+    for row:=core.count(bones)-1;row>=0;row-=1 {
+        root:=core.row_of(configs,core.view_at(bones,row).rig)
+        if root<0 {continue}
+        index.next[row]=index.rigs[root].first
+        index.rigs[root].first=i32(row)
+    }
+    index.configs,index.bones=shape,seen
+    return true
+}
+
 @(storage,life="setting")
 Ragdoll_Settings :: struct {max_bones:int `mirai:"advanced"`}
 RAGDOLL_SETTINGS_DEFAULT :: Ragdoll_Settings{max_bones=512}
@@ -130,8 +162,17 @@ ragdoll_release :: proc(state:^Ragdoll_State,entity:core.Entity,bodies:^phys.Bod
 // Before the rigs sample: the rigs of Ragdolls that are not Disabled are posed in full in this
 // tick (Pose_Read), at any distance, and the bodies follow or drive the pose they sampled.
 @(step="fixed",loops="game editor",stage="simulate",before="physics_prepare animation_sample")
-ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdoll_Bone,.Read),states:^core.Table(Ragdoll_State),rigids:^core.Table(phys.Rigid_Body,.Read),joint_rows:^core.Table(phys.Joint,.Read),transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),playback:core.Ref(anim.Playback),runtime:^Ragdoll_Runtime,settings:core.Ref(Ragdoll_Settings),bodies:^phys.Body_Requests,joints:^phys.Joint_Requests,time:core.Time,reads:^core.Table(anim.Pose_Read),problems:^core.Problems) {
-    ragdoll_reads(configs,reads,runtime,problems)
+ragdoll_prepare :: proc(
+    configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdoll_Bone,.Read),
+    states:^core.Table(Ragdoll_State),rigids:^core.Table(phys.Rigid_Body,.Read),
+    joint_rows:^core.Table(phys.Joint,.Read),transforms:^core.Table(core.Transform,.Read),
+    parents:^core.Table(core.Parent,.Read),playback:core.Ref(anim.Playback),
+    runtime:^Ragdoll_Runtime,index:^Ragdoll_Index,settings:core.Ref(Ragdoll_Settings),
+    bodies:^phys.Body_Requests,joints:^phys.Joint_Requests,time:core.Time,
+    reads:^core.Table(anim.Pose_Read),problems:^core.Problems,
+) {
+    if !ragdoll_index(index,configs,bones,problems) {return}
+    ragdoll_reads(configs,reads,runtime,index,problems)
     for row in 0..<core.count(states) {
         entity:=core.entity_at(states,row)
         state:=core.edit_at(states,row)
@@ -164,10 +205,10 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
         count,revision,sampled:=anim.animation_sample_pose(playback,rig,runtime.pose[:capacity],parent_world)
         // Its bodies wait, as they are, for the first pose of the rig.
         if !sampled && anim.animation_rig_waits(playback,rig) {continue}
-        for row in 0..<core.count(bones) {
+        for link:=index.rigs[root_row].first;link>=0;link=index.next[link] {
+            row:=int(link)
             entity:=core.entity_at(bones,row)
             bone:=core.at(bones,row)
-            if bone.rig!=rig {continue}
             held,present_state:=core.get(states,entity)
             next_state:=held;state:=&next_state
             defer {
@@ -260,18 +301,23 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
 // by Ragdoll.weight times Ragdoll_Bone.weight: after the modifiers of the rig, before what is
 // attached to it is placed. The bone of a held body (Ragdoll_Bone.kinematic) keeps the clip.
 @(step="fixed",loops="game editor",stage="react",after="animation_constraints",before="animation_place")
-ragdoll_pose :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdoll_Bone,.Read),states:^core.Table(Ragdoll_State,.Read),transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),playback:^anim.Playback,poses:^anim.Rig_Poses,runtime:^Ragdoll_Runtime,time:core.Time,problems:^core.Problems) {
-    if time.dt<=0 || !time.playing {return}
+ragdoll_pose :: proc(
+    configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdoll_Bone,.Read),
+    states:^core.Table(Ragdoll_State,.Read),transforms:^core.Table(core.Transform,.Read),
+    parents:^core.Table(core.Parent,.Read),playback:^anim.Playback,poses:^anim.Rig_Poses,
+    runtime:^Ragdoll_Runtime,index:^Ragdoll_Index,time:core.Time,problems:^core.Problems,
+) {
+    if time.dt<=0 || !time.playing || !ragdoll_index(index,configs,bones,problems) {return}
     for root_row in 0..<core.count(configs) {
         rig:=core.entity_at(configs,root_row)
         config:=core.at(configs,root_row)
         if config.mode==.Animated || config.mode==.Disabled || config.weight<=0 {continue}
         clear(&runtime.targets)
         revision:u64
-        for row in 0..<core.count(bones) {
+        for link:=index.rigs[root_row].first;link>=0;link=index.next[link] {
+            row:=int(link)
             entity:=core.entity_at(bones,row)
             bone:=core.at(bones,row)
-            if bone.rig!=rig {continue}
             state,exists:=core.get(states,entity)
             weight:=config.weight*bone.weight
             if !exists || !state.active || state.error!=.None || state.mode==.Animated || weight<=0 {continue}
@@ -293,10 +339,14 @@ ragdoll_pose :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdol
 // Keeps Pose_Read on the rig of each Ragdoll that is not Disabled, and takes it from the rigs it
 // gave it whose Ragdoll is gone or Disabled. A rig that has Pose_Read from someone else keeps it.
 @(private)
-ragdoll_reads :: proc(configs:^core.Table(Ragdoll,.Read),reads:^core.Table(anim.Pose_Read),runtime:^Ragdoll_Runtime,problems:^core.Problems) {
+ragdoll_reads :: proc(
+    configs:^core.Table(Ragdoll,.Read),reads:^core.Table(anim.Pose_Read),
+    runtime:^Ragdoll_Runtime,index:^Ragdoll_Index,problems:^core.Problems,
+) {
     kept:=0
     for rig in runtime.read {
-        if config,ok:=core.get(configs,rig);ok && config.mode!=.Disabled {
+        if row:=core.row_of(configs,rig);row>=0 && core.at(configs,row).mode!=.Disabled {
+            index.rigs[row].owns_read=true
             runtime.read[kept]=rig;kept+=1
         } else {core.remove(reads,rig)}
     }
@@ -304,7 +354,8 @@ ragdoll_reads :: proc(configs:^core.Table(Ragdoll,.Read),reads:^core.Table(anim.
     for row in 0..<core.count(configs) {
         if core.at(configs,row).mode==.Disabled {continue}
         rig:=core.entity_at(configs,row)
-        if slice.contains(runtime.read[:],rig) || core.has(reads,rig) {continue}
+        if index.rigs[row].owns_read {index.rigs[row].owns_read=false;continue}
+        if core.has(reads,rig) {continue}
         if _,error:=append(&runtime.read,rig);error!=nil || !core.add(reads,rig,anim.Pose_Read{}) {
             if error==nil {pop(&runtime.read)}
             core.report(problems,rig,"ragdoll.memory","out of memory to pose this ragdoll in every tick: far away, its bodies may follow an older pose; free memory")

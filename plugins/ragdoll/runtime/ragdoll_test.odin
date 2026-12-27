@@ -51,6 +51,7 @@ Ragdoll_World :: struct {
     reads:core.Table(anim.Pose_Read),
     playback:anim.Playback,
     ragdoll:Ragdoll_Runtime,
+    index:Ragdoll_Index,
 }
 
 // A rig of two bodies, one under the other, in a world without gravity.
@@ -112,15 +113,34 @@ ragdoll_fixture_free :: proc(f:^Ragdoll_Fixture) {
     test_world_destroy(&f.w)
 }
 
+@(private)
+ragdoll_fixture_prepare :: proc(f:^Ragdoll_Fixture,time:=core.Time{dt=1.0/60,playing=true}) {
+    settings:=RAGDOLL_SETTINGS_DEFAULT
+    ragdoll_prepare(
+        core.read(&f.configs),core.read(&f.bones),&f.states,core.read(&f.rigids),
+        core.read(&f.joints),core.read(&f.transforms),core.read(&f.parents),core.ref(&f.playback),
+        &f.ragdoll,&f.index,core.ref(&settings),&f.requests,&f.joint_requests,
+        time,&f.reads,&f.problems,
+    )
+    ragdoll_fixture_settle(f)
+}
+
+@(private)
+ragdoll_fixture_pose :: proc(f:^Ragdoll_Fixture,time:=core.Time{dt=1.0/60,playing=true}) {
+    ragdoll_pose(
+        core.read(&f.configs),core.read(&f.bones),core.read(&f.states),core.read(&f.transforms),
+        core.read(&f.parents),&f.playback,&f.poses,&f.ragdoll,&f.index,time,&f.problems,
+    )
+}
+
 // A tick of a rig whose animation runs as animation_constraints leaves it: its bodies take the
 // pose it sampled, then set their bones in the pose it finished.
 @(private)
-ragdoll_fixture_step :: proc(f:^Ragdoll_Fixture) {
-    settings:=RAGDOLL_SETTINGS_DEFAULT
-    time:=core.Time{dt=1.0/60,playing=true}
-    ragdoll_prepare(core.read(&f.configs),core.read(&f.bones),&f.states,core.read(&f.rigids),core.read(&f.joints),core.read(&f.transforms),core.read(&f.parents),core.ref(&f.playback),&f.ragdoll,core.ref(&settings),&f.requests,&f.joint_requests,time,&f.reads,&f.problems)
-    ragdoll_fixture_settle(f)
-    phys.test_step(&f.physics,&f.host,time.dt)
+ragdoll_fixture_step :: proc(f:^Ragdoll_Fixture,resimulating:=false) {
+    core.revisions_moved(f.storage_revisions[:])
+    time:=core.Time{dt=1.0/60,playing=true,resimulating=resimulating}
+    ragdoll_fixture_prepare(f,time)
+    phys.test_step(&f.physics,&f.host,time.dt,resimulating)
     ragdoll_fixture_settle(f)
     if anim.rig_poses_layout(&f.poses,&f.playback) && len(f.poses.rigs)==1 {
         state:=&f.playback.states[0]
@@ -129,7 +149,7 @@ ragdoll_fixture_step :: proc(f:^Ragdoll_Fixture) {
         f.poses.rigs[0].parent,f.poses.rigs[0].posed,f.poses.rigs[0].tick=mm.TRANSFORM_IDENTITY,true,f.playback.frame
         lib.pose_world(state.parents[:],anim.playing_pose(state,.Local),anim.playing_pose(state,.World))
     }
-    ragdoll_pose(core.read(&f.configs),core.read(&f.bones),core.read(&f.states),core.read(&f.transforms),core.read(&f.parents),&f.playback,&f.poses,&f.ragdoll,time,&f.problems)
+    ragdoll_fixture_pose(f,time)
 }
 
 @(test)
@@ -536,4 +556,55 @@ a_bone_stored_before_its_weight_and_hold_reads_with_their_defaults :: proc(t:^te
     serial.value_read(&m,&read,mem.ptr_to_bytes(&stored),1,&default)
     testing.expect_value(t,read,Ragdoll_Bone{rig=stored.rig,bone=stored.bone,offset=stored.offset,torque_scale=.25,friction_torque=3,weight=1,kinematic=false})
     testing.expect(t,ragdoll_bone_valid(read))
+}
+
+@(test)
+a_driven_rig_repeats_its_bodies_and_pose_after_rollback :: proc(t:^testing.T) {
+    f:=new(Ragdoll_Fixture)
+    defer free(f)
+    if !ragdoll_fixture_init(t,f) {return}
+    defer ragdoll_fixture_free(f)
+    core.edit(&f.configs,f.rig).mode=.Driven
+    ragdoll_fixture_step(f)
+    stage:=new(Ragdoll_World)
+    defer free(stage)
+    if !test_world_init(t,stage) {return}
+    defer test_world_destroy(stage)
+    history:core.Prediction_History
+    ref:=test_world_ref(&f.w)
+    if !testing.expect(t,core.prediction_init(&history,ref.info,1)) {return}
+    defer core.prediction_destroy(&history)
+    if !testing.expect(t,core.prediction_save(&history,0,ref)) {return}
+    Tick :: struct {
+        transforms:[2]core.Transform,
+        motions:[2]core.Motion,
+        states:[2]Ragdoll_State,
+        pose:[3]mm.Transform,
+    }
+    expected:[8]Tick
+    for replay in ([2]bool{false,true}) {
+        if replay {
+            // Leave a different set of links in the transient storage before restoring.
+            core.remove(&f.bones,f.lower)
+            ragdoll_fixture_settle(f)
+            ragdoll_fixture_step(f)
+            if !testing.expect(t,core.prediction_restore(&history,0,ref,stage)) {return}
+        }
+        phys.apply_impulse(&f.requests,f.lower,{1,0,1})
+        for &want,tick in expected {
+            sampled:=anim.playing_pose(&f.playback.states[0],.Sampled)
+            sampled[2].rotation=mm.quat_axis_angle({0,0,1},.05*f32(tick+1))
+            ragdoll_fixture_step(f,replay)
+            got:Tick
+            for entity,i in ([2]core.Entity{f.upper,f.lower}) {
+                got.transforms[i],_=core.get(&f.transforms,entity)
+                got.motions[i],_=core.get(&f.bodies,entity)
+                got.states[i],_=core.get(&f.states,entity)
+                testing.expect(t,got.states[i].active)
+            }
+            copy(got.pose[:],f.playback.states[0].world)
+            if replay {testing.expect_value(t,got,want)} else {want=got}
+        }
+        testing.expect_value(t,f.problems.count,0)
+    }
 }
