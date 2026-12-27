@@ -11,6 +11,9 @@ writer_path :: proc(root:string) -> string {
     return project.path(root,".mirai","writer.lock",allocator=context.temp_allocator)
 }
 
+// The sizes of the screen mirai ui audit and mirai ui check lay the interfaces out at.
+UI_AUDIT_SIZES :: [3][2]int{{1280,720},{1440,900},{1920,1080}}
+
 // Both the CLI dispatcher and the offline author use the same command classes.
 author_writes :: proc(kind,verb:string) -> bool {
     switch kind {

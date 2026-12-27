@@ -567,13 +567,35 @@ memory_chosen_in_megabytes_replaces_the_automatic_pools_and_no_preset_touches_it
     g.texture_memory,g.geometry_memory=0,0
     s=graphics_render_settings(s,g,{type=.Discrete,memory=8<<30})
     testing.expect_value(t,s.texture_pool_megabytes,u32(2252))
-    testing.expect_value(t,s.page_pool_bytes,gpu.DEFAULT_SETTINGS.page_pool_bytes)
+    testing.expect_value(t,s.page_pool_bytes-s.page_pool_shared,gpu.DEFAULT_SETTINGS.page_pool_bytes)
     s=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.texture_pool_megabytes,gpu.DEFAULT_SETTINGS.texture_pool_megabytes)
     g.texture_memory,g.geometry_memory=1500,512
     for preset in Graphics_Quality {
         graphics_preset_apply(&g,preset)
         testing.expect(t,g.texture_memory==1500 && g.geometry_memory==512)
+    }
+}
+
+// Automatic, the pages of meshes may take half of what an automatic texture
+// pool has past its minimum, or what textures of a size chosen leave of it.
+@(test)
+automatic_geometry_memory_shares_what_the_textures_leave :: proc(t:^testing.T) {
+    OWN :: 256
+    for c in ([]struct {gigabytes:u64,textures,geometry:u32,bytes,shared:u64}{
+        {8,0,0,OWN+998,998},
+        {24,0,0,OWN+4275,4275},
+        {1,0,0,OWN,0},
+        {0,0,0,OWN,0},
+        {8,1500,0,OWN+752,0},
+        {8,4000,0,OWN,0},
+        {8,0,512,512,0},
+        {8,1500,64,64,0},
+    }) {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.texture_memory,g.geometry_memory=c.textures,c.geometry
+        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete,memory=c.gigabytes<<30})
+        testing.expectf(t,s.page_pool_bytes==c.bytes<<20 && s.page_pool_shared==c.shared<<20,"%v: %d MB, %d shared",c,s.page_pool_bytes>>20,s.page_pool_shared>>20)
     }
 }
 

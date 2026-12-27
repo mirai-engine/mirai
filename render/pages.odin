@@ -281,6 +281,15 @@ pages_units_most :: proc "contextless" (r: ^Renderer, more: u32 = 0) -> u32 {
 	return u32(min(budget, PAGE_UNITS_MAX, wanted))
 }
 
+// The bytes the region holds of those it shares with the texture pool
+// (Settings.page_pool_shared): what it grew past its own.
+@(private)
+pages_shared_bytes :: proc "contextless" (r: ^Renderer) -> u64 {
+	own := r.settings.page_pool_bytes - min(r.settings.page_pool_shared, r.settings.page_pool_bytes)
+	held := u64(r.scene.pages.unit_count) * PAGE_UNIT_WORDS * 4
+	return min(held - min(held, own), r.settings.page_pool_shared)
+}
+
 // Between frames, after one whose pages found no room: the region grows to
 // a power of two of its units that holds them too, within pages_units_most,
 // once the publication moved the pages of the growth before.
@@ -389,6 +398,8 @@ pages_region_grow :: proc(r: ^Renderer, units: u32) -> bool {
 	}
 	delete(st.units, a);delete(st.masks, a);delete(st.listed, a)
 	st.units, st.masks, st.listed, st.region, st.unit_count = grown, masks, listed, region, units
+	// Streamed textures give up what the region took of their pool.
+	if pages_shared_bytes(r) > 0 {r.textures.residency.retarget = true}
 	if d := r.device; d != nil {
 		if st.stamp_buffer != 0 {rhi.buffer_destroy(d, st.stamp_buffer)}
 		for b in st.stamp_readback {if b != 0 {rhi.buffer_destroy(d, b)}}

@@ -44,7 +44,8 @@ game_saves :: proc(actions:inp.Frame_Input_Of(Action),saves:^save.Save_Requests,
 - `request_save(r, slot)`, `request_load`, `request_delete`; `request_checkpoint(r)` and
   `request_load_checkpoint(r)` use one reserved slot; `request_autosave(r)`.
 - `request_new_game` starts a game from zero, `request_end_game` turns it off (a menu does that:
-  no autosave and no time counted); `request_label` names the slots.
+  no autosave and no time counted); `request_label` names the slots, and one without a
+  label shows the name of its scene.
 - They return nothing; each leaves its `Result`, served at the start of the next frame.
   `.Invalid_Slot` (a name of letters, digits, spaces, `-`, `_`) and `.Invalid_Label` are also the
   problem `save.request`; `.Busy` is too many slots waiting to be written, and

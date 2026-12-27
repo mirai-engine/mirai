@@ -35,6 +35,7 @@ mirai texts export texts.csv --project .
 mirai texts import texts.csv --project .
 ```
 
+- `mirai ui check` also prints what `missing` says, as advice; `missing` exits with 1.
 - `set` adds a key or translates one, and a language with its first text; a key no `.strings` has
   goes to `texts.strings` at the root of the assets. A key is in one `.strings`: with two, the
   game reads the first by path.

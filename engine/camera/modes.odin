@@ -134,8 +134,8 @@ setup_invalid :: proc "contextless" (setup:Camera_Setup) -> string {
     f:=setup.follow
     lens:=setup.lens
     switch {
-    case f.distance<0 || f.half_life<0 || f.probe_radius<0 || f.look_ahead<0 || f.look_ahead_max<0 || f.recenter<0:
-        return "distance, half_life, probe_radius, look_ahead, look_ahead_max and recenter are 0 or more"
+    case f.distance<0 || f.half_life<0 || f.probe_radius<0 && f.probe_radius!=PROBE_RADIUS_AUTO || f.look_ahead<0 || f.look_ahead_max<0 || f.recenter<0:
+        return "distance, half_life, probe_radius (or PROBE_RADIUS_AUTO), look_ahead, look_ahead_max and recenter are 0 or more"
     case f.pull_grace<0 || f.pull_time<0 || f.return_delay<0 || f.return_time<0 || f.arm_margin<0 || f.hide_within<0:
         return "pull_grace, pull_time, return_delay, return_time, arm_margin and hide_within are 0 or more"
     case f.dead_zone.x<0 || f.dead_zone.y<0 || f.dead_zone.z<0:

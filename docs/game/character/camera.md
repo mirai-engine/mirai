@@ -30,13 +30,13 @@ world effects. Between ticks the rig and attachments follow the interpolated eye
 ```json
 {"method":"scene.write","params":{"root":"Player view","entities":[{
  "components":{"Camera_Follow":{"mode":"Orbit","offset":[0,1.6,0],"distance":4.5,"pitch":0.3,
- "min_pitch":-0.4,"max_pitch":1.2,"aim":true,"probe_radius":0.2}}}]}}
+ "min_pitch":-0.4,"max_pitch":1.2,"aim":true}}}]}}
 ```
 
 `Orbit` checks the path from the pivot to the shoulder and from there to the camera. Moving
 walls are checked at the same instant as the displayed target, including walls of a vehicle
 carrying it. `offset` places the pivot over the feet. Pitches are in radians (the sign is below).
-`aim` makes the camera look where the body looks.
+`aim` looks where the body looks. `probe_radius`: -1 fits the near plane, 0 goes through walls.
 
 - Shooter, the body turns with the look: `aim=true`.
 - Free orbit, the body turns toward its movement: `turn=true` (the `look` action of the player who

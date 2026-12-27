@@ -67,6 +67,7 @@ Settings :: struct {
 	texture_max_size:     u32,    // larger images are loaded at the first mip level that fits
 	texture_pool_megabytes: u32,  // GPU memory for textures; past it they load without their largest levels (0: device limit only)
 	page_pool_bytes:      u64,    // the most the region of the vertex pool for the pages of streamed meshes out of their root takes as it grows to what the views ask for (pages.odin); 0: they keep their root alone
+	page_pool_shared:     u64,    // of page_pool_bytes, the last ones, which the texture pool gives up while the region holds them; 0: none
 	sun_shadows:           bool, // rays go to the sun; off, it lights everything it faces
 	local_shadows:         bool, // local lights trace shadows. Off puts them in the shadowless lists.
 	contact_shadows:       bool, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (vis_light.slang)

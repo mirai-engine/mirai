@@ -369,6 +369,95 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     testing.expect(t,!strings.contains(on(&p,.Scene,"check").out,"kept"),"a scene that changed is checked again")
 }
 
+// A check of every interface says what its layouts and the texts lack as advice, which does not
+// fail it, and looks again only at what changed.
+@(test)
+a_check_of_the_interfaces_audits_and_looks_at_the_texts_of_what_changed :: proc(t:^testing.T) {
+    info:core.World_Info
+    p:=Project{info=&info,source="en"}
+    info,_=test_info(t,Game_World)
+    defer test_info_destroy(&info)
+    p.root=base.test_folder(t,"advice")
+    p.assets={&p.registry,&p.types}
+    if !testing.expect(t,asset.registry_init(&p.registry,project.path(p.root,"assets",allocator=context.temp_allocator))) {return}
+    defer asset.registry_destroy(&p.registry)
+    asset.types_init(&p.types)
+    defer asset.types_destroy(&p.types)
+    testing.expect(t,os.make_directory_all(project.path(p.root,".mirai","build",allocator=context.temp_allocator))==nil)
+    ID :: `{{"version":1,"id":"%s4567890abcdef1234567890abcdef","nodes":[%s]}}`
+    FITS :: `{"kind":"Button","name":"start","text":"Start","width":100,"height":30}`
+    WIDE :: `{"kind":"Button","name":"wide","text":"Go","width":3000,"height":32}`
+    KEYED :: `{"kind":"Text","name":"title","key":"menu.title"}`
+    Step :: struct {what,path,text:string,named:bool,again:int,wide,keyed:bool}
+    for s in ([]Step{
+        {"the first check looks at everything","a.ui",fmt.tprintf(ID,"123",FITS),false,2,false,false},
+        {"another interface","b.ui",fmt.tprintf(ID,"223",WIDE),false,2,true,false},
+        {"nothing changed","","",false,0,true,false},
+        {"only the one that changed, and the texts","a.ui",fmt.tprintf(ID,"123",KEYED),false,2,true,true},
+        {"nothing changed again","","",false,0,true,true},
+        {"one named, that did not change","","",true,0,false,false},
+        {"the wide one mended","b.ui",fmt.tprintf(ID,"223",FITS),false,2,false,true},
+    }) {
+        if s.path!="" {testing.expect_value(t,asset.registry_memory_set(&p.registry,s.path,transmute([]u8)s.text),asset.Error.None)}
+        ids:[]base.Asset_Id
+        if s.named {
+            file,_:=asset.registry_find_path(&p.registry,"a.ui")
+            ids=slice.clone([]base.Asset_Id{file.id},context.temp_allocator)
+        }
+        out:=strings.builder_make(context.temp_allocator)
+        again:=ui_advise(&p,ids,strings.to_writer(&out))
+        said:=strings.to_string(out)
+        testing.expectf(t,again==s.again,"%s: %d looked at again, not %d: %s",s.what,again,s.again,said)
+        testing.expectf(t,strings.contains(said,"b.ui: advice: at 1280x720 viewport_overflow")==s.wide,"%s: %s",s.what,said)
+        testing.expectf(t,strings.contains(said,"advice: a.ui: title shows the key menu.title")==s.keyed,"%s: %s",s.what,said)
+    }
+}
+
+// A section written without extents takes those that hold its scene; those a document gives stay,
+// and the check says when the scene outgrew them.
+@(test)
+a_section_written_without_extents_takes_those_of_its_scene :: proc(t:^testing.T) {
+    p:Project
+    info:core.World_Info
+    opened:=template_open(t,&p,"extents",&info)
+    if !opened {return}
+    box :: proc(p:^Project) -> (reference:escene.Scene_Reference) {
+        scene:asset.Scene
+        if asset.scene_load(&scene,&p.types,project.path(p.assets_root,"arena/world.scene",allocator=context.temp_allocator),context.temp_allocator)!=.None {return}
+        reference,_=asset.scene_get(&scene,0x30,"Scene_Reference",escene.Scene_Reference)
+        return
+    }
+    advice :: proc(p:^Project) -> string {
+        said:=strings.builder_make(context.temp_allocator)
+        sections_advise(p.assets,"arena/world.scene",&said,"arena/world.scene")
+        return strings.to_string(said)
+    }
+    room :: `{{"entities":[{{"name":"Floor","position":[%d,0,0],"components":{{"Mesh_Renderer":{{"shape":"Cube"}}}},"children":[{{"name":"Lamp","position":[0,3,0]}}]}}]}}`
+    world :: `{{"replace":%v,"entities":[{{"id":"0x0000000000000030","name":"Room","components":{{"Scene_Reference":{{"scene":"arena/room.scene","rule":"Spatial"%s}}}}}}]}}`
+    Step :: struct {what:string,at:int,replace:bool,extents:string,want:[3]f32,said:string}
+    for s in ([]Step{
+        {"left out",4,true,"",{4.5,3,0.5},""},
+        {"written again as it is",4,false,"",{4.5,3,0.5},""},
+        {"given",4,false,`,"extents":[9,9,9]`,{9,9,9},""},
+        {"given, and the scene outgrew it",20,false,`,"extents":[9,9,9]`,{9,9,9},"reaches out of its box"},
+        {"asked for again",20,false,`,"extents":[0,0,0]`,{20.5,3,0.5},""},
+    }) {
+        _,room_problem:=scene_write(&p,"arena/room.scene",fmt.tprintf(room,s.at))
+        testing.expectf(t,room_problem=="","%s: %s",s.what,room_problem)
+        written,problem:=scene_write(&p,"arena/world.scene",fmt.tprintf(world,s.replace,s.extents))
+        if !testing.expectf(t,problem=="","%s: %s",s.what,problem) {return}
+        got:=box(&p).extents
+        testing.expectf(t,linalg.length(got-s.want)<0.011,"%s: %v, not %v",s.what,got,s.want)
+        said:=advice(&p)
+        testing.expectf(t,strings.contains(said,s.said) && (s.said!="" || said==""),"%s: %s",s.what,said)
+        testing.expect_value(t,scene_verify(&p,"arena/world.scene"),"")
+        testing.expectf(t,(len(written.derived)>0)==(s.what=="left out" || s.what=="asked for again"),"%s: %v",s.what,written.derived)
+    }
+    // A scene that is not there gives none.
+    _,none:=scene_extents(p.assets,{0xdead,1})
+    testing.expect(t,!none)
+}
+
 @(private="file")
 file_bytes_at :: proc(root,path:string) -> []u8 {
     bytes,_:=os.read_entire_file(project.path(root,path,allocator=context.temp_allocator),context.temp_allocator)

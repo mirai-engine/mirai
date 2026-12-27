@@ -360,14 +360,15 @@ texture_add_data :: proc(r: ^Renderer, data: Texture_Data, name: string, key:u64
 	return Texture_Handle(index + 1), true
 }
 
-// The setting includes texture views. The device allowance already accounts
-// for those targets through the heap usage.
+// The setting includes texture views and what the pages of streamed meshes
+// took of it (Settings.page_pool_shared). The device allowance already
+// accounts for both through the heap usage.
 texture_pool_room :: proc(r: ^Renderer) -> (bytes: u64, limited: bool) {
 	// Keep the normal tails before spending the entire reserve on optional growth.
 	device := max(r.budget.textures, min(r.budget.tail_limit, r.textures.residency.minimum))
 	pool := u64(r.settings.texture_pool_megabytes) * 1024 * 1024
 	if pool == 0 {return device, r.budget.limited}
-	pool -= min(r.texture_view_bytes, pool)
+	pool -= min(r.texture_view_bytes + pages_shared_bytes(r), pool)
 	if r.budget.limited {pool = min(pool, device)}
 	return pool, true
 }

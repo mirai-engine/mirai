@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:strings"
+import "mirai:cook/workspace"
 
 UI_AUDIT_USAGE :: "audit [project] [--sizes WxH,WxH,...] [--json]"
 
@@ -28,7 +29,10 @@ ui_audit_args :: proc(args:[]string) -> (command:[]string,ok:bool) {
         }
     }
     if folder!="" {append(&out,"--project",folder)}
-    if sizes=="" {sizes="1280x720,1440x900,1920x1080"}
+    if sizes=="" {
+        for size in workspace.UI_AUDIT_SIZES {append(&out,fmt.tprint(size.x),fmt.tprint(size.y))}
+        return out[:],true
+    }
     for text in strings.split(sizes,",",context.temp_allocator) {
         size,valid:=render_size_parse(text)
         if !valid || size.x<=0 || size.y<=0 || size.x>65535 || size.y>65535 {return}

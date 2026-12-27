@@ -68,9 +68,9 @@ options: a slider bound to `Audio_Volumes.music` writes it itself; the game writ
 - `Audio_Reverb` on an entity with a `Volume` (`engine/volume`) is the room where the listener
   is (several: their average); it blends over `blend`, higher `priority` on top. Without a
   `Volume` it is the level's. `Audio_Source.reverb` is how much of a source goes to it.
-- `Audio_Occlusion` beside a spatial `Audio_Source` muffles it behind solids (needs `physics`) as
-  far as it is hidden (`radius`: its size). `Audio_Material` on a body says how much of its lows,
-  mids and highs get through; without one, as a wall.
+- `Audio_Occlusion` beside an `Audio_Source` makes it spatial (unless its own `spatial` is off) and
+  muffles it behind solids (needs `physics`) as far as it is hidden (`radius`: its size).
+  `Audio_Material` on a body says how much lows, mids and highs get through; else, as a wall.
 
 ## Pitfalls
 - An ended one-shot stays `ended`; `plays += 1` plays it again (also while it sounds). `sound`,

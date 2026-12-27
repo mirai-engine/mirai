@@ -54,7 +54,7 @@ Camera_Follow :: struct {
     distance:f32 `mirai:"min=0,unit=m,mode=Orbit"`, // from the pivot to the camera
     half_life:f32 `mirai:"min=0,unit=s,mode=Follow|Orbit"`, // time the pivot takes to close half of its distance to the target; 0: rigid
     up_half_life:f32 `mirai:"min=0,unit=s,mode=Follow|Orbit"`, // the same along the up of the target; 0: half_life
-    probe_radius:f32 `mirai:"min=0,unit=m,mode=Orbit"`, // of the sphere kept clear from the pivot to the camera; 0: nothing pulls it in
+    probe_radius:f32 `mirai:"min=-1,unit=m,mode=Orbit"`, // of the sphere kept clear from the pivot to the camera; 0: nothing pulls it in; PROBE_RADIUS_AUTO (-1): around the near plane of its lens (probe_radius_of)
     shoulder:[2]f32 `mirai:"unit=m,mode=Orbit"`, // right and up of the camera, from the pivot to where its arm starts
     look_up_offset:[3]f32 `mirai:"unit=m,mode=Orbit"`,   // right, up and back of the camera added to where its arm starts when it looks straight up, in proportion to the pitch
     look_down_offset:[3]f32 `mirai:"unit=m,mode=Orbit"`, // the same looking straight down
@@ -98,8 +98,27 @@ Camera_Follow_State :: struct {
     widened:bool,
 }
 
+PROBE_RADIUS_AUTO :: f32(-1)
+// The widest view an automatic probe_radius holds, width over height: 32:9,
+// so that no window lets a corner of the near plane into a wall.
+PROBE_ASPECT :: f32(32.0/9)
+PROBE_FOV_MAX :: 120*mm.RAD_PER_DEG // a wider lens probes as this one, or its sphere would fill a room
+
+// The radius a Camera_Follow probes with: its own, or with PROBE_RADIUS_AUTO
+// that of the sphere around the eye that holds the near plane of its lens,
+// shifted or not. An orthographic view shows the same from any distance:
+// nothing pulls it in.
+probe_radius_of :: proc "contextless" (radius:f32,lens:render.Camera) -> f32 {
+    if radius>=0 {return radius}
+    if lens.projection!=.Perspective {return 0}
+    near:=lens.near if lens.near>0 else render.CAMERA_DEFAULT.near
+    fov:=lens.fov if lens.fov>0 && render.camera_fov_valid(lens.fov) else render.CAMERA_DEFAULT.fov
+    corner:=([2]f32{PROBE_ASPECT,1})*(1+linalg.abs(lens.shift))*math.tan(min(fov,PROBE_FOV_MAX)*0.5)
+    return near*linalg.length([3]f32{corner.x,corner.y,1})
+}
+
 CAMERA_FOLLOW_DEFAULT :: Camera_Follow{
-    mode=.Orbit,offset={0,1.6,0},distance=4,half_life=0.08,probe_radius=0.2,
+    mode=.Orbit,offset={0,1.6,0},distance=4,half_life=0.08,probe_radius=PROBE_RADIUS_AUTO,
     pull_grace=SPRING_ARM_GRACE,pull_time=SPRING_ARM_PULL_TIME,return_delay=SPRING_ARM_HOLD,return_time=SPRING_ARM_RETURN_TIME,arm_margin=SPRING_ARM_MARGIN,
     hide_within=0.5,
 }
@@ -637,6 +656,9 @@ follow_one :: proc(
     if !has_target || row==nil {return}
     add:=modifiers_advance(s,frame.dt)
     follow:=modifiers_on(setup^,add)
+    lens:=camera^ if camera!=nil else render.CAMERA_DEFAULT
+    if add.fov!=0 {lens.fov=clamp((lens.fov if lens.fov>0 else render.CAMERA_DEFAULT.fov)+add.fov,CAMERA_FOV_MIN,render.CAMERA_FOV_MAX)}
+    follow.probe_radius=probe_radius_of(follow.probe_radius,lens)
     position:=placed.position
     if frame.alpha<1 {position=mm.lerp(placed.previous.position,placed.position,frame.alpha)}
     axes:=follow_frame(follow.frame,vertical,placed,frame.alpha)

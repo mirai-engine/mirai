@@ -511,7 +511,17 @@ the_page_region_grows_from_what_the_views_ask_for_and_nothing_placed_moves :: pr
 	testing.expect(t, st.unit_count == first && !st.refused)
 	st.short, st.short_units = short, short_units
 	r.textures.residency.uploads[0] = {}
+	// What it grows past its own comes out of the pool of the textures.
+	r.settings.page_pool_shared = r.settings.page_pool_bytes - u64(first) * PAGE_UNIT_WORDS * 4
+	r.settings.texture_pool_megabytes = 64
+	defer r.settings.page_pool_shared, r.settings.texture_pool_megabytes = 0, 0
+	testing.expect_value(t, pages_shared_bytes(r), 0)
+	whole, _ := texture_pool_room(r)
+	r.textures.residency.retarget = false
 	pages_region_need(r)
+	taken := u64(st.unit_count - first) * PAGE_UNIT_WORDS * 4
+	left, _ := texture_pool_room(r)
+	testing.expectf(t, pages_shared_bytes(r) == taken && whole - left == min(taken, whole) && r.textures.residency.retarget, "the textures give up %d bytes, not %d", taken, whole - left)
 	testing.expectf(t, st.unit_count > first && st.unit_count <= pages_units_most(r) && st.short == 0, "the region grew from %d to %d units, within %d", first, st.unit_count, pages_units_most(r))
 	testing.expect(t, st.move == Page_Move{before, first * PAGE_UNIT_WORDS}, "the publication moves the region before into the new one")
 	testing.expect(t, region_untouched(s), "the CPU writes no word of the region")

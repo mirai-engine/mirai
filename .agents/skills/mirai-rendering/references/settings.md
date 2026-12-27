@@ -18,7 +18,9 @@
   `page_pool_bytes` recreates nothing.
 - **Light probes (`Graphics_Settings.light_probes`):** Low 128x64, Medium 256x96, High 256x128
   (grid 24), Ultra 512x256 (grid 32 + `detail_rays` for contact occlusion and traced sun
-  transmission). `texture_memory`/`geometry_memory` at 0 are automatic (untouched by presets).
+  transmission). `texture_memory`/`geometry_memory` at 0 are automatic (untouched by presets):
+  the page region of streamed meshes grows past its default as the views ask, up to half of the
+  texture pool past its minimum, which gives up what the region holds (`page_pool_shared`).
 
 ## Scene resolution
 

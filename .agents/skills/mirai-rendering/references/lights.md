@@ -16,10 +16,10 @@
   with the DFG albedo and its energy for Fresnel. Spots fade
   smoothly from `inner` to `angle` (`inner == 1` hard edge, packed in `Gpu_Light.size.z`).
 - **Projected textures (`Spot_Light.texture`, `Rect_Light.texture`):** Multiplies light color
-  across cone (`texture_axis` +X) or rect face (overrides `Light_Emission`; points ignore).
-  Evaluated once in `light_contribution` across direct, media, glass, overlays, probes, particles,
-  and portals (spots blur by `shading_footprint` on view surfaces; grouped tree nodes treat as
-  white; no residency feedback).
+  across cone (`texture_axis` +X) or rect face (overrides `Light_Emission`, whose slot is by default
+  the one that emits; points ignore). Evaluated once in `light_contribution` across direct, media,
+  glass, overlays, probes, particles, and portals (spots blur by `shading_footprint` on view
+  surfaces; grouped tree nodes treat as white; no residency feedback).
 - **Shares (`indirect`, `scattering`):** Packed in `Gpu_Light.axis.w`, flux-weighted in
   `Light_Node`; direct view light ignores them; 0 skips probes/media completely.
 - **Lamps & shadowless:** Shadow rays stop before the light sphere so lamp housings do not

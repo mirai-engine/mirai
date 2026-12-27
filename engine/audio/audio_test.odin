@@ -656,6 +656,42 @@ a_source_behind_a_wall_is_muffled_and_comes_back_over_its_fade :: proc(t:^testin
     testing.expect_value(t,core.at(&w.states,core.row_of(&w.states,e)).occlusion,f32(0))
 }
 
+// An Audio_Occlusion places the source of its entity, so a source that does
+// not say spatial is hidden too; its own spatial off leaves that to the source.
+@(test)
+an_occlusion_makes_its_source_spatial_unless_it_says_not :: proc(t:^testing.T) {
+    for c in ([]struct {name:string,source:bool,occlusion:Maybe(Audio_Occlusion),spatial:bool}{
+        {"no occlusion",false,nil,false},
+        {"occlusion added",false,AUDIO_OCCLUSION_DEFAULT,true},
+        {"turned off",false,Audio_Occlusion{radius=0,spatial=false},false},
+        {"turned off on a spatial source",true,Audio_Occlusion{radius=0,spatial=false},true},
+    }) {
+        f:=new(Fixture)
+        defer free(f)
+        if !fixture_init(t,f) {return}
+        defer fixture_destroy(f)
+        listener:Mixer_Listeners
+        source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.spatial=HUM,true,c.source
+        w:Heard_World
+        e,made:=world_init(t,&w,source,{0,0,-10});defer world_destroy(&w)
+        if !made {return}
+        w.view.position,w.view.rotation={},1
+        wall:=true
+        w.query={user=&wall,probe=wall_probe}
+        world_run(&w,&listener,&f.app)
+        // Added while it plays, it takes effect in the frame.
+        occlusion,occluded:=c.occlusion.?
+        if occluded {core.add(&w.occlusions,e,occlusion)}
+        test_world_settle(&w.data)
+        world_run(&w,&listener,&f.app)
+        entry:=core.entity_map_get(&w.voices.entries,e)
+        if !testing.expect(t,entry!=nil) {continue}
+        testing.expectf(t,entry.kind.spatial==c.spatial,"%s: spatial %v",c.name,entry.kind.spatial)
+        testing.expectf(t,(core.at(&w.states,core.row_of(&w.states,e)).occlusion>0)==(c.spatial && occluded),"%s",c.name)
+        testing.expect(t,core.at(&w.sources,core.row_of(&w.sources,e)).spatial==c.source,"what the source says stays")
+    }
+}
+
 // A wall across z=-5 that ends at x=0.3, the body of the entity in user.
 @(private="file")
 half_wall_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {

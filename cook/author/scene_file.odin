@@ -36,6 +36,7 @@ Scene_File :: struct {
     revision:string,
     fresh:bool, // the file is being made: its entities take the ids the document gives
     outside:[dynamic]Outside_Name, // what the document names that the file did not have when it was read
+    derived:[dynamic]string, // the values the document left to derive, said with where they went
     scratch:[]u8, // two values of the largest component: what a document gives one, and what it had
 }
 
@@ -259,6 +260,11 @@ scene_component_apply :: proc(f:^Scene_File,reading:^ui.Reading,id:base.Entity_I
         if named==0 {continue}
         if _,found:=asset.scene_entity_find(&f.scene,base.Entity_Id(named));!found {
             append(&f.outside,Outside_Name{strings.clone(path,context.temp_allocator),base.Entity_Id(named)})
+        }
+    }
+    if t.name=="Scene_Reference" && !t.game {
+        if extents:=section_extents_fill(f.p.assets,&f.ws.schema,v.type,bytes,current if has else nil);extents!={} {
+            append(&f.derived,fmt.tprintf("%s.extents: %v, which hold its scene",path,extents))
         }
     }
     if has && slice.equal(bytes,current) {return false,true}
@@ -625,6 +631,7 @@ scene_file_apply :: proc(f:^Scene_File,text:string,replace:=true) -> (applied:Sc
     reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(f.p.assets.registry)}
     target:=scene_target(f)
     f.outside=make([dynamic]Outside_Name,context.temp_allocator)
+    f.derived=make([dynamic]string,context.temp_allocator)
     ok:bool
     if applied,ok=scene_apply(&target,&reading,text,replace,{"revision"});!ok {return applied,reading.problem}
     // Once the whole document is read: a reference it adds places the entities of its scene.
@@ -704,7 +711,7 @@ scene_write :: proc(p:^Project,named,text:string,patch:=false,preview:^Apply_Res
         if before,ok=scene_snapshot(&target);!ok {return {},"cannot snapshot the scene"}
     }
     if applied,problem=scene_file_apply(&f,text,!patch);problem!="" {return}
-    written={path=path,fresh=!exists,made=applied.made,removed=applied.removed}
+    written={path=path,fresh=!exists,made=applied.made,removed=applied.removed,derived=f.derived[:]}
     relaid:=make([dynamic]escene.Stored,context.temp_allocator)
     if exists {
         if p.info==&p.portable {

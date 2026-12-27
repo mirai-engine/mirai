@@ -36,7 +36,7 @@ Section_State :: enum u8 {Active,Loaded,Unloaded}
 @(component,replicated,description="A section of the world: the scene it names hangs from this entity, edited and saved in its own document. Removing or turning off the entity takes the whole section; its rule and its state say when it loads.")
 Scene_Reference :: struct {
     scene:base.Asset_Id,
-    extents:[3]f32 `mirai:"min=0,unit=m"`, // half the size of the box of the section around its entity, times its scale: where its unbounded volumes rule and, streamed, where it is
+    extents:[3]f32 `mirai:"min=0,unit=m"`, // half the size of the box of the section around its entity, times its scale: where its unbounded volumes rule and, streamed, where it is; left out of a document mirai scene writes, those that hold the scene (cook/author scene_extents)
     distance:f32 `mirai:"min=0,unit=m"`,   // Spatial: how near its box a player comes for it to load; 0: the load distance of the streaming settings
     rule:Section_Rule,
     state:Section_State, // asked: with a network, the server asks and each end loads its own

@@ -9,6 +9,8 @@ Every scene and prefab ships.
 - `mirai generate` and builds check literal spawn paths against the project's prefabs.
 - A `.scene` is a level, even with one root. Load it whole or put it under an entity with
   `scene.Scene_Reference` as a section, loaded with its scene or via `scene.section_request`.
+- `mirai scene write` derives a `Scene_Reference.extents` left out or `[0,0,0]` (half its box) from
+  the scene's meshes, shapes and volumes, not terrain. `mirai scene check` says if it outgrew it.
 - The section a player stands in loads first; the player is held there, drawn and at rest, until it
   joins (`core.place` still moves it). A game with its own loading zone (a lift, a screen) sets
   `scene.Section_Settings{wait=.Free}` and waits for `scene.ready_at(references,worlds,point)`, also

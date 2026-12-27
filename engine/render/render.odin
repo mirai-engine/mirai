@@ -175,8 +175,11 @@ RECT_LIGHT_DEFAULT :: Rect_Light{color={1,0.92,0.8},luminance=5000,range=20,shad
 // faces -Z. A Rect_Light with a texture of its own shows that one instead.
 @(component,description="Lights with the image a rectangular light's mesh shows: the emission of the material in a slot, as a screen lights a room.")
 Light_Emission :: struct {
-    slot:u8,
+    slot:u8, // of the mesh; EMISSION_SLOT_AUTO (255): the one slot whose material emits
 }
+
+EMISSION_SLOT_AUTO :: max(u8)
+LIGHT_EMISSION_DEFAULT :: Light_Emission{slot=EMISSION_SLOT_AUTO}
 
 // The same for every place and camera: the light of a world does not change
 // as the camera moves.
@@ -1886,7 +1889,8 @@ rect_desc :: proc(world:core.World_Transform,rect:Rect_Light,a:^host.Assets) -> 
 // The material a rectangle of Light_Emission shows: the one the mesh of its
 // entity is drawn with in that slot, by what replaces it in this frame if
 // something does, or else as the renderer has it with what the entity gives
-// the slot. 0: none.
+// the slot. EMISSION_SLOT_AUTO takes the one slot that emits; with none or
+// several, slot 0, and several are a problem that asks for one. 0: none.
 @(private)
 emission_material :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,extras:[]gpu.Instance_Desc,e:core.Entity,slot:u32) -> gpu.Material_Handle {
     static,has_mesh:=mesh_of(t.meshes,t.generated,e)
@@ -1900,8 +1904,26 @@ emission_material :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Syn
         shown.material,shown.slot_materials=material,slots
         values,live=entity_values(t,e)
     }
+    slots:=entity_slots(t,e)
+    slot:=slot
+    if slot==u32(EMISSION_SLOT_AUTO) {
+        slot=0
+        emitting:=0
+        for at in 0..<mesh_slot_count(a,static) {
+            row:=mesh_slot_row(a,static,slots,&shown,u32(at))
+            given:=host.assets_material_values(a,row)
+            material_values_apply(a,&given,&values,at,true,&live)
+            if given.emission=={} {continue}
+            if emitting==0 {slot=u32(at)}
+            emitting+=1
+        }
+        if emitting>1 {
+            slot=0
+            core.report(t.problems,e,"render.light_emission","its Light_Emission shows slot 0: %d slots of its mesh emit; set slot to the one that lights",emitting)
+        }
+    }
     // A light is given a row: the one those values derive.
-    row:=mesh_slot_row(a,static,entity_slots(t,e),&shown,slot)
+    row:=mesh_slot_row(a,static,slots,&shown,slot)
     desc:=host.assets_material_values(a,row)
     given:=desc
     material_values_apply(a,&given,&values,int(slot),true,&live)
@@ -1909,6 +1931,13 @@ emission_material :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Syn
         if derived,derives:=host.assets_material_derive(a,given);derives {row=derived}
     }
     return gpu.Material_Handle(row)
+}
+
+// The slots of the mesh or shape a renderer draws that an entity can tell apart.
+@(private)
+mesh_slot_count :: proc(a:^host.Assets,static:Mesh_Renderer) -> int {
+    mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
+    return mesh!=nil?min(int(mesh.slot_count),asset.MESH_MAX_SLOTS):0
 }
 
 // The row of the material a mesh is drawn with in a slot of an instance.

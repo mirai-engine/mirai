@@ -727,6 +727,44 @@ with_version :: proc(data:[]u8,version:u32) -> []u8 {
     return out
 }
 
+// A slot the game gave no label shows the name of its scene, and loading it
+// gives the game none: the next scene is not saved under the name of the last.
+@(test)
+a_slot_without_a_label_shows_the_name_of_its_scene :: proc(t:^testing.T) {
+    f:Save_Test
+    if !save_test_init(t,&f) {return}
+    defer save_test_destroy(&f)
+    s:Serve
+    if !serve_init(t,&f,&s) {return}
+    defer serve_destroy(&f,&s)
+    HARBOR :: base.Asset_Id{0x5a,1}
+    root:=base.test_folder(t,"save-scenes")
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=4})) {return}
+    defer host.assets_destroy(&assets)
+    harbor:asset.Scene
+    asset.scene_init(&harbor,&assets.types,HARBOR)
+    defer asset.scene_destroy(&harbor)
+    testing.expect_value(t,asset.scene_save(&harbor,fmt.tprintf("%s/Old Harbor.scene",root)),asset.Error.None)
+    testing.expect(t,host.assets_scan(&assets))
+    f.app.assets=&assets
+    defer f.app.assets=nil
+    ref:=host.app_world_ref(&f.app,f.w)
+    for c in ([]struct {scene:base.Asset_Id,label,want:string}{
+        {HARBOR,"","Old Harbor"},{HARBOR,"Act 1","Act 1"},{{0x5a,9},"",""},{{},"",""},
+    }) {
+        f.w.root.scene=c.scene
+        if !testing.expect_value(t,write(ref,&f.app,&s.state,"one",label=c.label),Error.None) {return}
+        info:=slot_info(&s.state,&f.app,"one")
+        testing.expectf(t,info.error==.None && base.text_get(info.label[:])==c.want,"%v: %q",c,base.text_get(info.label[:]))
+        list:[1]Slot
+        testing.expect_value(t,slots(&s.state,&f.app,list[:]),1)
+        testing.expect_value(t,base.text_get(list[0].label[:]),c.want)
+        header,_,_:=slot_header(slot_path(&s.state,&f.app,"one") or_else "")
+        testing.expect_value(t,base.text_get(header.label[:]),c.label)
+    }
+}
+
 // Autosaves go round their slots, replacing the oldest; a checkpoint takes
 // the label of the game and loads back the world and the game it was of.
 @(test)

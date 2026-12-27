@@ -75,7 +75,7 @@ Error :: enum u8 {
 // What the header of a slot says, without reading the world.
 Slot :: struct {
     name:[SLOT_CAPACITY]u8 `mirai:"text"`,
-    label:[LABEL_CAPACITY]u8 `mirai:"text"`, // the one the game gave it
+    label:[LABEL_CAPACITY]u8 `mirai:"text"`, // the one the game gave it, or the name of its scene
     kind:Slot_Kind,
     scene:base.Asset_Id, // the scene the world was
     tick:u64,    // of the world when it was written
@@ -310,15 +310,20 @@ slot_header :: proc(path:string) -> (header:Header,size:i64,error:Error) {
     return header,bytes,.None
 }
 
-// What the header of the slot at path says, with why it does not load.
+// What the header of the slot at path says, with why it does not load. One
+// the game gave no label shows the name of its scene: the header stays
+// without it, so loading the slot does not give the game a label.
 @(private)
-slot_of :: proc(path,name:string) -> (slot:Slot) {
+slot_of :: proc(app:^host.App,path,name:string) -> (slot:Slot) {
     header,size,error:=slot_header(path)
     slot={
         label=header.label,kind=header.kind,scene=header.scene,tick=header.tick,seconds=header.seconds,played=header.played,
         written=header.written/1_000_000_000,entities=header.entities,thumbnail=header.thumbnail,size=size,version=header.version,error=error,
     }
     base.text_set(slot.name[:],name)
+    if slot.label[0]==0 && error==.None && app.assets!=nil {
+        if file,found:=asset.registry_find(&app.assets.registry,header.scene);found {base.text_set(slot.label[:],filepath.stem(file.path))}
+    }
     return
 }
 
@@ -331,7 +336,7 @@ slot_info :: proc(state:^Save_State,app:^host.App,slot:string) -> (info:Slot) {
         info.error=error
         return
     }
-    return slot_of(path,slot)
+    return slot_of(app,path,slot)
 }
 
 // The slots of the folder, by name, from their headers: how many it wrote to
@@ -346,7 +351,7 @@ slots :: proc(state:^Save_State,app:^host.App,out:[]Slot,all:=false) -> (count:i
         if count>=len(out) {break}
         name:=strings.trim_suffix(entry.name,EXTENSION)
         if len(name)==len(entry.name) || !slot_valid(name) {continue}
-        slot:=slot_of(entry.fullpath,name)
+        slot:=slot_of(app,entry.fullpath,name)
         if slot.error==.Not_Found || (slot.error!=.None && !all) {continue}
         out[count]=slot;count+=1
     }

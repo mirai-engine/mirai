@@ -91,7 +91,7 @@ Audio_Source :: struct {
     playing:bool,
     plays:u32, // a change starts the sound again from its start, also one that ended
     start_tick:u64 `mirai:"hidden"`, // simulation tick it started at: heard from then on, and ended once past its length; zero starts locally
-    spatial:bool, // placed at the entity and heard from the listener: from its direction, attenuated and dulled by the air
+    spatial:bool, // placed at the entity and heard from the listener: from its direction, attenuated and dulled by the air; an Audio_Occlusion beside it places it too (Audio_Occlusion.spatial)
     attenuation:Attenuation_Model `mirai:"local"`, // how it falls between min_distance and max_distance
     min_distance:f32 `mirai:"local,min=0,unit=m"`,
     max_distance:f32 `mirai:"local,min=0,unit=m"`,
@@ -109,17 +109,26 @@ Audio_Source :: struct {
 
 AUDIO_SOURCE_DEFAULT :: Audio_Source{bus=BUS_EFFECTS,volume=1,pitch=1,playing=true,attenuation=.Inverse,min_distance=1,max_distance=20,rolloff=1,near_radius=1,spread=2,directivity_power=1}
 
-// A spatial source that what collides between it and the listener hides:
+// A source that what collides between it and the listener hides, placed at
+// its entity for it whether or not it says spatial (source_heard):
 // Audio_Source_State.occlusion is the part of it out of sight, 0 to 1, which
 // follows over fade seconds; what is hidden is heard through what hides it,
 // as its Audio_Material lets through.
-@(component,description="Makes a spatial sound muffled as far as something solid stands between it and the listener.")
+@(component,description="Places the sound of its entity and muffles it as far as something solid stands between it and the listener.")
 Audio_Occlusion :: struct {
     radius:f32 `mirai:"min=0,unit=m"`, // of the sphere the sound comes from, so a wall hides it a part at a time; 0: a point
     fade:f32 `mirai:"min=0,unit=s"`,
+    spatial:bool, // makes its Audio_Source spatial; off: that is as the source says, and one that is not is never hidden
 }
 
-AUDIO_OCCLUSION_DEFAULT :: Audio_Occlusion{radius=1,fade=0.15}
+AUDIO_OCCLUSION_DEFAULT :: Audio_Occlusion{radius=1,fade=0.15,spatial=true}
+
+// A source as it is heard: spatial too when the Audio_Occlusion of its entity says so.
+source_heard :: proc(source:Audio_Source,occlusions:^core.Table(Audio_Occlusion,$A),e:core.Entity) -> Audio_Source {
+    heard:=source
+    if occlusion,hides:=core.get(occlusions,e);hides {heard.spatial||=occlusion.spatial}
+    return heard
+}
 
 // What a body lets through of a sound it hides, per band: below 800 Hz, 800
 // Hz to 8 kHz and above. A body without one lets through as
@@ -433,14 +442,14 @@ sources_update :: proc(sources:^core.Table(Audio_Source,$A),states:^core.Table(A
     for row in core.each_changed(sources,&changes) {
         e:=core.entity_at(sources,row)
         state,_:=core.get(states,e)
-        source_set(voices,m,app,&hearing,listeners,core.at(sources,row),e,&state,problems,time)
+        source_set(voices,m,app,&hearing,listeners,source_heard(core.at(sources,row),hearing.occlusions,e),e,&state,problems,time)
         state_put(states,e,state)
     }
     for i:=len(voices.entries.entities)-1;i>=0;i-=1 {
         e:=voices.entries.entities[i]
         source,_:=core.get(sources,e)
         state,_:=core.get(states,e)
-        voice_follow(voices,m,app,&hearing,listeners,source,e,dt,&state,problems,time)
+        voice_follow(voices,m,app,&hearing,listeners,source_heard(source,hearing.occlusions,e),e,dt,&state,problems,time)
         state_put(states,e,state)
     }
     voices_assign(voices,m,&hearing,listeners,sources,states)

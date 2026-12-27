@@ -353,3 +353,40 @@ released_materials_reach_only_the_instances_showing_their_own_layers :: proc(t:^
     testing.expect_value(t,kept,1)
     testing.expect_value(t,sync_frame(f),0)
 }
+
+// Added, a Light_Emission finds the one slot that emits; with none or several
+// it shows slot 0, and several are a problem. A slot given wins.
+@(test)
+a_light_emission_finds_the_one_slot_that_emits :: proc(t:^testing.T) {
+    Case :: struct {name:string,emitting:bit_set[0..<3],emission:Light_Emission,slot:int,problem:bool}
+    for c in ([]Case{
+        {"the last alone",{2},LIGHT_EMISSION_DEFAULT,2,false},
+        {"the first alone",{0},LIGHT_EMISSION_DEFAULT,0,false},
+        {"none",{},LIGHT_EMISSION_DEFAULT,0,false},
+        {"two",{1,2},LIGHT_EMISSION_DEFAULT,0,true},
+        {"a slot given",{2},{slot=1},1,false},
+        {"slot 0 given",{2},{slot=0},0,false},
+        {"one of two given",{1,2},{slot=2},2,false},
+    }) {
+        f:=new(Sync_Fixture);defer free(f)
+        if !sync_fixture_init(t,f) {return}
+        defer sync_fixture_destroy(f)
+        f.assets.shapes[.Cube].slot_count=3
+        e:=sync_cube(f,0)
+        values:=MATERIAL_VALUES_DEFAULT
+        roughness:=[3]f32{0.2,0.4,0.6} // tells the slots apart
+        for slot in 0..<3 {
+            testing.expect(t,material_value(&values,"roughness",roughness[slot],slot))
+            if slot in c.emitting {testing.expect(t,material_value(&values,"emission",{9,9,9,0},slot))}
+        }
+        core.add(&f.world.values,e,values)
+        core.add(&f.world.rects,e,RECT_LIGHT_DEFAULT)
+        core.add(&f.world.emissions,e,c.emission)
+        problems:=new(core.Problems);defer free(problems)
+        sync_frame(f,problems=problems)
+        if !testing.expect_value(t,len(f.renderer.scene.lights),1) {return}
+        shown:=host.assets_material_values(&f.assets,transmute(u32)f.renderer.scene.lights[0].size.w)
+        testing.expectf(t,shown.roughness==roughness[c.slot],"%s: slot %d, not one of roughness %v",c.name,c.slot,shown.roughness)
+        testing.expectf(t,(core.problem_find(problems,e,"render.light_emission")!=nil)==c.problem,"%s",c.name)
+    }
+}

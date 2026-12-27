@@ -31,6 +31,57 @@ ui_audit_document :: proc(ctx:^ui.Context,c:^Checked_Interface,sizes:[][2]int) -
     return frames if ok else nil
 }
 
+// What lays the interfaces of a project out with no game, at the values their
+// bindings start with. It points at itself.
+@(private)
+Ui_Audit :: struct {
+    p:^Project,
+    ctx:ui.Context,
+    assets:host.Assets,
+    app:host.App,
+    types:Bind_Types,
+}
+
+@(private)
+ui_audit_open :: proc(p:^Project) -> ^Ui_Audit {
+    a,error:=new(Ui_Audit)
+    if error!=nil {return nil}
+    a.p=p
+    if !ui.context_init(&a.ctx,{}) {free(a);return nil}
+    a.assets={registry=p.registry,types=p.types,allocator=context.temp_allocator}
+    a.app={assets=&a.assets,allocator=context.temp_allocator}
+    a.ctx.game.user=&a.ctx
+    a.ctx.game.texts=host.app_texts(&a.app)
+    a.ctx.game.prompts=proc(user:rawptr,action:u64,family:ui.Prompt_Family,out:[]ui.Prompt) -> int {
+        if action==0 || len(out)==0 {return 0}
+        out[0]={input=.South,family=family}
+        return 1
+    }
+    a.ctx.game.marker=proc(user:rawptr,target:base.Entity,point:[3]f32,m:ui.Marker) -> (ui.Marker_Point,bool) {
+        c:=(^ui.Context)(user)
+        return {viewport={0,0,c.size.x,c.size.y},distance=10,opacity=1},true
+    }
+    return a
+}
+
+@(private)
+ui_audit_close :: proc(a:^Ui_Audit) {
+    if a==nil {return}
+    bind_types_free(&a.types)
+    ui.context_destroy(&a.ctx)
+    free(a)
+}
+
+// Lays an interface out at each size; nil when it does not load. problems
+// gets why, and what it binds that the game lacks.
+@(private)
+ui_audit_file :: proc(a:^Ui_Audit,id:base.Asset_Id,sizes:[][2]int,problems:^[dynamic]Bind_Problem) -> []ui.Audit_Frame {
+    checked:Checked_Interface
+    defer checked_interface_destroy(&checked)
+    interface_prepare_file(&checked,problems,&a.types,context.allocator,a.p.assets,a.p.info,id,{},a.ctx.game.texts)
+    return ui_audit_document(&a.ctx,&checked,sizes)
+}
+
 @(private)
 ui_audit_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> int {
     if len(args)<3 || len(args)%2!=1 || args[0]!="json" && args[0]!="text" {return 2}
@@ -41,24 +92,9 @@ ui_audit_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> in
         if !ok || n<=0 || n>65535 {return 2}
         sizes[i/2][i%2]=n
     }
-    ctx:ui.Context
-    if !ui.context_init(&ctx,{}) {fmt.wprintln(errors,"cannot initialize UI layout");return 1}
-    defer ui.context_destroy(&ctx)
-    assets:=host.Assets{registry=p.registry,types=p.types,allocator=context.temp_allocator}
-    app:=host.App{assets=&assets,allocator=context.temp_allocator}
-    ctx.game.user=&ctx
-    ctx.game.texts=host.app_texts(&app)
-    ctx.game.prompts=proc(user:rawptr,action:u64,family:ui.Prompt_Family,out:[]ui.Prompt) -> int {
-        if action==0 || len(out)==0 {return 0}
-        out[0]={input=.South,family=family}
-        return 1
-    }
-    ctx.game.marker=proc(user:rawptr,target:base.Entity,point:[3]f32,m:ui.Marker) -> (ui.Marker_Point,bool) {
-        c:=(^ui.Context)(user)
-        return {viewport={0,0,c.size.x,c.size.y},distance=10,opacity=1},true
-    }
-    types:Bind_Types
-    defer bind_types_free(&types)
+    audit:=ui_audit_open(p)
+    if audit==nil {fmt.wprintln(errors,"cannot initialize UI layout");return 1}
+    defer ui_audit_close(audit)
     docs:=make([dynamic]Ui_Audit_Document,context.temp_allocator)
     problems:=make([dynamic]Bind_Problem,context.temp_allocator)
     result:Ui_Audit_Result
@@ -66,13 +102,7 @@ ui_audit_command :: proc(p:^Project,args:[]string,output,errors:io.Writer) -> in
         if file.kind!=asset.KIND_UI {continue}
         doc:=Ui_Audit_Document{path=file.path}
         clear(&problems)
-        checked:Checked_Interface
-        defer checked_interface_destroy(&checked)
-        if file.id!={} {
-            interface_prepare_file(&checked,&problems,&types,context.allocator,p.assets,p.info,
-                                   file.id,{},ctx.game.texts)
-            doc.frames=ui_audit_document(&ctx,&checked,sizes)
-        }
+        if file.id!={} {doc.frames=ui_audit_file(audit,file.id,sizes,&problems)}
         messages:=make([dynamic]string,context.temp_allocator)
         for &problem in problems {append(&messages,bind_problem_text(p.assets,&problem))}
         if doc.frames==nil && len(messages)==0 {append(&messages,"could not load or lay out interface")}

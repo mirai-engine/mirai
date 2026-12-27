@@ -30,7 +30,9 @@ import "mirai:std/serial"
 //                                 scene.write do; an asset that does not
 //                                 exist yet is made
 //   check [<asset>...]            what the assets, all without one, would fail
-//                                 with in the game
+//                                 with in the game; of an interface also, as
+//                                 advice, what mirai ui audit and, without
+//                                 assets, mirai texts missing say (ui_check.odin)
 //   texts list                    every key and what it says in each language,
 //                                 as the CSV translators take
 //   texts set <key> <language> <text>   makes a key say a text in a language,
@@ -183,6 +185,7 @@ Written :: struct {
     first:string, // a scene: the first thing that is, in the temporary allocator
     followed:int, // an interface: the files that use it as a widget and were written to follow its parameters
     made,removed:int,
+    derived:[]string, // a scene: what the document left to derive and what it became, in the temporary allocator
     stored:[]escene.Stored, // a scene: the components of the game the file stored with another layout, now written with the game's
 }
 
@@ -649,6 +652,7 @@ command_write :: proc(run:^Run,args:[]string) -> int {
     fmt.wprintf(run.output,"%s: %s, %d made and %d removed",written.path,state,written.made,written.removed)
     if written.followed>0 {fmt.wprintf(run.output,"; %d files that use it follow its parameters",written.followed)}
     fmt.wprintln(run.output)
+    for line in written.derived {fmt.wprintfln(run.output,"%s: %s",written.path,line)}
     for entry in written.stored {
         fmt.wprintf(run.output,"%s: %s is now stored with the layout of the game",written.path,entry.component)
         if len(entry.removed)>0 {fmt.wprintf(run.output,"; the stored fields %v, which it has under no name now, were lost",entry.removed)}
@@ -679,6 +683,7 @@ command_check :: proc(run:^Run,args:[]string) -> int {
         ui_check(run.p,ids[:],&problems,run.errors)
         for &problem in problems {fmt.wprintln(run.output,bind_problem_text(run.p.assets,&problem))}
         count=len(problems)
+        ui_advise(run.p,ids[:],run.output)
     case .Scene:
         count=scene_check(run,args)
     }
@@ -755,6 +760,7 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
             if flat:=far.far_flat_blends(&run.p.registry,found.id);flat>0 {
                 fmt.sbprintfln(&said,"%s: advice: %d blended surfaces lie flat on opaque ones: give their materials alpha_mode Decal, which changes the surface under them before it is lit, in one pass, shadowed as it is",scene.shown,flat)
             }
+            sections_advise(run.p.assets,scene.path,&said,scene.shown)
             left:=make([dynamic]far.Far_Left_Out,context.temp_allocator)
             far.far_decals_left_out(&run.p.registry,found.id,&left,context.temp_allocator)
             for each in left {
@@ -774,7 +780,7 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
 
 // Raise it when the check says something else of the same scenes and types: every key moves.
 @(private="file")
-SCENE_KEYS_VERSION :: 5
+SCENE_KEYS_VERSION :: 6
 // In the build folder of the project: what the last check of all its scenes said of each.
 SCENE_KEYS_FILE :: "scenes.keys"
 

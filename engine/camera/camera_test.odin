@@ -73,6 +73,52 @@ a_camera_above_the_walls_it_sees_is_not_pulled_in_by_them :: proc(t:^testing.T) 
     }
 }
 
+// Automatic, the probe is the sphere around the eye that holds the near plane
+// of the lens, also shifted and as wide as 32:9; a radius given, 0 too, stays.
+@(test)
+an_automatic_probe_holds_the_near_plane_of_the_lens :: proc(t:^testing.T) {
+    lens:=render.Camera{fov=1,near=0.1}
+    Case :: struct {name:string,radius:f32,lens:render.Camera,want:f32} // want below 0: that of the corner
+    for c in ([]Case{
+        {"given",0.4,lens,0.4},
+        {"none",0,lens,0},
+        {"automatic",PROBE_RADIUS_AUTO,lens,-1},
+        {"nearer",PROBE_RADIUS_AUTO,{fov=1,near=0.02},-1},
+        {"narrow",PROBE_RADIUS_AUTO,{fov=0.4,near=0.1},-1},
+        {"shifted",PROBE_RADIUS_AUTO,{fov=1,near=0.1,shift={0.5,-0.25}},-1},
+        {"the default lens",PROBE_RADIUS_AUTO,{},-1},
+        {"orthographic",PROBE_RADIUS_AUTO,{projection=.Orthographic,near=0.1,height=14},0},
+    }) {
+        want:=c.want
+        if want<0 {
+            near:=c.lens.near>0?c.lens.near:render.CAMERA_DEFAULT.near
+            top:=near*math.tan((c.lens.fov>0?c.lens.fov:render.CAMERA_DEFAULT.fov)/2)
+            want=linalg.length([3]f32{top*32/9*(1+abs(c.lens.shift.x)),top*(1+abs(c.lens.shift.y)),near})
+        }
+        got:=probe_radius_of(c.radius,c.lens)
+        testing.expectf(t,close(got,want,1e-5),"%s: %v, not %v",c.name,got,want)
+    }
+    // Followed, the arm sweeps that sphere.
+    f:=test_make(t)
+    if f==nil {return}
+    defer test_free(f)
+    camera,body:=core.create(&f.entities),core.create(&f.entities)
+    test_place(f,body,{});test_place(f,camera,{})
+    core.add(&f.transforms,camera,core.Transform{rotation=1,scale={1,1,1}})
+    test_world_settle(&f.w)
+    follow:=CAMERA_FOLLOW_DEFAULT
+    testing.expect_value(t,follow.probe_radius,PROBE_RADIUS_AUTO)
+    follow.target=body
+    state:Camera_Follow_State
+    follow_one(camera,&follow,&state,body,&f.transforms,core.read(&f.worlds),core.read(&f.parents),core.read(&f.moves),1,nil,{dt=0.1,alpha=1},0.1,&lens)
+    testing.expect_value(t,state.arm.probe_radius,probe_radius_of(PROBE_RADIUS_AUTO,lens))
+    setup:=camera_preset(.Third_Person)
+    for c in ([]struct {radius:f32,valid:bool}{{PROBE_RADIUS_AUTO,true},{0,true},{-0.5,false}}) {
+        setup.follow.probe_radius=c.radius
+        testing.expectf(t,(setup_invalid(setup)=="")==c.valid,"%v",c)
+    }
+}
+
 @(test)
 a_blend_changes_the_layers_when_the_view_arrives_not_when_it_leaves :: proc(t:^testing.T) {
     from:=render.View_Pose{rotation=mm.Quat(1),fov=1,near=0.1,far=100}

@@ -51,7 +51,9 @@ a [modal screen](../ui.md#screens) with its own [page history](expressions.md#pa
 
 ## Audit layouts
 
-From the project folder, check every `.ui` document at several window sizes on the CPU.
+`mirai ui check` lays out at three sizes the interfaces that changed since its last run and prints
+their issues, and with no path what the texts lack, as advice. For a report that fails on them,
+check every `.ui` document at several window sizes on the CPU.
 
 ```sh
 mirai ui audit --sizes 1280x720,1440x900,1920x1080 --json

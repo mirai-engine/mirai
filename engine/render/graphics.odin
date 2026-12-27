@@ -95,7 +95,7 @@ Graphics_Settings :: struct {
     frame_generation:bool `mirai:"graphics=Frame generation"`, // a technique that generates frames (FSR 3.1) shows one between each two, with the memory of its passes and half a frame more of latency; frame_limit and vsync count the frames shown
     show_fps:bool `mirai:"graphics=Show FPS"`, // the frames per second in the editor and the game
     texture_memory:u32 `mirai:"min=0,max=65536,unit=MB,section=Memory,advanced"`, // GPU memory of textures, past which they load without their largest levels; 0: a share of the device's past a reserve (graphics_texture_pool_megabytes)
-    geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
+    geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // the most GPU memory of the pages of streamed meshes, taken as the views ask for them; 0: as much as they ask for past that of gpu.DEFAULT_SETTINGS, from what the textures leave (graphics_geometry_pool)
 }
 
 // Without a device: the High preset. The views draw 83 % of the lines they
@@ -350,6 +350,21 @@ graphics_texture_pool_megabytes :: proc(memory:u64) -> u32 {
     return max(u32(f64(free)*GRAPHICS_TEXTURE_POOL_SHARE),GRAPHICS_TEXTURE_POOL_MIN)
 }
 
+// The bytes the pages of streamed meshes take at most when their memory is
+// automatic, and how many of them, the last, come out of the texture pool
+// while the views ask for them (gpu.Settings.page_pool_shared): half of an
+// automatic texture pool past its minimum. Textures of a size chosen by hand
+// keep it, and the pages take what that leaves of the automatic pool. A device
+// that does not say its memory gives them the default alone.
+graphics_geometry_pool :: proc(memory:u64,texture_megabytes:u32) -> (bytes,shared:u64) {
+    bytes=gpu.DEFAULT_SETTINGS.page_pool_bytes
+    if memory==0 {return}
+    pool:=graphics_texture_pool_megabytes(memory)
+    if texture_megabytes>0 {return bytes+u64(pool-min(texture_megabytes,pool))<<20,0}
+    shared=u64(pool-GRAPHICS_TEXTURE_POOL_MIN)/2<<20
+    return bytes+shared,shared
+}
+
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
@@ -385,7 +400,8 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     case device.memory>0:          s.texture_pool_megabytes=graphics_texture_pool_megabytes(device.memory)
     case:                          s.texture_pool_megabytes=gpu.DEFAULT_SETTINGS.texture_pool_megabytes
     }
-    s.page_pool_bytes=quality.geometry_memory>0?u64(quality.geometry_memory)<<20:gpu.DEFAULT_SETTINGS.page_pool_bytes
+    if quality.geometry_memory>0 {s.page_pool_bytes,s.page_pool_shared=u64(quality.geometry_memory)<<20,0}
+    else {s.page_pool_bytes,s.page_pool_shared=graphics_geometry_pool(device.memory,quality.texture_memory)}
     return s
 }
 

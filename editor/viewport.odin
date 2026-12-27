@@ -1190,7 +1190,8 @@ reach_draw :: proc(s:^Session,w:core.World_Ref) {
     for e in s.selection.entities {
         if !entity_alive(w,e) || entity_hidden(w,e) {continue}
         world:=entity_world(w,e)
-        if source,ok:=entity_get(w,e,eaudio.Audio_Source);ok && source.spatial {
+        occlusion,_:=entity_get(w,e,eaudio.Audio_Occlusion)
+        if source,ok:=entity_get(w,e,eaudio.Audio_Source);ok && (source.spatial || occlusion.spatial) {
             // Where it starts to fall, and fainter, where it stops falling.
             near,far:=source.min_distance>0?source.min_distance:1,source.max_distance>0?source.max_distance:100
             stroke_sphere(ctx,v,world.position,near,REACH_SOUND)
