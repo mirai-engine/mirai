@@ -21,7 +21,7 @@ import mm "mirai:std/math"
 MAX_SOURCE_SIDE :: 1<<15
 MAX_SOURCE_PIXELS :: 1<<28
 // Changes when build would give other bytes for the same image and options.
-BUILD_VERSION :: 15
+BUILD_VERSION :: 16
 
 RDO_LAMBDA_DEFAULT :: 30
 RDO_LAMBDA_MAX :: 100
@@ -228,6 +228,7 @@ texel_write :: proc "contextless" (texels:[]u8,format:Source_Format,at:int,value
 Encoding :: enum u8 {
     Blocks,       // BC1, BC5, BC6H or BC7 by use (stored_format)
     Uncompressed, // RGBA8, RGBA16 or RGBA16F, by what the source holds
+    Auto_Data,    // keep small lookup tables at source precision, otherwise blocks
 }
 
 // Where a channel of a built texture comes from: the same channel of the
@@ -325,7 +326,7 @@ settings_hash :: proc(options:Build_Options) -> u64 {
     hash:=base.hash_combine(kind,u64(transmute(u32)options.alpha_coverage))
     if options.alpha_fill>0 {hash=base.hash_combine(hash,u64(transmute(u32)options.alpha_fill)|1<<32)}
     hash=base.hash_combine(hash,u64(rdo_lambda(options)))
-    if options.encoding==.Blocks {hash=base.hash_combine(hash,base.name_hash("gpu-bcn"))}
+    if options.encoding!=.Uncompressed {hash=base.hash_combine(hash,base.name_hash("gpu-bcn"))}
     if options.cells!={} {hash=base.hash_combine(hash,u64(options.cells.x)|u64(options.cells.y)<<32)}
     if options.channels!={} {
         c:=options.channels
@@ -343,7 +344,9 @@ settings_hash :: proc(options:Build_Options) -> u64 {
 // opaque or has a negative channel, which BC6H cannot keep (RGBA16F).
 // LDR color and data maps with non-opaque alpha use BC7; opaque data maps use BC1.
 stored_format :: proc(source:Source,options:Build_Options) -> asset.Texture_Format {
-    if options.encoding==.Uncompressed || options.keep_precision && source.format!=.RGBA8 {
+    // A block can span unrelated rows of a lookup table. At 64 texels RGBA8 costs only 256 B.
+    tiny:=options.encoding==.Auto_Data && source.width*source.height<=64
+    if tiny || options.encoding==.Uncompressed || options.keep_precision && source.format!=.RGBA8 {
         switch source.format {
         case .RGBA8: return .RGBA8
         case .RGBA16: return .RGBA16

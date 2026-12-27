@@ -9,6 +9,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import cimage "mirai:cook/image"
 import "mirai:cook/prefab"
 import importer "mirai:cook/import"
 import "mirai:project"
@@ -124,6 +125,29 @@ import_run :: proc(store_root:string,args:..string) -> Result {
     if len(args)>0 {append(&all,"--store",store_root)}
     code:=command(all[:],strings.to_writer(&output),strings.to_writer(&errors),test_library)
     return {code,strings.to_string(output),strings.to_string(errors)}
+}
+
+@(test)
+tiny_data_lookup_tables_keep_each_texel_on_import :: proc(t:^testing.T) {
+    root,folder:=test_project(t,"data-lut")
+    if root=="" {return}
+    path:=fmt.tprintf("%s/lookup.png",folder)
+    pixels:[16*4*4]u8
+    for &value,i in pixels {value=u8((i*73+i/64*31)%256)}
+    if !testing.expect_value(t,cimage.image_write(path,{pixels=pixels[:],width=16,height=4}),
+                             cimage.Error.None) {return}
+    result:=import_run(fmt.tprintf("%s/store",root),path,"--data")
+    if !testing.expect(t,result.code==0,result.err) {return}
+    output:=fmt.tprintf("%s/lookup.tex",folder)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    file:asset.Asset
+    if !testing.expect_value(t,asset.asset_load(&file,output),asset.Error.None) {return}
+    defer asset.asset_close(&file)
+    view,view_error:=asset.texture_view(&file,&types)
+    if !testing.expect_value(t,view_error,asset.Error.None) {return}
+    testing.expect_value(t,view.info.format,asset.Texture_Format.RGBA8)
+    testing.expect(t,view.info.width==16 && view.info.height==4 && .Srgb not_in view.info.flags)
+    testing.expect(t,slice.equal(asset.texture_mip(view,0),pixels[:]))
 }
 
 @(private="file")

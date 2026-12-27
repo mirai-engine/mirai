@@ -829,7 +829,7 @@ a_radiance_image_becomes_an_hdr_texture :: proc(t:^testing.T) {
     for _ in 0..<8 {append(&hdr,200,200,200,135)} // 100
     _=os.write_entire_file(path,hdr[:])
     testing.expect_value(t,source_kind(path),Source_Kind.Image)
-    report,error:=import_test(t,path,{world=prefab.import_world(t)})
+    report,error:=import_test(t,path,{world=prefab.import_world(t),image=.Color})
     defer importer.report_destroy(&report)
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     a:asset.Asset

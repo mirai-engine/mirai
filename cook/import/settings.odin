@@ -74,7 +74,7 @@ Sound_Coding :: enum u8 {
 }
 
 Import_Settings :: struct {
-    textures:textures.Encoding, // .Blocks by use; .Uncompressed by source precision
+    textures:Maybe(textures.Encoding), // default to blocks except for tiny standalone data images
     rdo_lambda:int,             // of textures in blocks, up to textures.RDO_LAMBDA_MAX: how much error their rate-distortion optimization trades for files that compress smaller. 0: textures.RDO_LAMBDA_DEFAULT; below 0: none
     image:Image_Use,            // of an image imported on its own
     alpha_coverage:f32,         // of an image imported on its own, above 0: the cutoff of the masked material that shows it, whose coverage every level keeps

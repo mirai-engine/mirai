@@ -2037,6 +2037,53 @@ history_replays_requests_between_ticks_once_without_copying_on_inspection :: pro
 }
 
 @(test)
+scenarios_leave_the_scene_bytes_and_history_alone :: proc(t:^testing.T) {
+    f:=probe_open(t);if f==nil {return}
+    s:=&f.s
+    api_state(s).step_frame=probe_frame
+    probe_call(f,"play.stop","{}")
+    root:=base.test_folder(t,"scenario-scene")
+    if root=="" {return}
+    s.assets_root=fmt.tprintf("%s/assets",root)
+    os.make_directory_all(s.assets_root)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=s.assets_root,capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    f.app.assets=&assets
+    defer f.app.assets=nil
+    defer host.app_content_destroy(&f.app)
+    if !testing.expect_value(t,test_document_write(s,"main.scene"),Document_Error.None) {return}
+    file:=document_file(s.document)
+    before,read:=os.read_entire_file(file,context.temp_allocator)
+    if !testing.expect(t,read==nil && len(before)>0) {return}
+    path:=fmt.tprintf("%s/play.mirai",root)
+    // A prepare step can resolve authored component values from the assets it loads.
+    prepare :: proc(data,shared,editor,app:rawptr) {
+        world:=cast(^Probe_World)data
+        core.edit_at(&world.transforms,0).position.x=42 if world.time.playing else 7
+    }
+    f.info.steps=[]core.Step_Info{{prepare=true,call=prepare}}
+    f.info.order[.Game][.Fixed]=[]i32{0}
+    scenario:=`{"scene":"main.scene","steps":[
+        {"method":"play.step","params":{"for":2}},
+        {"method":"play.check","params":{"conditions":[
+            {"entity":"Hero","field":"Transform.position.x","compare":"Equal","value":42}
+        ]}}
+    ]}`
+    if !testing.expect(t,os.write_entire_file(path,scenario)==nil) {return}
+    for rollback in ([]bool{false,true}) {
+        err,result:=probe_call(f,"play.scenario.run",fmt.tprintf(
+            `{{"path":%s,"rollback":%v}}`,serial.text_quote(path),rollback))
+        testing.expect(t,err.code==0 && api.json_member(result,"passed")=="true",result)
+        world:=cast(^Probe_World)f.data
+        testing.expect_value(t,core.at(&world.transforms,0).position.x,f32(1))
+        after,read_error:=os.read_entire_file(file,context.temp_allocator)
+        testing.expect(t,read_error==nil && slice.equal(before,after),"Play rewrote main.scene")
+        testing.expect_value(t,len(f.edits.steps),0)
+    }
+}
+
+@(test)
 scenario_batches_release_each_world_and_restart_at_tick_zero :: proc(t:^testing.T) {
     f:=probe_open(t,with_history=true);if f==nil {return}
     api_state(&f.s).step_frame=probe_frame

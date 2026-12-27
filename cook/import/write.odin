@@ -1045,6 +1045,7 @@ import_texture :: proc(path:string,options:Import_Options={},allocator:=context.
             ok=writer_fail(&w,read_error==.Not_Found?Error_Code.Not_Found:Error_Code.Read,"%s could not be read: %v",path,read_error)
         } else {
             use:=options.image
+            if use==.Data && options.textures==nil {w.options.textures=.Auto_Data}
             source:=w.source
             job:=Texture_Job{
                 name=filepath.stem(path),bytes=data,size=u64(len(data)),hash=base.hash64(data),

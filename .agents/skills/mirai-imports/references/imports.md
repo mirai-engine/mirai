@@ -165,14 +165,16 @@ box, `USP_` sphere, `UCP_` capsule, `-colonly` and `-convcolonly` only for colli
 
 ## Textures (`cook/textures`)
 
-- Normals go to `BC5`, HDR to `BC6H`, color to `BC7` and opaque data to `BC1`. The use of the image
-  decides between sRGB and linear, so a wrong use gives a wrong color without failing.
+- Standalone data images of up to 64 texels skip block compression by default so lookup table
+  entries stay independent. `--blocks` and `--uncompressed` override the size rule.
+- In blocks, normals go to `BC5`, HDR to `BC6H`, color and data with alpha to `BC7` and opaque data
+  to `BC1`. The image use decides between sRGB and linear.
 - Mips are averaged in linear light, normals are normalized again, and `alpha_coverage` keeps the
   leaves far away.
 - `.exr` (`movie.exr_decode`: scanline, half or float RGB with optional A, uncompressed or ZIP) and
-  `.hdr` are floats; a NaN of an EXR is 0 and an infinity the largest half. With alpha below 1, a
-  negative channel or `--uncompressed` they stay `RGBA16F`, which keeps RGB and alpha above 1; else
-  `BC6H`, which has no alpha.
+  `.hdr` are floats. An EXR NaN becomes 0 and an infinity the largest half. Uncompressed data,
+  alpha below 1 or a negative channel gives `RGBA16F`, which keeps RGB and alpha above 1.
+  Otherwise the format is `BC6H`, which has no alpha.
 - **A change in the output raises `BUILD_VERSION`.**
 
 ### Heightmaps (`cook/textures/heightmap.odin`)

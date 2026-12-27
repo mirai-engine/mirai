@@ -31,12 +31,12 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
 - A model writes meshes, materials, textures, skeletons, clips and a prefab: instantiate that.
 - An image is color unless its name says otherwise (`normal`, `_n`, `rough`, `metal`, `orm`, `_ao`,
   `height`, `mask`); force it: `--srgb`, `--data`, `--normal`, `--normal-green-down`, `--vectors`.
-- An import reads the source where it is and writes native files into `assets/` (`--folder`,
-  else the source's folder there) and its material programs into `shaders/`. Importing again
-  writes over them, keeping ids and your edits to materials, skeletons and clips. The rest is made
-  again whole. A renamed part is a new asset. Files are compressed as they are written.
-- Version the art a team made. Leave bulk exports that a tool can extract again out with
-  `.gitignore` and `.kaiignore`: only a reimport needs them, as it does an import-only plugin.
+- Standalone data images up to 64 texels skip block compression unless you pass `--blocks`.
+  Use `--uncompressed` to preserve larger lookup tables.
+- Imports read sources in place and write compressed files under `assets/` (in `--folder` or the
+  source folder) and programs in `shaders/`. Reimport keeps ids and edits to materials, skeletons
+  and clips. It rebuilds the rest. Renaming a part creates a new asset.
+- Version original art. Exclude reproducible exports with `.gitignore` and `.kaiignore`.
 - A mesh keeps only the colliders its source brings; placed, it collides only with them. An `Auto`
   `Collider` without them is its triangles when still, convex pieces of them when it moves.
 - A model faces -Z: `--front z` turns one that faces +Z, `negative_z` leaves it as read. `--rig`

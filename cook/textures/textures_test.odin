@@ -246,6 +246,26 @@ a_built_texture_is_saved_and_read_back_by_asset :: proc(t:^testing.T) {
 }
 
 @(test)
+small_data_tables_use_blocks_only_when_requested :: proc(t:^testing.T) {
+    pixels:[65*4]u8
+    for &value in pixels {value=255}
+    for c in ([]struct{w,h:int,encoding:Encoding,alpha:u8,format:asset.Texture_Format}{
+        {16,4,.Auto_Data,0,.RGBA8},
+        {8,8,.Auto_Data,255,.RGBA8},
+        {13,5,.Auto_Data,0,.BC7},
+        {13,5,.Auto_Data,255,.BC1},
+        {16,4,.Blocks,0,.BC7},
+        {8,8,.Blocks,255,.BC1},
+        {13,5,.Uncompressed,0,.RGBA8},
+    }) {
+        pixels[3]=c.alpha
+        source:=rgba8(pixels[:c.w*c.h*4],c.w,c.h)
+        testing.expect_value(t,stored_format(source,{encoding=c.encoding}),c.format)
+    }
+    testing.expect(t,settings_hash({encoding=.Auto_Data})!=settings_hash({encoding=.Blocks}))
+}
+
+@(test)
 color_and_data_with_alpha_are_bc7_opaque_data_is_bc1_and_hdr_is_bc6h :: proc(t:^testing.T) {
     opaque:=[]u8{10,20,30,255,40,50,60,255}
     cutout:=[]u8{10,20,30,255,40,50,60,0}
