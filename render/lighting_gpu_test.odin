@@ -98,6 +98,21 @@ lighting_with_and_without_a_direct_reader_agrees :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, wrong == 0, "%v: reader changed %d HDR channels beyond half-float rounding", c, wrong)
 	}
+	// A pipeline without direct light shows none of what these lights give.
+	unlit: [3][W * H * 4]f16
+	for &image, i in unlit {
+		if i == 2 {testing.expect(t, scene_lights_given(r, nil, {}, {sky = {0.2, 0.3, 0.5}}), r.error)}
+		pipeline: Render_Pipeline_Handle
+		if i > 0 {
+			error: string
+			pipeline, error = renderer_pipeline(r, {passes = {{stage = .Geometry}, {stage = .Composite}, {stage = .Output}}, jitter = .None})
+			if !testing.expect(t, pipeline != 0, error) {return}
+		}
+		testing.expect(t, renderer_main_pipeline(r, pipeline))
+		if !testing.expect(t, renderer_frame(r, {camera = camera, offscreen = true}), r.error) {return}
+		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image[:]))) {return}
+	}
+	testing.expect(t, unlit[0] != unlit[1] && unlit[1] == unlit[2])
 	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
 	count, _ := renderer_pipeline_records(r, 0, renderer_pipelines_asked(r), records)
 	seen := false

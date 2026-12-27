@@ -417,14 +417,15 @@ Frame_Targets :: struct {
 	rest:                    rhi.Texture, // RG32 uint: where the vertex hook moved each pixel from where it rests (rest.comp), while a batch gives it values
 	normal:                  rhi.Texture, // packed shading normal for surface or postprocess readers
 	motion:                  rhi.Texture,
-	post_hdr,post_ldr:        [2]rhi.Texture, // transient targets of the PostProcess stack (targets.odin)
+	post_hdr:                [2]rhi.Texture, // transient targets of the PostProcess stack (targets.odin)
+	post_ldr:                rhi.Texture, // the same after the tonemap, where the effects take turns with ldr
 	depth_copy:              rhi.Texture, // signed reversed Z of the merged nested views
 	direct:                  rhi.Texture,
 	display:                 rhi.Texture, // composite output shown by tonemap (debug views)
 	scene_copy:              rhi.Texture, // a copy of display that a pass reads while it writes display: what a layer of glass is drawn over, with the levels that blur it (glass_levels.comp), and what distortion displaces (distortion.odin); made on first refraction or distortion
 	distortion:              rhi.Texture, // RGBA16 float: how far the Blend stage displaces each pixel of display, in uv, and the depth of what displaces it by weight (pass_distortion_begin); made while the view distorts
 	distortion_source:       rhi.Texture, // while a wet layer still needs the original scene copy
-	subsurface:              [2]rhi.Texture, // of the pixels with a subsurface, the light to spread and that light spread across the view (subsurface.comp); made when the view first shows one
+	subsurface:              [2]rhi.Texture, // of the pixels with a subsurface, the light to spread and that light spread across the view (subsurface.comp); transient targets of a shot that shows one
 	aux_depth:               rhi.Texture, // depth attachment of nested cameras or blends sampling the opaque depth
 	water_zbuffer:           rhi.Texture, // D32: the nearest surface of water at each pixel, which its light tests as equal (water.odin); made while the view draws one
 	water_points_z:          rhi.Texture, // the same at the points of its light
@@ -635,6 +636,7 @@ View_State :: struct {
 	prev_slot:u8, // the local view of the previous camera
 	prev_resolution:Vec2, // what the frame before drew of the targets at the internal resolution, pixels
 	has_previous:bool,
+	raster_seen:[2]int, // the instances and slots, and the nested views, of its last frame (raster_view_open)
 	generated:bool, // the frame being recorded generated the image shown before its own (Targets.generated)
 	frames:u64, // it was drawn: the turn of its histories
 	turn:u64,   // frames drawn since its last discontinuity (view_camera_cut): the turn of its jitter and of the pixels that share a ray, so what follows a cut does not depend on what was drawn before it
@@ -1009,6 +1011,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	}
 	if r.visibility_shading.list != 0 {rhi.buffer_destroy(d, r.visibility_shading.list)}
 	if r.visibility_shading.args != 0 {rhi.buffer_destroy(d, r.visibility_shading.args)}
+	if r.visibility_shading.tiles != 0 {rhi.buffer_destroy(d, r.visibility_shading.tiles)}
 	points_destroy(r)
 	ground_destroy(r)
 	sky_bakes_destroy(r)
@@ -2176,14 +2179,12 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	traced := old.sun_shadows != settings.sun_shadows || local
 	layers := old.glass_layers != settings.glass_layers
 	resolution := old.resolution != settings.resolution || old.render_scale != settings.render_scale
-	// The targets of a pass turned off go.
-	unscattered := old.subsurface && !settings.subsurface
 	// The levels of the sun lie in the squares of an atlas of their count: another shape is another texture.
 	columns, rows := shadow_atlas_shape(shadow_sun_level_count(settings.sun_distance))
 	old_columns, old_rows := shadow_atlas_shape(shadow_sun_level_count(old.sun_distance))
 	reshaped := columns != old_columns || rows != old_rows
 	// Targets a frame in flight may still read.
-	if layers || resolution || unscattered {rhi.device_wait_idle(r.device)}
+	if layers || resolution {rhi.device_wait_idle(r.device)}
 	for view in views_all(r) {
 		t := &view.targets
 		if traced {t.taa_valid = false}
@@ -2192,7 +2193,6 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 			rhi.texture_destroy(r.device, t.shadow_atlas.depth)
 			t.shadow_atlas = {}
 		}
-		if unscattered {shared_targets_release(r, t.subsurface[:])}
 	}
 	if hardware != r.hardware_rt {
 		r.hardware_rt = hardware
@@ -2421,7 +2421,6 @@ opaque_targets_prepare :: proc(p: ^Pass) -> bool {
 		shared_target_release(r, t.rest)
 		t.rest = 0
 	}
-	if .Subsurface in p.surface_needs && !subsurface_targets(r, t) {return false}
 	return visibility_shade_prepare(p)
 }
 
@@ -2446,7 +2445,7 @@ ensure_highlight_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	t.highlight_height = max(u32(f32(t.output_height) / ui_scale(r) + 0.5), 8)
 	w, h := t.highlight_width, t.highlight_height
 	ok := target(r, nil, &t.highlight, w, h, .RG32_Float, {.Color_Target, .Sampled}, "highlight mask")
-	ok &&= target(r, nil, &t.highlight_depth, w, h, .D32_Float, {.Depth_Target}, "highlight depth")
+	ok &&= target(r, nil, &t.highlight_depth, w, h, .D32_Float, {.Depth_Target, .Transient}, "highlight depth")
 	ok &&= target(r, nil, &t.highlight_filtered, w, h, .RGBA8_Unorm, {.Sampled, .Storage}, "highlight filtered")
 	return ok
 }
@@ -2904,8 +2903,6 @@ surface_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Surface_Needs) 
 @(private)
 view_surface_needs :: proc(p: ^Pass, f: ^Gpu_Frame) -> (needs: Surface_Needs) {
 	needs = surface_needs(&p.r.scene, f)
-	if !p.camera.cinematic || !p.r.settings.subsurface || view_inspected(p.inspection) {
-		needs -= {.Subsurface}
-	}
+	if !subsurface_allowed(p) {needs -= {.Subsurface}}
 	return
 }

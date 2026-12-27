@@ -69,8 +69,27 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 		testing.expect(t, ok, error)
 	}
 
-	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Composite}, {stage = .Output}}}, "reads Direct, which no pass before it writes")
-	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Composite}, {stage = .Direct}, {stage = .Output}}}, "reads Direct, which no pass before it writes")
+	// Composite lights the view: it takes the points of the Direct stage when
+	// one ran before it, and a view without one has no direct light.
+	for passes in ([][]Render_Pass_Desc{
+		{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}, {stage = .Output}},
+		{{stage = .Geometry}, {stage = .Composite}, {stage = .Output}},
+		{{stage = .Geometry}, {stage = .Composite}, {stage = .Direct}, {stage = .Output}},
+	}) {
+		plan: Render_Plan
+		ok, error := plan_compile(&plan, {passes = passes}, buffer[:])
+		testing.expect(t, ok, error)
+		testing.expect_value(t, .Direct in plan.stages, passes[1].stage == .Direct)
+		testing.expect_value(t, plan.unlit, passes[1].stage != .Direct)
+		at := i8(plan.order_count - 2)
+		testing.expect_value(t, plan.lifetime[.Direct], Lifetime{at, at})
+		testing.expect_value(t, plan.lifetime[.Change], Lifetime{at, at})
+	}
+	early := []Render_Use{{.Direct, .Read, false}, {.Custom0, .Write, false}}
+	expect_error(t, {
+		passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Custom, name = "early", uses = early, record = nothing}, {stage = .Composite}, {stage = .Output}},
+		resources = []Render_Resource_Desc{{id = .Custom0, format = .RGBA16_Float}},
+	}, "reads Direct, which no pass before it writes")
 	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}}}, "no Output stage")
 	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Geometry}, {stage = .Output}}}, "second Geometry stage")
 	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry, uses = []Render_Use{{.Display, .Read, false}}}, {stage = .Output}}}, "declares its own resources")

@@ -22,21 +22,25 @@ omit or interleave stages.
    RG16F motion requires TAA, a declared reader or motion inspection.
    The main depth is reversed D32. Only a simultaneous depth attachment and sample, a temporal
    sheet or a nested view can require separate storage for opaque depth.
-   Ordinary opaque views bin visible pixels by program. `vis_shade.comp` reconstructs the
-   triangle, evaluates the material and lights it directly into the scene image. TAA, auto
-   exposure, light lists, glass and GI do not require material attachments. Normal readers after
-   lighting need only the packed normal. All bins apply decals and can write subsurface
-   irradiance, radii and diffuse weights during lighting.
-   Program shaders share the view's lighting constants and pipeline key cache.
+   Ordinary opaque views bin visible pixels by program. `vis_bin.comp` keeps the bin of each 8x8
+   tile while it counts, so the scatter writes complete tiles without reading a pixel and visits
+   only the mixed ones again (indirect). `vis_shade.comp` reconstructs the triangle, evaluates the
+   material and lights it directly into the scene image. TAA, auto exposure, light lists, glass and
+   GI do not require material attachments. Normal readers after lighting need only the packed
+   normal. All bins apply decals and can write subsurface irradiance, radii and diffuse weights
+   during lighting. Program shaders share the view's lighting constants and pipeline key cache.
 4. **occlusion & extension geometry:** Farthest reversed-Z depth pyramid -> phase 1 retest/raster
    -> rebuild pyramid for consumers (`Stats.cull_dropped` grows lists and caches peaks in
-   `Capacity_Marks`) -> sun atlas (`shadow receivers`/`cull`/`lists`/`raster` with `Direct`, so
-   `Simulate` and later stages read this frame's maps via `.Shadow_Atlas`). Direct visibility
-   without shadow receivers or a `.Hiz` reader keeps only the early culling pyramid. Extensions
-   never receive partial depth as a complete previous pyramid. Runs `Simulate` (1st window view, or
-   texture view if textures-only), `Mask`, and [nested](views.md#nested-views)
-   visibility. [Decals](materials.md#decals) draw before shading.
-   `rest.comp` writes swaying batch displacement (zero hook clears pixel without rebuilding
+   `Capacity_Marks`). The rounds for what finds no room (`visibility rest`, and those of nested
+   views) run while `raster_view_open` says so: a readback over one round's share, a cut, new
+   instances or new marks hold them for two readback intervals. A sudden jump past two shares
+   without a cut can miss triangles until the readback -> sun atlas
+   (`shadow receivers`/`cull`/`lists`/`raster` with `Direct`, so `Simulate` and later stages read
+   this frame's maps via `.Shadow_Atlas`). Direct visibility without shadow receivers or a `.Hiz`
+   reader keeps only the early culling pyramid. Extensions never receive partial depth as a complete
+   previous pyramid. Runs `Simulate` (1st window view, or texture view if textures-only), `Mask`,
+   and [nested](views.md#nested-views) visibility. [Decals](materials.md#decals) draw before
+   shading. `rest.comp` writes swaying batch displacement (zero hook clears pixel without rebuilding
    triangle).
 5. **direct:** Build the light grid. Local shadow casters, light hooks and views requiring
    sun rays use `direct_samples` and `direct_points`, with `direct_rays` for software traversal.
@@ -82,8 +86,9 @@ omit or interleave stages.
     HDR PostProcess stack (`renderer_set_view_postprocesses` / `renderer_set_postprocesses`,
     mid-gray 0.18).
 15. Exposure + [display transform](display.md#display-transform) + triangular 8-bit dither
-    -> [outlines](#outlines) -> LDR PostProcess -> world panels -> debug lines ->
-    [UI layers](ui.md#ui-world-panels-and-debug-lines).
+    -> [outlines](#outlines) -> LDR PostProcess, which takes turns between `post_ldr` and `ldr`,
+    ends in `ldr` and leaves its pass open for the UI (whose time it holds) -> world panels -> debug
+    lines -> [UI layers](ui.md#ui-world-panels-and-debug-lines).
 16. **present:** Copy to swapchain; retains LDR for `renderer_capture`.
 
 ## Outlines

@@ -240,6 +240,43 @@ forward_coverage_keeps_the_heap_when_the_draw_leaves_sight :: proc(t: ^testing.T
 	testing.expect(t, transient_key(&p) == key)
 }
 
+// The light a subsurface spreads lives in Composite alone, so its slices take
+// the bytes of the glass, and the direct light a node reads takes those of the
+// work that led to it. A shot keeps the heap when the last one leaves sight.
+@(test)
+subsurface_and_direct_light_share_the_bytes_of_other_stages :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings.contact_occlusion, r.settings.subsurface = true, true
+	buffer: [512]u8
+	plan: Render_Plan
+	ok, error := plan_compile(&plan, {passes = standard_pipeline_passes(.Full)}, buffer[:])
+	if !testing.expect(t, ok, error) {return}
+	targets: Targets
+	p := glass_pass(r, &targets, &plan, {layers = 2, materials = true})
+	p.camera.cinematic, p.direct_points = true, true
+	targets.direct_points = 1
+	r.scene.light_tree = make([dynamic]Gpu_Light_Node, 1, context.temp_allocator)
+	cold := transient_key(&p)
+	testing.expect(t, cold.lives[.Subsurface].first < 0 && cold.lives[.Subsurface_Spread].first < 0)
+	p.surface_needs = {.Subsurface}
+	warm := transient_key(&p)
+	life := warm.lives[.Subsurface]
+	testing.expect(t, life.first >= 0 && life.first == life.last && life == warm.lives[.Subsurface_Spread])
+	for other in ([]Transient_Target{.Glass_Surface, .Glass_Layers_2, .Contact_Raw}) {
+		testing.expectf(t, warm.lives[other].first >= 0 && !overlap(life, warm.lives[other]), "%v", other)
+	}
+	targets.subsurface[0], p.surface_needs = 1, {}
+	testing.expect(t, transient_key(&p) == warm)
+	p.camera.cinematic = false
+	testing.expect(t, transient_key(&p) == cold)
+	targets.subsurface[0] = 0
+	r.node_uses += {.Direct}
+	read := transient_key(&p)
+	testing.expect_value(t, read.lives[.Direct], Lifetime{plan.lifetime[.Direct].first, plan.output})
+	testing.expect(t, !overlap(read.lives[.Direct], plan.lifetime[.Direct_Work]) && !overlap(read.lives[.Direct], plan.lifetime[.Gi_Work]))
+}
+
 @(test)
 contact_keeps_the_heap_when_the_last_layer_leaves_sight :: proc(t: ^testing.T) {
 	r := new(Renderer)
@@ -257,7 +294,7 @@ contact_keeps_the_heap_when_the_last_layer_leaves_sight :: proc(t: ^testing.T) {
 		p.surface_needs = {.Layers}
 		testing.expect(t, .Layers in p.surface_needs && .Contact_Layers not_in p.surface_needs && transient_key(&p) == cold)
 		p.surface_needs += {.Subsurface}
-		testing.expect(t, .Contact_Layers not_in p.surface_needs && transient_key(&p) == cold)
+		testing.expect(t, .Contact_Layers not_in p.surface_needs && transient_key(&p).lives[.Contact_Back].first < 0)
 		p.surface_needs = needs
 		testing.expect(t, .Contact_Layers in p.surface_needs)
 		warm := transient_key(&p)

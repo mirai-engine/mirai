@@ -112,9 +112,34 @@ postprocess_gpu_order_stage_filter_and_hdr_ldr_precision :: proc(t:^testing.T) {
     expected={.379473,.536656,.657267}
     for axis in 0..<3 {testing.expectf(t,abs(f32(pixels[0][axis])-expected[axis])<.003,"Reordered axis%d got%v expected%v",axis,f32(pixels[0][axis]),expected[axis])}
     target=execute(t,r,r.targets.ldr,true)
-    testing.expect_value(t,target,r.targets.post_ldr[0])
+    testing.expect_value(t,target,r.targets.post_ldr)
     testing.expect(t,golden_read_texture(d,target,mem.slice_data_cast([]u8,ldr[:])))
     testing.expectf(t,abs(int(ldr[0][0])-26)<=1 && abs(int(ldr[0][1])-51)<=1 && abs(int(ldr[0][2])-77)<=1,"After-tonemap got%v expected26,51,77",ldr[0])
+    // In a frame any number of them ends in ldr, over which the UI goes.
+    camera:=Camera{position={0,0,3},forward={0,0,-1},up={0,1,0},fov_y=60,near=.05,far=100,exposure=UNIT_EXPOSURE}
+    testing.expect(t,scene_given(r,nil,nil,{},{sky={.4,.4,.4},background={.4,.4,.4},use_background=true}),r.error)
+    faint:=after;faint.fade=1
+    base:u8
+    RUNS:=[5]int{0,1,2,2,3}
+    for list,i in ([]Postprocess_List{
+        {},{count=1,entries={0=after}},{count=2,entries={0=after,1=after}},{count=3,entries={0=after,1=faint,2=after}},
+        {count=4,entries={0=after,1=a,2=after,3=after}},
+    }) {
+        // a runs before the tonemap: at a tint of one it leaves the image as it is.
+        list:=list
+        if i==4 {list.entries[1]=grade_desc(r,GRADE_DEFAULT)}
+        renderer_set_postprocesses(r,list)
+        counted:=Pass{r=r}
+        runs:=RUNS[i]
+        testing.expect_value(t,postprocess_count(&counted,true),runs)
+        testing.expect(t,renderer_frame(r,{camera=camera}),r.error)
+        testing.expect_value(t,r.targets.post_ldr!=0,runs>0)
+        testing.expect(t,golden_read_texture(d,r.targets.ldr,mem.slice_data_cast([]u8,ldr[:])))
+        if i==0 {base=ldr[0][0];testing.expect(t,base>100)}
+        testing.expectf(t,abs(int(ldr[0][0])-int(base)>>uint(runs))<=2,"%d effects over %d leave %d",runs,base,ldr[0][0])
+    }
+    counted:=Pass{r=r,inspection={postprocess={limited=true,effects={0,2}}}}
+    testing.expect_value(t,postprocess_count(&counted,true),2)
     after.enabled=false;renderer_set_postprocesses(r,{count=1,entries={0=after}})
     testing.expect_value(t,execute(t,r,r.targets.ldr,true),r.targets.ldr)
     testing.expect_value(t,rhi.device_validation_errors(d),0)

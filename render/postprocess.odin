@@ -42,6 +42,21 @@ postprocess_active :: proc(p:^Pass,after:bool)->bool {
     return false
 }
 
+// The effects of one side of the tonemap that draw: what an inspection leaves
+// out does not, nor does one faded out, which its limit counts all the same.
+@(private)
+postprocess_count :: proc(p:^Pass,after:bool)->(count:int) {
+    counted,limit:=0,postprocess_limit(p.inspection,after)
+    list:=postprocess_list(p.r,p.camera)
+    for &effect in list.entries[:list.count] {
+        if !effect.enabled || effect.after_tonemap!=after || effect.program==0 {continue}
+        if counted>=limit {break}
+        counted+=1
+        if effect.fade<1 {count+=1}
+    }
+    return
+}
+
 // The stack shares a fragment shader. When Slang drops the normal binding,
 // none of the effects in its catalog can read it.
 @(private)
@@ -55,14 +70,16 @@ postprocess_reads_normal :: proc(p:^Pass)->bool {
 
 @(private)
 postprocess_next :: proc(t:^Targets,current:rhi.Texture,after:bool)->rhi.Texture {
-    pair:=t.post_ldr if after else t.post_hdr
+    pair:=[2]rhi.Texture{t.post_ldr,t.ldr} if after else t.post_hdr
     return pair[1] if current==pair[0] else pair[0]
 }
 // The effects at one side of the tonemap, each over the image the one before
 // left. Besides that image they read what the Output stage declares it reads
 // (stage_contract): the opaque depth, the normal and the outline mask. Each
 // records its GPU time by its side and its place in the list ("postprocess hdr 1").
-postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
+// After the tonemap they take turns between post_ldr and ldr: an odd count
+// starts at post_ldr to end in ldr. open: the pass of the last one stays open.
+postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool,open:=false)->rhi.Texture {
     r,cmd,t:=p.r,p.cmd,p.t
     depth,_:=pass_resource_of(p,.Opaque_Depth,false)
     normal,_:=pass_resource_of(p,.Normal,false)
@@ -72,6 +89,7 @@ postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
     if !outlined {mask=r.dummy_texture}
     current:=source
     counted:=0
+    left:=postprocess_count(p,after)
     limit:=postprocess_limit(p.inspection,after)
     list:=postprocess_list(r,p.camera)
     for &effect,index in list.entries[:list.count] {
@@ -96,7 +114,8 @@ postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
         rhi.cmd_bind_buffer(cmd,SLOT_PASS3,p.view.exposure)
         rhi.cmd_bind_texture(cmd,SLOT_PASS4,mask)
         rhi.cmd_draw(cmd,3)
-        rhi.cmd_end_render_pass(cmd)
+        left-=1
+        if left>0 || !open {rhi.cmd_end_render_pass(cmd)}
         current=target
     }
     return current

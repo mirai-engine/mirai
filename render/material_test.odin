@@ -1597,7 +1597,65 @@ visibility_shading_mixes_rows_and_specialized_programs :: proc(t: ^testing.T) {
 	frames(t, &f, OVERHEAD, 4)
 	covered := compare_visibility_outputs(t, &f, OVERHEAD)
 	testing.expect(t, covered > 0 && covered < 64 * 64 / 2)
+	bins_cover_each_pixel_once(t, r, 64, 64)
+	// Lights near some of the tiles alone split them by class, with sides that end within a tile.
+	lights := []Light_Desc{{position = {0.6, 0.5, 0}, color = {1, 1, 1}, intensity = 5, range = 0.7, radius = 0.05}}
+	testing.expect(t, scene_lights_given(r, lights, {}, {sky = {1, 1, 1}}), r.error)
+	for size in ([2][2]int{{64, 64}, {61, 43}}) {
+		renderer_resize(r, u32(size.x), u32(size.y))
+		frames(t, &f, OVERHEAD, 4)
+		classes := bins_cover_each_pixel_once(t, r, size.x, size.y)
+		testing.expectf(t, classes == 2, "%v: the tiles take %d classes of light", size, classes)
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The lists of vis_bin.comp hold each pixel of the view once, in a complete
+// tile or by itself, and the commands dispatch what they hold. classes: those
+// of render.Visibility_Lights with a pixel.
+@(private = "file")
+bins_cover_each_pixel_once :: proc(t: ^testing.T, r: ^Renderer, width, height: int) -> (classes: int) {
+	d, w := r.device, &r.visibility_shading
+	p := Pass{r = r, view = &r.main, t = &r.main.targets, camera = OVERHEAD, direct_points = r.targets.direct_points != 0, use_gi = false}
+	_, p.plan = view_plan(r, 0, true)
+	p.surface_needs = surface_needs(&r.scene, nil)
+	modes := visibility_modes(&p)
+	total := int(modes.count * modes.classes)
+	if !testing.expect(t, total > 0 && w.tiles != 0) {return}
+	entries := make([]u32, rhi.buffer_size(d, w.list) / 4, context.temp_allocator)
+	args := make([]u32, rhi.buffer_size(d, w.args) / 4, context.temp_allocator)
+	tiles := make([]u32, rhi.buffer_size(d, w.tiles) / 4, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(d, w.list, 0, entries) && rhi.buffer_read_slice(d, w.args, 0, args) &&
+	                      rhi.buffer_read_slice(d, w.tiles, 0, tiles), rhi.device_error(d)) {return}
+	held := make([]u8, width * height, context.temp_allocator)
+	take :: proc(held: []u8, width, height: int, entry: u32, side: int) -> bool {
+		x, y := int(entry & 0x3fff), int(entry >> 14 & 0x3fff)
+		if x + side > width || y + side > height {return false}
+		for j in y ..< y + side {for i in x ..< x + side {held[j * width + i] += 1}}
+		return true
+	}
+	whole, single, inside := 0, 0, true
+	for bin in 0 ..< total {
+		complete, pixels := int(entries[bin]), int(entries[total + bin])
+		if complete + pixels == 0 {continue}
+		classes = max(classes, bin / int(modes.count) + 1)
+		start := int(entries[4 * total + bin])
+		if !testing.expect(t, start + complete + pixels <= len(entries)) {return}
+		for entry in entries[start:][:complete] {inside &&= take(held, width, height, entry, 8)}
+		for entry in entries[start + complete:][:pixels] {inside &&= take(held, width, height, entry, 1)}
+		testing.expect_value(t, int(args[3 * (1 + bin)]), complete + (pixels + 63) / 64)
+		whole += complete; single += pixels
+	}
+	testing.expect(t, inside, "every entry lies in the view")
+	testing.expect(t, whole > 0 && single > 0)
+	wrong := 0
+	for count in held {if count != 1 {wrong += 1}}
+	testing.expectf(t, wrong == 0, "%d pixels of %dx%d are not in one bin", wrong, width, height)
+	mixed := 0
+	grid := int(visibility_tiles(u32(width), u32(height)))
+	for tile in tiles[1:][:grid] {if tile == 0xfffffffe {mixed += 1}}
+	testing.expect(t, int(tiles[0]) == mixed && int(args[0]) == mixed && whole + mixed == grid)
+	return
 }
 
 // Packed normals track material layers across program and view changes.

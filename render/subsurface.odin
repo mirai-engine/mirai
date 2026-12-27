@@ -7,11 +7,13 @@ import "mirai:rhi"
 // t.subsurface[0], spread across the view into t.subsurface[1] and down it
 // into the image, with half its taps while Settings.subsurface_coarse.
 @(private)
-subsurface_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	ok := target(r, nil, &t.subsurface[0], t.full_width, t.full_height, .RGBA16_Float, {.Sampled, .Storage}, "subsurface light", shared = true, layers = 3)
-	ok &&= target(r, nil, &t.subsurface[1], t.full_width, t.full_height, .RGBA16_Float, {.Sampled, .Storage}, "subsurface spread", shared = true)
-	return ok
+subsurface_allowed :: proc(p: ^Pass) -> bool {
+	return p.camera.cinematic && p.r.settings.subsurface && !view_inspected(p.inspection)
 }
+
+// Irradiance with distance, diffusion radii and reflected weight (vis_lighting.slang).
+@(private)
+SUBSURFACE_SLICES :: 3
 
 @(private)
 pass_subsurface :: proc(p: ^Pass) {

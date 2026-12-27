@@ -3,6 +3,9 @@
 // individual pixels into dense groups. Even at a seam the bound is one
 // coordinate per pixel, and helper lanes never evaluate a material.
 //
+// The first pass keeps the bin of each tile (tiles), so the scatter writes the
+// complete ones without reading a pixel and takes only the mixed ones again.
+//
 // With shadowed local lights in view each bin comes once for each of
 // render.Visibility_Lights, and a tile goes whole to the least that serves all
 // of its pixels: no local light, each light that reaches them by itself, or
@@ -35,6 +38,9 @@ struct Params_Block {
 #include "vis_key.slang"
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> entries : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> commands : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
+// How many tiles are mixed, the bin of each tile (or TILE_KEY_MIXED, or
+// INVALID where it has nothing to shade), then where each mixed one is and its class.
+[[vk::binding(SLOT_PASS9, 0)]] RWStructuredBuffer<uint> tiles : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
 [[vk::binding(SLOT_PASS7, 0)]] StructuredBuffer<uint> cull_state : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 // The points of direct_points.comp and the grid of the lights, with more than one class.
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> points_in : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
@@ -43,6 +49,13 @@ struct Params_Block {
 [[vk::binding(SLOT_TLAS_REFS, 0)]] [[vk::image_format("rgba16f")]]
 RWTexture2DArray<float4> scatter : register(MIRAI_REGISTER(u, SLOT_TLAS_REFS), space0);
 
+#define TILE_KEY_MIXED 0xfffffffeu
+
+uint2 tile_grid() {
+    return (uint2(frame.resolution) + 7u) / 8u;
+}
+
+// The mixed tiles take the first command, the bins those after it.
 void dispatch_groups(uint p, uint groups) {
     commands[3u * p] = min(groups, 65535u);
     commands[3u * p + 1u] = max(1u, (groups + 65534u) / 65535u);
@@ -104,6 +117,10 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
         if (local != 0u) return;
         // Two histograms, two scatter cursors, then the base for each bin.
         uint base = 5u * programs;
+        // The first pass counted the mixed tiles where the first cursor goes.
+        uint mixed = entries[2u * programs];
+        tiles[0] = mixed;
+        dispatch_groups(0u, mixed);
         bool cached = cull_state[CULL_MOVED_VERTICES] <= params.capacity;
         for (uint p = 0u; p < programs; ++p) {
             uint tiles = entries[p], pixels = entries[programs + p];
@@ -112,15 +129,35 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
             entries[4u * programs + p] = base;
             base += tiles + pixels;
             uint groups = tiles + (pixels + 63u) / 64u;
-            dispatch_groups(p, groups);
+            dispatch_groups(1u + p, groups);
             if (params.capacity != 0u) {
-                dispatch_groups(programs + p, cached ? groups : 0u);
-                dispatch_groups(2u * programs + p, cached ? 0u : groups);
+                dispatch_groups(1u + programs + p, cached ? groups : 0u);
+                dispatch_groups(1u + 2u * programs + p, cached ? 0u : groups);
             }
         }
         return;
     }
-    uint2 corner = group.xy * 8u;
+    uint2 grid = tile_grid();
+    if (params.mode == 2u) {
+        uint2 at_tile = group.xy * 8u + uint2(local & 7u, local >> 3u);
+        if (any(at_tile >= grid)) return;
+        uint bin = tiles[1u + at_tile.y * grid.x + at_tile.x];
+        if (bin >= TILE_KEY_MIXED) return;
+        uint at;
+        InterlockedAdd(entries[2u * programs + bin], 1u, at);
+        entries[at] = at_tile.x * 8u | (at_tile.y * 8u << 14u);
+        return;
+    }
+    uint2 place = group.xy;
+    uint mixed_class = 0u;
+    if (params.mode == 3u) {
+        uint index = group.x + group.y * 65535u;
+        if (index >= tiles[0]) return;
+        uint packed = tiles[1u + grid.x * grid.y + index];
+        place = uint2(packed & 0x3fffu, (packed >> 14u) & 0x3fffu);
+        mixed_class = packed >> 28u;
+    }
+    uint2 corner = place * 8u;
     uint2 pixel = corner + uint2(local & 7u, local >> 3u);
     bool inside = all(pixel < uint2(frame.resolution));
     if (inside && pixel_view(int2(pixel)) != params.view) inside = false;
@@ -131,30 +168,41 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
     // Keep all lanes active through the prefix. Even the first lane can
     // belong to the sky, or a program already counted.
     if (key >= params.bins) key = INVALID;
-    uint found = 0u;
-    if (params.classes > 1u) {
-        if (params.sampled != 0u) found = tile_points(corner, local);
-        if (id != 0u) found |= pixel_lights(int2(pixel));
-    }
-    if (local == 0u) {
-        first_key = key;
-        tile = 0u;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (key != first_key) found |= TILE_MIXED;
-    found = WaveActiveBitOr(found);
-    if (found != 0u && WaveIsFirstLane()) InterlockedOr(tile, found);
-    GroupMemoryBarrierWithGroupSync();
-    if (params.classes > 1u && key != INVALID) key += tile_class() * params.bins;
-    uint cursor = params.mode == 0u ? 0u : 2u * programs;
-    if ((tile & TILE_MIXED) == 0u) {
-        if (local == 0u && key != INVALID) {
-            uint at;
-            InterlockedAdd(entries[cursor + key], 1u, at);
-            if (params.mode != 0u) entries[at] = pixel.x | (pixel.y << 14u);
+    if (params.mode == 0u) {
+        uint found = 0u;
+        if (params.classes > 1u) {
+            if (params.sampled != 0u) found = tile_points(corner, local);
+            if (id != 0u) found |= pixel_lights(int2(pixel));
         }
-        return;
+        if (local == 0u) {
+            first_key = key;
+            tile = 0u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (key != first_key) found |= TILE_MIXED;
+        found = WaveActiveBitOr(found);
+        if (found != 0u && WaveIsFirstLane()) InterlockedOr(tile, found);
+        GroupMemoryBarrierWithGroupSync();
+        mixed_class = params.classes > 1u ? tile_class() : 0u;
+        if (local == 0u) {
+            uint slot = 1u + place.y * grid.x + place.x;
+            if ((tile & TILE_MIXED) != 0u) {
+                uint index;
+                InterlockedAdd(entries[2u * programs], 1u, index);
+                tiles[slot] = TILE_KEY_MIXED;
+                tiles[1u + grid.x * grid.y + index] = place.x | (place.y << 14u) | (mixed_class << 28u);
+            } else if (key != INVALID) {
+                uint bin = key + mixed_class * params.bins;
+                InterlockedAdd(entries[bin], 1u);
+                tiles[slot] = bin;
+            } else {
+                tiles[slot] = INVALID;
+            }
+        }
+        if ((tile & TILE_MIXED) == 0u) return;
     }
+    if (key != INVALID) key += mixed_class * params.bins;
+    uint cursor = params.mode == 0u ? programs : 3u * programs;
     for (;;) {
         uint lead = WaveActiveMin(key);
         if (lead == INVALID) break;
@@ -162,7 +210,7 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
         uint count = WaveActiveCountBits(mine);
         uint start = 0u;
         if (WaveIsFirstLane())
-            InterlockedAdd(entries[cursor + programs + lead], count, start);
+            InterlockedAdd(entries[cursor + lead], count, start);
         uint at = WaveReadLaneFirst(start) + WavePrefixCountBits(mine);
         if (mine && params.mode != 0u) entries[at] = pixel.x | (pixel.y << 14u);
         if (mine) key = INVALID;

@@ -68,7 +68,7 @@ Render_Resource :: enum u8 {
 	Glass_Dispatch, // indirect work for glass, from culling
 	Meter,          // exposure histogram
 	Change,       // 1 where the light changed without motion (a moving shadow caster), for a temporal resolve: the stages alone
-	Visibility, Decals, Direct_Work, Gi_Work, Light_Points, Glass_Points, Post_Hdr, Post_Ldr,
+	Visibility, Decals, Direct_Work, Gi_Work, Light_Points, Glass_Points, Post_Hdr, Post_Ldr, Subsurface,
 	Extension0, Extension1, Extension2, Extension3, Extension4, Extension5, Extension6, Extension7,
 	Extension8, Extension9, Extension10, Extension11, Extension12, Extension13, Extension14, Extension15,
 	Extension16, Extension17, Extension18, Extension19, Extension20, Extension21, Extension22, Extension23,
@@ -187,6 +187,7 @@ Render_Plan :: struct {
 	jitter:      Render_Jitter,
 	generates:   bool, // passes after the Output stage write Generated
 	gi_given:    bool, // a custom pass writes Gi
+	unlit:       bool, // nothing gives Composite direct light: it reads a Direct that holds none
 	resources:   [CUSTOM_RESOURCE_CAPACITY]Render_Resource_Desc,
 	declared:    bit_set[0 ..< CUSTOM_RESOURCE_CAPACITY],
 	lifetime:    [Render_Resource]Lifetime,
@@ -237,7 +238,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 	case .Direct:
 		reads(pass, .Opaque_Depth, .Visibility)
 		optional(pass, .Shadow_Atlas)
-		writes(pass, .Direct, .Change, .Direct_Work, .Light_Points)
+		writes(pass, .Direct_Work, .Light_Points)
 	case .World:
 		optional(pass, .Opaque_Depth)
 		writes(pass, .Probes)
@@ -246,10 +247,10 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 		optional(pass, .Probes)
 		writes(pass, .Gi, .Gi_Work)
 	case .Composite:
-		reads(pass, .Opaque_Depth, .Direct)
-		optional(pass, .Gi, .Probes, .Shadow_Atlas, .Light_Points, .Visibility, .Depth, .Decals)
-		// The light of subsurfaces spread across the view is direct light.
-		writes(pass, .Display, .Direct, .Change, .Motion, .Normal)
+		reads(pass, .Opaque_Depth)
+		// It lights each pixel with Light_Points. A custom pass can give Direct in their place.
+		optional(pass, .Direct, .Gi, .Probes, .Shadow_Atlas, .Light_Points, .Visibility, .Depth, .Decals)
+		writes(pass, .Display, .Direct, .Change, .Motion, .Normal, .Subsurface)
 	case .Lit:
 		reads(pass, .Opaque_Depth, .Display)
 		optional(pass, .Depth, .Normal, .Motion, .Hiz, .Shadow_Atlas, .Probes)
@@ -475,6 +476,12 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 				plan.passes[writer].temporal = true
 			}
 		}
+	}
+	plan.unlit = .Direct not_in plan.stages
+	for index in plan.order[:plan.order_count] {
+		pass := &plan.passes[index]
+		if pass.stage == .Composite {break}
+		if .Direct in pass.writes {plan.unlit = false}
 	}
 	for &life in plan.lifetime {life = {-1, -1}}
 	for index, place in plan.order[:plan.order_count] {

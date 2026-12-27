@@ -9,7 +9,7 @@ Transient_Target :: enum u8 {
 	Visibility, Decals,
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Points, Direct,
 	Contact_Raw, Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
-	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
+	Post_Hdr, Post_Hdr_2, Post_Ldr, Subsurface, Subsurface_Spread,
 	Glass_Surface, Glass_Meta, Glass_Depth, Glass_Layers,
 	Glass_Surface_2, Glass_Meta_2, Glass_Depth_2, Glass_Layers_2,
 	Water_Depth, Water_Surface, Water_Layers, Water_Points, Layer_Near, Layer_Far, Layer_Nearest,
@@ -48,7 +48,7 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Direct_Blockers   = {.Direct_Work, .Points, .R32_Uint, TRANSIENT_WRITTEN, "direct blockers"},
 	.Direct_Samples    = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct samples"},
 	.Direct_Sun        = {.Direct_Work, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun"},
-	.Direct            = {.Direct, .Scene, .RGBA16_Float, TRANSIENT_WRITTEN, "direct light"},
+	.Direct            = {.Direct, .Scene, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "direct light"},
 	.Direct_Points     = {.Light_Points, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct points"},
 	.Contact_Raw       = {.Gi_Work, .Points, .RG32_Uint, TRANSIENT_WRITTEN, "contact raw"},
 	.Contact           = {.Gi, .Points, .RG32_Float, TRANSIENT_WRITTEN, "contact"},
@@ -60,7 +60,8 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Post_Hdr          = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
 	.Post_Hdr_2        = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
-	.Post_Ldr_2        = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
+	.Subsurface        = {.Subsurface, .Scene, .RGBA16_Float, TRANSIENT_WRITTEN, "subsurface light"},
+	.Subsurface_Spread = {.Subsurface, .Scene, .RGBA16_Float, TRANSIENT_WRITTEN, "subsurface spread"},
 	.Glass_Surface     = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass surface"},
 	.Glass_Meta        = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass metadata"},
 	.Glass_Depth       = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth"},
@@ -125,8 +126,9 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Direct_Sun:        return &t.direct_sun
 	case .Post_Hdr:          return &t.post_hdr[0]
 	case .Post_Hdr_2:        return &t.post_hdr[1]
-	case .Post_Ldr:          return &t.post_ldr[0]
-	case .Post_Ldr_2:        return &t.post_ldr[1]
+	case .Post_Ldr:          return &t.post_ldr
+	case .Subsurface:        return &t.subsurface[0]
+	case .Subsurface_Spread: return &t.subsurface[1]
 	case .Glass_Surface, .Glass_Surface_2:   return &t.glass[int(target == .Glass_Surface_2)].surface
 	case .Glass_Meta, .Glass_Meta_2:         return &t.glass[int(target == .Glass_Meta_2)].meta
 	case .Glass_Depth, .Glass_Depth_2:       return &t.glass[int(target == .Glass_Depth_2)].depth
@@ -160,7 +162,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 			key.decal_layers = 4
 		}
 	}
-	if .Direct in r.node_uses || .Direct in plan.custom_uses || p.inspection.record != nil {active += {.Direct}}
+	if .Direct in r.node_uses || .Direct in plan.custom_uses || plan.unlit || p.inspection.record != nil {active += {.Direct}}
 	if .Direct in plan.stages &&
 	   (t.direct_points != 0 && direct_rays_needed(r, p.camera.projection) ||
 	    direct_points_needed(p)) {
@@ -191,7 +193,13 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 		if t.glass_count > 0 || t.water || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
 	}
 	if postprocess_active(p, false) || .Image_Next in r.node_uses {active += {.Post_Hdr, .Post_Hdr_2}}
-	if postprocess_active(p, true) {active += {.Post_Ldr, .Post_Ldr_2}}
+	if postprocess_active(p, true) {active += {.Post_Ldr}}
+	// The heap stays for the shot once a subsurface shows. A nested view can
+	// show the first one after the heap is made.
+	if .Subsurface in p.surface_needs || subsurface_allowed(p) &&
+	   (t.subsurface[0] != 0 || .Nested in plan.stages && nested_requested(r)) {
+		active += {.Subsurface, .Subsurface_Spread}
+	}
 	for desc, target in TRANSIENT_TARGETS {
 		key.lives[target] = plan.lifetime[desc.resource] if target in active else Lifetime{-1, -1}
 	}
@@ -228,7 +236,10 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 		if key.lives[target].first < 0 {continue}
 		extent := extents[desc.extent]
 		descs[target] = {width = extent.x, height = extent.y, format = transient_format(key, target), usage = desc.usage, name = desc.name}
-		if target == .Decals {descs[target].layers = key.decal_layers}
+		#partial switch target {
+		case .Decals:     descs[target].layers = key.decal_layers
+		case .Subsurface: descs[target].layers = SUBSURFACE_SLICES
+		}
 		length[target], alignment[target] = rhi.texture_placement(d, descs[target])
 		if length[target] == 0 || alignment[target] == 0 {return}
 	}

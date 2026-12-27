@@ -28,6 +28,7 @@ VISIBILITY_LIGHTS_FEW :: abi.LIGHT_LIST_WORDS - 1 // DIRECT_FEW of light_weight.
 @(private)
 Visibility_Shading :: struct {
 	list, args: rhi.Buffer,
+	tiles: rhi.Buffer, // the bin of each 8x8 tile and the list of the mixed ones (vis_bin.comp)
 	stages: Program_Computes,
 	nested: [NESTED_VIEW_CAPACITY]Visibility_Lists,
 }
@@ -93,13 +94,18 @@ visibility_binned :: proc(p: ^Pass) -> bool {
 }
 
 @(private)
+visibility_tiles :: proc "contextless" (width, height: u32) -> u32 {return groups(width, 8) * groups(height, 8)}
+
+@(private)
 visibility_shade_prepare :: proc(p: ^Pass) -> bool {
 	r, t := p.r, p.t
 	if !visibility_binned(p) {return true}
 	capacity :: VISIBILITY_BIN_CAPACITY * len(Visibility_Lights)
 	work := &r.visibility_shading
 	pixels := u64(t.full_width) * u64(t.full_height)
-	return visibility_buffer(r, &work.args, capacity * 9 * size_of(u32), "visibility dispatches", true) &&
+	tiles := u64(visibility_tiles(t.full_width, t.full_height))
+	return visibility_buffer(r, &work.args, (1 + capacity * 3) * 3 * size_of(u32), "visibility dispatches", true) &&
+	       visibility_buffer(r, &work.tiles, (1 + tiles * 2) * size_of(u32), "visibility tiles") &&
 	       visibility_buffer(r, &work.list, (pixels + capacity * 5) * size_of(u32), "visibility by program")
 }
 
@@ -111,13 +117,15 @@ visibility_bins :: proc(p: ^Pass, modes: ^Visibility_Modes, view: u32, moved, sc
 	details, detailed := r.dummy_buffer, false
 	if modes.ready != {} && view == 0 {details, detailed = program_details(r, cmd)}
 	total := modes.count * modes.classes
-	rhi.cmd_fill_buffer(cmd, w.list, 0, u64(total) * 8, 0)
+	// The counts of both histograms, then that of the mixed tiles.
+	rhi.cmd_fill_buffer(cmd, w.list, 0, (u64(total) * 2 + 1) * size_of(u32), 0)
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Vis_Bin])
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, details if detailed else r.dummy_buffer)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.opaque_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, w.list)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, w.args)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, s.cull_state_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS9, w.tiles)
 	split := modes.classes > 1
 	sampled := p.direct_points && (direct_local_points_needed(r, p) || view != 0)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, texture_or_dummy(r, t.direct_points) if split && sampled else r.dummy_texture)
@@ -136,10 +144,16 @@ visibility_bins :: proc(p: ^Pass, modes: ^Visibility_Modes, view: u32, moved, sc
 		classes = modes.classes, scale = transient_scale(r), scatter = u32(scatter),
 		sampled = u32(sampled), capacity = visibility_moved_capacity(p) if moved else 0, view = view,
 	}
-	for mode in u32(0) ..< 3 {
-		params.mode = mode
+	Mode :: enum u32 {Count, Place, Tiles, Mixed}
+	for mode in Mode {
+		params.mode = u32(mode)
 		set_params(cmd, &params)
-		if mode == 1 {rhi.cmd_dispatch(cmd, 1)} else {rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))}
+		switch mode {
+		case .Count: rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
+		case .Place: rhi.cmd_dispatch(cmd, 1)
+		case .Tiles: rhi.cmd_dispatch(cmd, groups(t.width, 64), groups(t.height, 64))
+		case .Mixed: rhi.cmd_dispatch_indirect(cmd, w.args, 0)
+		}
 	}
 }
 
@@ -406,7 +420,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 		if total == 0 {
 			rhi.cmd_dispatch(p.cmd, groups(p.t.width, 8), groups(p.t.height, 8))
 		} else {
-			rhi.cmd_dispatch_indirect(p.cmd, p.r.visibility_shading.args, u64(table * total + bin) * 3 * size_of(u32))
+			rhi.cmd_dispatch_indirect(p.cmd, p.r.visibility_shading.args, u64(1 + table * total + bin) * 3 * size_of(u32))
 		}
 	}
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, lists.visible))

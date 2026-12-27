@@ -69,13 +69,6 @@ pass_traffic :: proc(r: ^Renderer, view: ^View_State, plan: ^Render_Plan, pass: 
 			for peer in pass.uses[:pass.use_count] {
 				if peer.resource == .Depth && peer.access == use.access && !peer.previous {bytes = 0; break}
 			}
-		} else if pass.stage == .Direct || pass.stage == .Composite {
-			fused := view.targets.direct == 0
-			if use.resource == .Change && fused != (pass.stage == .Composite) {continue}
-			if pass.stage == .Composite {
-				if use.resource == .Light_Points && !fused {continue}
-				if use.resource == .Direct && use.access == .Write && view.targets.subsurface[0] == 0 {continue}
-			}
 		}
 		if use.access == .Read {read += bytes} else {written += bytes}
 	}

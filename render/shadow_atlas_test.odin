@@ -4,6 +4,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:render/abi"
+import "mirai:rhi"
 import mm "mirai:std/math"
 
 @(test)
@@ -32,6 +33,48 @@ shadow_rounds_hold_across_readbacks_after_a_spike :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.raster_shadow_wanted, [2]u32{300, 150})
 	renderer_capacity_marks_set(r, {})
 	testing.expect(t, s.raster_shadow_wanted == {} && shadow_atlas_rounds(r) == 1)
+}
+
+// The rounds past the two phases of a view stay while a readback can still say
+// it needs them, and from the first frame of what none has measured.
+@(test)
+view_rounds_hold_until_a_readback_says_the_lists_have_room :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	s := &r.scene
+	start := CULL_START
+	for list, k in ([2]Cull_List{.Raster_Vertices, .Raster_Triangles}) {s.raster_share[k] = start[list]}
+	room := start[.Raster_Triangles]
+	HOLD :: 1 + 2 * rhi.MAX_FRAMES_IN_FLIGHT
+	seen := 0
+	Case :: struct {name: string, frame: u64, need, dropped, deferred: u32, count: int, cut, open: bool}
+	for c in ([]Case{
+		{"the first frame", 0, 0, 0, 0, 3, true, true},
+		{"before its readback", HOLD - 1, room, 0, 0, 3, false, true},
+		{"what it needs fits", HOLD, room, 0, 0, 3, false, false},
+		{"fewer to draw", 10, room, 0, 0, 2, false, false},
+		{"more to draw", 20, room, 0, 0, 3, false, true},
+		{"and measured", 20 + HOLD, room, 0, 0, 3, false, false},
+		{"past the share of a round", 30, room + 1, 0, 0, 3, false, true},
+		{"a spike holds", 30 + HOLD - 1, 0, 0, 0, 3, false, true},
+		{"then goes", 30 + HOLD, 0, 0, 0, 3, false, false},
+		{"a cluster left out", 40, 0, 1, 0, 3, false, true},
+		{"a cluster left to the next round", 50, 0, 0, 1, 3, false, true},
+		{"a cut", 60, 0, 0, 0, 3, true, true},
+	}) {
+		r.frame = c.frame
+		stats: Gpu_Cull_Stats
+		stats.most_raster_need[1], stats.most_dropped[.Raster_Vertices], stats.raster[2] = c.need, c.dropped, c.deferred
+		raster_view_feedback(r, &stats)
+		testing.expect(t, raster_view_open(r, &seen, c.count, c.cut) == c.open, c.name)
+	}
+	r.frame = 100
+	testing.expect(t, !raster_view_open(r, &seen, 3, false))
+	renderer_capacity_marks_set(r, {})
+	testing.expect(t, raster_view_open(r, &seen, 3, false), "new marks are of another scene")
+	r.frame = 200
+	s.raster_share[1] = 2
+	testing.expect(t, raster_view_open(r, &seen, 3, false), "a share under the first size")
 }
 
 // The levels of the sun, as the frame plans them around an eye.

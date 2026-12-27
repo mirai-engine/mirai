@@ -218,6 +218,7 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		// ask for a third of what the view that needs most would hold: it is
 		// drawn in up to RASTER_ROUNDS of them.
 		shadow_atlas_feedback(r, stats.shadow_need)
+		raster_view_feedback(r, &stats)
 		for list, k in ([2]Cull_List{.Raster_Vertices, .Raster_Triangles}) {
 			r.scene.cull_wanted[list] = max(r.scene.cull_wanted[list], raster_round_share(stats.most_raster_need[k]))
 		}
@@ -235,6 +236,39 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 	total: f32
 	for t in r.stats.timings {total += t.ms}
 	r.stats.gpu_ms = total
+}
+
+// Bridge two readback intervals, as shadow_atlas_feedback does for the maps.
+@(private)
+raster_view_hold :: proc "contextless" (r: ^Renderer) {
+	r.scene.raster_view_until = r.frame + 1 + 2 * rhi.MAX_FRAMES_IN_FLIGHT
+}
+
+// A nested view has a single round while the rest are left out, so any need
+// past the share of one keeps them, not only what two rounds cannot hold.
+@(private)
+raster_view_feedback :: proc "contextless" (r: ^Renderer, stats: ^Gpu_Cull_Stats) {
+	over := stats.raster[2] > 0
+	for list, k in ([2]Cull_List{.Raster_Vertices, .Raster_Triangles}) {
+		over ||= stats.most_dropped[list] > 0 || stats.most_raster_need[k] > r.scene.raster_share[k]
+	}
+	if over {raster_view_hold(r)}
+}
+
+// Whether a view records the rounds for what finds no room in its lists. An
+// empty one still loads and stores the visibility target and the depth. What
+// no readback has measured keeps them: the first frames, a cut, more to draw
+// than the frame before (count over seen) and a share under what lists start at.
+@(private)
+raster_view_open :: proc "contextless" (r: ^Renderer, seen: ^int, count: int, cut: bool) -> bool {
+	start := CULL_START
+	fresh := cut || count > seen^
+	for list, k in ([2]Cull_List{.Raster_Vertices, .Raster_Triangles}) {
+		fresh ||= r.scene.raster_share[k] < start[list]
+	}
+	seen^ = count
+	if fresh {raster_view_hold(r)}
+	return r.frame < r.scene.raster_view_until
 }
 
 // The raster of the visibility target of a round into depth, a draw of each
@@ -1516,6 +1550,7 @@ pass_visibility :: proc(p: ^Pass) -> bool {
 	clip := p.camera.clip_plane != {}
 	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), groups((t.width + 1) / 2, 8), groups((t.height + 1) / 2, 8)} if p.draw_glass || p.draw_water else {}
 	p.pyramid_previous = t.hiz_valid && !t.hiz_partial
+	open := raster_view_open(r, &p.view.raster_seen[0], int(threads), !t.hiz_valid)
 	if r.probe.instance > 0 {r.probe.eye = p.camera.position}
 	// The batches the GPU fills draw what the Instances stage of this view writes alone.
 	if len(s.batch.counts) > 0 && s.index_buffer != 0 {
@@ -1551,14 +1586,16 @@ pass_visibility :: proc(p: ^Pass) -> bool {
 		}
 		cull_bins_dispatch(r, cmd, 1)
 		rhi.cmd_timestamp(cmd, "visible triangles late")
-		raster_round_record(r, cmd, 1, false, r.stats_buffer, cost = p.cost)
+		raster_round_record(r, cmd, 1, !open, r.stats_buffer, cost = p.cost)
 		rhi.cmd_timestamp(cmd, "visibility late")
 		visibility_pass(p, 1, .Load, .Load, t.depth, clip)
 		// What found no room in the lists of the rounds of both phases.
-		rhi.cmd_timestamp(cmd, "visibility rest")
-		for round in u32(2) ..< abi.RASTER_ROUNDS {
-			raster_round_record(r, cmd, round, round == abi.RASTER_ROUNDS - 1, r.stats_buffer, cost = p.cost)
-			visibility_pass(p, round, .Load, .Load, t.depth, clip)
+		if open {
+			rhi.cmd_timestamp(cmd, "visibility rest")
+			for round in u32(2) ..< abi.RASTER_ROUNDS {
+				raster_round_record(r, cmd, round, round == abi.RASTER_ROUNDS - 1, r.stats_buffer, cost = p.cost)
+				visibility_pass(p, round, .Load, .Load, t.depth, clip)
+			}
 		}
 		// For culling alone the early pyramid is conservative. A late occluder
 		// can only make the next frame try more candidates, never hide one.
@@ -1652,6 +1689,7 @@ opaque_copy :: proc(p: ^Pass, index: u32) -> bool {
 // depth buffer that lets through the pixels its mask gave it and no other.
 @(private)
 nested_views_record :: proc(p: ^Pass) -> bool {
+	open := raster_view_open(p.r, &p.view.raster_seen[1], int(p.nested_count), false)
 	if p.nested_count == 0 {return true}
 	r, cmd, t := p.r, p.cmd, p.t
 	d := r.device
@@ -1692,7 +1730,6 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		// A mirror or a portal shows the body its view hides.
 		f.own = 0
 		p.surface_needs += view_surface_needs(p, &f) & {.Layers, .Transmission, .Contact_Layers, .Subsurface}
-		if .Subsurface in p.surface_needs && !subsurface_targets(r, t) {return false}
 		constants := rhi.frame_alloc(d, u64(r.frame_layout.size), 256)
 		if constants.ptr == nil {set_error(r, "nested view constants: %s", rhi.device_error(d)); return false}
 		mem.copy(constants.ptr, p.constants.ptr, r.frame_layout.size)
@@ -1715,7 +1752,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		if !cull_reset(r, cmd, p.instance_count) {return false}
 		cull_record(p, {phase = 0, hiz_levels = t.hiz_levels}, t.hiz[p.previous], r.scratch_buffer, r.scratch_buffer)
 		cull_bins_dispatch(r, cmd, 0)
-		if p.draw {raster_round_record(r, cmd, 0, false, r.scratch_buffer)}
+		if p.draw {raster_round_record(r, cmd, 0, !open, r.scratch_buffer)}
 
 		// Its pixels alone pass the depth test of its draws: the farthest depth where the mask named it, the nearest elsewhere.
 		prime := rhi.Render_Pass_Desc{name = "nested view pixels", area = {t.width, t.height}}
@@ -1737,7 +1774,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 
 		visibility_pass(p, 0, .Load, .Load, t.aux_depth, true)
 		// It has one phase: the rounds after it take what found no room in its lists.
-		if p.draw {
+		if p.draw && open {
 			for round in u32(1) ..< abi.RASTER_ROUNDS - 1 {
 				last := round == abi.RASTER_ROUNDS - 2
 				raster_round_record(r, cmd, round, last, r.scratch_buffer)
@@ -2026,6 +2063,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 @(private)
 pass_composite :: proc(p: ^Pass) {
 	t := p.t
+	if p.plan.unlit {clear_textures(p.cmd, t.direct)}
 	visibility_shade(p)
 	if .Subsurface in p.surface_needs {pass_subsurface(p)}
 	p.shown = t.display
@@ -2223,11 +2261,14 @@ pass_output :: proc(p: ^Pass, frame: Frame_Desc, ui_written: ^int, overlays := t
 		previews_pass(r, cmd, p.slot)
 		bind_scene_table(p)
 	}
+	// The last effect after the tonemap ends in t.ldr, where the UI goes on in its pass.
+	effects := postprocess_count(p, true)
+	toned := t.post_ldr if effects % 2 == 1 else t.ldr
 	rhi.cmd_timestamp(cmd, "tonemap ui")
 	coat := texture_or_dummy(r, t.highlight_filtered)
 	thumbnails := r.thumbnails if r.thumbnails != 0 else r.dummy_texture
 	ldr_pass := rhi.Render_Pass_Desc{color_count = 1, name = "tonemap"}
-	ldr_pass.colors[0] = {texture = t.ldr, load = .Dont_Care, store = .Store}
+	ldr_pass.colors[0] = {texture = toned, load = .Dont_Care, store = .Store}
 	rhi.cmd_begin_render_pass(cmd, &ldr_pass)
 	// One premultiplied editor coat sample per drawable pixel after TAA.
 	tonemap := Tonemap_Params{post = p.post_values, outline = {1 if outline else 0, glow, points.x, points.y}, bounds = highlight_bounds}
@@ -2242,30 +2283,11 @@ pass_output :: proc(p: ^Pass, frame: Frame_Desc, ui_written: ^int, overlays := t
 		rhi.cmd_bind_texture(cmd, SLOT_PASS4, texture_or_dummy(r, texture))
 	}
 	rhi.cmd_draw(cmd, 3)
-	// The UI goes in the pass of the tonemap, unless effects of the stack come between them.
 	open := true
-	if postprocess_active(p, true) && postprocess_limit(p.inspection, true) > 0 {
+	if effects > 0 {
 		rhi.cmd_end_render_pass(cmd)
-		processed := postprocess_passes(p, t.ldr, true)
-		if processed != t.ldr {
-			rhi.cmd_timestamp(cmd, "postprocess copy")
-			pass := rhi.Render_Pass_Desc{color_count = 1, name = "postprocess copy"}
-			pass.colors[0] = {texture = t.ldr, load = .Dont_Care, store = .Store}
-			rhi.cmd_begin_render_pass(cmd, &pass)
-			rhi.cmd_bind_pipeline(cmd, r.pipelines[.Postprocess_Copy])
-			params := [4]u32{}
-			set_params(cmd, &params)
-			rhi.cmd_bind_texture(cmd, SLOT_PASS0, processed)
-			rhi.cmd_draw(cmd, 3)
-			rhi.cmd_end_render_pass(cmd)
-		}
 		open = overlays && (!p.texture || len(frame.debug) > 0)
-		if open {
-			rhi.cmd_timestamp(cmd, "ui")
-			ldr_pass.colors[0].load = .Load
-			ldr_pass.name = "editor UI"
-			rhi.cmd_begin_render_pass(cmd, &ldr_pass)
-		}
+		postprocess_passes(p, toned, true, open)
 	}
 	if !p.texture && overlays {overlays_draw(p, frame, ui_written, points, thumbnails)}
 	if p.texture && overlays {debug_lines_pass(r, cmd, t, p.slot, frame.debug)}

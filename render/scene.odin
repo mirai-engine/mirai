@@ -585,6 +585,7 @@ Scene_State :: struct {
 	cull_capacity:        [Cull_List]u32, // of those lists, in entries
 	raster_share:         [2]u32, // of the vertices and the triangles of the raster, what a round of a view takes: the share of its own need, whatever a round of the maps grew them to
 	raster_shadow_until:  u64, // first frame that can return to one atlas round
+	raster_view_until:    u64, // first frame whose views can leave out the rounds for what finds no room (raster_view_open)
 	raster_shadow_wanted: [2]u32, // peak since the capacity marks were set
 	draws:                rhi.Buffer, // rhi.Draw_Indirect of each entry of the passes of the view drawn last that draw instances by themselves (cluster_draws.odin)
 	draws_capacity:       u32, // of it, in draws
@@ -3388,6 +3389,7 @@ renderer_capacity_marks_set :: proc "contextless" (r: ^Renderer, marks: Capacity
 	most := CULL_MOST
 	for &wanted, list in r.scene.cull_wanted {wanted = min(marks.cull[list], most[list])}
 	r.scene.raster_shadow_until, r.scene.raster_shadow_wanted = 0, {}
+	raster_view_hold(r)
 	r.points.wanted = min(marks.points, POINTS_MAX)
 	r.scene.draw_clusters_wanted = min(marks.draw_clusters, DRAW_CLUSTERS_MAX)
 }

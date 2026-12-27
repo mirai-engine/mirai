@@ -79,7 +79,7 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	testing.expect(t, targets.visibility != 0 && targets.direct_points != 0)
 	testing.expect(t, r.dummy_output != 0 && r.dummy_output != r.dummy_direct)
 	testing.expect(t, targets.decals == 0 && targets.glass_points == 0)
-	testing.expect(t, targets.contact_back == 0 && targets.post_hdr == {} && targets.post_ldr == {})
+	testing.expect(t, targets.contact_back == 0 && targets.post_hdr == {} && targets.post_ldr == 0)
 	testing.expect_value(t, targets.direct_blockers == 0, r.hardware_rt)
 	testing.expect(t, targets.contact != 0)
 	for target in Transient_Target {
@@ -104,6 +104,16 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	held := entry.heap
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	testing.expect_value(t, entry.heap, held)
+	// The depth of the mask of what is highlighted never leaves its pass: on a
+	// GPU of tiles it holds no memory.
+	if !testing.expect(t, ensure_highlight_targets(r, targets), r.error) {return}
+	report, listed := rhi.device_memory_report(device, make([]rhi.Memory_Group, 256, context.temp_allocator))
+	testing.expect(t, listed)
+	when ODIN_OS == .Darwin {
+		for group in report.groups {
+			if group.name == "highlight depth" {testing.expect_value(t, group.bytes, u64(0))}
+		}
+	}
 	coat := DEFAULT_MATERIAL
 	coat.coat.weight = 0.5
 	if !testing.expect(t, materials_set(r, {coat}), r.error) {return}
