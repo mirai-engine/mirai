@@ -2,8 +2,7 @@
 name: mirai-projects
 description: Mirai manifests, settings, project layout, generated world, builds, shipped game,
   cooking, caches, locks, GPU and measurement turns, worktrees, tests, CI, installed engine and
-  `mirai` commands. Use when something does not compile, build or ship, when packaging, or taking
-  reference frames from a YouTube or X video.
+  `mirai` commands. Use when something does not compile, build or ship, or when packaging.
 ---
 
 # Mirai projects and build
@@ -40,6 +39,7 @@ description: Mirai manifests, settings, project layout, generated world, builds,
   [tool and machine](references/projects.md#tool-and-machine),
   [external scripts](references/projects.md#external-scripts).
 - Related: [Kai VCS](../mirai-kai/SKILL.md),
+  [video references](../mirai-reference-video/SKILL.md),
   [sessions/rpc/capture](../mirai-agent-api/references/api.md#sessions),
   [images](../mirai-agent-api/references/image.md#comparing-images-mirai-image),
   [templates](../mirai-gameplay/references/demo.md#templates), [core](../mirai-core/SKILL.md),

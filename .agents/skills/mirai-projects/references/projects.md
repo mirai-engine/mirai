@@ -278,8 +278,7 @@ engine dependency. Wrap timed ones in `mirai measure --`.
 - `check_docs.py`: links, anchors, frontmatter, widths and names of these docs; `--fix` rewraps
   prose first.
 - `bench_compare.py`: custom benchmarks; `mirai bench` covers the standard ones.
-- `video_frames.py` (Windows): reference frames and sound from a YouTube or X video, into
-  [scratch](#scratch).
+- `video_frames.py` is covered by [video references](../../mirai-reference-video/SKILL.md).
 - `kai_backup_restore.py`: offline backup and restore of a Kai server.
 
 ## ACP agents
