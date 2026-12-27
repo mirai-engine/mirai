@@ -1138,3 +1138,44 @@ a_failed_cell_cache_insert_does_not_take_a_hold :: proc(t:^testing.T) {
     pcg_bind(&g,core.ref(&s),mem.nil_allocator())
     testing.expect(t,g.epoch==0 && result.holders==1 && len(g.cache)==0)
 }
+
+@(test)
+moving_sources_reorder_work_without_changing_cell_membership :: proc(t:^testing.T) {
+    f:=new(Pcg_Test);defer free(f)
+    if !test_init(t,f) {return}
+    defer test_destroy(f)
+    s:Pcg_Source
+    source_init(&s)
+    defer source_destroy(&s)
+    layer:=source_layer_add(&s,.Authored,.Macro)
+    layer.asset={4,5}
+    for x in ([3]f32{1,65,161}) {
+        _,_,ok:=source_point_add(&s,layer.id,{x,0,1},1,{1,1,1})
+        testing.expect(t,ok)
+    }
+    if !testing.expect(t,source_compile(&s).kind==.None) {return}
+    e:=test_graph(f,&s,{1,2})
+    revision:u32
+    for c in ([]struct{x:f32,first,nearest:i32,count:int,changed:bool}{
+        {16,0,0,2,true}, {72,0,2,2,false}, {74,0,2,2,false},
+        {131,2,5,2,true}, {200,5,5,1,true},
+    }) {
+        f.streaming.count=1
+        f.streaming.items[0]={position={c.x,0,1},ahead={c.x,0,1},distance=64}
+        f.streaming.revision+=1
+        builds:=f.generated.stats.builds
+        test_step(f)
+        graph:=generated_graph(&f.generated,e)
+        owner:=ground_owner(&f.ground,e)
+        if !testing.expect(t,graph!=nil && len(graph.cells)==c.count) {return}
+        testing.expect_value(t,graph.cells[0].coord.x,c.first)
+        testing.expect_value(t,graph.wants,owner.cells_revision)
+        testing.expect_value(t,graph.wants!=revision,c.changed)
+        revision=graph.wants
+        if !c.changed {testing.expect_value(t,f.generated.stats.builds,builds)}
+        wants:=ground_wanted(owner)
+        nearest:=wants[0]
+        for want in wants {if want.near<nearest.near {nearest=want}}
+        testing.expect_value(t,nearest.coord.x,c.nearest)
+    }
+}

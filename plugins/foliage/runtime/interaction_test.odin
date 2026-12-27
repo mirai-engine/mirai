@@ -8,6 +8,7 @@ import "mirai:core"
 import "mirai:host"
 import input "mirai:engine/input"
 import scene "mirai:engine/scene"
+import volume "mirai:engine/volume"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import pcg "plugins:pcg/runtime"
@@ -220,4 +221,57 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
         step(w,&generated,seat,6)
     }
     testing.expect_value(t,tracker.total_allocation_count,i64(0))
+}
+
+@(test)
+moving_sources_keep_interactions_until_membership_changes :: proc(t:^testing.T) {
+    w:=new(Interaction_World);defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    ground:pcg.Pcg_Ground
+    defer core.value_free(&ground,type_info_of(pcg.Pcg_Ground))
+    requests:pcg.Pcg_Ground_Requests
+    generated:pcg.Pcg_Generated
+    defer pcg.pcg_generated_free(&generated)
+    selection:pcg.Pcg_Selection
+    defer pcg.pcg_selection_free(&selection)
+    src:pcg.Pcg_Source
+    pcg.source_init(&src)
+    layer:=pcg.source_layer_add(&src,.Authored,.Macro)
+    layer.asset={3,4}
+    _,id,ok:=pcg.source_point_add(&src,layer.id,{1,0,1},1,{1,1,1})
+    append(&w.data.entries,pcg.Pcg_Data_Entry{id={1,2},epoch=1,loads=1,source=src})
+    if !testing.expect(t,ok && pcg.source_compile(&w.data.entries[0].source).kind==.None) {return}
+    e:=core.create(&w.entities)
+    core.add(&w.foliages,e,FOLIAGE_DEFAULT)
+    core.add(&w.graphs,e,pcg.Pcg_Graph{source={1,2}})
+    core.add(&w.worlds,e,core.World_Transform{transform=mm.TRANSFORM_IDENTITY})
+    test_world_settle(w)
+    foliage_interactable_set(&w.interactions,e,layer.id,{enabled=true,reach=3})
+    volumes:core.Table(volume.Volume)
+    at:=volume.Where{worlds=core.read(&w.worlds),volumes=core.read(&volumes)}
+    sources:=scene.Streaming_Sources{count=1}
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.temp_allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    for c in ([]struct{x:f32,present,rebuild:bool}{
+        {1,true,true}, {48,true,false}, {90,true,false}, {180,false,true}, {1,true,true},
+    }) {
+        sources.revision+=1
+        sources.items[0]={position={c.x,0,1},ahead={c.x,0,1},distance=80}
+        pcg.pcg_ground(&ground,&requests,core.ref(&w.data),core.read(&w.graphs),
+            core.ref(&sources),{},nil,at,test_world_ref(w),{},nil,nil)
+        pcg.pcg_update(&generated,&selection,core.ref(&w.data),core.ref(&ground),{},
+            core.read(&w.graphs),nil,nil,at,{},{},nil,context.allocator,nil)
+        before:=tracker.total_allocation_count
+        {
+            // A rebuild allocates its layer rules even when the entry pool fits.
+            context.temp_allocator=mem.tracking_allocator(&tracker)
+            foliage_interactions_update(&w.interactions,core.ref(&w.data),core.ref(&generated),
+                core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds),nil,nil,context.allocator)
+        }
+        _,present:=foliage_interaction_find(core.ref(&w.interactions),e,id)
+        testing.expect_value(t,present,c.present)
+        testing.expect_value(t,tracker.total_allocation_count>before,c.rebuild)
+    }
 }

@@ -118,7 +118,7 @@ cells_that_wait_for_the_budget_keep_their_looks :: proc(t:^testing.T) {
     // A look without a far form, which nothing waits for.
     s.owner.looks[0].impostor_distance=0
     s.owner.built,s.owner.pending=true,true
-    testing.expect(t,settle_publish(&s))
+    testing.expect(t,!settle_publish(&s),"a budget retry keeps the global tables")
     testing.expect_value(t,len(s.owner.looks),1)
     testing.expect(t,s.owner.built && !s.owner.pending)
 }
@@ -137,7 +137,7 @@ an_owner_whose_assets_resolve_the_same_keeps_its_cells :: proc(t:^testing.T) {
     s.owner.print=base.HASH_SEED
     append(&s.owner.cells,Resident_Cell{coord={3,4},built=true})
     s.owner.verify=true
-    testing.expect(t,settle_publish(&s))
+    testing.expect(t,!settle_publish(&s),"unchanged looks keep the global tables")
     testing.expect(t,!s.owner.verify && s.owner.built)
     testing.expect_value(t,len(s.owner.cells),1)
     s.owner.print=1234
@@ -146,7 +146,7 @@ an_owner_whose_assets_resolve_the_same_keeps_its_cells :: proc(t:^testing.T) {
     testing.expect_value(t,len(s.owner.cells),0) // its graph builds no cell: built again, it holds none
 }
 
-@(private="file")
+@(private)
 kind_held :: proc(key:Kind_Key,stale:=false) -> ^Resident_Kind {
     made:=new(Resident_Kind,runtime.heap_allocator())
     made^={key=key,holds=1,made=true,stale=stale}

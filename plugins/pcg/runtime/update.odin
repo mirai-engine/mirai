@@ -30,7 +30,7 @@ Graph_State :: struct {
     entity:core.Entity,
     key:u64,        // of what all its cells are built from: its source, seed, frame, zones and Volume
     ground:u32,     // the revision of its ground owner, and of the cells it wants, when its cells were last compared
-    wants:u32,
+    wants:u32,      // membership only; ground_wants supplies current build priorities
     suppressed:u64, // the hash of what was taken out of it then
     revision:u32,   // raised when one of its cells places otherwise
     pending:bool,   // some cells wait for the budget of a tick
@@ -42,7 +42,6 @@ Cell_State :: struct {
     suppressed:u64, // the hash of what was taken out of it then
     built:bool,
     revision:u32,   // raised each time it places otherwise
-    near:f32,
 }
 Generated_Cell :: struct {
     using state:Cell_State,
@@ -274,8 +273,6 @@ pcg_update :: proc(
         frame_world:=mm.transform_matrix(frame_pose)
         index:=int(uintptr(graph)-uintptr(raw_data(g.graphs)))/size_of(Generated_Graph)
         for &cell,k in graph.cells {
-            near,_:=ground_wants(owner,cell.coord)
-            cell.near=near
             tile,revision:=ground_cell(owner,cell.coord)
             ids_gone,hash:=suppressed_cell(gone,cell.coord)
             if cell.built && cell.key==key && cell.ground==revision && cell.suppressed==hash {continue}
@@ -289,6 +286,7 @@ pcg_update :: proc(
                 continue
             }
             input:=Pcg_Cell_Input{source=s,seed=seed,coord=cell.coord,ground=tile,paint=paint,frame=frame_world,domain=domain,zones=z.zones[:],spans=spans,suppressed=ids_gone,share=share}
+            near,_:=ground_wants(owner,cell.coord)
             append(&builds,Build{graph=index,cell=k,input=input,ground=revision,suppressed=hash,near=near})
         }
         if share<1 {

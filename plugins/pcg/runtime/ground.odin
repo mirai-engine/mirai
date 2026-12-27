@@ -49,7 +49,7 @@ Ground_Row :: struct {
     samples:u32,                 // per side of a whole tile; a cell is samples-1 steps across
     revision:u32,                // raised with the revision of any of its tiles
     layer_group,tile_group,cell_group:int,
-    cells_revision:u32,          // raised when they change
+    cells_revision:u32,          // raised when the set of wanted coordinates changes
     frame:mm.Transform,          // of its cells when they were last asked for
     epoch:u64,                   // and of its entry of Pcg_Data
     loads:u32,
@@ -158,6 +158,7 @@ ground_tile_find :: proc "contextless" (owner:Pcg_Ground_Owner,coord:[2]i32) -> 
 }
 
 ground_wants :: proc "contextless" (owner:Pcg_Ground_Owner,coord:[2]i32) -> (near:f32,wanted:bool) {
+    if owner.row==nil {return}
     cells:=ground_wanted(owner)
     at:=coord_lower(cells,coord)
     if at<len(cells) && cells[at].coord==coord {return cells[at].near,true}

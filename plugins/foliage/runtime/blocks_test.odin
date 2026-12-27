@@ -2,6 +2,7 @@ package foliage
 
 import "base:runtime"
 import "core:log"
+import "core:mem"
 import "core:testing"
 import "core:time"
 import "mirai:core"
@@ -89,7 +90,7 @@ big_init :: proc(t:^testing.T,f:^Big_Fixture) -> bool {
     append(&owner.parts,Part_Draw{desc=desc,placement=1,identity=true},Part_Draw{desc=desc,placement=lifted},Part_Draw{desc=desc,placement=lifted})
     append(&owner.parts,Part_Draw{desc=desc,placement=1,identity=true},Part_Draw{desc=desc,placement=lifted})
     append(&owner.parts,Part_Draw{desc=desc,placement=1,identity=true})
-    append(&owner.types,Type_Draw{first=0,count=3,far=true,kind=0,reach=100},Type_Draw{first=3,count=2,kind=-1},Type_Draw{first=5,count=1,kind=-1})
+    append(&owner.types,Type_Draw{first=0,count=3,far=true,kind=0,reach=mesh_reach(owner,100)},Type_Draw{first=3,count=2,kind=-1},Type_Draw{first=5,count=1,kind=-1})
     key:=Kind_Key{{6,6},64}
     append(&owner.kinds,key,Kind_Key{},Kind_Key{})
     kind:=new(Resident_Kind,runtime.heap_allocator())
@@ -292,11 +293,11 @@ a_version_outdated_before_it_shows_is_let_go_and_what_showed_stays :: proc(t:^te
     testing.expect_value(t,f.resident.stats.cancelled,u64(1))
     testing.expect(t,big_settle(f)>0 && big_below(f,bush_at)<0,"only the last version shows")
 
-    // Sources leave and return before the far version shows: held.near stays true until swap.
+    // Sources leave and return before the far version shows: held layer stays true until swap.
     stats:=f.resident.stats
     big_source(f,{32,0,332})
     big_frame(f)
-    testing.expect(t,owner.cells[0].next.preparing && owner.cells[0].near[0] && !owner.cells[0].next.near[0],"live cell stays near while far replacement prepares")
+    testing.expect(t,owner.cells[0].next.preparing && owner.cells[0].layers[0].near && !owner.cells[0].next.layers[0].near,"live cell stays near while far replacement prepares")
     big_source(f,{32,0,32})
     testing.expect(t,big_settle(f)>0)
     now:=f.resident.stats
@@ -406,7 +407,7 @@ a_pick_follows_the_shown_points_until_their_replacement_shows :: proc(t:^testing
         plant,ok:=foliage_picked(&f.resident,handle,0)
         testing.expect(t,ok && plant.id==old,"the original plant is still visible")
         f.resident.epoch,f.resident.structure=render.batches_epoch(&f.renderer),f.assets.structure
-        foliage_render(&f.resident,core.ref(&w.data),{},core.ref(&w.marks),core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds),nil,core.ref(&f.sources),{foliage=.High},f.id,&f.app,nil,f.problems)
+        foliage_render(&f.resident,core.ref(&w.data),{},{},core.ref(&w.marks),core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds),nil,core.ref(&f.sources),{foliage=.High},f.id,&f.app,nil,f.problems)
         shown,hidden:=big_held(f)
         testing.expect(t,shown>0 && hidden==0 && !held.next.preparing && !f.resident.work.open,"a missing graph releases all hidden blocks")
     }
@@ -478,7 +479,7 @@ the_first_block_uses_the_density_of_the_points_it_draws :: proc(t:^testing.T) {
         if !testing.expect_value(t,big_settle(f),1) {return}
         held:=&owner.cells[0]
         near:=count==1
-        testing.expectf(t,held.near[0]==near && held.batches[0].role==(near?ROLE_MESH:ROLE_CROWN),"wrong form at %d points",count)
+        testing.expectf(t,held.layers[0].near==near && held.batches[0].role==(near?ROLE_MESH:ROLE_CROWN),"wrong form at %d points",count)
     }
 
     // At 105 m (z=169, cell edge z=64) a sparse cell is in the hysteresis band:
@@ -489,11 +490,101 @@ the_first_block_uses_the_density_of_the_points_it_draws :: proc(t:^testing.T) {
     owner.looks[0].expected=1_000_000
     if !testing.expect(t,big_settle(f)>0) {return}
     big_source(f,{32,0,169}) // 105 m: hysteresis keeps meshes
-    testing.expect(t,big_settle(f)>0 && owner.cells[0].near[0])
+    testing.expect(t,big_settle(f)>0 && owner.cells[0].layers[0].near)
     big_source(f,{32,0,332}) // past keep: starts preparing far version
     big_frame(f)
-    testing.expect(t,owner.cells[0].next.preparing && owner.cells[0].near[0] && !owner.cells[0].next.near[0],"held.near stays true until swap")
+    testing.expect(t,owner.cells[0].next.preparing && owner.cells[0].layers[0].near && !owner.cells[0].next.layers[0].near,"held layer stays true until swap")
     big_source(f,{32,0,169}) // back into hysteresis before publish
-    testing.expect(t,big_settle(f)>0 && owner.cells[0].near[0] && owner.cells[0].batches[0].role==ROLE_MESH,"returning to hysteresis keeps visible meshes")
+    testing.expect(t,big_settle(f)>0 && owner.cells[0].layers[0].near && owner.cells[0].batches[0].role==ROLE_MESH,"returning to hysteresis keeps visible meshes")
     testing.expect_value(t,f.problems.count,0)
+}
+
+@(test)
+occupied_layers_share_reach_but_keep_their_density_and_hysteresis :: proc(t:^testing.T) {
+    f:=new(Big_Fixture);defer free(f)
+    if !big_init(t,f) {return}
+    defer big_destroy(f)
+    owner:=&f.resident.owners[0]
+    owner.types[1]={first=3,count=2,far=true,kind=0,reach=mesh_reach(owner,25)}
+    owner.types[2]={first=5,count=1,far=true,kind=0,reach=mesh_reach(owner,100)}
+    owner.looks[2].expected=1
+    testing.expect_value(t,len(owner.reaches),2)
+    big_place_layers(f,1,0,1)
+    for c in ([]struct{distance:f32,trees,ferns,rebuilt:bool}{
+        {0,true,true,true}, {60,true,true,false}, {120,true,false,true},
+        {160,false,false,true}, {140,false,false,false}, {80,true,true,true},
+    }) {
+        before:=f.resident.stats.cells
+        big_source(f,{32,0,64+c.distance})
+        if !testing.expect(t,big_settle(f)>0) {return}
+        held:=&owner.cells[0]
+        if !testing.expect_value(t,len(held.layers),2) {return}
+        testing.expect(t,held.layers[0].look==0 && held.layers[1].look==2)
+        testing.expect(t,held.layers[0].near==c.trees && held.layers[1].near==c.ferns)
+        testing.expect_value(t,f.resident.stats.cells!=before,c.rebuilt)
+        testing.expect(t,!f.resident.work.bands[1].valid,"an empty layer never tests the box")
+        testing.expect_value(t,f.resident.impostors.count,2)
+        testing.expect_value(t,len(held.batches),(c.trees?3:1)+(c.ferns?1:0))
+        for b in held.batches {
+            testing.expect(t,b.layer==1 && b.role==(c.trees?ROLE_MESH:ROLE_CROWN) ||
+                b.layer==3 && c.ferns && b.role==ROLE_MESH)
+        }
+    }
+}
+
+@(test)
+moving_frames_reuse_cell_storage_and_keep_global_tables :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    f:=new(Big_Fixture);defer free(f)
+    if !big_init(t,f) {return}
+    defer big_destroy(f)
+    w:Foliage_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=foliage_add(&w,1,{})
+    test_world_settle(&w)
+    append(&w.data.entries,f.entry)
+    resident:=&f.resident
+    gen:=&f.generated.graphs[0]
+    resident.owners[0].entity,gen.entity=e,e
+    resident.epoch,resident.structure=render.batches_epoch(&f.renderer),f.assets.structure
+    big_place_layers(f,4,0,3)
+    big_second(f,2)
+    ground:pcg.Pcg_Ground
+    defer core.value_free(&ground,type_info_of(pcg.Pcg_Ground))
+    append(&ground.owners,pcg.Ground_Row{entity=e})
+    for cell in gen.cells {
+        core.pool_append(&ground.wants,&ground.owners[0].cell_group,pcg.Ground_Want{coord=cell.coord})
+    }
+    wants:=pcg.ground_wanted(pcg.ground_owner(&ground,e))
+    f.app.allocator=mem.tracking_allocator(&tracker)
+    defer f.app.allocator=context.allocator
+    // An unused kind and a marked row expose either global pass on a cell-only update.
+    append(&resident.kinds,kind_held({{7,8},64}))
+    impostor_rows_build(resident)
+    resident.impostors.rows[0].sphere.x=17
+    for rebuild,i in ([?]bool{true,true,false,true,false,true,true}) {
+        nearest:=i%2
+        big_source(f,{32+64*f32(nearest),0,32})
+        wants[nearest].near,wants[1-nearest].near=0,0.5
+        if rebuild {
+            gen.revision+=1
+            for &cell in gen.cells {cell.revision+=1}
+        }
+        before:=resident.stats.cells
+        allocations:=tracker.total_allocation_count
+        foliage_render(resident,core.ref(&w.data),core.ref(&f.generated),core.ref(&ground),core.ref(&w.marks),
+            core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds),nil,
+            core.ref(&f.sources),{foliage=.High},f.id,&f.app,nil,f.problems)
+        if i>=2 {testing.expect_value(t,tracker.total_allocation_count,allocations)}
+        testing.expect_value(t,resident.stats.cells!=before,rebuild)
+        if rebuild && testing.expect_value(t,len(resident.work.builds),2) {
+            testing.expect_value(t,resident.work.builds[0].index,u32(nearest))
+        }
+        testing.expect_value(t,len(resident.kinds),2)
+        testing.expect_value(t,resident.impostors.rows[0].sphere.x,f32(17))
+        testing.expect_value(t,resident.impostors.count,4)
+    }
 }

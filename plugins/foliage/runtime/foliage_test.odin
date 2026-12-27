@@ -29,10 +29,10 @@ graph_add :: proc(g:^pcg.Pcg_Generated,e:core.Entity) -> ^pcg.Generated_Graph {
 
 // A cell its graph built placing placed, in the order of the coordinates.
 @(private="file")
-cell_add :: proc(graph:^pcg.Generated_Graph,coord:[2]i32,placed:[]pcg.Placed,near:=f32(0)) {
+cell_add :: proc(graph:^pcg.Generated_Graph,coord:[2]i32,placed:[]pcg.Placed) {
     at:=0
     for at<len(graph.cells) && coord_before(graph.cells[at].coord,coord) {at+=1}
-    cell:=pcg.Generated_Cell{coord=coord,built=true,revision=1,near=near,placed=make([dynamic]pcg.Placed)}
+    cell:=pcg.Generated_Cell{coord=coord,built=true,revision=1,placed=make([dynamic]pcg.Placed)}
     append(&cell.placed,..placed)
     inject_at(&graph.cells,at,cell)
     graph.revision+=1
@@ -123,7 +123,8 @@ placed_instances_group_by_look_keeping_their_order :: proc(t:^testing.T) {
     defer build_work_destroy(&work)
     picks:[dynamic]u64
     defer delete(picks)
-    if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],0.5,&work,&picks)) {return}
+    layers:[dynamic]Cell_Layer;defer delete(layers)
+    if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],0.5,&work,&picks,&layers)) {return}
     trees:=work.order[work.firsts[0]:work.firsts[1]]
     grass:=work.order[work.firsts[1]:work.firsts[2]]
     testing.expect(t,len(trees)==3 && trees[0]==0 && trees[1]==2 && trees[2]==5)
@@ -422,7 +423,7 @@ a_pick_names_the_instance_its_batch_draws :: proc(t:^testing.T) {
     append(&resident.owners[0].cells,Resident_Cell{})
     cell:=&resident.owners[0].cells[0]
     for c in cases {
-        if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],c.thin,&work,&cell.picks)) {return}
+        if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],c.thin,&work,&cell.picks,&cell.layers)) {return}
         clear(&cell.batches)
         for look,i in looks {
             append(&cell.batches,Resident_Batch{handle=render.Batch_Handle(look.layer),picks={work.firsts[i],work.firsts[i+1]}})
@@ -456,11 +457,10 @@ a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     testing.expect(t,looks_ids(owner.looks[:],&owner.ids))
     desc:=render.Batch_Desc{mesh=mesh,flags={.Casts_Shadow,.Ray_Visible},fade_distance=40,cull_distance=60}
     append(&owner.parts,Part_Draw{desc=desc,identity=true},Part_Draw{desc=desc,identity=true})
-    append(&owner.types,Type_Draw{first=0,count=1,far=true,kind=-1},Type_Draw{first=1,count=1,far=true,kind=-1})
+    append(&owner.types,Type_Draw{first=0,count=1,far=true,kind=-1},Type_Draw{first=1,count=1,far=true,kind=-1,reach=1})
     append(&owner.cells,Resident_Cell{coord={0,0}})
     held:=&owner.cells[0]
-    append(&held.near,true,true)
-    append(&held.bands,0,0)
+    append(&resident.work.bands,Reach_Band{valid=true},Reach_Band{valid=true})
     placed:=[?]pcg.Placed{point(1,0,{1,0,1}),point(1,1,{2,0,2}),point(2,0,{3,0,3}),point(2,1,{4,0,1})}
     // Only the second layer reaches the rays of the light probes. Both cast shadows.
     placed[2].scale={3,3,3}
@@ -475,13 +475,13 @@ a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     kept:=held.batches[0]
     testing.expect_value(t,kept.layer,1)
     renderer.scene.changes,renderer.scene.occluders={},{}
-    held.near[1]=false
+    resident.work.bands[1].near=2
     testing.expect(t,built(&resident,&owner,held,placed[:],id,&app,problems))
     testing.expect(t,len(held.batches)==1 && held.batches[0]==kept,"the mesh of the layer that did not switch stays")
     testing.expect_value(t,renderer.scene.changes.count,1)
     testing.expect_value(t,renderer.scene.occluders.count,1)
     renderer.scene.changes,renderer.scene.occluders={},{}
-    held.near[0]=false
+    resident.work.bands[0].near=2
     testing.expect(t,built(&resident,&owner,held,placed[:],id,&app,problems))
     testing.expect_value(t,len(held.batches),0)
     testing.expect_value(t,renderer.scene.changes.count,0)
@@ -507,7 +507,7 @@ Foliage_World :: struct {
 }
 
 // A Foliage of a graph of source {9,9} at a place of the world, with an Id when id is not 0.
-@(private="file")
+@(private)
 foliage_add :: proc(w:^Foliage_World,id:base.Entity_Id,at:[3]f32,anchored:=false) -> core.Entity {
     e:=core.create(&w.entities)
     if id!=0 {core.add(&w.ids,e,core.Id{value=id})}

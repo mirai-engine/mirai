@@ -527,6 +527,7 @@ sway_group_batch :: proc(resident:^Foliage_Resident,t:Sway_Tables,group:^Sway_Gr
 // Lets go of a group without members, and of its batch.
 @(private)
 sway_group_free :: proc(resident:^Foliage_Resident,index:int) {
+    resident.winds_dirty=true
     groups:=&resident.sway_groups
     group:=&groups.items[index]
     if group.handle!=0 && resident.app!=nil {render.batch_remove(resident.app.renderer,group.handle)}

@@ -179,6 +179,7 @@ Foliage_Resident :: struct {
     kinds:[dynamic]^Resident_Kind, // the far forms of the assets layers show, held
     crowns:[dynamic]Shared_Crown, // the crowns of cells, which the Foliage that show one source share
     winds:[dynamic]Wind_Zone,     // the zones of wind cells that cast swaying shadows stand in
+    winds_dirty:bool, // a cell or sway group left its zone
     zones:volume.Index,           // of the Wind zones, which the cells take their wind by
     zones_hash:u64,               // of where the zones are, not of their values
     zones_revision:u64,           // counts the changes of where the zones are
@@ -220,6 +221,7 @@ Resident_Owner :: struct {
     looks:[dynamic]Look,          // by index of the layer in its source
     ids:[dynamic][2]u32,          // looks_ids of looks
     types:[dynamic]Type_Draw,     // by look
+    reaches:[dynamic]f32,         // distinct mesh reaches in metres
     parts:[dynamic]Part_Draw,
     kinds:[dynamic]Kind_Key,      // by look: the far form it shows; none for a layer without one
     sways:bool,                   // one of its layers casts swaying shadows (Batch_Desc.sway)
@@ -231,6 +233,11 @@ Resident_Owner :: struct {
     print:u64,    // of what its looks resolved to (types_draw): the meshes, materials and placements of their parts
     far_only:bool, // of a section that is not loaded (scene.Far_Kept): only the far forms of its layers
 }
+// Only looks with surviving points, in source order. A staged version uses the
+// previous mesh choice for hysteresis until it is shown.
+Cell_Layer :: struct {look:u8,band:u8,near,was:bool}
+#assert(pcg.LAYERS_MAX<=256)
+
 // The batches of a cell its graph generated, at a revision, while the graph
 // keeps it.
 Resident_Cell :: struct {
@@ -241,8 +248,7 @@ Resident_Cell :: struct {
     marked:u64,    // the hash of the marks of its instances (marked_cell)
     built:bool,
     stale:bool,    // it waits for the budget of a frame to be built again
-    near:[dynamic]bool, // by look: within the distance where its mesh is gone (no far form: always)
-    bands:[dynamic]u8,  // by look: its density_band, chosen when it was built
+    layers:[dynamic]Cell_Layer,
     far:bool,           // past CELL_CROWN_REACH times the reach of its meshes: rays meet one crown of the cell
     crown:base.Asset_Id, // that crown, generated; none while its crowns are those of its instances
     batches:[dynamic]Resident_Batch,
@@ -276,8 +282,7 @@ Resident_Batch :: struct {
 Cell_Next :: struct {
     batches:[dynamic]Resident_Batch,
     picks:[dynamic]u64,
-    near:[dynamic]bool, // by look: chosen for this version, applied to held in cell_show
-    bands:[dynamic]u8,  // by look: density_band of this version, applied to held in cell_show
+    layers:[dynamic]Cell_Layer,
     impostors:[dynamic]Impostor_Instance, // of its looks with a far form, in the world
     impostors_key:u64,
     crown:base.Asset_Id,
@@ -336,12 +341,20 @@ Type_Draw :: struct {
     error:f32,       // the most of a transform its instances leave out (part_instance)
     far:bool,        // its mesh gives way to its impostor and its crown
     kind:int,        // its far form, of Foliage_Resident.kinds; KIND_WAITING (-1) while it is made or for none, KIND_REFUSED past IMPOSTOR_BYTES_MAX
-    reach:f32,       // metres from a source within which a sparse cell draws its mesh and rays meet it
+    reach:int,       // index in Resident_Owner.reaches for a look with a far form
 }
 Part_Draw :: struct {
     desc:render.Batch_Desc,
     placement:mm.Mat4,
     identity:bool,
+}
+
+// All layers with the same reach share the source transform and box distance.
+Reach_Band :: struct {
+    sources:scene.Sources_Near,
+    coord:[2]i32,
+    near:f32,
+    valid:bool,
 }
 
 // What building the cells reuses.
@@ -356,7 +369,7 @@ Build_Work :: struct {
     // firsts and counts stay those of its instances, and no other cell
     // starts, until all of it is prepared.
     open:bool,
-    look:int,  // the look its next block is of
+    look:int,  // index in the occupied layers of the staged version
     at:u32,    // the first instance of that block, of those of the look
     form:int,  // and the form of it prepared next: its parts, then its impostors, then its crown
     spent:int, // instances it cost so far
@@ -364,7 +377,7 @@ Build_Work :: struct {
     cells:[dynamic]Resident_Cell,
     builds:[dynamic]scene.Resident_Order, // the cells to build, by index, nearest first
     cell_size:f32,
-    bands:[dynamic]scene.Sources_Near,    // by look: the sources as far as its mesh reaches
+    bands:[dynamic]Reach_Band, // by Type_Draw.reach
     cell_band:scene.Sources_Near,         // the sources as far as the crowns of instances reach
     cell_far:bool,                        // whether any layer has a far form that can form a cell crown
     crowns:[dynamic]Crown_Triangles,      // by look: those of its far form, while a cell crown is made
@@ -386,14 +399,17 @@ build_work_destroy :: proc(w:^Build_Work) {
 @(private)
 resident_cell_free :: proc(resident:^Foliage_Resident,cell:^Resident_Cell) {
     cell_next_cancel(resident,cell)
+    delete(cell.next.picks);delete(cell.next.batches);delete(cell.next.layers);delete(cell.next.impostors)
+    cell.next={}
+    resident.winds_dirty||=cell.built
     if resident.app!=nil {for b in cell.batches {render.batch_remove(resident.app.renderer,b.handle)}}
     crown_release(resident,cell.crown)
     cell.crown={}
     impostors_free(&resident.impostors,&cell.impostors)
     cell.impostors_key=0
     delete(cell.picks);cell.picks=nil
-    delete(cell.batches);delete(cell.near);delete(cell.bands)
-    cell.batches,cell.near,cell.bands=nil,nil,nil
+    delete(cell.batches);delete(cell.layers)
+    cell.batches,cell.layers=nil,nil
     cell.built=false
     cell.refused,cell.wait=0,0
 }
@@ -402,6 +418,7 @@ resident_cell_free :: proc(resident:^Foliage_Resident,cell:^Resident_Cell) {
 resident_owner_free :: proc(resident:^Foliage_Resident,owner:^Resident_Owner) {
     for &cell in owner.cells {resident_cell_free(resident,&cell)}
     delete(owner.cells);delete(owner.looks);delete(owner.ids);delete(owner.types);delete(owner.parts);delete(owner.kinds)
+    delete(owner.reaches);owner.reaches=nil
     owner.cells,owner.looks,owner.ids,owner.types,owner.parts,owner.kinds=nil,nil,nil,nil,nil,nil
 }
 
@@ -424,8 +441,7 @@ resident_forget :: proc(resident:^Foliage_Resident) {
     impostor_draw_clear(&resident.impostors)
 }
 
-// Lets go of the far forms and the zones of wind no Foliage shows any
-// longer, or of all of them.
+// Lets go of the far forms no Foliage shows any longer, or of all of them.
 @(private)
 resident_sweep :: proc(resident:^Foliage_Resident,all:=false) {
     released:=false
@@ -438,10 +454,15 @@ resident_sweep :: proc(resident:^Foliage_Resident,all:=false) {
         released=true
     }
     if released {kinds_reindex(resident)}
+}
+
+@(private)
+winds_sweep :: proc(resident:^Foliage_Resident) {
+    resident.winds_dirty=false
     for i:=len(resident.winds)-1;i>=0;i-=1 {
         used:=false
-        if !all {for &owner in resident.owners {used||=wind_zone_used(resident.winds[i].zone,&owner)}}
-        used||=!all && sway_zone_used(resident,resident.winds[i].zone)
+        for &owner in resident.owners {if wind_zone_used(resident.winds[i].zone,&owner) {used=true;break}}
+        used||=sway_zone_used(resident,resident.winds[i].zone)
         if !used {unordered_remove(&resident.winds,i)}
     }
 }
@@ -493,7 +514,7 @@ bytes_of :: proc "contextless" (values:[]$T) -> []u8 {return transmute([]u8)runt
 // placed, without what the detail thins of the filler (filler_kept);
 // work.counts holds how many of each look stand before that. Those of a
 // layer without a look are left out.
-placed_group :: proc(looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,thin:f32,work:^Build_Work,picks:^[dynamic]u64) -> bool {
+placed_group :: proc(looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,thin:f32,work:^Build_Work,picks:^[dynamic]u64,layers:^[dynamic]Cell_Layer) -> bool {
     n:=len(looks)
     if resize(&work.firsts,n+1)!=nil || resize(&work.counts,n)!=nil {return false}
     for &first in work.firsts {first=0}
@@ -504,7 +525,14 @@ placed_group :: proc(looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,thin:f32,work
         work.counts[i]+=1
         if filler_kept(looks[i],p.id,thin) {work.firsts[i+1]+=1}
     }
-    for i in 1..=n {work.firsts[i]+=work.firsts[i-1]}
+    clear(layers)
+    for i in 0..<n {
+        if work.firsts[i+1]>0 {
+            band:=density_band(int(work.counts[i]),looks[i].expected)
+            if _,err:=append(layers,Cell_Layer{look=u8(i),band=band});err!=nil {return false}
+        }
+        work.firsts[i+1]+=work.firsts[i]
+    }
     if resize(&work.order,int(work.firsts[n]))!=nil || resize(&work.cursor,n)!=nil || resize(picks,len(work.order))!=nil {return false}
     copy(work.cursor[:],work.firsts[:n])
     for p,k in placed {
@@ -534,7 +562,7 @@ batch_instance_of :: proc "contextless" (p:pcg.Placed,frame:mm.Transform) -> ren
 // distances and thins the filler (FOLIAGE_DETAIL).
 @(step="late",loops="game editor",stage="end")
 foliage_render :: proc(
-    resident:^Foliage_Resident,data:core.Ref(pcg.Pcg_Data),generated:core.Ref(pcg.Pcg_Generated),marks:core.Ref(Foliage_Marks),
+    resident:^Foliage_Resident,data:core.Ref(pcg.Pcg_Data),generated:core.Ref(pcg.Pcg_Generated),grounds:core.Ref(pcg.Pcg_Ground),marks:core.Ref(Foliage_Marks),
     foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),
     sources:core.Ref(scene.Streaming_Sources),graphics:render.Graphics_Settings,id:core.World_Id,app:^host.App,kinds:^Foliage_Kinds,problems:^core.Problems,
 ) {
@@ -645,12 +673,13 @@ foliage_render :: proc(
         if !owner_due(owner,entry,gen,f,frame,streamed,marked,resident.zones_revision) {continue}
         if resident.instances_left<=0 && owner.built && !owner.waits && !owner.verify {continue}
         owner.far_only=far_only
-        changed|=owner_publish(resident,owner,f,entry,gen,frame,marking,sources.ptr,id,app,problems)
+        changed|=owner_publish(resident,owner,f,entry,gen,frame,marking,sources.ptr,id,app,problems,pcg.ground_owner(grounds.ptr,e))
     }
     if changed {
         resident_sweep(resident)
         impostor_rows_build(resident)
     }
+    if changed || resident.winds_dirty {winds_sweep(resident)}
 }
 
 // Whether an owner has anything to do this frame: it is not built, or what it
@@ -736,12 +765,19 @@ resident_prefab :: proc(resident:^Foliage_Resident,a:^host.Assets,id:base.Asset_
     return prefab
 }
 
+@(private)
+mesh_reach :: proc(owner:^Resident_Owner,reach:f32) -> int {
+    for held,i in owner.reaches {if held==reach {return i}}
+    if _,err:=append(&owner.reaches,reach);err!=nil {return -1}
+    return len(owner.reaches)-1
+}
+
 // The looks of the layers of the source of an owner, and how each is drawn:
 // the batch description of each of its parts and its far form, made the
 // first time a layer shows its asset.
 @(private)
 types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,entry:^pcg.Pcg_Data_Entry,assets:^host.Assets,renderer:^render.Renderer,job_system:^jobs.Job_System,allocator:runtime.Allocator,problems:^core.Problems) -> bool {
-    clear(&owner.types);clear(&owner.parts);clear(&owner.kinds)
+    clear(&owner.types);clear(&owner.parts);clear(&owner.kinds);clear(&owner.reaches)
     owner.sways=false
     owner.print=0
     if !looks_make(&owner.looks,&entry.source,f,assets) || !looks_ids(owner.looks[:],&owner.ids) {return false}
@@ -812,7 +848,8 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
                 draw.far=true
                 fade,cull=mesh_distances(look,true)
                 fade,cull=fade*distance,cull*distance
-                draw.reach=cull
+                draw.reach=mesh_reach(owner,cull)
+                if draw.reach<0 {return false}
                 for &part in owner.parts[draw.first:][:draw.count] {part.desc.fade_distance,part.desc.cull_distance=fade,cull}
             }
         }
@@ -890,21 +927,53 @@ cell_box :: proc "contextless" (cell_size:f32,coord:[2]i32) -> (low,high:[3]f32)
 @(private)
 coord_before :: proc "contextless" (a,b:[2]i32) -> bool {return a.y<b.y || a.y==b.y && a.x<b.x}
 
+@(private)
+layer_near :: proc "contextless" (work:^Build_Work,owner:^Resident_Owner,coord:[2]i32,layer:Cell_Layer,was:bool) -> bool {
+    if owner.far_only {return false}
+    draw:=&owner.types[layer.look]
+    if !draw.far {return true}
+    band:=&work.bands[draw.reach]
+    if !band.valid || band.coord!=coord {
+        low,high:=cell_box(work.cell_size,coord)
+        band.near=scene.box_near(&band.sources,low,high)
+        band.coord,band.valid=coord,true
+    }
+    return scene.resident(band.near/band_scale(layer.band),was)
+}
+
+@(private)
+cell_far :: proc "contextless" (work:^Build_Work,held:^Resident_Cell,has_far:bool) -> bool {
+    if !has_far || !work.cell_far {return false}
+    low,high:=cell_box(work.cell_size,held.coord)
+    return !scene.resident(scene.box_near(&work.cell_band,low,high),held.built && !held.far)
+}
+
+@(private)
+layers_changed :: proc "contextless" (work:^Build_Work,owner:^Resident_Owner,held:^Resident_Cell,layers:[]Cell_Layer,far,preparing:bool) -> bool {
+    has_far:=false
+    for layer in layers {
+        if int(layer.look)>=len(owner.types) {return true}
+        has_far||=owner.types[layer.look].far
+        if layer.near!=layer_near(work,owner,held.coord,layer,preparing?layer.was:layer.near) {return true}
+    }
+    return far!=cell_far(work,held,has_far)
+}
+
 // The batches of one Foliage: those of its cells that changed, or whose
 // layers changed band, or of all of them, the nearest first within the
 // budget of the frame, each a version shown whole (cell_build); a cell its
 // graph no longer generates lets go of its batches and its impostors.
 @(private)
-owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,entry:^pcg.Pcg_Data_Entry,gen:^pcg.Generated_Graph,transform:mm.Transform,marking:Marked_Owner,sources:^scene.Streaming_Sources,id:core.World_Id,app:^host.App,problems:^core.Problems) -> (changed:bool) {
-    inputs:=owner.epoch!=entry.epoch || owner.loads!=entry.loads || owner.foliage!=f || owner.transform!=transform
+owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,entry:^pcg.Pcg_Data_Entry,gen:^pcg.Generated_Graph,transform:mm.Transform,marking:Marked_Owner,sources:^scene.Streaming_Sources,id:core.World_Id,app:^host.App,problems:^core.Problems,ground:pcg.Pcg_Ground_Owner={}) -> (types_changed:bool) {
+    inputs:=owner.epoch!=entry.epoch || owner.loads!=entry.loads || owner.foliage!=f
     // While the far forms of its layers are being made, only they are asked
     // for: its looks are made again once all of them are.
     if owner.waits && !inputs && !owner.verify && kinds_wait(resident,owner,app,problems) {return false}
-    all:=!owner.built || inputs
+    all:=!owner.built || inputs || owner.transform!=transform
     // Its looks are made again when what they are made of may have changed;
     // cells that only wait for the budget of a frame keep them.
-    retype:=all || owner.waits || owner.verify
-    verify:=owner.verify && !all
+    types_changed=!owner.built || inputs || owner.waits
+    verify:=owner.verify
     same_graph:=owner.revision==gen.revision && owner.wants==gen.wants && owner.count==len(gen.cells)
     owner.epoch,owner.loads,owner.foliage,owner.transform,owner.source=entry.epoch,entry.loads,f,transform,entry.id
     owner.revision,owner.wants,owner.count=gen.revision,gen.wants,len(gen.cells)
@@ -915,13 +984,15 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
     work:=&resident.work
     work.cell_size=entry.source.info.cell_size
     owner.pending,owner.waits,owner.verify=false,false,false
-    changed=true
-    if retype {
+    if all || types_changed || verify {
         // The next versions of its cells were prepared from the looks it had.
         for &cell in owner.cells {cell_next_cancel(resident,&cell)}
+    }
+    if types_changed || verify {
         print:=owner.print
         typed:=types_draw(resident,owner,f,entry,app.assets,app.renderer,&app.jobs,app.allocator,problems)
-        if typed && verify && owner.print!=print {
+        if !typed || owner.print!=print {types_changed=true}
+        if typed && verify && !all && owner.print!=print {
             // What it shows changed: the far forms of its layers are made
             // again, and every cell is built again.
             for key in owner.kinds {
@@ -950,7 +1021,7 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
     // Room for its cells and their order before any of them changes: without
     // it they keep what they show, and are matched with the graph again; the
     // one being prepared gives its turn to the cells of the other Foliage.
-    if resize(&work.bands,len(owner.types))!=nil || reserve(&work.cells,len(gen.cells))!=nil || reserve(&work.builds,max(len(gen.cells),len(owner.cells)))!=nil {
+    if resize(&work.bands,len(owner.reaches))!=nil || reserve(&work.cells,len(gen.cells))!=nil || reserve(&work.builds,max(len(gen.cells),len(owner.cells)))!=nil {
         memory_problem(problems,owner.entity,"the cells of this Foliage, which keep what they show")
         for &cell in owner.cells {
             if !cell.next.whole {cell_next_cancel(resident,&cell)}
@@ -959,9 +1030,12 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
         owner.count,owner.pending=-1,true
         return
     }
-    for draw,i in owner.types {work.bands[i]=draw.far?scene.sources_near(sources,placed,draw.reach):{}}
     crown_reach:=f32(0)
-    for draw in owner.types {if draw.far {crown_reach=max(crown_reach,draw.reach*CELL_CROWN_REACH)}}
+    for reach,i in owner.reaches {
+        work.bands[i].sources=scene.sources_near(sources,placed,reach)
+        work.bands[i].valid=false
+        crown_reach=max(crown_reach,reach*CELL_CROWN_REACH)
+    }
     work.cell_band={}
     work.cell_far=crown_reach>0
     if work.cell_far {work.cell_band=scene.sources_near(sources,placed,crown_reach)}
@@ -984,24 +1058,8 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
     for &held,k in owner.cells {
         cell:=pcg.generated_cell(gen,held.coord)
         if cell==nil {cell_next_cancel(resident,&held);continue}
-        low,high:=cell_box(work.cell_size,held.coord)
-        // Each layer with a far form draws its mesh within its reach of a source, and its crown past it.
-        // Compare against what is actually shown on held without mutating held before cell_show.
-        banded:=len(held.near)!=len(owner.types) || len(held.bands)!=len(owner.types)
-        next_banded:=held.next.preparing && (len(held.next.near)!=len(owner.types) || len(held.next.bands)!=len(owner.types))
-        for draw,i in owner.types {
-            was:=held.built && i<len(held.near) && held.near[i]
-            band:=i<len(held.bands)?held.bands[i]:0
-            want:=!owner.far_only && (!draw.far || scene.resident(scene.box_near(&work.bands[i],low,high)/band_scale(band),was))
-            banded||=i>=len(held.near) || want!=held.near[i]
-            if held.next.preparing && !next_banded {
-                next_want:=!owner.far_only && (!draw.far || scene.resident(scene.box_near(&work.bands[i],low,high)/band_scale(held.next.bands[i]),was))
-                next_banded||=next_want!=held.next.near[i]
-            }
-        }
-        want_far:=work.cell_far && !scene.resident(scene.box_near(&work.cell_band,low,high),held.built && !held.far)
-        banded||=want_far!=held.far
-        if held.next.preparing {next_banded||=want_far!=held.next.far}
+        banded:=!all && held.built && layers_changed(work,owner,&held,held.layers[:],held.far,false)
+        next_banded:=held.next.preparing && layers_changed(work,owner,&held,held.next.layers[:],held.next.far,true)
         _,marked_hash:=marked_cell(marking,held.coord)
         // Where the zones of wind changed, a cell whose zone is another sways in that one.
         rezoned:=rezone && (held.built && wind_zone_at(resident,held.at)!=held.zone || held.next.preparing && wind_zone_at(resident,held.next.at)!=held.next.zone)
@@ -1011,7 +1069,8 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
         if held.next.preparing && (next_banded || rezoned || held.next.revision!=cell.revision || held.next.marked!=marked_hash) {cell_next_cancel(resident,&held)}
         if all || banded || rezoned || held.stale || !held.built || held.revision!=cell.revision || held.marked!=marked_hash {
             held.stale=true
-            append(&work.builds,scene.Resident_Order{near=cell.near,index=u32(k)})
+            near,_:=pcg.ground_wants(ground,held.coord)
+            append(&work.builds,scene.Resident_Order{near=near,index=u32(k)})
         }
     }
     slice.sort_by(work.builds[:],proc(a,b:scene.Resident_Order) -> bool {return a.near<b.near || a.near==b.near && a.index<b.index})
@@ -1099,39 +1158,30 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
     if !next.preparing {
         // The instances of another cell are grouped: this one waits for all of that one.
         if work.open {return false}
-        next^={revision=revision,marked=marked,preparing=true,frames=1}
+        next.revision,next.marked,next.preparing,next.frames=revision,marked,true,1
         // Its instances by look, the scratch of a block, its zone of wind, and every batch and impostor of the version.
-        roomy:=placed_group(owner.looks[:],owner.ids[:],placed,resident.detail[0],work,&next.picks) && reserve(&work.instances,BLOCK_INSTANCES)==nil && reserve(&work.colors,BLOCK_INSTANCES)==nil && (!owner.sways || reserve(&resident.winds,len(resident.winds)+1)==nil)
+        roomy:=placed_group(owner.looks[:],owner.ids[:],placed,resident.detail[0],work,&next.picks,&next.layers) && reserve(&work.instances,BLOCK_INSTANCES)==nil && reserve(&work.colors,BLOCK_INSTANCES)==nil && (!owner.sways || reserve(&resident.winds,len(resident.winds)+1)==nil)
         if roomy {
-            batches,impostors:=1,0
-            for draw,i in owner.types {
+            batches,impostors,shown:=1,0,0
+            has_far:=false
+            // Merge occupied looks with those on screen for hysteresis.
+            for &layer in next.layers {
+                i:=int(layer.look)
+                draw:=&owner.types[i]
                 count:=int(work.firsts[i+1]-work.firsts[i])
                 batches+=(count+BLOCK_INSTANCES-1)/BLOCK_INSTANCES*max(draw.count,1)
                 if draw.far && draw.kind>=0 {impostors+=count}
+                for shown<len(held.layers) && held.layers[shown].look<layer.look {shown+=1}
+                layer.was=shown<len(held.layers) && held.layers[shown].look==layer.look && held.layers[shown].near
+                layer.near=layer_near(work,owner,held.coord,layer,layer.was)
+                has_far||=draw.far
             }
-            roomy=reserve(&next.batches,batches)==nil && reserve(&next.impostors,impostors)==nil && resize(&next.near,len(owner.types))==nil && resize(&next.bands,len(owner.types))==nil
+            next.far=cell_far(work,held,has_far)
+            roomy=reserve(&next.batches,batches)==nil && reserve(&next.impostors,impostors)==nil
         }
         if !roomy {
             memory_problem(problems,owner.entity,"a cell of this Foliage, which keeps what it showed")
             return cell_next_refuse(resident,held)
-        }
-        // Choose each layer's density band and near/far form for this version
-        // on `next`, keeping `held` untouched until cell_show.
-        if len(work.bands)==len(owner.types) {
-            low,high:=cell_box(work.cell_size,held.coord)
-            for draw,i in owner.types {
-                band:=density_band(int(work.counts[i]),owner.looks[i].expected)
-                next.bands[i]=band
-                was:=held.built && i<len(held.near) && held.near[i]
-                next.near[i]=!owner.far_only && (!draw.far || scene.resident(scene.box_near(&work.bands[i],low,high)/band_scale(band),was))
-            }
-            next.far=work.cell_far && !scene.resident(scene.box_near(&work.cell_band,low,high),held.built && !held.far)
-        } else {
-            for i in 0..<len(owner.types) {
-                next.near[i]=i>=len(held.near) || held.near[i]
-                next.bands[i]=i<len(held.bands)?held.bands[i]:0
-            }
-            next.far=held.far
         }
         // Its zone of wind is the one at the middle of its instances.
         next.at=held.at
@@ -1146,13 +1196,14 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
         cell_cost(resident,len(placed)/POINTS_READ_COST)
     }
     owner_matrix:=mm.transform_matrix(transform)
-    for ;work.look<len(owner.types);work.look,work.at=work.look+1,0 {
-        i:=work.look
+    for ;work.look<len(next.layers);work.look,work.at=work.look+1,0 {
+        layer:=next.layers[work.look]
+        i:=int(layer.look)
         draw,look:=&owner.types[i],&owner.looks[i]
         order:=work.order[work.firsts[i]:work.firsts[i+1]]
         // Of a section that is not loaded, only what has a far form, and only that form.
-        if len(order)==0 || owner.far_only && !draw.far {continue}
-        near:=i>=len(next.near) || next.near[i]
+        if owner.far_only && !draw.far {continue}
+        near:=layer.near
         parts:=owner.parts[draw.first:][:near?draw.count:0]
         kind:=draw.far && draw.kind>=0?resident.kinds[draw.kind]:nil
         // Past its mesh, rays meet its crown in place of its leaves; past
@@ -1167,8 +1218,8 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
             crown.object_id=u64(owner.entity)
         }
         forms:=len(parts)+(kind!=nil?1:0)+(crowned?1:0)
-        scale:=band_scale(next.bands[i])
-        row:=owner.slot<<16 | u32(i*DENSITY_BANDS)+u32(next.bands[i])
+        scale:=band_scale(layer.band)
+        row:=owner.slot<<16 | u32(i*DENSITY_BANDS)+u32(layer.band)
         for ;int(work.at)<len(order);work.at,work.form=work.at+BLOCK_INSTANCES,0 {
             block:=order[work.at:][:min(BLOCK_INSTANCES,len(order)-int(work.at))]
             start:=work.firsts[i]+work.at
@@ -1331,8 +1382,8 @@ cell_show :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Residen
     }
     held.batches,next.batches=next.batches,held.batches
     held.picks,next.picks=next.picks,held.picks
-    held.near,next.near=next.near,held.near
-    held.bands,next.bands=next.bands,held.bands
+    held.layers,next.layers=next.layers,held.layers
+    resident.winds_dirty||=held.built && held.zone!=next.zone
     held.far=next.far
     crown_release(resident,held.crown)
     held.crown=next.crown
@@ -1341,9 +1392,14 @@ cell_show :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Residen
     held.refused=0
     resident.stats.cells+=1
     resident.stats.frames=max(resident.stats.frames,next.frames)
-    delete(next.picks);delete(next.batches);delete(next.near);delete(next.bands);delete(next.impostors)
-    next^={}
+    cell_next_reset(next)
     return true
+}
+
+@(private)
+cell_next_reset :: proc(next:^Cell_Next) {
+    clear(&next.picks);clear(&next.batches);clear(&next.layers);clear(&next.impostors)
+    next^={picks=next.picks,batches=next.batches,layers=next.layers,impostors=next.impostors}
 }
 
 // Lets go of the next version of a cell before it shows: its hidden blocks
@@ -1353,10 +1409,10 @@ cell_next_cancel :: proc(resident:^Foliage_Resident,cell:^Resident_Cell) {
     next:=&cell.next
     if !next.preparing {return}
     if resident.app!=nil {for b in next.batches {if b.hidden {render.batch_remove(resident.app.renderer,b.handle)}}}
+    resident.winds_dirty||=!cell.built || next.zone!=cell.zone
     crown_release(resident,next.crown)
     if !next.whole {resident.work.open=false}
-    delete(next.picks);delete(next.batches);delete(next.near);delete(next.bands);delete(next.impostors)
-    next^={}
+    cell_next_reset(next)
     resident.stats.cancelled+=1
 }
 
@@ -1451,10 +1507,11 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     flags:render.Batch_Flags
     tint:[3]f32
     weight,cull:f32
-    for draw,i in owner.types {
-        look:=&owner.looks[i]
-        work.crowns[i]={}
-        if !draw.far || draw.kind<0 || !(look.casts_shadow || look.ray_visible) || i<len(held.next.near) && held.next.near[i] {continue}
+    for &c in work.crowns {c={}}
+    for layer in held.next.layers {
+        i:=int(layer.look)
+        draw,look:=&owner.types[i],&owner.looks[i]
+        if !draw.far || draw.kind<0 || !(look.casts_shadow || look.ray_visible) || layer.near {continue}
         kind:=resident.kinds[draw.kind]
         work.crowns[i]={kind.crown_positions,kind.crown_indices}
         if len(kind.crown_indices)==0 {continue}
@@ -1470,11 +1527,13 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
         // Each instance that gives the crown, with the index of its look for its layer.
         clear(placed)
         count:=0
-        for i in 0..<len(owner.types) {
+        for layer in held.next.layers {
+            i:=int(layer.look)
             if len(work.crowns[i].indices)>0 {count+=int(work.firsts[i+1]-work.firsts[i])}
         }
         if reserve(placed,count)!=nil {return refuse(resident,owner,held,problems)}
-        for i in 0..<len(owner.types) {
+        for layer in held.next.layers {
+            i:=int(layer.look)
             if len(work.crowns[i].indices)==0 {continue}
             for at in work.order[work.firsts[i]:work.firsts[i+1]] {
                 p:=shown[at]

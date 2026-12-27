@@ -222,8 +222,16 @@ graph_wants :: proc(owner:Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,box
     was:=ground_wanted(owner)
     cells:=make([dynamic]Ground_Want,context.temp_allocator)
     defer {
-        if !slice.equal(ground_wanted(owner),cells[:]) &&
-            core.pool_resize(&owner.ground.wants,&owner.cell_group,len(cells)) {
+        // Coordinates are sorted. Priority alone never invalidates a placement.
+        changed:=len(was)!=len(cells)
+        if !changed {
+            for c,i in cells {
+                if c.coord!=was[i].coord {changed=true;break}
+            }
+        }
+        if !changed {
+            copy(was,cells[:])
+        } else if core.pool_resize(&owner.ground.wants,&owner.cell_group,len(cells)) {
             copy(ground_wanted(owner),cells[:])
             owner.cells_revision+=1
         }
