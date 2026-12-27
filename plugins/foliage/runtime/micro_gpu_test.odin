@@ -62,17 +62,11 @@ micro_gpu_init :: proc(t: ^testing.T, g: ^Micro_Gpu, scale: f32 = 0.15) -> bool 
 	gpu.scene_world(&g.renderer, render.world_key(f.micro.world))
 	look := &f.micro.looks[0]
 	look.row.scale = {scale, scale, 1, 1}
-	ground, _ := pcg_ground_heights(f)
-	look.low, look.high = micro_tile_box(look, {0, 0}, ground)
+	look.low, look.high = micro_tile_box(look, {0, 0}, 0, 0)
 	f.micro.tiles[0].low, f.micro.tiles[0].high = look.low, look.high
 	problems: core.Problems
 	micro_batches(&f.micro, &g.renderer, &problems)
 	return testing.expect(t, look.batch != 0 && len(f.micro.batches) == 1, "the look has its batch")
-}
-
-@(private = "file")
-pcg_ground_heights :: proc(f: ^Micro_Fixture) -> ([]f32, bool) {
-	return f.grounds.heights.values[:], true
 }
 
 @(private = "file")

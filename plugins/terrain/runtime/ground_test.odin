@@ -2,6 +2,8 @@ package terrain
 
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
+import "core:mem"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
@@ -18,7 +20,7 @@ Ground_World :: struct {
 
 // A call of terrain_update as its readers see it: what it pushed in it, and
 // the ground they open from the world.
-@(private="file")
+@(private)
 ground_step :: proc(w:^Ground_World,resident:^Terrain_Resident,focus:=Terrain_Focus{}) -> core.Ground_Query {
     clear(&w.ground_queries.changed.items);clear(&w.ground_queries.unloaded.items)
     ground_update(&w.terrain_ground,resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),focus,&w.ground_queries)
@@ -50,7 +52,7 @@ the_ground_answers_each_line_as_its_terrain_has_it :: proc(t:^testing.T) {
     defer terrain_resident_free(&resident)
     // Without terrains no line has ground.
     q:=ground_step(&w,&resident)
-    _,found:=q.probe(q.user,{0,10,0},{0,-1,0})
+    _,found:=core.ground_along(q,{0,10,0},{0,-1,0})
     testing.expect_value(t,found,core.Ground_Found.None)
     hill:Source
     if !testing.expect(t,source_make(&hill,.Heightfield,{65,1,65},1,16)) {return}
@@ -84,13 +86,13 @@ the_ground_answers_each_line_as_its_terrain_has_it :: proc(t:^testing.T) {
         {{math.nan_f32(),50,0},.None,0,"a line that is not a number"},
     }
     for c in cases {
-        hit,found:=q.probe(q.user,c.origin,{0,-1,0})
+        hit,found:=core.ground_along(q,c.origin,{0,-1,0})
         testing.expectf(t,found==c.found,"%s: %v",c.why,found)
         if found!=.Ground {continue}
         testing.expectf(t,abs(hit.point.y-c.height)<0.6 && abs(hit.point.x-c.origin.x)+abs(hit.point.z-c.origin.z)<1e-3,"%s: %v, not %v",c.why,hit.point,c.height)
         testing.expect(t,hit.weights=={255,0,0,0} && hit.layers[0]==LAYER_DEFAULT.material && hit.normal.y>0.9)
     }
-    _,found=q.probe(q.user,{0,10,0},{0,0,0})
+    _,found=core.ground_along(q,{0,10,0},{0,0,0})
     testing.expect_value(t,found,core.Ground_Found.None)
     changed:=&w.ground_queries.changed.items
     // A call where nothing changed announces nothing.
@@ -99,17 +101,17 @@ the_ground_answers_each_line_as_its_terrain_has_it :: proc(t:^testing.T) {
     // A stroke held over (12, 12) leaves its region without surface until it ends, announced both times.
     held:=Terrain_Focus{source={3,3},center={12,0,12},radius=2,stroke=true,low={10,10},high={14,14}}
     q=ground_step(&w,&resident,held)
-    _,found=q.probe(q.user,{12,50,12},{0,-1,0})
+    _,found=core.ground_along(q,{12,50,12},{0,-1,0})
     testing.expect(t,found==.Empty && len(changed)==1)
     q=ground_step(&w,&resident)
-    _,found=q.probe(q.user,{12,50,12},{0,-1,0})
+    _,found=core.ground_along(q,{12,50,12},{0,-1,0})
     testing.expect(t,found==.Ground && len(changed)==1)
     // An edit announces the columns over the samples it changed, not over its chunk (from 16 to
     // 32 m), and a terrain that moves all it covered and covers.
     data_mark(&w.data.entries[0],source_edit(s,{kind=.Raise,center={20,0,20},radius=3,amount=1.5}))
     q=ground_step(&w,&resident)
     testing.expect(t,len(changed)==1 && mm.aabb_contains(changed[0],{{20,-1e3,20},{20,1e3,20}}) && !mm.aabb_contains(changed[0],{{30,0,30},{30,0,30}}))
-    hit,_:=q.probe(q.user,{20,50,20},{0,-1,0})
+    hit,_:=core.ground_along(q,{20,50,20},{0,-1,0})
     testing.expect(t,hit.point.y>1)
     core.edit(&w.worlds,land).transform.position={0,0,100}
     test_world_settle(&w)
@@ -122,6 +124,67 @@ the_ground_answers_each_line_as_its_terrain_has_it :: proc(t:^testing.T) {
     testing.expect_value(t,len(changed),2)
     q=ground_step(&w,&resident)
     testing.expect_value(t,len(changed),0)
+}
+
+// A block of lines answers what each line asked alone does, to the bit: over
+// terrains one on another, their holes, their edges and a Volume, straight
+// down, leaning and level, whatever lines share the block, without taking
+// memory. Alone, a line passes the test of the block as itself.
+@(test)
+a_block_of_lines_answers_as_each_of_them_alone :: proc(t:^testing.T) {
+    w:Ground_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    if !ground_lands(t,&w,4) {return}
+    q:=ground_step(&w,&resident)
+    LINES :: 64
+    seen:[core.Ground_Found]int
+    over:=0 // lines over more than one terrain
+    track:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track,context.allocator)
+    defer mem.tracking_allocator_destroy(&track)
+    for down in ([4][3]f32{{0,-1,0},{0.1,-1,0.05},{0.6,-0.5,-0.4},{1,0,0}}) {
+        for block in 0..<48 {
+            origins:[LINES][3]f32
+            hits:[LINES]core.Ground_Hit
+            found:[LINES]core.Ground_Found
+            // Rows of a tile, and every fourth block lines far apart.
+            for &p,k in origins {
+                spread:=block%4==3?f32(29):f32(1.37)
+                p={f32(block%8)*31-120+f32(k%16)*spread,f32(block%3)*2-1,f32(block/8)*37-110+f32(k/16)*spread}
+            }
+            origins[7].x=math.nan_f32()
+            origins[9].z=math.inf_f32(1)
+            {
+                context.allocator=mem.tracking_allocator(&track)
+                q.probe(q.user,origins[:],down,hits[:],found[:])
+            }
+            for origin,k in origins {
+                hit,state:=core.ground_along(q,origin,down)
+                same:=state==found[k] && transmute([6]u32)[2][3]f32{hit.point,hit.normal}==transmute([6]u32)[2][3]f32{hits[k].point,hits[k].normal} && hit.weights==hits[k].weights && hit.layers==hits[k].layers
+                testing.expectf(t,same,"%v along %v: %v %v, alone %v %v",origin,down,found[k],hits[k],state,hit)
+                seen[state]+=1
+                // The highest of the terrains read one by one.
+                best:core.Ground_Hit
+                covers:=0
+                up:=-linalg.normalize0(down)
+                for &view in w.terrain_ground.views {
+                    if k==7 || k==9 {break}
+                    d:=linalg.normalize0((view.to_local*[4]f32{-up.x,-up.y,-up.z,0}).xyz)
+                    alone,there:=view_probe(&w.terrain_ground,&view,mm.mat4_point(view.to_local,origin),d)
+                    if there!=.Ground {continue}
+                    if covers==0 || linalg.dot(alone.point,up)>linalg.dot(best.point,up) {best=alone}
+                    covers+=1
+                }
+                over+=int(covers>1)
+                testing.expect(t,(covers>0)==(state==.Ground) && best==hit)
+            }
+        }
+    }
+    testing.expect(t,seen[.None]>0 && seen[.Ground]>0 && seen[.Empty]>0 && over>0,fmt.tprint(seen,over))
+    testing.expect_value(t,track.total_allocation_count,0)
 }
 
 // Six layers of one terrain, each with a material of its own and painted over a place of its
@@ -150,12 +213,12 @@ the_ground_names_each_of_six_layers_painted_in_six_corners :: proc(t:^testing.T)
     ground_entry(&w,{3,3},land,{})
     q:=ground_step(&w,&resident)
     for corner,i in corners {
-        hit,found:=q.probe(q.user,corner+{0,50,0},{0,-1,0})
+        hit,found:=core.ground_along(q,corner+{0,50,0},{0,-1,0})
         if !testing.expectf(t,found==.Ground,"layer %d: %v",i,found) {continue}
         testing.expectf(t,hit.layers[0]==base.Asset_Id{100,u64(i)} && hit.weights[0]>=250,"layer %d: %v of %v",i,hit.weights,hit.layers)
     }
     // Between two places both layers are there, and no other.
-    between,found:=q.probe(q.user,{24,50,-24+3.5},{0,-1,0})
+    between,found:=core.ground_along(q,{24,50,-24+3.5},{0,-1,0})
     testing.expect(t,found==.Ground && between.layers[0][0]==100 && between.layers[1][0]==100 && between.layers[0][1]+between.layers[1][1]==1 && between.weights[1]>0 && between.weights[2]==0,fmt.tprint(between))
 }
 
@@ -193,7 +256,7 @@ a_page_that_comes_announces_only_the_ground_over_it :: proc(t:^testing.T) {
     box:=changed[0]
     testing.expect(t,mm.aabb_contains(box,{{-64,-1e3,-64},{-1,1e3,-1}}),"the columns over the page")
     testing.expectf(t,box.min.x> -70 && box.min.z> -70 && box.max.x<5 && box.max.z<5,"not the chunks that read it: %v",box)
-    hit,found:=q.probe(q.user,{-32,50,-32},{0,-1,0})
+    hit,found:=core.ground_along(q,{-32,50,-32},{0,-1,0})
     testing.expect(t,found==.Ground && abs(hit.point.y-source_height(&entry.source,-32,-32))<1e-3)
     q=ground_step(&w,&resident)
     testing.expect_value(t,len(changed),0)

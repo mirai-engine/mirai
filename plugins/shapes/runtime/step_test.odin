@@ -419,8 +419,8 @@ polygons_without_brushes_do_no_work_and_allocate_nothing_while_nothing_changes :
 // Ground of a test that rises toward +x.
 @(private="file")
 slope_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
-    probe :: proc(user:rawptr,origin,down:[3]f32) -> (core.Ground_Hit,core.Ground_Found) {
-        return {point={origin.x,origin.x/10,origin.z},normal={0,1,0}},.Ground
+    probe :: proc(user:rawptr,origins:[][3]f32,down:[3]f32,hits:[]core.Ground_Hit,found:[]core.Ground_Found) {
+        for origin,k in origins {hits[k],found[k]={point={origin.x,origin.x/10,origin.z},normal={0,1,0}},.Ground}
     }
     return {probe=probe,spacing=0.5},true
 }
@@ -428,12 +428,14 @@ slope_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
 // Flat ground at 0 with a pit dug in it, which counts what it was probed.
 @(private="file")
 pit_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
-    probe :: proc(user:rawptr,origin,down:[3]f32) -> (core.Ground_Hit,core.Ground_Found) {
+    probe :: proc(user:rawptr,origins:[][3]f32,down:[3]f32,hits:[]core.Ground_Hit,found:[]core.Ground_Found) {
         pit:=cast(^Pit)user
-        pit.probes+=1
+        pit.probes+=len(origins)
         b:=pit.box
-        inside:=origin.x>=b.min.x && origin.x<=b.max.x && origin.z>=b.min.z && origin.z<=b.max.z
-        return {point={origin.x,inside?-pit.depth:0,origin.z},normal={0,1,0}},.Ground
+        for origin,k in origins {
+            inside:=origin.x>=b.min.x && origin.x<=b.max.x && origin.z>=b.min.z && origin.z<=b.max.z
+            hits[k],found[k]={point={origin.x,inside?-pit.depth:0,origin.z},normal={0,1,0}},.Ground
+        }
     }
     return {user=&(cast(^Step_Test)w.data).pit,probe=probe,spacing=0.5},true
 }

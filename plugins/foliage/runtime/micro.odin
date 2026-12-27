@@ -421,7 +421,7 @@ micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Groun
                 ground,revision:=pcg.ground_cell(owner,want.coord)
                 if ground.absent {continue}
                 key:=micro_tile_key(gen.key,revision,cell.occupied_hash,l.id,look.side,look.thin)
-                tile_low,tile_high:=micro_tile_box(&m.looks[index],want.coord,ground.heights)
+                tile_low,tile_high:=micro_tile_box(&m.looks[index],want.coord,ground.low,ground.high)
                 append(&m.wants,Micro_Want{entity=e,layer=l.id,coord=want.coord,look=index,near=n,key=key,slot=-1,low=tile_low,high=tile_high})
             }
         }
@@ -474,15 +474,10 @@ micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Groun
     micro_batches(m,app.renderer,problems)
 }
 
-// The box of the world a tile of a look draws in: its cell over the heights
-// of its ground tile (NaN where there is none), grown by how far its
-// instances reach from where they stand, widened by the thinning.
-micro_tile_box :: proc(look:^Micro_Look,coord:[2]i32,heights:[]f32) -> (low,high:[3]f32) {
-    bottom,top:=max(f32),-max(f32)
-    for h in heights {
-        if h==h {bottom,top=min(bottom,h),max(top,h)}
-    }
-    if bottom>top {bottom,top=0,0}
+// The box of the world a tile of a look draws in: its cell from the lowest to
+// the highest of its ground tile, grown by how far its instances reach from
+// where they stand, widened by the thinning.
+micro_tile_box :: proc(look:^Micro_Look,coord:[2]i32,bottom,top:f32) -> (low,high:[3]f32) {
     r:=look.row
     largest:=max(r.scale[1],r.scale[1]*r.scale[3])
     reach:=((linalg.length(r.sphere.xyz)+r.sphere.w)*largest*MICRO_THIN_WIDEN+max(abs(r.offset[0]),abs(r.offset[1])))*1.25

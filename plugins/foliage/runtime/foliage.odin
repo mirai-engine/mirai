@@ -365,6 +365,7 @@ Build_Work :: struct {
     firsts:[dynamic]u32,  // where those of the look of each index start in order, and their end
     counts:[dynamic]u32,  // by look: its instances in the cell before the detail thins them
     cursor:[dynamic]u32,
+    looks:[dynamic]i32,   // of each instance of the cell, the look it is drawn as; -1 for none
     // The cell whose next version the instances of a frame cut short: order,
     // firsts and counts stay those of its instances, and no other cell
     // starts, until all of it is prepared.
@@ -391,7 +392,7 @@ Build_Work :: struct {
 }
 
 build_work_destroy :: proc(w:^Build_Work) {
-    delete(w.instances);delete(w.colors);delete(w.order);delete(w.firsts);delete(w.counts);delete(w.cursor)
+    delete(w.instances);delete(w.colors);delete(w.order);delete(w.firsts);delete(w.counts);delete(w.cursor);delete(w.looks)
     delete(w.cells);delete(w.builds);delete(w.bands);delete(w.crowns);delete(w.crown_placed)
     w^={}
 }
@@ -508,41 +509,50 @@ memory_problem :: proc(problems:^core.Problems,e:core.Entity,what:string) {
 @(private)
 bytes_of :: proc "contextless" (values:[]$T) -> []u8 {return transmute([]u8)runtime.Raw_Slice{raw_data(values),len(values)*size_of(T)}}
 
-// Groups the instances of a cell by look, in one pass: work.order holds the
-// indices of those it draws, those of the look of index i from
-// work.firsts[i] to work.firsts[i+1], each look in the order they were
-// placed, without what the detail thins of the filler (filler_kept);
-// work.counts holds how many of each look stand before that. Those of a
-// layer without a look are left out.
-placed_group :: proc(looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,thin:f32,work:^Build_Work,picks:^[dynamic]u64,layers:^[dynamic]Cell_Layer) -> bool {
+// Groups the instances of a cell by look: work.order holds the indices of
+// those it draws, those of the look of index i from work.firsts[i] to
+// work.firsts[i+1], each look in the order they were placed, without what the
+// detail thins of the filler (filler_kept); work.counts holds how many of
+// each look stand before that. Those of a layer without a look are left out.
+// middle is that of all of them, carried by frame; 0 without any.
+placed_group :: proc(looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,frame:mm.Transform,thin:f32,work:^Build_Work,picks:^[dynamic]u64,layers:^[dynamic]Cell_Layer) -> (middle:[3]f32,ok:bool) {
     n:=len(looks)
-    if resize(&work.firsts,n+1)!=nil || resize(&work.counts,n)!=nil {return false}
-    for &first in work.firsts {first=0}
-    for &count in work.counts {count=0}
-    for p in placed {
+    if resize(&work.firsts,n+1)!=nil || resize(&work.counts,n)!=nil || resize(&work.looks,len(placed))!=nil {return}
+    slice.zero(work.firsts[:])
+    slice.zero(work.counts[:])
+    sum:[3]f64
+    for p,k in placed {
+        at:=mm.transform_point(frame,p.position)
+        sum+={f64(at.x),f64(at.y),f64(at.z)}
         i:=look_index(ids,p.layer)
+        work.looks[k]=-1
         if i<0 {continue}
         work.counts[i]+=1
-        if filler_kept(looks[i],p.id,thin) {work.firsts[i+1]+=1}
+        if !filler_kept(looks[i],p.id,thin) {continue}
+        work.looks[k]=i32(i)
+        work.firsts[i+1]+=1
+    }
+    if len(placed)>0 {
+        sum/=f64(len(placed))
+        middle={f32(sum.x),f32(sum.y),f32(sum.z)}
     }
     clear(layers)
     for i in 0..<n {
         if work.firsts[i+1]>0 {
             band:=density_band(int(work.counts[i]),looks[i].expected)
-            if _,err:=append(layers,Cell_Layer{look=u8(i),band=band});err!=nil {return false}
+            if _,err:=append(layers,Cell_Layer{look=u8(i),band=band});err!=nil {return}
         }
         work.firsts[i+1]+=work.firsts[i]
     }
-    if resize(&work.order,int(work.firsts[n]))!=nil || resize(&work.cursor,n)!=nil || resize(picks,len(work.order))!=nil {return false}
+    if resize(&work.order,int(work.firsts[n]))!=nil || resize(&work.cursor,n)!=nil || resize(picks,len(work.order))!=nil {return}
     copy(work.cursor[:],work.firsts[:n])
-    for p,k in placed {
-        i:=look_index(ids,p.layer)
-        if i<0 || !filler_kept(looks[i],p.id,thin) {continue}
+    for i,k in work.looks {
+        if i<0 {continue}
         work.order[work.cursor[i]]=u32(k)
-        picks^[work.cursor[i]]=p.id
+        picks^[work.cursor[i]]=placed[k].id
         work.cursor[i]+=1
     }
-    return true
+    return middle,true
 }
 
 // An instance as a batch draws it, carried by the frame of its graph.
@@ -1160,7 +1170,8 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
         if work.open {return false}
         next.revision,next.marked,next.preparing,next.frames=revision,marked,true,1
         // Its instances by look, the scratch of a block, its zone of wind, and every batch and impostor of the version.
-        roomy:=placed_group(owner.looks[:],owner.ids[:],placed,resident.detail[0],work,&next.picks,&next.layers) && reserve(&work.instances,BLOCK_INSTANCES)==nil && reserve(&work.colors,BLOCK_INSTANCES)==nil && (!owner.sways || reserve(&resident.winds,len(resident.winds)+1)==nil)
+        middle,roomy:=placed_group(owner.looks[:],owner.ids[:],placed,transform,resident.detail[0],work,&next.picks,&next.layers)
+        roomy&&=reserve(&work.instances,BLOCK_INSTANCES)==nil && reserve(&work.colors,BLOCK_INSTANCES)==nil && (!owner.sways || reserve(&resident.winds,len(resident.winds)+1)==nil)
         if roomy {
             batches,impostors,shown:=1,0,0
             has_far:=false
@@ -1184,13 +1195,7 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
             return cell_next_refuse(resident,held)
         }
         // Its zone of wind is the one at the middle of its instances.
-        next.at=held.at
-        if len(placed)>0 {
-            sum:=[3]f64{}
-            for p in placed {at:=mm.transform_point(transform,p.position);sum+={f64(at.x),f64(at.y),f64(at.z)}}
-            sum/=f64(len(placed))
-            next.at={f32(sum.x),f32(sum.y),f32(sum.z)}
-        }
+        next.at=len(placed)>0?middle:held.at
         next.zone=wind_zone_at(resident,next.at)
         work.open,work.crowning,work.look,work.at,work.form,work.spent=true,false,0,0,0,0
         cell_cost(resident,len(placed)/POINTS_READ_COST)

@@ -198,39 +198,74 @@ ground_change :: proc(changed:^core.Events(mm.Aabb),view:^Ground_View,low,high:[
     core.push(changed,mm.aabb_transform({low,high},view.to_world))
 }
 
+// Reads each terrain only for lines that may meet it: a box around all of
+// them first tells whether any does.
 @(private)
-ground_probe :: proc(user:rawptr,origin,down:[3]f32) -> (best:core.Ground_Hit,found:core.Ground_Found) {
+ground_probe :: proc(user:rawptr,origins:[][3]f32,down:[3]f32,hits:[]core.Ground_Hit,found:[]core.Ground_Found) {
+    finite :: proc "contextless" (p:[3]f32) -> bool {return abs(p.x)<max(f32) && abs(p.y)<max(f32) && abs(p.z)<max(f32)}
     g:=cast(^Terrain_Ground)user
+    count:=min(len(origins),len(hits),len(found))
+    box:=mm.AABB_EMPTY
+    for origin,k in origins[:count] {
+        hits[k],found[k]={},.None
+        if finite(origin) {box=mm.aabb_add_point(box,origin)}
+    }
     up:=-linalg.normalize0(down)
-    if up=={} || linalg.is_nan(up.x) || !(abs(origin.x)<max(f32) && abs(origin.y)<max(f32) && abs(origin.z)<max(f32)) {return}
-    top:f32
+    if up=={} || linalg.is_nan(up.x) || mm.aabb_is_empty(box) {return}
     for &view in g.views {
         if view.source==nil {continue}
-        hit,state:=view_probe(g,&view,origin,-up)
-        if state==.Ground {
-            height:=linalg.dot(hit.point,up)
-            if found!=.Ground || height>top {best,found,top=hit,.Ground,height}
-        } else if found==.None || found==.Empty && state==.Unloaded {found=state}
+        d:=linalg.normalize0((view.to_local*[4]f32{-up.x,-up.y,-up.z,0}).xyz)
+        low,high:=origins_box(view.to_local,box)
+        if _,_,met:=view_span(&view,low,high,d);!met {continue}
+        for origin,k in origins[:count] {
+            if !finite(origin) {continue}
+            hit,state:=view_probe(g,&view,mm.mat4_point(view.to_local,origin),d)
+            if state==.Ground {
+                if found[k]!=.Ground || linalg.dot(hit.point,up)>linalg.dot(hits[k].point,up) {hits[k],found[k]=hit,.Ground}
+            } else if found[k]==.None || found[k]==.Empty && state==.Unloaded {found[k]=state}
+        }
+    }
+}
+
+// The bounds of mat4_point of the points of a box. Each row adds in the order
+// mat4_point does, from the corners that take it lowest and highest, so
+// rounding leaves no point out.
+@(private)
+origins_box :: proc "contextless" (m:mm.Mat4,box:mm.Aabb) -> (low,high:[3]f32) {
+    for row in 0..<3 {
+        a,b:=box.min,box.max
+        for axis in 0..<3 {if m[row,axis]<0 {a[axis],b[axis]=b[axis],a[axis]}}
+        low[row]=mm.mat4_point(m,a)[row]
+        high[row]=mm.mat4_point(m,b)[row]
     }
     return
 }
 
-// The ground of one terrain along the line, from above it.
+// Where lines along d enter and leave the box of a view, from origins between
+// first and last in its space: exact for one origin, and for more no later
+// and no sooner than any of them, rounding included. met: false when none
+// meets the box.
 @(private)
-view_probe :: proc(g:^Terrain_Ground,view:^Ground_View,origin,down:[3]f32) -> (hit:core.Ground_Hit,found:core.Ground_Found) {
-    s:=view.source
-    o:=mm.mat4_point(view.to_local,origin)
-    d:=linalg.normalize0((view.to_local*[4]f32{down.x,down.y,down.z,0}).xyz)
-    near,far:=-max(f32),max(f32)
+view_span :: proc "contextless" (view:^Ground_View,first,last,d:[3]f32) -> (near,far:f32,met:bool) {
+    near,far=-max(f32),max(f32)
     for axis in 0..<3 {
         if abs(d[axis])<1e-6 {
-            if !(o[axis]>=view.low[axis] && o[axis]<=view.high[axis]) {return}
+            if !(last[axis]>=view.low[axis] && first[axis]<=view.high[axis]) {return}
             continue
         }
-        a,b:=(view.low[axis]-o[axis])/d[axis],(view.high[axis]-o[axis])/d[axis]
+        a,b:=(view.low[axis]-last[axis])/d[axis],(view.high[axis]-first[axis])/d[axis]
         near,far=max(near,min(a,b)),min(far,max(a,b))
     }
-    if !(near<=far) {return}
+    return near,far,near<=far
+}
+
+// The ground of one terrain along the line through o along d, both in its
+// space, from above it.
+@(private)
+view_probe :: proc(g:^Terrain_Ground,view:^Ground_View,o,d:[3]f32) -> (hit:core.Ground_Hit,found:core.Ground_Found) {
+    s:=view.source
+    near,far,met:=view_span(view,o,o,d)
+    if !met {return}
     origin_s:=source_origin(s)
     middle:=(o+d*((near+far)*0.5)-origin_s)/s.cell
     c,r:=clamp(int(middle.x),0,int(s.samples.x)-2),clamp(int(middle.z),0,int(s.samples.z)-2)

@@ -64,6 +64,7 @@ Pcg_Ground_Tile :: struct {
     coord:[2]i32,
     revision:u32,
     samples:u32, // per side, zero for the sparse samples named by keys
+    low,high:f32, // of its heights; 0 without ground
     keys,heights,weights,kept:int,
 }
 
@@ -97,6 +98,7 @@ Pcg_Ground_Cell :: struct {
     cell_size:f32,
     samples:int,
     heights:[]f32,
+    low,high:f32, // of heights
     weights:[]Layer_Weights,
     layers:[]Ground_Layers,
     kept:[]u64,
@@ -172,7 +174,7 @@ ground_cell :: proc "contextless" (owner:Pcg_Ground_Owner,coord:[2]i32) -> (grou
     g:=owner.ground
     n:=tile.samples if tile.samples!=0 else owner.samples
     if n<2 {return {absent=true},0}
-    return Pcg_Ground_Cell{cell_size=owner.cell_size,samples=int(n),
+    return Pcg_Ground_Cell{cell_size=owner.cell_size,samples=int(n),low=tile.low,high=tile.high,
         heights=core.pool_items(&g.heights,tile.heights),weights=core.pool_items(&g.weights,tile.weights),
         layers=core.pool_items(&g.layers,owner.layer_group),kept=core.pool_items(&g.kept,tile.kept),
         keys=core.pool_items(&g.keys,tile.keys)},tile.revision
@@ -361,6 +363,14 @@ ground_owner_reset :: proc(owner:Pcg_Ground_Owner,samples:u32,cell_size:f32) {
 pcg_ground_destroy :: proc(g:^Pcg_Ground) {
     core.value_free(g,type_info_of(Pcg_Ground))
     g^={}
+}
+
+// The lowest and highest of the samples that have ground; 0 without any.
+heights_range :: proc "contextless" (heights:[]f32) -> (low,high:f32) {
+    low,high=max(f32),-max(f32)
+    for h in heights {if h==h {low,high=min(low,h),max(high,h)}}
+    if low>high {return 0,0}
+    return
 }
 
 @(private)

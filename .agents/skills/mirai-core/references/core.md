@@ -177,8 +177,9 @@ physics. Without a provider or a ready simulation it answers empty.
 
 ## Ground
 
-`ground_query` probes the highest ground along a line (`Ground`, `None`, `Empty`, `Unloaded`)
-without importing terrain. Use it during the opening step and its jobs. `Ground_Queries` also logs
+`ground_query` probes the highest ground along parallel lines (`Ground`, `None`, `Empty`,
+`Unloaded`) without importing terrain. Pass lines near each other in one call, or a single one to
+`ground_along`. Use it during the opening step and its jobs. `Ground_Queries` also logs
 the boxes that `changed` (surface, for foliage) and `unloaded` (collision, for navigation); only
 `terrain_update` writes them.
 

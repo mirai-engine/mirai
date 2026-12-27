@@ -30,6 +30,7 @@ GROUND_REACH :: f32(512)  // m from a source past which a tile is sparse
 REACH_MAX :: f32(2048)    // m from a source a layer that is never culled places to
 SAMPLES_MIN :: 9          // per side of a tile, whatever the spacing of the ground
 SAMPLES_MAX :: 65
+PROBE_LINES :: 64         // lines asked of the ground at once, near each other
 WANTED_MAX :: 16384       // cells of a graph at once: past them, the nearest
 EXCLUSION_PIECE :: f32(1) // m between the samples of the curve of an excluding Spline
 EXCLUSION_SAMPLES :: 512  // of the curve of an excluding Spline, at most
@@ -545,26 +546,36 @@ tile_sample :: proc(q:^core.Ground_Query,w:^Tile_Work) -> (any:bool) {
     step:=w.cell_size/f32(w.samples-1)
     corner:=cell_corner(w.cell_size,w.task.coord)
     count:=len(w.keys)>0?len(w.keys):w.samples*w.samples
-    for i in 0..<count {
-        k:=len(w.keys)>0?int(w.keys[i]):i
-        w.heights[i],w.weights[i]=NO_GROUND,{}
-        if q.probe==nil {
-            w.heights[i]=0
-            any=true
-            continue
+    if q.probe==nil {
+        slice.zero(w.heights[:count])
+        slice.zero(w.weights[:count])
+        return count>0
+    }
+    origins:[PROBE_LINES][3]f32
+    hits:[PROBE_LINES]core.Ground_Hit
+    found:[PROBE_LINES]core.Ground_Found
+    for first:=0;first<count;first+=PROBE_LINES {
+        lines:=min(PROBE_LINES,count-first)
+        for &origin,i in origins[:lines] {
+            k:=len(w.keys)>0?int(w.keys[first+i]):first+i
+            origin=mm.mat4_point(w.frame_world,corner+{f32(k%w.samples)*step,0,f32(k/w.samples)*step})
         }
-        hit,found:=q.probe(q.user,mm.mat4_point(w.frame_world,corner+{f32(k%w.samples)*step,0,f32(k/w.samples)*step}),down)
-        any||=found!=.None
-        if found!=.Ground {continue}
-        w.heights[i]=mm.mat4_point(w.frame_local,hit.point).y
-        if hit.weights=={} {continue}
-        weights,layers:=ground_layers_canonical(hit.weights,hit.layers)
-        if weights=={} {continue}
-        at:=0
-        for at<w.layers.count && w.layers.items[at]!=layers {at+=1}
-        if at==TILE_LAYERS {w.layers.over=true;continue}
-        if at==w.layers.count {w.layers.items[at]=layers;w.layers.count+=1}
-        w.weights[i]={weights,u8(at)}
+        q.probe(q.user,origins[:lines],down,hits[:lines],found[:lines])
+        for &hit,line in hits[:lines] {
+            i:=first+line
+            w.heights[i],w.weights[i]=NO_GROUND,{}
+            any||=found[line]!=.None
+            if found[line]!=.Ground {continue}
+            w.heights[i]=mm.mat4_point(w.frame_local,hit.point).y
+            if hit.weights=={} {continue}
+            weights,layers:=ground_layers_canonical(hit.weights,hit.layers)
+            if weights=={} {continue}
+            at:=0
+            for at<w.layers.count && w.layers.items[at]!=layers {at+=1}
+            if at==TILE_LAYERS {w.layers.over=true;continue}
+            if at==w.layers.count {w.layers.items[at]=layers;w.layers.count+=1}
+            w.weights[i]={weights,u8(at)}
+        }
     }
     return
 }
@@ -735,6 +746,7 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
             slice.equal(kept,w.kept) && slice.equal(keys,w.keys) {continue}
         copy(keys,w.keys)
         copy(heights,w.heights)
+        tile.low,tile.high=heights_range(heights)
         copy(weights,w.weights)
         copy(kept,w.kept)
         owner.revision+=1

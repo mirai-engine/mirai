@@ -2,6 +2,7 @@ package foliage
 
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
@@ -111,25 +112,43 @@ filler_keeps_the_first_points_and_full_cells_give_way_sooner :: proc(t:^testing.
 
 // The instances of a cell group by look keeping their order; the detail
 // thins the filler ones, and counts all of them for the band; a layer
-// without a look is left out.
+// without a look is left out of all but the middle, which is that of every
+// instance where the frame carries it. A cell no larger takes no memory.
 @(test)
 placed_instances_group_by_look_keeping_their_order :: proc(t:^testing.T) {
     looks:=[2]Look{{layer=1},{layer=2,filler=true,span=10}}
     ids:[dynamic][2]u32
     defer delete(ids)
     testing.expect(t,looks_ids(looks[:],&ids))
-    placed:=[?]pcg.Placed{point(1,0,{}),point(2,8,{}),point(1,1,{}),point(9,0,{}),point(2,1,{}),point(1,2,{})}
+    placed:=[?]pcg.Placed{point(1,0,{1,0,0}),point(2,8,{0,3,7}),point(1,1,{}),point(9,0,{50,0,2}),point(2,1,{}),point(1,2,{0.1,0.2,0.3})}
+    frame:=mm.Transform{position={100,5,-30},rotation=mm.quat_axis_angle({0,1,0},0.7),scale={2,1,3}}
+    track:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track,context.allocator)
+    defer mem.tracking_allocator_destroy(&track)
+    context.allocator=mem.tracking_allocator(&track)
     work:Build_Work
     defer build_work_destroy(&work)
     picks:[dynamic]u64
     defer delete(picks)
     layers:[dynamic]Cell_Layer;defer delete(layers)
-    if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],0.5,&work,&picks,&layers)) {return}
+    middle,grouped:=placed_group(looks[:],ids[:],placed[:],frame,0.5,&work,&picks,&layers)
+    if !testing.expect(t,grouped) {return}
+    sum:[3]f64
+    for p in placed {at:=mm.transform_point(frame,p.position);sum+={f64(at.x),f64(at.y),f64(at.z)}}
+    sum/=f64(len(placed))
+    testing.expect_value(t,middle,[3]f32{f32(sum.x),f32(sum.y),f32(sum.z)})
     trees:=work.order[work.firsts[0]:work.firsts[1]]
     grass:=work.order[work.firsts[1]:work.firsts[2]]
     testing.expect(t,len(trees)==3 && trees[0]==0 && trees[1]==2 && trees[2]==5)
     testing.expect(t,len(grass)==1 && grass[0]==4,"the point past half of the span of the grass goes")
     testing.expect(t,work.counts[0]==3 && work.counts[1]==2)
+    testing.expect(t,len(picks)==4 && picks[2]==placed[5].id && picks[3]==placed[4].id)
+    taken:=track.total_allocation_count
+    middle,grouped=placed_group(looks[:],ids[:],placed[:3],frame,1,&work,&picks,&layers)
+    testing.expect(t,grouped && len(work.order)==3 && work.order[2]==1)
+    middle,grouped=placed_group(looks[:],ids[:],nil,frame,1,&work,&picks,&layers)
+    testing.expect(t,grouped && middle=={} && len(work.order)==0 && len(layers)==0)
+    testing.expect_value(t,track.total_allocation_count,taken)
 }
 
 @(test)
@@ -423,7 +442,8 @@ a_pick_names_the_instance_its_batch_draws :: proc(t:^testing.T) {
     append(&resident.owners[0].cells,Resident_Cell{})
     cell:=&resident.owners[0].cells[0]
     for c in cases {
-        if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],c.thin,&work,&cell.picks,&cell.layers)) {return}
+        _,grouped:=placed_group(looks[:],ids[:],placed[:],mm.TRANSFORM_IDENTITY,c.thin,&work,&cell.picks,&cell.layers)
+        if !testing.expect(t,grouped) {return}
         clear(&cell.batches)
         for look,i in looks {
             append(&cell.batches,Resident_Batch{handle=render.Batch_Handle(look.layer),picks={work.firsts[i],work.firsts[i+1]}})

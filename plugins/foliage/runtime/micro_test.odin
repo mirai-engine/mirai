@@ -98,7 +98,7 @@ micro_fixture_init :: proc(t:^testing.T,f:^Micro_Fixture,mesh:render.Mesh_Handle
     if !testing.expect(t,taken) {return false}
     ground,revision:=pcg.ground_cell(pcg.ground_owner(&f.grounds,f.e),{0,0})
     want:=micro_tile_key(77,revision,f.generated.graphs[0].cells[0].occupied_hash,f.grass,32,max(u32))
-    low,high:=micro_tile_box(&f.micro.looks[0],{0,0},ground.heights)
+    low,high:=micro_tile_box(&f.micro.looks[0],{0,0},ground.low,ground.high)
     f.micro.looks[0].low,f.micro.looks[0].high=low,high
     append(&f.micro.tiles,Micro_Tile{used=true,entity=e,layer=f.grass,coord={0,0},block=block,want=want,low=low,high=high})
     return true

@@ -59,10 +59,10 @@ Pcg_Test :: struct {
 
 @(private="file")
 test_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
-    probe :: proc(user:rawptr,origin,down:[3]f32) -> (hit:core.Ground_Hit,found:core.Ground_Found) {
+    probe :: proc(user:rawptr,origins:[][3]f32,down:[3]f32,hits:[]core.Ground_Hit,found:[]core.Ground_Found) {
         f:=cast(^Pcg_Test)user
-        f.probes+=1
-        return {point={origin.x,f.height,origin.z},normal={0,1,0},weights={0,255,0,0},layers={1={7,7}}},.Ground
+        f.probes+=len(origins)
+        for origin,k in origins {hits[k],found[k]={point={origin.x,f.height,origin.z},normal={0,1,0},weights={0,255,0,0},layers={1={7,7}}},.Ground}
     }
     return {user=w.data,probe=probe,spacing=1},true
 }
@@ -524,6 +524,7 @@ the_ground_is_read_by_a_count_and_coarse_tiles_turn_fine :: proc(t:^testing.T) {
     tile,_:=ground_cell(owner,coarse_cell)
     h,_,on:=ground_at(tile,5,5)
     testing.expect(t,on && h==3,"on the height of the ground")
+    testing.expect(t,tile.low==3 && tile.high==3,"a tile keeps the range of its heights")
     frames:=1
     for frames<20 {
         test_step(&f)
@@ -534,6 +535,14 @@ the_ground_is_read_by_a_count_and_coarse_tiles_turn_fine :: proc(t:^testing.T) {
         if done {break}
     }
     testing.expect(t,frames<20,"every tile turns fine")
+    for held in ground_tiles(owner) {
+        low,high:=heights_range(core.pool_items(&f.ground.heights,held.heights))
+        testing.expect(t,held.low==3 && low==3 && held.high==3 && high==3,"and so does the one that replaces it")
+    }
+    low,high:=heights_range({NO_GROUND,2,-1,NO_GROUND})
+    testing.expect(t,low==-1 && high==2)
+    low,high=heights_range({NO_GROUND})
+    testing.expect(t,low==0 && high==0)
     test_step(&f)
     _,later,_:=pcg_cell(&f.generated,graph,coarse_cell)
     testing.expect(t,later!=revision,"the cell placed again on its fine tile")
@@ -701,13 +710,45 @@ hostile_inputs_place_nothing_and_never_crash :: proc(t:^testing.T) {
 
 @(private="file")
 hills_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
-    probe :: proc(user:rawptr,origin,down:[3]f32) -> (hit:core.Ground_Hit,found:core.Ground_Found) {
+    probe :: proc(user:rawptr,origins:[][3]f32,down:[3]f32,hits:[]core.Ground_Hit,found:[]core.Ground_Found) {
         f:=cast(^Pcg_Test)user
-        f.probes+=1
-        height:=2*math.sin(origin.x*0.7)+math.cos(origin.z*0.9)
-        return {point={origin.x,height,origin.z},normal={0,1,0},weights={0,255,0,0},layers={1={7,7}}},.Ground
+        f.probes+=len(origins)
+        for origin,k in origins {
+            height:=2*math.sin(origin.x*0.7)+math.cos(origin.z*0.9)
+            hits[k],found[k]={point={origin.x,height,origin.z},normal={0,1,0},weights={0,255,0,0},layers={1={7,7}}},.Ground
+        }
     }
     return {user=w.data,probe=probe,spacing=0.5},true
+}
+
+// A tile asks the ground for its samples in blocks: each sample, of a whole
+// tile or of a sparse one, is what a line of its own finds in the frame of
+// the graph, past the first block and in a last one that is not full.
+@(test)
+the_samples_of_a_tile_are_those_of_a_line_each :: proc(t:^testing.T) {
+    f:=new(Pcg_Test);defer free(f)
+    q,_:=hills_open({data=f})
+    frame:=mm.Transform{position={12,3,-7},rotation=mm.quat_axis_angle({0,1,0},0.4),scale={1,1,1}}
+    N :: 17
+    keys:[PROBE_LINES+5]u16
+    for &key,i in keys {key=u16(i*4)}
+    for named in ([2][]u16{nil,keys[:]}) {
+        heights:[N*N]f32
+        weights:[N*N]Layer_Weights
+        count:=len(named)>0?len(named):N*N
+        w:=Tile_Work{task={coord={2,-1}},frame_world=mm.transform_matrix(frame),cell_size=32,samples=N,keys=named,heights=heights[:count],weights=weights[:count]}
+        w.frame_local,_=mm.transform_inverse_matrix(frame)
+        testing.expect(t,tile_sample(&q,&w) && f.probes==count)
+        for i in 0..<count {
+            k:=len(named)>0?int(named[i]):i
+            at:=mm.mat4_point(w.frame_world,cell_corner(32,{2,-1})+{f32(k%N)*2,0,f32(k/N)*2})
+            hit,_:=core.ground_along(q,at,-(w.frame_world*[4]f32{0,1,0,0}).xyz)
+            testing.expect_value(t,heights[i],mm.mat4_point(w.frame_local,hit.point).y)
+            testing.expect(t,weights[i]=={{255,0,0,0},0})
+        }
+        f.probes=0
+        testing.expect(t,w.layers.count==1 && w.layers.items[0]=={{7,7},{},{},{}})
+    }
 }
 
 // The ground cache is state of the world: a copy for Play, or a rollback into
@@ -796,8 +837,8 @@ the_ground_cache_copies_with_the_world_and_spares_reading_it_again :: proc(t:^te
 // appear while generated layers wait for ground.
 @(private="file")
 no_ground_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
-    probe :: proc(user:rawptr,origin,down:[3]f32) -> (hit:core.Ground_Hit,found:core.Ground_Found) {
-        return {},.None
+    probe :: proc(user:rawptr,origins:[][3]f32,down:[3]f32,hits:[]core.Ground_Hit,found:[]core.Ground_Found) {
+        for &hit,k in hits {hit,found[k]={},.None}
     }
     return {user=w.data,probe=probe,spacing=1},true
 }
@@ -1027,10 +1068,12 @@ ground_layers_canonical_and_reporting :: proc(t:^testing.T) {
 
     // A probe returning >TILE_LAYERS distinct canonical sets in one cell reports pcg.layers
     // only when the graph actually uses ground-layer rules.
-    many_layers_probe :: proc(user:rawptr,at,down:mm.Vec3) -> (hit:core.Ground_Hit,found:core.Ground_Found) {
-        ix:=u64(int(at.x*4)+1000)
-        iz:=u64(int(at.z*4)+1000)
-        return {point={at.x,0,at.z},normal={0,1,0},weights={255,0,0,0},layers={0={9,ix*10000+iz+1}}},.Ground
+    many_layers_probe :: proc(user:rawptr,origins:[][3]f32,down:[3]f32,hits:[]core.Ground_Hit,found:[]core.Ground_Found) {
+        for at,k in origins {
+            ix:=u64(int(at.x*4)+1000)
+            iz:=u64(int(at.z*4)+1000)
+            hits[k],found[k]={point={at.x,0,at.z},normal={0,1,0},weights={255,0,0,0},layers={0={9,ix*10000+iz+1}}},.Ground
+        }
     }
     many_layers_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
         return {probe=many_layers_probe,spacing=1},true

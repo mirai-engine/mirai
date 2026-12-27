@@ -23,8 +23,10 @@ Ground_Hit :: struct {
 
 Ground_Query :: struct {
     user:rawptr,
-    // The highest ground along the line through origin along down.
-    probe:proc(user:rawptr,origin,down:[3]f32) -> (Ground_Hit,Ground_Found),
+    // The highest ground along the line through each origin along down, into
+    // hits and found, as long as origins. Lines near each other cost less
+    // asked together.
+    probe:proc(user:rawptr,origins:[][3]f32,down:[3]f32,hits:[]Ground_Hit,found:[]Ground_Found),
     spacing:f32,        // m between the finest samples of the ground: what samples it without missing any
     unloaded:[]mm.Aabb, // where ground is but its collision is not loaded
 }
@@ -34,6 +36,14 @@ Ground_Query :: struct {
 Ground_Queries :: struct {
     changed:Events(mm.Aabb),  // where its surface changed, in the world
     unloaded:Events(mm.Aabb), // where whether its collision is loaded changed (Ground_Query.unloaded)
+}
+
+// The highest ground along one line; None where no library makes it.
+ground_along :: proc(q:Ground_Query,origin,down:[3]f32) -> (hit:Ground_Hit,found:Ground_Found) {
+    if q.probe==nil {return}
+    origins,hits,founds:=[1][3]f32{origin},[1]Ground_Hit{},[1]Ground_Found{}
+    q.probe(q.user,origins[:],down,hits[:],founds[:])
+    return hits[0],founds[0]
 }
 
 // The ground of the world w; one without a probe when no library makes it.
