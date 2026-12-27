@@ -54,6 +54,7 @@ Programs, maps and layer response run at the receiving pixel only.
   depth along two lines (12 taps within 0.6 m near / 6% view height), including geometry that
   casts no rays. Screen uses a 3x3 bilateral filter with nine rotations. Raytraced shares a 4x4
   window of sixteen rotations per 2x2 block, weighting the taps separately for each receiver.
+  Each 8x8 group loads the 10x10 points either window reaches once, into group memory.
 - **Rays (Raytraced contact occlusion):** Two 0.6 m rays attenuate through thin layers.
   Swaying triangles launch rays from their rest positions along the resting hemisphere.
   Outside the volume, rays reach the sky. Keep the darker of rays and horizon.
