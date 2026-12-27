@@ -230,7 +230,7 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
     for &sheet in state.sheets {
         if !sheet.valid || !sheet.write || sheet.body>=state.count {continue}
         written,rest,count,_,known:=render.pass_deformable(pass,sheet.pose)
-        if !known {continue}
+        if !known {sheet.key=0;continue}
         relative:=bodies_relative(state,sheet.middle)
         plane:=relative[sheet.body]
         params:=shaders.Sheet_Params{

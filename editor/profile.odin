@@ -23,7 +23,7 @@ import "mirai:std/jobs"
 PROFILE_CAPTURES :: 8
 PROFILE_DEPTH_MAX :: 64
 // The zones of the frame itself, children of "frame" on the main thread.
-PROFILE_PARTS :: [?]string{"platform","watch","game","editor","audio","render","pacing","memory"}
+PROFILE_PARTS :: [?]string{"platform","watch","game","editor","audio","render","pacing","memory","extract"}
 
 // A GPU that idled runs its first frames at a lower clock, in steps of a few
 // hundred ms, and lowers it again after a second or two without frames: a
