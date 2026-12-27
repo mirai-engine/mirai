@@ -188,7 +188,7 @@ Instance_Rig :: struct {
     bones_total:u32 `mirai:"optional"`,
     joints:u32 `mirai:"optional,label=Joints of the skinned mesh"`,
     bones:[]Instance_Bone `mirai:"optional,label=A page of the bones"`,
-    lod:Instance_Lod `mirai:"optional,label=How much of it ran in its last tick, by its distance to the simulation sources; omitted: everything"`,
+    lod:Instance_Lod `mirai:"optional,label=How much of it ran in its last tick, by its distance to the simulation sources and the rigs that play its clip; omitted: everything"`,
 }
 // Rig_Lod of a rig in its last tick, with how long its pose has been kept.
 Instance_Lod :: struct {
@@ -198,6 +198,7 @@ Instance_Lod :: struct {
     plain:bool `mirai:"optional,label=Its grounding, bone dynamics, twists and correctives did not run"`,
     skipped:u32 `mirai:"optional,label=Ticks since its pose was last evaluated"`,
     waited:f32 `mirai:"optional,unit=s,label=Seconds of those ticks"`,
+    phase:u32 `mirai:"optional,label=1 + the phase of its clip it shares the pose of with a crowd; omitted: it is posed by its own clock"`,
 }
 Instance_Clip :: struct {name:[aa.ANIMATION_NAME_CAPACITY]u8 `mirai:"text"`,duration:f32 `mirai:"unit=s"`,tracks,markers:u32}
 Instance_Bone :: struct {

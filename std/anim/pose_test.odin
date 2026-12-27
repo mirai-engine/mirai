@@ -238,14 +238,20 @@ bones_blend_what_each_track_gives_their_bones :: proc(t:^testing.T) {
         }
     }
     blended :: proc(t:^testing.T,o:^Oracle,bones:[]Bone_Blend,rest:[]math.Transform,what:string) {
+        out:[5]math.Transform
+        testing.expect(t,bones_transforms(bones,rest,out[:]))
         for b in 0..<len(bones) {
             expected:=rest[b]
             if c:=o[b][0];c.weight>0 {expected.position=math.lerp(rest[b].position,c.sum.xyz/c.weight,math.saturate(c.weight))}
             if c:=o[b][1];c.weight>0 {expected.rotation=math.quat_slerp(rest[b].rotation,linalg.normalize0(vec4_quat(c.sum)),math.saturate(c.weight))}
             if c:=o[b][2];c.weight>0 {expected.scale=math.lerp(rest[b].scale,c.sum.xyz/c.weight,math.saturate(c.weight))}
-            got,weights,properties:=bone_transform(bones[b],rest[b])
+            got:=out[b]
+            weights:math.Vec3;held:[3]bool
+            _,weights.x,held.x=bone_position(bones[b])
+            _,weights.y,held.y=bone_rotation(bones[b])
+            _,weights.z,held.z=bone_scale(bones[b])
             for c,channel in o[b] {
-                testing.expectf(t,(Property(channel) in properties)==(c.weight>0) && near(weights[channel],math.saturate(c.weight),1e-6),"%s, bone %d: channel %d",what,b,channel)
+                testing.expectf(t,held[channel]==(c.weight>0) && near(weights[channel],c.weight,1e-6),"%s, bone %d: channel %d",what,b,channel)
             }
             testing.expectf(t,near_vec(got.position,expected.position,1e-5) && near_vec(got.scale,expected.scale,1e-5) && math.quat_angle(got.rotation,expected.rotation)<1e-5,"%s, bone %d: %v, track by track %v",what,b,got,expected)
         }
@@ -295,4 +301,70 @@ bones_blend_what_each_track_gives_their_bones :: proc(t:^testing.T) {
     for &bone,i in track_bones {bone=i32(i*7-20)}
     bones_blend(bones[:2],track_bones[:5],&lib,first)
     testing.expect(t,bones_blend_additive(bones[:2],track_bones[:],&lib,second,.25,1,walk,references[:]))
+}
+
+// Rigs of every size up to three groups of four bones, with channels missing, weights under, at
+// and over 1, sums on opposite signs, and a bone two tracks turn: each bone is what it gets alone.
+@(test)
+bones_blend_four_at_a_time_as_one_at_a_time :: proc(t:^testing.T) {
+    BONES :: 11
+    LAYERS :: 4
+    lib:=make_library(t,keys=512,tracks=256,clips=LAYERS)
+    defer library_destroy(&lib)
+    names:[BONES]u64;rest:[BONES]math.Transform
+    for i in 0..<BONES {
+        names[i]=u64(i+1)
+        rest[i]={{f32(i),-1,2},math.quat_axis_angle({1,f32(i),.5},.3*f32(i)),{1,2,.5+f32(i)}}
+    }
+    keys:[BONES*3+1][1]Keyframe
+    for layer in 0..<LAYERS {
+        tracks:[BONES*3+1]Track_Desc
+        count:=0
+        for i in 0..=BONES {
+            bone:=min(i,BONES-1)
+            for property in ([3]Property{.Position,.Rotation,.Scale}) {
+                if i==BONES && property!=.Rotation || i<BONES && (i*7+layer*3+int(property))%5==0 {continue}
+                seed:=f32(i)*.7+f32(layer)*1.9+f32(property)
+                value:=math.Vec4{seed,1-seed,seed*.5,seed}
+                if property==.Rotation {
+                    value=quat_vec4(math.quat_axis_angle({seed,1,-.5},seed))
+                    if (i+layer)%2==1 {value=-value}
+                }
+                keys[count][0]={value=value}
+                tracks[count]={target=names[bone],property=property,keys=keys[count][:]}
+                count+=1
+            }
+        }
+        clip,_:=clip_add(&lib,{loop=.Loop,tracks=tracks[:count]})
+        if !testing.expect(t,int(clip)==layer+1) {return}
+    }
+    track_bones:[256]i32
+    testing.expect(t,library_track_bones(&lib,names[:],track_bones[:]))
+    for total in ([3]f32{.3,1,1.6}) {
+        for n in 1..=BONES {
+            bones:[BONES]Bone_Blend
+            out:[BONES]math.Transform
+            weights:=[LAYERS]f32{.4,.3,.2,.1}
+            for weight,layer in weights {bones_blend(bones[:n],track_bones[:],&lib,player_make(Clip(layer+1)),weight*total)}
+            testing.expect(t,bones_transforms(bones[:n],rest[:],out[:],.8))
+            for b in 0..<n {
+                sums:[3]math.Vec4;held:[3]f32
+                for weight,layer in weights {
+                    for track in clip_tracks(&lib,Clip(layer+1)) {
+                        if track.target!=names[b] {continue}
+                        value,k:=clip_evaluate(&lib,track,0),int(track.property)
+                        if track.property==.Rotation && linalg.dot(sums[k],value)<0 {value=-value}
+                        sums[k]+=value*(weight*total);held[k]+=weight*total
+                    }
+                }
+                expected:=rest[b]
+                if held[0]>0 {expected.position=math.lerp(rest[b].position,sums[0].xyz/held[0],min(held[0],1)*.8)}
+                if held[1]>0 {expected.rotation=math.quat_slerp(rest[b].rotation,linalg.normalize(vec4_quat(sums[1])),min(held[1],1)*.8)}
+                if held[2]>0 {expected.scale=math.lerp(rest[b].scale,sums[2].xyz/held[2],min(held[2],1)*.8)}
+                testing.expectf(t,near_vec(out[b].position,expected.position,1e-5) && near_vec(out[b].scale,expected.scale,1e-5) && math.quat_angle(out[b].rotation,expected.rotation)<1e-5,
+                    "bone %d of %d, weight %v: %v, alone %v",b,n,total,out[b],expected)
+            }
+            for b in n..<BONES {testing.expect(t,out[b]=={})}
+        }
+    }
 }

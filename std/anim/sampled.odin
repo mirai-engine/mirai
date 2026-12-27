@@ -592,13 +592,18 @@ clip_reader :: proc "contextless" (r:^Clip_Reader,lib:^Library,clip:Clip,time:f3
     }
     r.tracks,r.keys,r.deltas=tracks,lib.keys[:lib.key_count],data.deltas
 }
+// The next values of the clip together, chunk[:count] with their places in slots[:count], for a
+// caller that takes them all; false as clip_reader_next.
+@(private)
+clip_reader_fill :: #force_inline proc "contextless" (r:^Clip_Reader) -> bool {
+    if r.failed || !stream_fill(r) {return false}
+    if r.deltas {stream_apply_deltas(r)}
+    return true
+}
 // The next track of the clip: its place in the clip and its value, as clip_evaluate gives it.
 // ok is false once every track was given, or when the stream does not match the clip.
 clip_reader_next :: #force_inline proc "contextless" (r:^Clip_Reader) -> (track:int,value:math.Vec4,ok:bool) #no_bounds_check {
-    if r.at>=r.count {
-        if r.failed || !stream_fill(r) {return -1,{},false}
-        if r.deltas {stream_apply_deltas(r)}
-    }
+    if r.at>=r.count && !clip_reader_fill(r) {return -1,{},false}
     at:=r.at
     if at<0 || at>=STREAM_CHUNK {r.failed=true;return -1,{},false}
     r.at+=1

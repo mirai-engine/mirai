@@ -106,12 +106,68 @@ bench_bones_blend :: proc(t:^testing.T) {
             player_advance(&library,&player_a,1.0/60,nil);player_advance(&library,&player_b,1.0/90,nil)
             bones={}
             bones_blend(bones[:],track_bones[:],&library,player_a);bones_blend(bones[:],track_bones[:],&library,player_b)
-            for bone,i in bones {out[i],_,_=bone_transform(bone,rest[i])}
+            bones_transforms(bones[:],rest[:],out[:])
             sink+=out[BONES-1].position.x+out[BONES-1].rotation.z
         }
         best=min(best,time.tick_since(start))
     }
     log.infof("blend of 2 clips, 64 bones / position+rotation: %.2f ns/pose (check %v)",f64(time.duration_nanoseconds(best))/REPEATS,sink)
+}
+
+// Four layers over the whole of a rig of 128 bones, position and rotation: held poses, where the
+// blend is most of the time, and the streams a game plays.
+@(test)
+bench_bones_blend_four_layers :: proc(t:^testing.T) {
+    BONES :: 128
+    LAYERS :: 4
+    KEYS :: 16
+    REPEATS :: 4000
+    names:[BONES]u64;rest:[BONES]math.Transform
+    for i in 0..<BONES {names[i]=u64(i+1)*0x9e3779b97f4a7c15;rest[i]=math.TRANSFORM_IDENTITY}
+    keys,_:=make([][KEYS]Keyframe,BONES*2);defer delete(keys)
+    for held in ([2]bool{true,false}) {
+        library:Library
+        if !testing.expect(t,library_init(&library,{max_keys=BONES*2*KEYS*LAYERS,max_tracks=BONES*2*LAYERS,max_clips=LAYERS})) {return}
+        defer library_destroy(&library)
+        for layer in 0..<LAYERS {
+            tracks:[BONES*2]Track_Desc
+            for i in 0..<BONES {
+                for k in 0..<KEYS {
+                    at:=f32(k)/(KEYS-1);wave:=math.sin_det(math.TAU*(at+f32(i+layer*7)/BONES))
+                    keys[i*2][k]={time=at,value={wave*.1,.1,f32(layer)*.01,0}}
+                    keys[i*2+1][k]={time=at,value=quat_vec4(math.quat_axis_angle({0,1,.5},wave*.6))}
+                }
+                count:=1 if held else KEYS
+                tracks[i*2]={target=names[i],property=.Position,keys=keys[i*2][:count]}
+                tracks[i*2+1]={target=names[i],property=.Rotation,keys=keys[i*2+1][:count]}
+            }
+            clip_add(&library,{loop=.Loop,tracks=tracks[:]})
+        }
+        if !held {
+            _,error:=library_compress(&library)
+            testing.expect_value(t,error,Compress_Error.None)
+        }
+        track_bones:[BONES*2*LAYERS]i32
+        testing.expect(t,library_track_bones(&library,names[:],track_bones[:]))
+        bones:[BONES]Bone_Blend
+        out:[BONES]math.Transform
+        sink:f32
+        best:=max(time.Duration)
+        for _ in 0..<5 {
+            start:=time.tick_now()
+            for repeat in 0..<REPEATS {
+                bones={}
+                for layer in 0..<LAYERS {
+                    player:=player_make(Clip(layer+1),1,.25);player.time=f32(repeat%113)/113
+                    bones_blend(bones[:],track_bones[:],&library,player)
+                }
+                bones_transforms(bones[:],rest[:],out[:])
+                sink+=out[BONES-1].position.x+out[BONES-1].rotation.z
+            }
+            best=min(best,time.tick_since(start))
+        }
+        log.infof("blend of %d layers, %d bones, %s: %.2f ns/pose (check %v)",LAYERS,BONES,"held poses" if held else "streams",f64(time.duration_nanoseconds(best))/REPEATS,sink)
+    }
 }
 
 @(test)

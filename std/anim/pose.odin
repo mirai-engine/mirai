@@ -7,17 +7,50 @@ import math "mirai:std/math"
 @(private)
 Pose_F4 :: #simd[4]f32
 
+// Adds a value and, in w, its weight.
 @(private)
-pose_accumulate_vector :: #force_inline proc "contextless" (sum:math.Vec3,value,reference:Pose_F4,weight:f32) -> math.Vec3 {
-    lanes:=Pose_F4{sum.x,sum.y,sum.z,0}+(value-reference)*weight
-    return (transmute([4]f32)lanes).xyz
+pose_accumulate_vector :: #force_inline proc "contextless" (sum:^math.Vec4,value:Pose_F4,weight:f32) {
+    sum^=transmute(math.Vec4)(transmute(Pose_F4)sum^+simd.replace(value,3,1)*weight)
 }
 
+// A rotation of a clip that waits to be added with three more.
 @(private)
-pose_rotation_sum :: #force_inline proc "contextless" (sum,value:math.Vec4,weight:f32,align:bool) -> math.Vec4 {
-    a,b:=transmute(Pose_F4)sum,transmute(Pose_F4)value
-    signed:= -weight if align && simd.reduce_add_ordered(a*b)<0 else weight
-    return transmute(math.Vec4)(a+b*signed)
+Pose_Turn :: struct {bone:^Bone_Blend,value:math.Vec4}
+
+// Adds the rotations to their bones, four at a time, each on the side of what its bone holds.
+@(private)
+pose_accumulate_turns :: proc "contextless" (turns:[]Pose_Turn,weight:f32) #no_bounds_check {
+    apart:=len(turns)==4
+    if apart {
+        a,b,c,d:=turns[0].bone,turns[1].bone,turns[2].bone,turns[3].bone
+        apart=a!=b && a!=c && a!=d && b!=c && b!=d && c!=d
+    }
+    if !apart {
+        // A clip that turns a bone twice adds the second to what the first gave.
+        for turn in turns {
+            sum,value:=transmute(Pose_F4)turn.bone.rotation,transmute(Pose_F4)turn.value
+            signed:= -weight if simd.reduce_add_ordered(sum*value)<0 else weight
+            turn.bone.rotation=transmute(math.Vec4)(sum+value*signed)
+            turn.bone.turned+=weight
+        }
+        return
+    }
+    sums,values:[4]Pose_F4=---,---
+    for turn,i in turns {sums[i],values[i]=transmute(Pose_F4)turn.bone.rotation,transmute(Pose_F4)turn.value}
+    x,y,z,w:=pose_transpose(sums[0]*values[0],sums[1]*values[1],sums[2]*values[2],sums[3]*values[3])
+    signed:=simd.to_array(simd.select(simd.lanes_lt(x+y+z+w,Pose_F4(0)),Pose_F4(-weight),Pose_F4(weight)))
+    for turn,i in turns {
+        turn.bone.rotation=transmute(math.Vec4)(sums[i]+values[i]*signed[i])
+        turn.bone.turned+=weight
+    }
+}
+
+// Four vectors as four lanes of each component, and back.
+@(private)
+pose_transpose :: #force_inline proc "contextless" (a,b,c,d:Pose_F4) -> (x,y,z,w:Pose_F4) {
+    ab,cd:=simd.shuffle(a,b,0,4,1,5),simd.shuffle(c,d,0,4,1,5)
+    ef,gh:=simd.shuffle(a,b,2,6,3,7),simd.shuffle(c,d,2,6,3,7)
+    return simd.shuffle(ab,cd,0,1,4,5),simd.shuffle(ab,cd,2,3,6,7),simd.shuffle(ef,gh,0,1,4,5),simd.shuffle(ef,gh,2,3,6,7)
 }
 
 // What a clip blends for a target instead of its tracks, on the channels it keeps: the root of a
@@ -35,9 +68,9 @@ Pose_Lock :: struct {
 // what additive clips put on top, a sum or for a rotation the product of their turns. A channel
 // nothing gave has weight 0.
 Bone_Blend :: struct {
-    position,scale:math.Vec3,
+    position,scale:math.Vec4, // w: the weight of the channel
     rotation:math.Vec4,
-    weights:math.Vec3, // of the position, rotation and scale
+    turned:f32, // the weight of the rotation
 }
 
 // By track of the library, the bone of names its target is (the first of that name), -1 for a
@@ -71,25 +104,28 @@ bones_blend :: proc "contextless" (bones:[]Bone_Blend,track_bones:[]i32,lib:^Lib
     reader:Clip_Reader=---
     clip_reader(&reader,lib,p.clip,player_time(lib,p))
     tracks:=clip_tracks(lib,p.clip)
-    for {
-        i,value,more:=clip_reader_next(&reader)
-        if !more {break}
-        at:=track_bone(len(bones),track_bones,first+i)
-        if at<0 {continue}
-        bone:=&bones[at]
-        track:=tracks[i]
-        locked:=track.target==lock.target && track.slot==0
-        #partial switch track.property {
-        case .Position:
-            if locked && lock.position {value.xyz=lock.value.position}
-            bone.position=pose_accumulate_vector(bone.position,transmute(Pose_F4)value,{},weight);bone.weights.x+=weight
-        case .Rotation:
-            if locked && lock.rotation {value=quat_vec4(lock.value.rotation)}
-            bone.rotation=pose_rotation_sum(bone.rotation,value,weight,bone.weights.y>0)
-            bone.weights.y+=weight
-        case .Scale:
-            bone.scale=pose_accumulate_vector(bone.scale,transmute(Pose_F4)value,{},weight);bone.weights.z+=weight
+    for clip_reader_fill(&reader) {
+        turns:[4]Pose_Turn=---
+        waiting:=0
+        for value,k in reader.chunk[:reader.count] {
+            i:=reader.slots[k]
+            at:=track_bone(len(bones),track_bones,first+i)
+            if at<0 {continue}
+            value,bone,track:=value,&bones[at],&tracks[i]
+            locked:=track.target==lock.target && track.slot==0
+            #partial switch track.property {
+            case .Position:
+                if locked && lock.position {value.xyz=lock.value.position}
+                pose_accumulate_vector(&bone.position,transmute(Pose_F4)value,weight)
+            case .Rotation:
+                if locked && lock.rotation {value=quat_vec4(lock.value.rotation)}
+                turns[waiting]={bone,value};waiting+=1
+                if waiting==len(turns) {pose_accumulate_turns(turns[:],weight);waiting=0}
+            case .Scale:
+                pose_accumulate_vector(&bone.scale,transmute(Pose_F4)value,weight)
+            }
         }
+        pose_accumulate_turns(turns[:waiting],weight)
     }
 }
 // The clips of the fader, each with its weight.
@@ -142,12 +178,12 @@ bones_blend_additive :: proc "contextless" (bones:[]Bone_Blend,track_bones:[]i32
         rest:=clip_evaluate(lib,source,reference)
         #partial switch track.property {
         case .Position:
-            bone.position=pose_accumulate_vector(bone.position,transmute(Pose_F4)now,transmute(Pose_F4)rest,weight);bone.weights.x+=weight
+            pose_accumulate_vector(&bone.position,transmute(Pose_F4)now-transmute(Pose_F4)rest,weight)
         case .Rotation:
             turn:=math.quat_slerp(1,conj(vec4_quat(rest))*vec4_quat(now),weight)
-            bone.rotation=quat_vec4((vec4_quat(bone.rotation) if bone.weights.y>0 else 1)*turn);bone.weights.y+=weight
+            bone.rotation=quat_vec4((vec4_quat(bone.rotation) if bone.turned>0 else 1)*turn);bone.turned+=weight
         case .Scale:
-            bone.scale=pose_accumulate_vector(bone.scale,transmute(Pose_F4)now,transmute(Pose_F4)rest,weight);bone.weights.z+=weight
+            pose_accumulate_vector(&bone.scale,transmute(Pose_F4)now-transmute(Pose_F4)rest,weight)
         }
     }
     return true
@@ -156,34 +192,92 @@ bones_blend_additive :: proc "contextless" (bones:[]Bone_Blend,track_bones:[]i32
 // What bones_blend gave a channel of a bone: its weighted average, normalized for a rotation, and
 // the weight that blended it. False for a channel no clip gave.
 bone_position :: #force_inline proc "contextless" (bone:Bone_Blend) -> (value:math.Vec3,weight:f32,ok:bool) {
-    if !(bone.weights.x>0) {return}
-    return bone.position/bone.weights.x,bone.weights.x,true
+    if !(bone.position.w>0) {return}
+    return bone.position.xyz/bone.position.w,bone.position.w,true
 }
 bone_rotation :: #force_inline proc "contextless" (bone:Bone_Blend) -> (value:math.Quat,weight:f32,ok:bool) {
-    if !(bone.weights.y>0) {return 1,0,false}
-    return linalg.normalize0(vec4_quat(bone.rotation)),bone.weights.y,true
+    if !(bone.turned>0) {return 1,0,false}
+    return linalg.normalize0(vec4_quat(bone.rotation)),bone.turned,true
 }
 bone_scale :: #force_inline proc "contextless" (bone:Bone_Blend) -> (value:math.Vec3,weight:f32,ok:bool) {
-    if !(bone.weights.z>0) {return}
-    return bone.scale/bone.weights.z,bone.weights.z,true
+    if !(bone.scale.w>0) {return}
+    return bone.scale.xyz/bone.scale.w,bone.scale.w,true
 }
 // What bones_blend_additive gave a channel of a bone: the change to put on top.
-bone_added_position :: #force_inline proc "contextless" (bone:Bone_Blend) -> (change:math.Vec3,ok:bool) {return bone.position,bone.weights.x>0}
+bone_added_position :: #force_inline proc "contextless" (bone:Bone_Blend) -> (change:math.Vec3,ok:bool) {return bone.position.xyz,bone.position.w>0}
 bone_added_rotation :: #force_inline proc "contextless" (bone:Bone_Blend) -> (change:math.Quat,ok:bool) {
-    if !(bone.weights.y>0) {return 1,false}
+    if !(bone.turned>0) {return 1,false}
     return linalg.normalize0(vec4_quat(bone.rotation)),true
 }
-bone_added_scale :: #force_inline proc "contextless" (bone:Bone_Blend) -> (change:math.Vec3,ok:bool) {return bone.scale,bone.weights.z>0}
+bone_added_scale :: #force_inline proc "contextless" (bone:Bone_Blend) -> (change:math.Vec3,ok:bool) {return bone.scale.xyz,bone.scale.w>0}
 
-// The local transform of a bone from what bones_blend gave it: each channel it holds goes from
-// rest toward its blended value by the weight that blended it, at most 1; the others keep rest.
-// weights: of the position, rotation and scale.
-bone_transform :: proc "contextless" (bone:Bone_Blend,rest:math.Transform) -> (value:math.Transform,weights:math.Vec3,properties:bit_set[Property;u8]) {
-    value=rest
-    if v,w,ok:=bone_position(bone);ok {share:=math.saturate(w);value.position=v if share==1 else math.lerp(rest.position,v,share);properties+={.Position};weights.x=share}
-    if v,w,ok:=bone_rotation(bone);ok {share:=math.saturate(w);value.rotation=v if share==1 else math.quat_slerp(rest.rotation,v,share);properties+={.Rotation};weights.y=share}
-    if v,w,ok:=bone_scale(bone);ok {share:=math.saturate(w);value.scale=v if share==1 else math.lerp(rest.scale,v,share);properties+={.Scale};weights.z=share}
-    return
+// The local transforms of the bones from what bones_blend gave them, four bones at a time: each
+// channel a bone holds goes from rest toward its blended value by the weight that blended it, at
+// most 1, times share; the others keep rest. False, with nothing written, when rest or out do not
+// hold a place a bone.
+bones_transforms :: proc "contextless" (bones:[]Bone_Blend,rest,out:[]math.Transform,share:f32=1) -> bool #no_bounds_check {
+    n:=len(bones)
+    if len(rest)<n || len(out)<n {return false}
+    whole:=n&~3
+    for i:=0;i<whole;i+=4 {pose_transforms_4((^[4]Bone_Blend)(&bones[i]),(^[4]math.Transform)(&rest[i]),(^[4]math.Transform)(&out[i]),share)}
+    if whole<n {
+        last:[4]Bone_Blend
+        values:[4]math.Transform
+        copy(last[:],bones[whole:n]);copy(values[:],rest[whole:n])
+        pose_transforms_4(&last,&values,&values,share)
+        copy(out[whole:n],values[:])
+    }
+    return true
+}
+
+// A rotation blended by this much or more shows whole, so the weights of a fade that add up to a
+// roundoff under 1 do not turn it again from rest: at most 3e-6 radians.
+@(private)
+POSE_WHOLE :: 1-1e-6
+
+// rest and out may be the same.
+@(private)
+pose_transforms_4 :: proc "contextless" (bones:^[4]Bone_Blend,rest,out:^[4]math.Transform,share:f32) {
+    F :: Pose_F4
+    turns:[4]F=---
+    for &bone,i in bones {turns[i]=transmute(F)bone.rotation}
+    x,y,z,w:=pose_transpose(turns[0],turns[1],turns[2],turns[3])
+    length:=x*x+y*y+z*z+w*w
+    inverse:=simd.select(simd.lanes_gt(length,F(0)),F(1)/simd.sqrt(length),F(0))
+    turns[0],turns[1],turns[2],turns[3]=pose_transpose(x*inverse,y*inverse,z*inverse,w*inverse)
+    positions,scales:[4]F=---,---
+    for value,i in rest {
+        positions[i]=transmute(F)math.Vec4{value.position.x,value.position.y,value.position.z,0}
+        scales[i]=transmute(F)math.Vec4{value.scale.x,value.scale.y,value.scale.z,0}
+    }
+    pose_vectors_4({transmute(F)bones[0].position,transmute(F)bones[1].position,transmute(F)bones[2].position,transmute(F)bones[3].position},&positions,share)
+    pose_vectors_4({transmute(F)bones[0].scale,transmute(F)bones[1].scale,transmute(F)bones[2].scale,transmute(F)bones[3].scale},&scales,share)
+    for &bone,i in bones {
+        amount:=math.saturate(bone.turned)*share if bone.turned>0 else 0
+        rotation:=rest[i].rotation
+        if amount>=POSE_WHOLE {rotation=vec4_quat(transmute(math.Vec4)turns[i])} else if amount>0 {
+            rotation=math.quat_slerp(rotation,vec4_quat(transmute(math.Vec4)turns[i]),amount)
+        }
+        out[i]={(transmute(math.Vec4)positions[i]).xyz,rotation,(transmute(math.Vec4)scales[i]).xyz}
+    }
+}
+
+// The weighted sums of four positions or scales, over the rest values holds and into it.
+@(private)
+pose_vectors_4 :: #force_inline proc "contextless" (sums:[4]Pose_F4,values:^[4]Pose_F4,share:f32) {
+    F :: Pose_F4
+    x,y,z,w:=pose_transpose(sums[0],sums[1],sums[2],sums[3])
+    held:=simd.lanes_gt(w,F(0))
+    amount:=simd.select(held,simd.min(w,F(1))*F(share),F(0))
+    if simd.reduce_max(amount)<=0 {return}
+    inverse:=F(1)/simd.select(held,w,F(1))
+    rx,ry,rz,_:=pose_transpose(values[0],values[1],values[2],values[3])
+    moved,whole:=simd.lanes_gt(amount,F(0)),simd.lanes_ge(amount,F(1))
+    x,y,z=x*inverse,y*inverse,z*inverse
+    x=simd.select(moved,simd.select(whole,x,rx+(x-rx)*amount),rx)
+    y=simd.select(moved,simd.select(whole,y,ry+(y-ry)*amount),ry)
+    z=simd.select(moved,simd.select(whole,z,rz+(z-rz)*amount),rz)
+    values[0],values[1],values[2],values[3]=pose_transpose(x,y,z,F(0))
 }
 
 // Clips that fade out at once besides the one fading in.

@@ -401,7 +401,7 @@ program_pose :: proc(playback:^Playback,state:^Playing,content:^host.Content_Ani
     tracks_twins(shared,bones)
     pose:=scratch.pose[:len(state.bindings)]
     rest:=playing_topology(state).rest
-    for reference,b in rest {pose[b],_,_=lib.bone_transform(bones[b],reference)}
+    lib.bones_transforms(bones,rest[:],pose)
     if output.mirror && !playing_mirror(state,pose,scratch.pose[len(pose):]) {runtime.error=.Invalid_Parameter;return false}
     for value,b in pose {
         if state.bindings[b].target!=0 {playing_pose(state,.Local)[b]=mm.transform_interpolate(rest[b],value,share)}

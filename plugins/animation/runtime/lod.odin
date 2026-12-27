@@ -23,6 +23,7 @@ Lod_Rig :: struct {
     using lod:Rig_Lod,
     root:i32,    // in Playback.rigs
     read:bool,   // gameplay reads its pose: it runs everything
+    modified:bool, // its .character or a Bone_Attachment gives it modifiers
     forced:bool, // a member of its chain changes what it plays, or has no pose yet: it is posed
 }
 
@@ -46,7 +47,7 @@ lod_presented :: proc "contextless" (app:^host.App) -> bool {
 // Decides, before the clocks of the tick, how much of each rig runs: Playback.work.lods by rig.
 // A rig gameplay reads (Pose_Read, a Bone_Attachment, a camera or eye bone, a field its curves
 // write, its hit zones) runs everything, and so does the chain it is in; without sources, out of Play or with
-// cadence_near and cosmetic_distance 0, everything runs where it is drawn. Where nothing is drawn,
+// cadence_near, cosmetic_distance and crowd_phases 0, everything runs where it is drawn. Where nothing is drawn,
 // only what gameplay reads is posed.
 @(private)
 lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,inputs:Animation_Sample_Lod,
@@ -58,7 +59,7 @@ lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,inputs:Animation
     playback.work.presented=presented
     cadence:=config.cadence_near>0 && config.cadence_near<=max(f32)
     cosmetic:=config.cosmetic_distance>0 && config.cosmetic_distance<=max(f32)
-    if !time.playing || presented && !cadence && !cosmetic {return}
+    if !time.playing || presented && !cadence && !cosmetic && config.crowd_phases==0 {return}
     count:=len(playback.rigs)
     if !program_array_resize(lods,count) {
         clear(lods)
@@ -70,7 +71,7 @@ lod_decide :: proc(playback:^Playback,runtime:^Modifier_Runtime,inputs:Animation
     }
     for &lod,i in lods {
         lod={root=i32(i)}
-        if rig:=modifier_rig(core.ref(runtime),playback.rigs[i].entity);rig.row!=nil && len(rig.attachments)>0 {lod.read=true}
+        if rig:=modifier_rig(core.ref(runtime),playback.rigs[i].entity);rig.row!=nil {lod.modified,lod.read=true,len(rig.attachments)>0}
     }
     reads,drivers,eyes:=inputs.reads,inputs.drivers,inputs.eyes
     fields,zone_sets:=inputs.outputs.fields.ptr,inputs.outputs.zone_sets

@@ -284,6 +284,8 @@ Playing :: struct {
     skeleton_revision:u64,
     changed:u64,               // Playback.frame of the last tick whose pose differed from previous
     pose_ready:bool,
+    posed:[2]u64,              // the identities of its Local and Previous poses: the rigs of a crowd that show equal poses have equal ones; 0: it was edited or is of its own
+    phase:u32,                 // 1 + the phase of its clip it shows in a crowd (crowds_form); 0: its own clock
     finished:u64,              // Playback.frame of the last tick its modifiers ran
     lod:Rig_Lod,               // how much of it runs in this tick
     skipped:u32,               // ticks since its pose was last evaluated
@@ -348,6 +350,8 @@ Playback_Work :: struct {
     final_rows:[dynamic]i32,
     request_order:[dynamic]Request_Index,
     lods:[dynamic]Lod_Rig,         // by rig: how much of it runs (lod_decide)
+    crowds:[dynamic]Pose_Crowd,    // the rigs that loop one clip alone (crowds_form)
+    crowd_rows:[dynamic]i32,       // what crowds_form finds them and their phases by
     presented:bool,                // what the world poses is drawn
 }
 
@@ -662,11 +666,14 @@ animation_tick :: proc(
     }
     clip_commands_finish(&requests.timeline,time.playing,problems)
     lod_settle(playback)
+    crowds_form(playback,budget.crowd_phases,problems)
     // The pose the last tick left is the one the frames until the next tick draw from
     // (animation_skin). A rig keeps it until it is posed again, carried with its entity.
     for row in playback.work.rows {
         state:=&playback.states[row.state]
         copy(playing_pose(state,.Previous),playing_pose(state,.Local))
+        state.posed[1]=state.posed[0]
+        if !state.lod.skip {state.posed[0]=0}
         if row.rig<0 {continue}
         if !state.lod.skip {copy(playing_pose(state,.Local),playing_topology(state).rest[:])}
         if root,ok:=core.get(transforms,state.entity);ok {playing_pose(state,.Local)[0]=core.to_math(root)}
@@ -729,6 +736,9 @@ animation_tick :: proc(
             state.skipped=min(state.skipped,max(u32)-1)+1;state.waited+=dt
         } else {
             if programmed {match_lag_apply(state,row.placed)}
+            if row.lead!=0 {copy(playing_pose(state,.Local)[1:],playing_pose(&playback.states[playback.work.rows[row.lead-1].state],.Local)[1:])}
+            state.posed[0]=crowd_posed(playback,&row)
+            if !state.pose_ready {state.posed[1]=state.posed[0]}
             copy(playing_pose(state,.Sampled),playing_pose(state,.Local))
         }
         state.seen=playback.frame
@@ -1296,6 +1306,13 @@ pose_base :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animat
         tracks_twins(shared,bones)
     }
     share:=mm.saturate(animation.weight)*suppression_share(state,.Locomotion)
+    if state.skeleton!={} {
+        // Bone 0 is the entity, which its owner places.
+        root:=local[0]
+        if !lib.bones_transforms(bones,playing_topology(state).rest[:],local,share) {return false}
+        local[0]=root
+        return true
+    }
     for &binding,i in state.bindings {
         out:=local[i]
         if binding.entity!=core.NONE {
@@ -1671,7 +1688,7 @@ playback_free :: proc(playback:^Playback) {
     delete(playback.track_maps);delete(playback.searches)
     work:=&playback.work
     for &scratch in work.jobs {pose_scratch_free(&scratch)}
-    delete(work.jobs);delete(work.rows);delete(work.contents);delete(work.final_rows);delete(work.request_order);delete(work.lods)
+    delete(work.jobs);delete(work.rows);delete(work.contents);delete(work.final_rows);delete(work.request_order);delete(work.lods);delete(work.crowds);delete(work.crowd_rows)
     playback^={}
 }
 

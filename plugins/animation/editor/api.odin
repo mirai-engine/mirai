@@ -268,7 +268,7 @@ instance_rig :: proc(s:^editor.Session,call:^api.Call,w:core.World_Ref,e:core.En
     if playback:=core.world_storage_of(w,anim.Playback);playback!=nil {
         for &state in playback.states {
             if state.entity!=e {continue}
-            r.lod={period=state.lod.period,wait=state.lod.wait,skip=state.lod.skip,plain=state.lod.plain,skipped=state.skipped,waited=state.waited}
+            r.lod={period=state.lod.period,wait=state.lod.wait,skip=state.lod.skip,plain=state.lod.plain,skipped=state.skipped,waited=state.waited,phase=state.phase}
             break
         }
     }

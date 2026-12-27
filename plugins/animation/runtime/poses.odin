@@ -221,6 +221,7 @@ rig_local_pose :: proc(playback:^Playback,rig:core.Entity) -> []mm.Transform {
     state:=constraint_playing(core.ref(playback),rig)
     if state==nil || state.seen!=playback.frame || state.lod.skip || state.finished==playback.frame {return nil}
     state.held=false
+    state.posed[0]=0
     return playing_pose(state,.Local)
 }
 
@@ -285,6 +286,7 @@ rig_pose_edit :: proc(playback:^Playback,poses:^Rig_Poses,rig:core.Entity,revisi
         core.report(problems,rig,"animation.world_pose_binding","its world pose was set through a bone handle bound before the skeleton of this rig changed; bind the bone again with animation_bone_bind or rig_bone")
         return nil,nil
     }
+    state.posed[0]=0
     return state,&poses.rigs[at]
 }
 

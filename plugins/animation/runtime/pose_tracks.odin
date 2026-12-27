@@ -48,6 +48,10 @@ Pose_Row :: struct {
     dt,sought:f32,
     placed:mm.Transform,
     faults:Pose_Faults,
+    crowd:i32,   // in Playback.work.crowds + 1; 0: it is in none (crowds_form)
+    lead:i32,    // 1 + the row whose pose it shows; 0: it samples its own
+    phased:bool, // it samples its clip at time, a phase of its crowd, instead of its own clock
+    time:f32,
 }
 
 @(private)
@@ -200,8 +204,10 @@ pose_sample_base :: proc(playback:^Playback,state:^Playing,row:^Pose_Row,content
         if root:=program.root;program.has_root && root.in_place {
             if bone,reference,ok:=animation_root_reference(state,root,local,transforms);ok {local[bone]=reference}
         }
-    } else if len(state.bindings)>0 {
-        row.faults.memory=!pose_base(playback,state,content,row.animation,transforms,state.fader,local,worker)
+    } else if len(state.bindings)>0 && row.lead==0 {
+        fader:=state.fader
+        if row.phased {fader.current.time=row.time}
+        row.faults.memory=!pose_base(playback,state,content,row.animation,transforms,fader,local,worker)
     }
 }
 

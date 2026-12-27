@@ -496,6 +496,10 @@ animation_skin :: proc(
                 local_basis:=mm.Transform{rotation=1,scale=basis.scale}
                 if drawn!=basis {local_basis,_=mm.transform_relative(basis,rigid_space)}
                 scaled:=mm.Transform{rotation=1,scale=drawn.scale}
+                // A uniform scale goes with the rigid motion: rigs of any size share the FK of a pose.
+                if s:=drawn.scale;drawn==basis && s.x==s.y && s.y==s.z && s.x>=1e-8 {
+                    rigid_space.scale=s;local_basis.scale,scaled.scale=1,1
+                }
                 inverse,invertible:=mm.transform_inverse_matrix(scaled)
                 rigid_space.position+=anchor
                 if !invertible {
@@ -532,7 +536,7 @@ animation_skin :: proc(
                     current=playing_pose(pose,.Local),world=instance.world,joints=rig.joints,
                     palette=instance.palette,basis=local_basis,anchor=rigid_space,
                     part=i32(instance.part),inverse=inverse,alpha=sample,bone_offset=1,
-                    enabled=true,group=u32(group.candidate),
+                    enabled=true,group=u32(group.candidate),posed=pose.posed,
                 })
                 append(&state.updates,Skin_Update{slot=slot,drawn=drawn,basis=basis,
                     anchor=anchor,pose_version=pose.changed+1,alpha=sample})

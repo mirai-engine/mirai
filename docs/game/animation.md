@@ -20,8 +20,9 @@ requests from a `fixed` step. Invalid requests and full queues appear in `engine
 - The layers and actions of the set, sections and windows: [actions.md](animation/actions.md).
 - A door, a lift or a light moved by a clip, a cutscene with cameras and shots, curves, root
   motion of a body that is not a `Character`: [props.md](animation/props.md).
-- IK, feet on the ground, warp to a target, held objects, retarget, mirror, distant characters:
-  [rigs.md](animation/rigs.md). Importing clips: [assets](assets.md); AI: [ai](ai.md).
+- IK, feet on the ground, warp to a target, held objects, retarget, mirror:
+  [rigs.md](animation/rigs.md). Many or distant characters: [crowds.md](animation/crowds.md).
+  Importing clips: [assets](assets.md); AI: [ai](ai.md).
 
 ## Locomotion
 

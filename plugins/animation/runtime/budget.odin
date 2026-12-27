@@ -22,15 +22,17 @@ BUDGET_STEP :: 1
 BUDGET_SPEED :: 2
 BUDGET_LONGEST :: .25
 // The level of detail of the rigs in the fixed tick goes by their distance to the simulation
-// sources (Rig_Lod); 0 in cadence_near and cosmetic_distance evaluates every rig in full.
+// sources (Rig_Lod); 0 in cadence_near and cosmetic_distance evaluates every rig in full. Past
+// crowd_phases rigs that loop one clip alone, they share the poses of its phases (Pose_Crowd).
 @(storage,life="setting")
 Animation_Budget_Config :: struct {
     max_palette_updates:u32 `mirai:"advanced"`,job_grain:u16 `mirai:"advanced"`,parallel:bool `mirai:"advanced"`,
     cosmetic_distance:f32 `mirai:"min=0,unit=m"`, // past it from every source, a rig leaves out its grounding, bone dynamics and twists
     cadence_near:f32 `mirai:"min=0,unit=m"`,      // per this from a source, a tick less often a rig is posed and searches its matching
     cadence_slowest:f32 `mirai:"min=0,unit=s"`,   // between two poses of a rig at most
+    crowd_phases:u16 `mirai:"max=128"`,           // poses a clip is shared in by more rigs than that; 0: none
 }
-ANIMATION_BUDGET_CONFIG_DEFAULT :: Animation_Budget_Config{job_grain=4,parallel=true,cosmetic_distance=25,cadence_near=20,cadence_slowest=.25}
+ANIMATION_BUDGET_CONFIG_DEFAULT :: Animation_Budget_Config{job_grain=4,parallel=true,cosmetic_distance=25,cadence_near=20,cadence_slowest=.25,crowd_phases=32}
 Budget_State :: struct {entity:core.Entity,last_update:u64,last_clock:f64}
 // pixels: the height its bounds cover on screen (budget_pixels), which sets an automatic period.
 Budget_Candidate :: struct {entity:core.Entity,slot:u32,policy:Animation_Budget,pixels:f32,force:bool}
@@ -166,6 +168,7 @@ Pose_Palette_Work :: struct {
     alpha:f32,
     bone_offset:u32, // 1: index 0 is the entity of the pose, at basis, its own place there unread
     group:u32, // index of the presentation candidate shared by the rig
+    posed:[2]u64, // Playing.posed: works of equal identities have equal poses; 0: only by their memory
     next:u32, // 1 + next mesh using this FK, within the same job
     enabled,ok:bool,
 }
@@ -230,14 +233,26 @@ palette_work_evaluate :: proc(work:^Pose_Palette_Work,works:[]Pose_Palette_Work=
     if !work.enabled {work.ok=true;return}
     if !lib.pose_world(work.parents,work.current,work.world,work.basis,
         work.previous,work.alpha,work.bone_offset>0) {return}
+    palette_mesh_evaluate(work)
     // Anchor the first mesh last so each sibling reads unanchored FK.
     for next:=work.next;next!=0 && len(works)>0; {
         mesh:=&works[next-1]
         copy(mesh.world,work.world)
-        palette_mesh_evaluate(mesh)
+        if work.ok && raw_data(mesh.joints)==raw_data(work.joints) && len(mesh.joints)==len(work.joints) && mesh.part==work.part && mesh.inverse==work.inverse {
+            copy(mesh.palette,work.palette)
+            mesh.collapsed,mesh.ok=work.collapsed,true
+        } else {palette_mesh_evaluate(mesh)}
+        palette_mesh_anchor(mesh)
         next=mesh.next
     }
-    palette_mesh_evaluate(work)
+    palette_mesh_anchor(work)
+}
+
+// Takes the bones of a mesh from its rigid space to where it is drawn.
+@(private)
+palette_mesh_anchor :: proc(work:^Pose_Palette_Work) {
+    if !work.ok || work.anchor.rotation==0 || work.anchor==mm.TRANSFORM_IDENTITY {return}
+    for &bone in work.world {bone=mm.transform_compose(work.anchor,bone)}
 }
 
 @(private)
@@ -251,9 +266,6 @@ palette_mesh_evaluate :: proc(work:^Pose_Palette_Work) {
         p:=work.world[work.part-1].position
         work.collapsed=(work.inverse*mm.Vec4{p.x,p.y,p.z,1}).xyz
     }
-    if work.anchor.rotation!=0 && work.anchor!=mm.TRANSFORM_IDENTITY {
-        for &bone in work.world {bone=mm.transform_compose(work.anchor,bone)}
-    }
     work.ok=true
 }
 @(private)
@@ -266,11 +278,16 @@ palette_range_evaluate :: proc(batch:^Palette_Batch,first,last,worker:int) {
     }
 }
 
-// Budget groups can also contain attached or synced rigs. Only identical FK inputs share.
+@(private)
+palette_posed :: #force_inline proc "contextless" (work:^Pose_Palette_Work) -> bool {return work.posed[0]!=0 && work.posed[1]!=0}
+
+// Budget groups can also contain attached or synced rigs. Only identical FK inputs share: those of
+// one rig, and those of the rigs of a crowd in one phase.
 @(private)
 palette_same_pose :: proc "contextless" (a,b:^Pose_Palette_Work) -> bool {
-    return raw_data(a.current)==raw_data(b.current) && len(a.current)==len(b.current) &&
-        raw_data(a.previous)==raw_data(b.previous) && raw_data(a.parents)==raw_data(b.parents) &&
+    same:=raw_data(a.current)==raw_data(b.current) && raw_data(a.previous)==raw_data(b.previous) ||
+        palette_posed(a) && a.posed==b.posed
+    return same && len(a.current)==len(b.current) && raw_data(a.parents)==raw_data(b.parents) &&
         a.alpha==b.alpha && a.bone_offset==b.bone_offset && a.basis==b.basis
 }
 
@@ -286,7 +303,8 @@ pose_palette_batch :: proc(system:^jobs.Job_System,works:[]Pose_Palette_Work,wor
     for &work,i in works {
         work.next=0
         if !work.enabled {work.ok=true;continue}
-        slot:=int(base.hash_u64(u64(uintptr(raw_data(work.current))))%u64(len(heads)))
+        key:=work.posed[0] if palette_posed(&work) else u64(uintptr(raw_data(work.current)))
+        slot:=int(base.hash_u64(key)%u64(len(heads)))
         for heads[slot].index!=0 && !palette_same_pose(&works[heads[slot].index-1],&work) {
             slot=(slot+1)%len(heads)
         }

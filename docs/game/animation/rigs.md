@@ -96,22 +96,6 @@ removing the mantle state or switching to a set without that window disables the
 - `Animation.mirror=true` swaps left and right (bone names must say the side) and reflects root
   motion; without sided names the entity plays unmirrored with the problem `animation.mirror`.
 
-## Many characters
-
-Far from the players a rig costs less by itself, alike on the server and on every client: the
-project settings `Animation_Budget_Config` leave out its grounding, bone dynamics, twists and
-correctives past `cosmetic_distance` (25 m) from every simulation source (the bodies the seats drive
-and each `Streaming_Source`), and past twice `cadence_near` (20 m) pose it and search its matching
-once every `distance / cadence_near` ticks, at most every `cadence_slowest` (0.25 s). Its clock,
-markers, events and root motion run in every tick, and between two poses it holds the last one. A
-rig that follows another (`Pose_Source`, an attached rig) is posed on the ticks of that one.
-Gameplay that reads a pose gets it in full at any distance: a rig with a `Bone_Attachment`, a
-field its curves write, or a rig with `Pose_Read` (a `Ragdoll` adds it). A dedicated server poses
-only those. `cadence_near` and `cosmetic_distance` at 0 pose every rig in full.
-
-`Animation_Budget` (`period`, `significance`) on a rig presents its palette at most every
-`period` frames. Use a larger period for distant or minor characters.
-
 ## Pitfalls
 
 - A goal whose target entity has no transform, or whose rig did not sample last tick, leaves the
