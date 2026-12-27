@@ -2,6 +2,7 @@ package mirai_render
 
 import "mirai:asset"
 import "mirai:rhi"
+import "mirai:std/jobs"
 
 // Deferred geometry and texture levels share UPLOAD_FRAME_BYTES. A mesh
 // keeps its slot and serial through the native BLAS inputs, if required.
@@ -263,7 +264,7 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 			count := u32(min(u64(reach - min(e.sent, reach)), (budget - spent) / element))
 			if count > 0 {
 				s.uploads.next = (slot + 1) % GEOMETRY_UPLOADS
-				upload_fill(s, e, &e.ranges[e.at], e.sent + count)
+				upload_fill(s, e, &e.ranges[e.at], e.sent + count, s.pages.jobs)
 				buffer, _, _, _, _ := pool_gpu(s, range.pool)
 				copy := Geometry_Copy{
 					buffer = buffer^, offset = u64(range.first + e.sent) * element,
@@ -282,11 +283,28 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 	return spent, true
 }
 
+// Triangles a worker decodes at a time of the inputs of a BLAS.
+@(private = "file")
+INPUT_GRAIN :: 2048
+
+@(private = "file")
+Input_Decode :: struct {
+	mesh:       Pooled_Mesh,
+	primitives: []u32,
+	positions:  []u32,
+}
+
+@(private = "file")
+input_decode :: proc(d: ^Input_Decode, first, last, worker: int) {
+	blas_input_positions(d.mesh, d.primitives[first:last], d.positions[first * 9:last * 9])
+}
+
 // Writes into the pool what a range lacks up to its element until, from
 // where its copy of the CPU comes: what goes next reads the pool. A range of
-// pages writes whole pages, the last past until.
+// pages writes whole pages, the last past until. js: whose workers decode the
+// inputs of a frame with the thread of its owner; nil: the caller alone.
 @(private)
-upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, until: u32) {
+upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, until: u32, js: ^jobs.Job_System = nil) {
 	until := min(until, range.count)
 	switch range.fill {
 	case .Held:
@@ -313,8 +331,12 @@ upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, 
 		if range.filled >= until {return}
 		if range.pool == .Vertex {
 			end := (until + 8) / 9
-			blas_input_positions(p, primitives[range.filled / 9:end],
-				s.vertices[range.first:][range.filled:end * 9])
+			input := Input_Decode{p, primitives[range.filled / 9:end], s.vertices[range.first:][range.filled:end * 9]}
+			if js != nil && jobs.worker_count(js) > 1 && len(input.primitives) > INPUT_GRAIN {
+				jobs.parallel_for(js, jobs.OWNER, len(input.primitives), INPUT_GRAIN, input_decode, &input)
+			} else {
+				input_decode(&input, 0, len(input.primitives), jobs.OWNER)
+			}
 			range.filled = end * 9
 		} else {
 			blas_input_indices(s.indices[range.first:][range.filled:until], range.filled)

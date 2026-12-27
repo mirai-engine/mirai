@@ -1,10 +1,12 @@
 package mirai_render
 
+import "base:runtime"
 import "core:mem"
 import "core:slice"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 // A flat grid of quads of side cells, as a file or a job encodes it.
@@ -365,7 +367,8 @@ a_mesh_taken_with_what_a_job_made_ahead_walks_none_of_its_geometry :: proc(t: ^t
 }
 
 // Deferred native inputs stay with their mesh through the build. Their
-// decoded positions and indices match those of an immediate publication.
+// decoded positions and indices match those of an immediate publication,
+// whether the thread of the frame decodes them alone or with the workers.
 @(test)
 the_blas_inputs_of_a_mesh_larger_than_a_frame_go_over_frames :: proc(t: ^testing.T) {
 	big_grid, big_ok := uploads_grid(212)
@@ -376,11 +379,16 @@ the_blas_inputs_of_a_mesh_larger_than_a_frame_go_over_frames :: proc(t: ^testing
 		return false
 	}
 	at_once: [2][]u32
-	for frame in ([]bool{false, true}) {
+	js: jobs.Job_System
+	if !testing.expect(t, jobs.system_init(&js, {threads = 3, allocator = runtime.heap_allocator()})) {return}
+	defer jobs.system_destroy(&js)
+	for run in 0..<3 {
+		frame := run > 0
 		r := uploads_renderer()
 		defer uploads_free(r)
 		r.hardware_rt = true
 		s := &r.scene
+		if run == 2 {s.pages.jobs = &js}
 		big: Mesh_Handle
 		if frame {
 			ahead, ready := mesh_ahead_make(big_grid, 1, false, context.allocator)
