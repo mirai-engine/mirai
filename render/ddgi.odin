@@ -59,6 +59,7 @@ Probe_Hits :: struct {
 	budget:  u32,        // probes in work
 	clear:   bool,       // the slots were made: no probe holds one
 	listed:  [abi.PROBE_CHANGES_MAX]Probe_Change,
+	listed_instances: [abi.PROBE_CHANGES_MAX]u32, // whose change each is; OCCLUDERS_MANY: of none, or several
 	listed_count: int,
 	lost:    u32,  // the update, plus one, of the newest change that left the list
 	dirty:   bool, // the list is not the one the GPU has
@@ -79,8 +80,14 @@ Probe_Slot :: struct {
 	owner:      u32, // the probe that holds it, plus one; 0: none
 	kept_until: u32, // the update until which a probe that is chosen leaves it to it
 }
-// Changes of one frame the list takes: with more, it changed everywhere.
-PROBE_CHANGES_FRAME :: abi.PROBE_CHANGES_MAX / 4
+// Changes of one frame the list takes: every box, and as many of the lights and
+// the shadows as fit. With more of these, the lights changed everywhere.
+PROBE_CHANGES_FRAME :: abi.PROBE_CHANGES_MAX / 2
+#assert(PROBE_CHANGES_FRAME >= PROBE_OCCLUDERS_MAX + LIGHT_CHANGES_MAX)
+// How many times the size of a box the one that joins it to those of its
+// instance in the updates before may have: larger, the ray that crosses where
+// the instance no longer is costs more than the entry it saves.
+PROBE_CHANGE_GROWS :: f32(1.5)
 
 Ddgi_Clear :: enum u8 {None, Light, All}
 Ddgi_Atlas :: struct {
@@ -291,53 +298,53 @@ probes_see_ray_class :: #force_inline proc "contextless" (classes: u32) -> bool 
 // rays, with `stamp`: the boxes in which what a ray may meet changed and the
 // spheres of the lights that did (Light_Changes), and what casts shadows and
 // changed (Occluder_Changes), with the shadow the sun gives it and the one
-// each light that reaches it does. The boxes go first: `seen` false when they
-// are more than the list takes of a frame, and what rays meet changed
-// everywhere; `lit` false when the lights and the shadows are, and the lights
-// changed everywhere.
+// each light that reaches it does. The boxes go first and always fit; `lit`
+// false when the lights and the shadows do not, and the lights changed
+// everywhere. An instance that changes update after update joins its entries of
+// before while the box around them stays near its size, so the list reaches as
+// far back with many of them as with few.
 @(private)
-probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occluder_Changes, stamp: u32) -> (seen, lit: bool) {
+probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occluder_Changes, stamp: u32) -> (lit: bool) {
 	h := &r.probe_hits
 	s := &r.scene
 	fresh: [PROBE_CHANGES_FRAME]Probe_Change
+	instances: [PROBE_CHANGES_FRAME]u32
 	count := 0
-	add :: proc(fresh: ^[PROBE_CHANGES_FRAME]Probe_Change, count: ^int, change: Probe_Change) -> bool {
+	add :: proc(fresh: ^[PROBE_CHANGES_FRAME]Probe_Change, instances: ^[PROBE_CHANGES_FRAME]u32, count: ^int, change: Probe_Change, instance := OCCLUDERS_MANY) -> bool {
 		if count^ == len(fresh) {return false}
-		fresh[count^] = change
+		fresh[count^], instances[count^] = change, instance
 		count^ += 1
 		return true
 	}
 	// A global relight covers every older hit. Keep only changes that can move
 	// the hit itself, so redundant light paths cannot evict geometry history.
 	relit := r.ddgi.lit_everywhere == stamp
-	seen, lit = true, true
-	for box in moved.boxes[:moved.count] {
+	lit = true
+	for box in moved.probe_boxes[:moved.probe_count] {
 		if !box.probes_see && (!box.medium || relit) {continue}
 		kind := u32(abi.PROBE_CHANGE_CASTER if box.probes_see else abi.PROBE_CHANGE_MEDIUM)
-		seen &&= add(&fresh, &count, {low = box.low, high = box.high, kind = kind, stamp = stamp})
+		add(&fresh, &instances, &count, {low = box.low, high = box.high, kind = kind, stamp = stamp}, box.instance)
 	}
 	each: for i in 0 ..< changes.count {
 		low, high := changes.boxes[i][0].xyz, changes.boxes[i][1].xyz
 		if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {continue}
 		// What casts shadows and changed is listed with its shadows.
-		for caster in moved.boxes[:moved.count] {
+		for caster in moved.probe_boxes[:moved.probe_count] {
 			if !caster.probes_see {continue}
 			if low.x >= caster.low.x && low.y >= caster.low.y && low.z >= caster.low.z && high.x <= caster.high.x && high.y <= caster.high.y && high.z <= caster.high.z {continue each}
 		}
-		seen &&= add(&fresh, &count, {low = low, high = high, kind = abi.PROBE_CHANGE_SEEN, stamp = stamp})
+		add(&fresh, &instances, &count, {low = low, high = high, kind = abi.PROBE_CHANGE_SEEN, stamp = stamp})
 	}
-	if !seen {return false, false}
 	boxes := count
 	for sphere, i in changes.spheres[:changes.count] {
 		if relit {break}
 		low, high := changes.boxes[i][0].xyz, changes.boxes[i][1].xyz
 		if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {
-			lit &&= add(&fresh, &count, {kind = abi.PROBE_CHANGE_LIGHT, stamp = stamp, light = sphere})
+			lit &&= add(&fresh, &instances, &count, {kind = abi.PROBE_CHANGE_LIGHT, stamp = stamp, light = sphere})
 		}
 	}
-	shadows: for box in moved.boxes[:moved.count] {
+	shadows: for box in moved.probe_boxes[:moved.probe_count] {
 		if relit {break}
-		if !box.probes_see && !box.medium {continue}
 		for light, i in s.lights {
 			// A shadowless lamp still sees changes in the medium along its path.
 			if !box.medium && (!r.settings.local_shadows || s.light_shadowless[i]) {continue}
@@ -347,16 +354,36 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 			if linalg.length2(nearest - light.position_range.xyz) >= reach * reach {continue}
 			// A ray to a point of a light that has a size passes that far from its center.
 			size := max(light.size.x, light.size.y, light.size.z if light_rect(light) else 0)
-			lit &&= add(&fresh, &count, {low = box.low - size, high = box.high + size, kind = abi.PROBE_CHANGE_SHADOW, stamp = stamp, light = light.position_range})
+			lit &&= add(&fresh, &instances, &count, {low = box.low - size, high = box.high + size, kind = abi.PROBE_CHANGE_SHADOW, stamp = stamp, light = light.position_range}, box.instance)
 			if !lit {break shadows}
 		}
 	}
 	if !lit {count = boxes}
 	if count == 0 {return}
-	kept := min(h.listed_count, len(h.listed) - count)
-	if kept < h.listed_count {h.lost = h.listed[kept].stamp}
+	sizes: [PROBE_CHANGES_FRAME]f32
+	for change, i in fresh[:count] {sizes[i] = linalg.length(change.high - change.low)}
+	left := 0
+	old: for i in 0 ..< h.listed_count {
+		was, instance := h.listed[i], h.listed_instances[i]
+		if instance != OCCLUDERS_MANY {
+			for of, j in instances[:count] {
+				change := &fresh[j]
+				if of != instance || change.kind != was.kind || change.light != was.light {continue}
+				low, high := linalg.min(change.low, was.low), linalg.max(change.high, was.high)
+				if linalg.length(high - low) > PROBE_CHANGE_GROWS * sizes[j] {break}
+				change.low, change.high = low, high
+				continue old
+			}
+		}
+		h.listed[left], h.listed_instances[left] = was, instance
+		left += 1
+	}
+	kept := min(left, len(h.listed) - count)
+	if kept < left {h.lost = h.listed[kept].stamp}
 	copy(h.listed[count:count + kept], h.listed[:kept])
+	copy(h.listed_instances[count:count + kept], h.listed_instances[:kept])
 	copy(h.listed[:count], fresh[:count])
+	copy(h.listed_instances[:count], instances[:count])
 	h.listed_count = count + kept
 	h.dirty = true
 	return
@@ -565,9 +592,7 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 		if changes.all && changes.seen {
 			g.seen_everywhere = stamp
 		} else {
-			seen, lit := probe_changes_list(r, changes, &r.frame_occluders, stamp)
-			if !seen {g.seen_everywhere = stamp}
-			if !lit {g.lit_everywhere = stamp}
+			if !probe_changes_list(r, changes, &r.frame_occluders, stamp) {g.lit_everywhere = stamp}
 		}
 		if h.dirty {
 			if !upload_transient(r, cmd, h.listed[:h.listed_count], h.changes) {return false}

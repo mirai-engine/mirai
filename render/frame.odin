@@ -573,7 +573,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // A world shown again (scene_world) has the light of the scene it was given since.
     if r.world_kept {r.scene.changes={}}
     r.world_switched,r.world_kept=false,false
-    r.frame_changes={}
     // The origin follows the eye of the first view of the window; what the
     // frame places comes relative to it. Every view projects from its own eye.
     if !frame.offscreen && !frame.ui_only {
@@ -1936,7 +1935,6 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_DISTANCE, g.distance)
 	}
 	if update_gi {
-		r.frame_changes = changes^
 		changes^ = {}
 	}
 	return true

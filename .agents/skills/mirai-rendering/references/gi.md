@@ -95,6 +95,10 @@ Programs, maps and layer response run at the receiving pixel only.
   shadows. Changes to the medium still affect all lamps, including those without shadows.
   A global relight already covers all incident light changes. Only geometry changes need
   entries in the hit history for that update.
+  Casters reach it through `Occluder_Changes.probe_boxes` (`PROBE_OCCLUDERS_MAX`), not the few
+  boxes the shadow rays of the views read; past either room boxes join. An instance that keeps
+  moving joins its earlier entries while the box stays under `PROBE_CHANGE_GROWS` times its size,
+  so many movers do not push the history out (`Probe_Hits.lost` retraces whole probes).
   Time-reading Surface programs (`ctx.time`/`frame.time`),
   extension gates, and extension lights are never cached. Volume rays see swaying batches at rest.
 - **Convergence & priority (`ddgi_select.comp`):** Newly marked, untraced probes go first.

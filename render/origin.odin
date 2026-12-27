@@ -157,9 +157,15 @@ renderer_origin_set :: proc(r: ^Renderer, origin: Vec3) {
 	for &w in r.kept[:r.kept_count] {ddgi_origin_moved(&w.ddgi, d)}
 	for &sphere in s.changes.spheres[:s.changes.count] {sphere.xyz -= d}
 	for &box in s.changes.boxes[:s.changes.count] {box[0].xyz -= d; box[1].xyz -= d}
-	for &sphere in r.frame_changes.spheres[:r.frame_changes.count] {sphere.xyz -= d}
+	for &change in r.probe_hits.listed[:r.probe_hits.listed_count] {
+		change.low -= d
+		change.high -= d
+		if change.light.w > 0 {change.light.xyz -= d}
+	}
+	r.probe_hits.dirty ||= r.probe_hits.listed_count > 0
 	for o in ([2]^Occluder_Changes{&s.occluders, &r.frame_occluders}) {
 		for &box in o.boxes[:o.count] {box.low -= d; box.high -= d}
+		for &box in o.probe_boxes[:o.probe_count] {box.low -= d; box.high -= d}
 		for &sphere in o.scatter[:min(o.scatter_count, len(o.scatter))] {sphere.xyz -= d}
 	}
 	s.batch.built = false

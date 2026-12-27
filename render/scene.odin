@@ -212,7 +212,7 @@ Translucent :: struct {
 // around both; with none of its kind, the two places of the other kind that
 // grow least join and it takes the one freed. A joined place traces and
 // lights again all that its parts did, and only probes near them wake.
-LIGHT_CHANGES_MAX :: 64
+LIGHT_CHANGES_MAX :: 128
 // Metres of radius past which a joined place is everywhere: the probe volume
 // of the default settings (16 probes 1 m apart, 6 cascades) is 512 m across,
 // so a place that wide wakes every probe and its box meets every ray.
@@ -239,7 +239,11 @@ LIGHT_CHANGE_SIZES :: f32(10)
 // rays meet of it (occluder_changed of trace.slang) and their histories start
 // again there. Past its room an instance joins the box it grows least, which
 // then stands for several (OCCLUDERS_MANY).
+// Every shadow ray of a view reads `boxes`, so they are few. The probe volume
+// checks what it keeps against `probe_boxes`, those that change it, which have
+// room of their own: a joined box there traces again the rays between its parts.
 OCCLUDER_CHANGES_MAX :: abi.OCCLUDER_CHANGES_MAX
+PROBE_OCCLUDERS_MAX :: 128
 LIGHT_MOVES_MAX :: abi.LIGHT_MOVES_MAX
 OCCLUDERS_MANY :: abi.OCCLUDERS_MANY
 Occluder_Change :: struct {
@@ -251,6 +255,8 @@ Occluder_Change :: struct {
 Occluder_Changes :: struct {
 	boxes:       [OCCLUDER_CHANGES_MAX]Occluder_Change,
 	count:       int,
+	probe_boxes: [PROBE_OCCLUDERS_MAX]Occluder_Change,
+	probe_count: int,
 	lights:      [LIGHT_MOVES_MAX]u32,
 	light_count: int, // past LIGHT_MOVES_MAX every light counts as moved
 	scatter:     [LIGHT_MOVES_MAX]Vec4,
@@ -264,30 +270,38 @@ Occluder_Changes :: struct {
 occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes_see: bool, medium := false) {
 	o := &s.occluders
 	if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {return}
-	if instance != OCCLUDERS_MANY {
-		for &box in o.boxes[:o.count] {
-			if box.instance != instance {continue}
+	change := Occluder_Change{low, high, instance, probes_see, medium}
+	occluder_add(o.boxes[:], &o.count, change)
+	if probes_see || medium {occluder_add(o.probe_boxes[:], &o.probe_count, change)}
+}
+
+@(private = "file")
+occluder_add :: proc(boxes: []Occluder_Change, count: ^int, change: Occluder_Change) {
+	low, high := change.low, change.high
+	if change.instance != OCCLUDERS_MANY {
+		#reverse for &box in boxes[:count^] {
+			if box.instance != change.instance {continue}
 			box.low, box.high = linalg.min(box.low, low), linalg.max(box.high, high)
-			box.probes_see ||= probes_see
-			box.medium ||= medium
+			box.probes_see ||= change.probes_see
+			box.medium ||= change.medium
 			return
 		}
 	}
-	if o.count < OCCLUDER_CHANGES_MAX {
-		o.boxes[o.count] = {low, high, instance, probes_see, medium}
-		o.count += 1
+	if count^ < len(boxes) {
+		boxes[count^] = change
+		count^ += 1
 		return
 	}
 	volume :: proc "contextless" (low, high: Vec3) -> f32 {e := high - low; return e.x * e.y * e.z}
 	best, growth := 0, f32(max(f32))
-	for box, i in o.boxes {
+	for box, i in boxes {
 		grown := volume(linalg.min(box.low, low), linalg.max(box.high, high)) - volume(box.low, box.high)
 		if grown < growth {best, growth = i, grown}
 	}
-	box := &o.boxes[best]
+	box := &boxes[best]
 	box.low, box.high, box.instance = linalg.min(box.low, low), linalg.max(box.high, high), OCCLUDERS_MANY
-	box.probes_see ||= probes_see
-	box.medium ||= medium
+	box.probes_see ||= change.probes_see
+	box.medium ||= change.medium
 }
 
 // What an instance that came or went covers in the frame it is not there.
@@ -2173,8 +2187,14 @@ scene_move :: proc(r: ^Renderer, descs: []u32, transforms: []Mat4, anchors: []Ve
 		instance_resized(s, int(index), transform, mesh.bounds_min, mesh.bounds_max)
 		// A move from or to a class the probes meet (small to solid) changes what they see.
 		if instance_probes_see(before) || instance_probes_see(inst^) {
-			scene_changed_box(s, before.bounds_min.xyz, before.bounds_max.xyz)
-			scene_changed_box(s, bmin, bmax)
+			low, high := before.bounds_min.xyz, before.bounds_max.xyz
+			if mm.aabb_overlaps({low, high}, {bmin, bmax}) {
+				// What moves less than its size takes one place, not two.
+				scene_changed_box(s, linalg.min(low, bmin), linalg.max(high, bmax))
+			} else {
+				scene_changed_box(s, low, high)
+				scene_changed_box(s, bmin, bmax)
+			}
 		}
 		occluder_moved(s, u32(index), before, inst^)
 		s.tlas_items[index] = {bmin, bmax}

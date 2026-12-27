@@ -742,7 +742,6 @@ Renderer :: struct {
 	scratch_buffer:  rhi.Buffer, // what a pass writes and nobody reads
 	light_changes:        rhi.Buffer, // Scene_State.changes of the frame, for the probes
 	probe_hits:           Probe_Hits, // what the probes of ddgi keep of their rays, and the changes they check it against
-	frame_changes:        Light_Changes, // those of this frame, for the views after the first
 	frame_occluders:      Occluder_Changes, // Scene_State.occluders of this frame, for every view
 	gi_warm_spread:       u32, // frames left of warm updates: of a world shown anew or a blackout (blackout.odin)
 	light_frame:          u64,  // next probe update, starting at 1. Probe.frames reserves 0 for never.
