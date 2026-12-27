@@ -247,6 +247,9 @@ particles_tick :: proc(
                 trigger_follow(clocks,e,clock,emitter,remote,core.tick_shown(targets,parents,e,time),time.dt)
             } else if !clock.followed && emitter.active && !emitter.loop && emitter.cycle_tick==0 {
                 core.edit(emitters,e).cycle_tick=time.tick
+            } else if clock.followed && emitter.active && !clock.active {
+                // Set by its field, without a request.
+                if began:=start_layers(clocks,e,clock,emitter.loop);began!=0 {trigger_tell(core.edit(emitters,e),clock,.Start,began,0,time.tick)}
             }
             clock.burst_seq,clock.active,clock.followed=emitter.burst_seq,emitter.active,true
         }

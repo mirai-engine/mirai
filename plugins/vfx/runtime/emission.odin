@@ -56,6 +56,7 @@ Emitter_Clock :: struct {
     births:[PARTICLE_BIRTHS]Particle_Birth, // the latest, in the order of their indices
     birth_count:u32,
     emitting:bool,        // it emitted in its last step
+    begun:bool,           // its cycle emitted: false while time only passes over an inactive emitter
     segment:u32,          // stretches of emission it began: one each time it starts to emit again or its entity jumps (core.Jump); the ribbon of its births
     layers:u8, // additional clocks of the primary emitter
     resolved:u64 `mirai:"transient"`, // what emission was resolved from, with handles of loaded assets
@@ -105,14 +106,14 @@ clock_begin :: proc(c:^Emitter_Clock) {
     // Keep any finishing tail at its actual age across a cycle reset.
     for &b in c.births[:c.birth_count] {b.time-=c.time}
     c.last-=c.time
-    c.time,c.pending,c.done,c.program_until,c.emitting=0,0,false,0,false
+    c.time,c.pending,c.done,c.program_until,c.emitting,c.begun=0,0,false,0,false,false
 }
 
 // Starts the clock again: another generation, which the renderer starts empty.
 clock_restart :: proc(clock:^Emitter_Clock) {
     clock.generation+=1
     clock.time,clock.pending,clock.travelled,clock.done,clock.program_until=0,0,0,false,0
-    clock.windows_full,clock.emitting=false,false
+    clock.windows_full,clock.emitting,clock.begun=false,false,false
     clock.first,clock.last=clock.emitted,-max(f64)
     clock.births={}
     clock.birth_count=0
@@ -197,6 +198,7 @@ emission_step :: proc(clock:^Emitter_Clock,e:^Emission,emitting,looping:bool,pos
     if starting {clock.segment+=1}
     clock.emitting=emitting && !over
     if emitting && !over {
+        clock.begun=true
         warm:=starting && before==0 && e.prewarm && looping && e.longest>0
         if warm && e.rate>0 {
             count:=u32(min(f64(e.rate)*f64(e.longest),f64(1<<20)))

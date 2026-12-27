@@ -823,6 +823,53 @@ the_surface_reflects_the_water_of_its_maps_inside :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// What stands far away under a mapped water fades into the color of the open water beside it: the samples of
+// the maps do not depend on what ends the view, whether the biome of the eye or a later one hides it.
+@(test)
+far_geometry_fades_into_the_open_water_of_its_maps :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	camera := gpu.Camera{position = {0, 2, 0}, forward = {1, 0, 0}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 1000, exposure = gpu.UNIT_EXPOSURE}
+	SIDE :: 16
+	// A green biome around the eye and a red one from x = `border` on, over 128 m; loss: 1/m each of them takes.
+	for c in ([]struct {name: string, border: f32, loss: [2]f32, scatters: bool}{
+		{"the biome of the eye hides the next", 16, {0.3, 0.3}, true},
+		{"the next one shows", 8, {0.1, 0.3}, true},
+		{"clear water before a murky one", 16, {0.01, 0.3}, true},
+		{"by its loss alone", 8, {0.1, 0.3}, false},
+	}) {
+		loss, scatter: [SIDE * SIDE][4]f32
+		for i in 0 ..< SIDE * SIDE {
+			near := (f32(i % SIDE) + 0.5) * 128 / SIDE - 64 < c.border
+			taken := c.loss[0 if near else 1]
+			loss[i], scatter[i] = {taken, taken, taken, 1}, {0.1 * taken, 0.8 * taken, 0, 1} if near else {0.8 * taken, 0.1 * taken, 0, 1}
+			if !c.scatters {loss[i].r *= 0.5 if near else 2}
+		}
+		look := Water{scatter_color = {0.5, 0.5, 0.5}, sun_scale = 1, ambient_scale = 1, map_bounds = {-64, -64, 128, 128}, loss_map = map_texture(t, f, loss[:], SIDE, true)}
+		if c.scatters {look.scatter_map = map_texture(t, f, scatter[:], SIDE, true)}
+		core.add(&w.waters, sea, look)
+		// A black wall over the right half of the view, past where the water lets anything through.
+		for distance in ([]f32{50, 80, 150, 400}) {
+			wall := gpu.Instance_Desc{object_id = 23, mesh = f.cube, tint = {0, 0, 0}, transform = mm.transform_matrix({{distance + 1, 0, 200}, mm.QUAT_IDENTITY, {2, 400, 400}})}
+			pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, {wall}, camera = camera)
+			if !ok {return}
+			delete(pixels)
+			display := f.renderer.main.targets.display
+			open, stands := light_at(t, f, display, WIDTH / 2 - 3, HEIGHT / 2), light_at(t, f, display, WIDTH / 2 + 3, HEIGHT / 2)
+			testing.expectf(t, linalg.length(open) > 0.02 && linalg.length(stands - open) < 0.02 * linalg.length(open),
+				"%s: a wall at %v m shows %v, the open water beside it %v", c.name, distance, stands, open)
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A round room that pierces the surface opens a round hole in it: in the corners of its box the sea goes on.
 @(test)
 a_round_room_opens_a_round_hole_in_the_surface :: proc(t: ^testing.T) {

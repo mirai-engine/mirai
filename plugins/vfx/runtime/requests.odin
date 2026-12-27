@@ -9,7 +9,7 @@ import "plugins:vfx/runtime/effect"
 // a Particle_Emitter, or that its emitter cannot take, is a problem of that
 // entity.
 Particle_Command :: enum u8 {
-    Start,            // sets active, from where its cycle is (from the start once done)
+    Start,            // sets active, from where its cycle stopped (from the start if it had not begun or is over)
     Stop,             // clears active: it emits no more and its particles finish
     Restart,          // another generation: its particles go and the cycle starts again
     Pause,            // nothing moves, neither the clock nor its particles
@@ -71,12 +71,15 @@ request_value_remove :: proc(requests:^Particle_Requests,e:core.Entity,name:stri
 }
 request_values_clear :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.queue,Particle_Request{entity=e,command=.Values_Clear})}
 
-// Begins the cycle of the layers of an emitter whose own is over; a bit each of those that began.
+// Begins the cycle of the layers of an emitter whose own is over, or whose clock went on without
+// emitting; a bit each of those that began.
 @(private)
 start_layers :: proc(clocks:^Particle_Clocks,e:core.Entity,clock:^Emitter_Clock,looping:bool) -> (began:u32) {
     for layer in 0..=int(clock.layers) {
         c:=clock_find(clocks,e,layer)
-        if c==nil || !c.done && (looping || c.time<f64(c.emission.duration)) {continue}
+        if c==nil {continue}
+        under_way:=looping || c.time<f64(c.emission.duration)
+        if !c.done && under_way && (c.begun || c.time==0) {continue}
         clock_begin(c)
         began|=u32(1)<<uint(layer)
     }

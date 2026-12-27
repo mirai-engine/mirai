@@ -164,16 +164,9 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
         if (path > 0.0) {
             float lens = max(start, stretch * frame.camera_position.w);
             if (!leaving && eye.y >= 0.0 && origin.y + lens * eye.y >= top) break;
-            float sky = 1.0;
-            // Sample visibility halfway through the accumulated scattering
-            // response, which stays finite as the ray approaches the horizon.
-            if (fog.a < 0.999 && m.attenuation_distance > 0.0) {
-                float k = -log(clamp(luminance(m.attenuation_color), 1e-4, 1.0))
-                    * max(1.0 - eye.y, 0.0) / m.attenuation_distance;
-                float along = k * path < 1e-3 ? 0.5 * path : -log(0.5 + 0.5 * exp(-k * path)) / max(k, 1e-12);
-                sky = media_seen_from(view_media, params.media, uv, from, (start + along) / stretch, false).a;
-            }
             Solid_Way way = solid_way(m, instance, origin + start * eye, eye, path, top);
+            float sky = 1.0;
+            if (fog.a < 0.999) sky = media_seen_from(view_media, params.media, uv, from, (start + way.along) / stretch, false).a;
             sent += through * sky * way.sent;
             through *= way.through;
         }

@@ -30,12 +30,12 @@ forget](core/prefabs.md#spawn-and-forget), with `transient=true`, which keeps it
 ## Control an emitter
 
 The next fixed step applies `vfx.Particle_Requests` in order. Rollback draws each birth once.
-Use `vfx.stop(requests, e)` to let particles finish. A later `vfx.start(requests, e)` resumes
-without filling the gap. `vfx.burst(requests, e, 30)` works in either mode for every layer
-or just the second with `layer=1`. Use `pause` and `resume` to freeze and continue live particles.
-Use `restart` for a new generation. `vfx.run_tree(requests, root)` starts and unpauses a subtree
-including the root, preserving tails unless `restart_live=true`. `vfx.status(clocks, emitter, e)`
-reports the whole effect or just one layer with `layer=N`.
+`vfx.start(requests, e)` begins the cycle of an emitter that waited inactive, bursts at 0 included.
+`vfx.stop(requests, e)` lets particles finish; a later start resumes without filling the gap.
+`vfx.burst(requests, e, 30)` works in either mode for every layer or just the second with `layer=1`.
+`pause` and `resume` freeze and continue live particles; `restart` begins a new generation.
+`vfx.run_tree(requests, root)` starts and unpauses a subtree, root included, and keeps tails unless
+`restart_live=true`. `vfx.status(clocks, emitter, e)` reports the effect, or a layer with `layer=N`.
 
 ## Values of one instance
 

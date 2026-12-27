@@ -1325,6 +1325,70 @@ an_animated_value_allocates_nothing_and_keeps_the_pool_grouped :: proc(t:^testin
     testing.expect_value(t,shown.desc.info.flipbook_mode,effect.Particle_Flipbook_Mode.Clamp)
 }
 
+// Time that passes over an emitter that does not emit is not of its cycle: however long it waits,
+// what starts it gives the bursts at 0 once. A cycle under way goes on where it stopped.
+@(test)
+an_emitter_that_waited_starts_its_cycle_with_the_bursts_at_zero :: proc(t:^testing.T) {
+    How :: enum {Start,Run_Tree,Field}
+    Case :: struct {
+        name:string,
+        loop:bool,
+        idle:int, // ticks before it starts, of a cycle of 60
+        how:How,
+        asked:u32, // of a burst asked while it waits
+        stopped:int, // ticks between a stop and a second start; 0: none
+        seq:u16, // triggers its replicas take
+    }
+    for c in ([]Case{
+        {"started at once",false,0,.Start,0,0,0},
+        {"started within the first cycle",false,20,.Start,0,0,1},
+        {"started past the first cycle",false,200,.Start,0,0,1},
+        {"a loop",true,20,.Start,0,0,1},
+        {"a loop, cycles later",true,200,.Start,0,0,1},
+        {"by its tree",false,20,.Run_Tree,0,0,1},
+        {"by its field",false,20,.Field,0,0,1},
+        {"by its field, past the first cycle",false,200,.Field,0,0,1},
+        {"after a burst asked while it waited",false,20,.Start,3,0,2},
+        {"stopped and started within its cycle",false,20,.Start,0,5,1},
+    }) {
+        f,made:=emitters_fixture(t)
+        if !made {return}
+        e:=fixture_emitter(f,Particle_Emitter{loop=c.loop})
+        clock_of(&f.clocks,e)
+        f.clocks.playing=true
+        clock:=clock_find(&f.clocks,e)
+        clock.resolved=emission_key({},0)
+        clock.emission={duration=1,longest=2,tail=2}
+        clock.emission.bursts[0]={count=7}
+        time:=TICK
+        time.tick=1
+        ticks :: proc(f:^Emitters_Fixture,time:^core.Time,count:int) {
+            for _ in 0..<count {fixture_tick(f,time^);time.tick+=1}
+        }
+        if c.asked>0 {burst(&f.requests,e,c.asked)}
+        ticks(f,&time,c.idle)
+        testing.expectf(t,clock.emitted==u64(c.asked),"%s: %d births while it waits",c.name,clock.emitted)
+        switch c.how {
+        case .Start: start(&f.requests,e)
+        case .Run_Tree: run_tree(&f.requests,e)
+        case .Field: core.edit(&f.emitters,e).active=true
+        }
+        ticks(f,&time,3)
+        // Another start of a cycle under way changes nothing.
+        start(&f.requests,e)
+        ticks(f,&time,3)
+        if c.stopped>0 {
+            stop(&f.requests,e)
+            ticks(f,&time,c.stopped)
+            start(&f.requests,e)
+            ticks(f,&time,3)
+        }
+        row:=core.at(&f.emitters,0)
+        testing.expectf(t,clock.emitted==u64(7+c.asked),"%s: %d births",c.name,clock.emitted)
+        testing.expectf(t,row.active && row.burst_seq==c.seq,"%s: trigger %d",c.name,row.burst_seq)
+    }
+}
+
 // A program that gives the births of its emitter is told to give none until
 // the clock of the emitter emits: neither in a frame drawn before its first
 // tick, nor while it is not active. Shaders that arrive after the clock was
