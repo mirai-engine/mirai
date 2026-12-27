@@ -22,6 +22,8 @@
 //! mirai constant MESH_CHOICE_SHIFT uint ../runtime/gpu.odin
 //! mirai constant SUN_SHIFT uint ../runtime/gpu.odin
 //! mirai constant LAMPS_SHIFT uint ../runtime/gpu.odin
+//! mirai constant OUTLINE_CELLS uint ../runtime/outline.odin
+//! mirai constant OUTLINE_OUT uint ../runtime/outline.odin
 //! mirai constant PARTICLE_MESHES uint ../runtime/effect/effect.odin
 // Particles: the pool, the emitters and what the passes share. Layouts are
 // those of gpu.odin of the vfx plugin (sizes asserted there).
@@ -64,7 +66,7 @@ struct Particle_Emitter {
     float4 collide;       // bounce, friction, life lost; w metres a Distort sprite shifts what is behind it (Particle_Info.distortion)
     float4 look;          // stretch, soft, intensity, flipbook speed
     float4 attractor;
-    uint4 mesh;           // vertex count of a draw of the clusters of level 0 of its mesh (geometry.slang), the mesh, 0, material row
+    uint4 mesh;           // of Mesh particles: its meshes, PARTICLE_FACING_*; points of its outline (0: the quad), material row
     uint4 flipbook;
     float4 size_curve[2];
     float4 size_times[2];
@@ -85,10 +87,11 @@ struct Particle_Emitter {
     uint4 ribbons[2];     // the ribbon each group of births joins
     float4 light;         // of its Particle_Light: color (0: that of each particle), intensity (cd)
     float4 light_reach;   // its range and radius (m), fraction (0: every particle), shares (light_shares_bits)
-    uint4 light_limit;    // lights of the emitter at once (0: as many as the world shows), 0, the texture of flipbook_motion (INVALID: none) and its scale (bits)
+    uint4 light_limit;    // lights of the emitter at once (0: as many as the world shows), texels of a tile across by those down (bits; 0: none), the texture of flipbook_motion (INVALID: none) and its scale (bits)
     float4 swirl;         // vortex tangent, pull, orbit speed and added radius
     float4 style;         // ribbon taper and fade, velocity alignment, spin drag
     uint4 modes;          // noise octaves, flipbook mode, radial speed (bits), curl table byte offset
+    uint4 outline;        // eight points of a fan, two bytes each: cells of OUTLINE_CELLS right and down its tile, with OUTLINE_OUT
 };
 
 struct Particle_State {
@@ -166,6 +169,10 @@ struct Particle_Event {
 // (vfx.MESH_DRAWS_AT), PARTICLE_MESH_DRAW_WORDS each.
 #define PARTICLE_MESH_DRAWS_AT (PARTICLE_EVENTS_AT + 2u * PARTICLE_EVENT_CAPACITY * PARTICLE_EVENT_WORDS)
 #define PARTICLE_MESH_DRAW_WORDS 4u
+// Of the draw of a mesh of an emitter, or its first, of its sprites by their outline.
+uint particle_draw_words(uint slot, uint choice) {
+    return PARTICLE_MESH_DRAWS_AT + (slot * PARTICLE_MESHES + choice) * PARTICLE_MESH_DRAW_WORDS;
+}
 
 // The resources of an emitter in particle_frame: the surface of its shape,
 // then those of its program, in the order it declares them.

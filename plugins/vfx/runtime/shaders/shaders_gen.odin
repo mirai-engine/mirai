@@ -118,8 +118,9 @@ Particle_Emitter :: struct {
     swirl:[4]f32,
     style:[4]f32,
     modes:[4]u32,
+    outline:[4]u32,
 }
-#assert(size_of(Particle_Emitter)==1088)
+#assert(size_of(Particle_Emitter)==1104)
 #assert(offset_of(Particle_Emitter,world)==0)
 #assert(offset_of(Particle_Emitter,previous)==48)
 #assert(offset_of(Particle_Emitter,range)==96)
@@ -165,6 +166,7 @@ Particle_Emitter :: struct {
 #assert(offset_of(Particle_Emitter,swirl)==1040)
 #assert(offset_of(Particle_Emitter,style)==1056)
 #assert(offset_of(Particle_Emitter,modes)==1072)
+#assert(offset_of(Particle_Emitter,outline)==1088)
 
 Params_Block :: struct {
     mode:u32,
@@ -489,13 +491,13 @@ Particle_Sprite_Frag_Params :: struct {
 Particle_Sprite_Vert_Params :: struct {
     emitter:u32,
     pass:u32,
-    pad0:u32,
+    outlined:u32,
     pad1:u32,
 }
 #assert(size_of(Particle_Sprite_Vert_Params)==16)
 #assert(offset_of(Particle_Sprite_Vert_Params,emitter)==0)
 #assert(offset_of(Particle_Sprite_Vert_Params,pass)==4)
-#assert(offset_of(Particle_Sprite_Vert_Params,pad0)==8)
+#assert(offset_of(Particle_Sprite_Vert_Params,outlined)==8)
 #assert(offset_of(Particle_Sprite_Vert_Params,pad1)==12)
 
 Particle_Stage_Params :: struct {

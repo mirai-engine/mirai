@@ -97,7 +97,7 @@ ui_effect_tell :: proc(entry:^UI_Effect,assets:^host.Assets,renderer:^erender.Re
     if shown.resolved!=key {
         id:=base.hash_combine(entry.key,u64(entry.layer)+0x75695f7061727469)
         sub:=shown.sub_desc.id
-        ready:=shown_resolve(shown,&sync.emitter_infos,assets,renderer,entry.effect,nil,
+        ready:=shown_resolve(shown,sync,assets,renderer,entry.effect,nil,
             {id,sub_id(core.Entity(id))},nil,info,view=entry.view,layer=u8(entry.layer))
         shown.resolved=key if ready else 0
         if sub!=0 && sub!=shown.sub_desc.id {pool_remove(&sync.pool,sub)}

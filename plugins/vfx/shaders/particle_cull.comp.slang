@@ -48,7 +48,10 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     }
     // A group holds particles of one emitter.
     uint count = WaveActiveCountBits(seen), offset = 0u;
-    if (WaveIsFirstLane()) InterlockedAdd(particle_states[slot].instance_count, count, offset);
+    if (WaveIsFirstLane()) {
+        InterlockedAdd(particle_states[slot].instance_count, count, offset);
+        InterlockedAdd(particle_queue[particle_draw_words(slot, 0u) + 1u], count);
+    }
     offset = WaveReadLaneFirst(offset) + WavePrefixCountBits(seen);
     if (seen) particle_lists[particle_emitters[slot].program.y + particle_emitters[slot].range.x + offset] = index;
 }

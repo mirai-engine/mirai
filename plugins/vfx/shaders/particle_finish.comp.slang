@@ -36,7 +36,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             only_choice = particle_mesh_choice(slot, particles[particle_drawn(slot, 0u)]);
         }
         for (uint c = 0u; c < count; c++) {
-            uint words = PARTICLE_MESH_DRAWS_AT + (slot * PARTICLE_MESHES + c) * PARTICLE_MESH_DRAW_WORDS;
+            uint words = particle_draw_words(slot, c);
             particle_queue[words + 1u] = c == only_choice ? alive : 0u;
             particle_queue[words + 3u] = 0u;
         }
@@ -47,6 +47,15 @@ void main(uint3 id : SV_DispatchThreadID) {
         particle_states[slot].first_index = 0u;
         particle_states[slot].vertex_offset = 0;
         particle_states[slot].first_instance = 0u;
+        // The same sprites by their outline, a draw without indices.
+        uint points = particle_emitters[slot].mesh.z;
+        if (points > 2u) {
+            uint words = particle_draw_words(slot, 0u);
+            particle_queue[words] = 3u * (points - 2u);
+            particle_queue[words + 1u] = alive;
+            particle_queue[words + 2u] = 0u;
+            particle_queue[words + 3u] = 0u;
+        }
     }
     if (alive == 0u) return;
     InterlockedAdd(counted[0], alive);

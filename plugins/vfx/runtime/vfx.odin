@@ -159,6 +159,7 @@ Particle_Sync :: struct {
     bones_used,bones_capacity:u32,
     rig_metas:map[base.Asset_Id]Rig_Meta,
     pipelines:Particle_Pipelines,
+    outlines:map[u64]Outline, // of the images its sprites show, by what they hold
     world_textures:[WORLD_TEXTURES]u64, // the names of the grids whose textures the renderer keeps
     world_texture_handles:[WORLD_TEXTURES]erender.Texture_Handle, // of each, RGBA16F of its cells along x and z; 0: not made yet
     world_texture_count:int,
@@ -175,7 +176,7 @@ particle_sync_free :: proc(sync:^Particle_Sync) {
         core.entity_map_destroy(&layer)
     }
     for _,held in sync.emitter_infos {emitter_info_drop(held)}
-    delete(sync.emitter_infos)
+    delete(sync.emitter_infos);delete(sync.outlines)
     delete(sync.effects)
     delete(sync.layers)
     delete(sync.clock_dirty)
@@ -740,7 +741,7 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
         sub:=shown.sub_desc.id
         override,_:=core.get(f.overrides,e)
         id:=layer_id(e,layer)
-        ready:=shown_resolve(shown,&sync.emitter_infos,a,r,emitter.particle,&override,
+        ready:=shown_resolve(shown,sync,a,r,emitter.particle,&override,
             {id,sub_id(core.Entity(id))},&shown.needs,nil,emitter.preset,layer=u8(layer))
         shown.resolved=key if ready else 0
         shown.desc.owner,shown.sub_desc.owner=e,e
@@ -857,7 +858,7 @@ births_since :: proc(clock:^Emitter_Clock,started:^u64) -> (spawns:[SPAWNS]Parti
 // GPU is told of them; ids: of its emitter and of that of its sub effect.
 // Retry while a named asset or the triangles of a mesh are missing.
 @(private)
-shown_resolve :: proc(shown:^Emitter_Shown,cache:^map[u64]^Emitter_Info,a:^host.Assets,
+shown_resolve :: proc(shown:^Emitter_Shown,sync:^Particle_Sync,a:^host.Assets,
     renderer:^erender.Renderer,particle:base.Asset_Id,override:^Particle_Override,ids:[2]u64,
     needs:^Program_Needs,values:^effect.Particle_Info=nil,preset:=effect.Particle_Preset.Default,
     view:erender.Texture_Handle=0,layer:u8=0,
@@ -868,6 +869,7 @@ shown_resolve :: proc(shown:^Emitter_Shown,cache:^map[u64]^Emitter_Info,a:^host.
     problem:=particle_program(a,particle,&spec.info,override,&spec.program,&resolved_needs,layer)
     emitter_look_for_view(&spec.info,view)
     desc,ready:=emitter_desc(&spec,a,renderer,ids[0],view)
+    if a!=nil {desc.outline=outline_of(sync,a,&spec.info)}
     if a==nil && particle!={} {ready=false}
     sub:Emitter_Desc
     if spec.info.trigger!=.None && spec.info.sub_particle!={} {
@@ -876,6 +878,7 @@ shown_resolve :: proc(shown:^Emitter_Shown,cache:^map[u64]^Emitter_Info,a:^host.
            problem=="" {problem=sub_problem}
         emitter_look_for_view(&sub_spec.info,view)
         sub_desc,sub_ready:=emitter_desc(&sub_spec,a,renderer,ids[1],view)
+        if a!=nil {sub_desc.outline=outline_of(sync,a,&sub_spec.info)}
         sub=sub_desc
         events:=u64(desc.capacity)*u64(spec.info.sub_count)
         if spec.info.trigger==.Trail {
@@ -886,14 +889,14 @@ shown_resolve :: proc(shown:^Emitter_Shown,cache:^map[u64]^Emitter_Info,a:^host.
         desc.event_target=sub.id
         sub.stateful_reason=.Sub_Emitter
         ready&&=sub_ready
-        sub.spec=emitter_info_intern(cache,&sub_spec)
+        sub.spec=emitter_info_intern(&sync.emitter_infos,&sub_spec)
         if sub.spec==nil {return false}
     }
     // Values of its own change in place, frame after frame; those of an effect are shared.
     if override!=nil && override.count>0 && override_reaches(override,layer) {
         desc.spec=emitter_info_own(shown.desc.spec,&spec)
     } else {
-        desc.spec=emitter_info_intern(cache,&spec)
+        desc.spec=emitter_info_intern(&sync.emitter_infos,&spec)
     }
     if desc.spec==nil {emitter_info_drop(sub.spec);return false}
     desc.stateless=shown.desc.stateless

@@ -34,6 +34,7 @@ uint work_count(uint slot) {
     case 11u:
         // The list of the view starts empty (particle_cull).
         particle_states[slot].instance_count = 0u;
+        particle_queue[particle_draw_words(slot, 0u) + 1u] = 0u;
         return particle_states[slot].live_count[params.parity];
     default: break;
     }

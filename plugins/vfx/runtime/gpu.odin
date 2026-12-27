@@ -87,6 +87,7 @@ Emitter_Desc :: struct {
     culled:bool,         // and they are not drawn: its emitter waits (Emitter_Clock.culled)
     material:erender.Material_Handle, // of info.material
     motion:erender.Texture_Handle, // of info.flipbook_motion; 0: none
+    outline:Outline,
     meshes:[effect.PARTICLE_MESHES]Mesh_Choice, // of Mesh particles: what each mesh draws, mesh_count of them
     mesh_count:u32,
     mesh_extent:f32,
@@ -162,7 +163,7 @@ Gpu_Emitter :: struct {
     collide:[4]f32,     // bounce, friction, life lost; w metres a Distort sprite shifts what is behind it
     look:[4]f32,        // stretch, soft, intensity, flipbook speed
     attractor:[4]f32,
-    mesh:[4]u32,        // of Mesh particles: its meshes, Particle_Facing, 0; material row
+    mesh:[4]u32,        // of Mesh particles: its meshes, Particle_Facing; points of its outline (0: the quad), material row
     flipbook:[4]u32,    // columns, rows
     size_curve,size_times:[2][4]f32,
     gradient:[effect.PARTICLE_CURVE_KEYS][4]f32,
@@ -182,12 +183,13 @@ Gpu_Emitter :: struct {
     ribbons:[2][4]u32,  // the ribbon each group of births joins
     light:[4]f32,       // of effect.Particle_Light: its color (0: that of each particle), intensity (cd)
     light_reach:[4]f32, // its range and radius (m), fraction (0: every particle), shares (erender.light_shares)
-    light_limit:[4]u32, // lights of the emitter at once (0: as many as the world shows), 0, the texture of flipbook_motion (max(u32): none), its scale (f32 bits)
+    light_limit:[4]u32, // lights of the emitter at once (0: as many as the world shows), Outline.aspect (f32 bits), the texture of flipbook_motion (max(u32): none), its scale (f32 bits)
     swirl:[4]f32,       // vortex tangent, pull, orbit speed and added radius
     style:[4]f32,       // ribbon taper and fade, velocity alignment, spin drag
     modes:[4]u32,       // noise octaves, flipbook mode, radial speed (f32 bits), curl table byte offset
+    outline:[4]u32,     // the points of its outline (Outline.points)
 }
-#assert(size_of(Gpu_Emitter)==1088)
+#assert(size_of(Gpu_Emitter)==1104)
 
 // What the emitters of a frame share, first in its rows (particle_frame of particles.slang).
 Gpu_Frame :: struct {
@@ -1039,7 +1041,8 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     g.look={max(m.stretch,0),max(m.soft,0),m.intensity,max(m.flipbook_speed,0)}
     g.beam={m.beam_end.x,m.beam_end.y,m.beam_end.z,m.beam_arc}
     g.attractor={m.attractor.x,m.attractor.y,m.attractor.z,m.attractor_strength}
-    g.mesh={d.mesh_count,u32(m.facing),0,u32(d.material)}
+    g.mesh={d.mesh_count,u32(m.facing),d.outline.count,u32(d.material)}
+    g.outline=d.outline.points
     scale:=effect.particle_scale(m)
     g.scale={scale.x,scale.y,scale.z,max(m.ribbon_tile,0)}
     g.ribbon_axis=u32(m.ribbon_axis)
@@ -1060,7 +1063,7 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     g.light={max(light.color.r,0),max(light.color.g,0),max(light.color.b,0),max(light.intensity,0)}
     g.light_reach={max(light.range,0),max(light.radius,0),clamp(light.fraction,0,1),erender.light_shares(light.indirect,light.scattering)}
     motion:=erender.texture_index(d.motion) if m.render!=.Mesh else max(u32)
-    g.light_limit={u32(light.max_lights),0,motion,transmute(u32)max(m.flipbook_motion_scale,0)}
+    g.light_limit={u32(light.max_lights),transmute(u32)d.outline.aspect,motion,transmute(u32)max(m.flipbook_motion_scale,0)}
 }
 
 // Whether the particles of an emitter shift what is behind them instead of
@@ -1865,6 +1868,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
     media:=erender.pass_media(pass,MEDIA_SLOT)
     erender.pass_blend_begin(pass,"particle sprites")
     state:=sprites_bind(pass,sync)
+    // choice: the mesh, or whether the sprites are drawn by their outline.
     Params :: struct {emitter,pass,choice,pad1:u32,media:erender.Media_Grid}
     distorting:=0
     for draw in draws {
@@ -1874,12 +1878,13 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
         stage:=blend_stage(desc)
         params:=Params{emitter=draw.slot,pass=u32(pass.glass),media=media}
         if desc.info.render!=.Mesh {
+            params.choice=u32(sprites_outlined(pass,desc,draw.distance))
             stage.program=erender.pass_material_program(pass,desc.material)
             pipeline:=erender.pass_stage_pipeline(pass,stage)
             if pipeline==0 {continue}
             erender.pass_pipeline(pass,pipeline)
             erender.pass_params(pass,&params,size_of(params))
-            sprites_draw(pass,state,draw.slot,&pool.slots[draw.slot])
+            sprites_draw(pass,pool,state,draw.slot,params.choice!=0)
             continue
         }
         for choice,c in desc.meshes[:min(desc.mesh_count,effect.PARTICLE_MESHES)] {
@@ -1917,9 +1922,9 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
         }
         if sprite_pipeline==0 {continue}
         erender.pass_pipeline(pass,sprite_pipeline)
-        params:=Params{emitter=draw.slot,pass=u32(pass.glass)}
+        params:=Params{emitter=draw.slot,pass=u32(pass.glass),choice=u32(sprites_outlined(pass,desc,draw.distance))}
         erender.pass_params(pass,&params,size_of(params))
-        sprites_draw(pass,state,draw.slot,&pool.slots[draw.slot])
+        sprites_draw(pass,pool,state,draw.slot,params.choice!=0)
     }
     erender.pass_end(pass)
 }
@@ -1945,14 +1950,21 @@ DISTORT_PIPELINE :: erender.Stage_Pipeline_Desc{stage=.Blend,shader="particle_sp
 @(private)
 DISTORT_MESH_PIPELINE :: erender.Stage_Pipeline_Desc{stage=.Blend,shader="particle_mesh_blend",fragment="particle_distort",blend=.Additive,distortion=true,name="particle meshes distorting"}
 
-// The quads of the sprites, ribbons or beams of an emitter, as its frame lists them.
+// The quads of the sprites, ribbons or beams of an emitter, as its frame
+// lists them, or its sprites by their outline.
 @(private)
-sprites_draw :: proc(pass:^erender.Pass,state:erender.Buffer_Desc,slot:u32,s:^Pool_Slot) {
+sprites_draw :: proc(pass:^erender.Pass,pool:^Pool,state:erender.Buffer_Desc,slot:u32,outlined:bool) {
+    s:=&pool.slots[slot]
     desc:=&s.desc
+    vertices:=3*(desc.outline.count-2) if outlined else 6
     if s.stateless {
         instances:=s.stateless_count
         if desc.info.render==.Beam {instances*=BEAM_PIECES}
-        if instances>0 {erender.pass_draw(pass,6,instances)}
+        if instances>0 {erender.pass_draw(pass,vertices,instances)}
+        return
+    }
+    if outlined {
+        erender.pass_draw_indirect(pass,pool_buffer(pool,.Events),mesh_draw(slot,0))
         return
     }
     erender.pass_draw_indexed_indirect(pass,state,u64(slot)*size_of(Gpu_State)+u64(offset_of(Gpu_State,draw)))

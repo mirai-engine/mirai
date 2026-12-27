@@ -14,7 +14,7 @@
 #define PARTICLE_STATES_READ
 #include "particle_programs.slang"
 
-struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; };
+struct Params_Block { uint emitter; uint pass; uint outlined; uint pad1; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
 float2 flipbook_uv(uint2 tiles, float2 corner, float frame_index) {
@@ -30,7 +30,10 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     Particle_Varyings output;
 
     bool analytical = (particle_emitters[params.emitter].range.w & FLAG_STATELESS) != 0u;
-    if (analytical) {
+    bool outlined = params.outlined != 0u;
+    if (outlined) {
+        vertex_id = vertex_id % 3u == 0u ? 0u : vertex_id / 3u + vertex_id % 3u;
+    } else if (analytical) {
         const uint corners[6] = {0u, 1u, 2u, 2u, 1u, 3u};
         vertex_id = corners[vertex_id];
     }
@@ -202,6 +205,10 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float pixel = particle_sprite_least(center);
         float2 drawn = max(abs(extent), float2(pixel));
         share = (abs(extent.x) / drawn.x) * (abs(extent.y) / drawn.y);
+        if (outlined) {
+            uv = particle_outline(params.emitter, vertex_id, drawn, pixel);
+            c = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
+        }
         if (abs(extent.x) < pixel) uv.x = 0.5;
         if (abs(extent.y) < pixel) uv.y = 0.5;
         extent = drawn * sign(extent + 1e-30);

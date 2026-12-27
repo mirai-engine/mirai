@@ -267,7 +267,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         if (t < PARTICLE_MESHES) {
             uint first = 0u;
             for (uint c = 0u; c < t; c++) first += mesh_counts[c];
-            uint words = PARTICLE_MESH_DRAWS_AT + (slot * PARTICLE_MESHES + t) * PARTICLE_MESH_DRAW_WORDS;
+            uint words = particle_draw_words(slot, t);
             particle_queue[words + 1u] = mesh_counts[t];
             particle_queue[words + 3u] = first;
         }

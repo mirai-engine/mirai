@@ -4092,3 +4092,146 @@ bench_particle_views :: proc(t: ^testing.T) {
 		}}}
 	}
 }
+
+// The alpha of a leaf across its diagonal, of kelp up its tile or of a round
+// puff, white, as the image of an effect and its outline.
+@(private = "file")
+Cover :: enum {Leaf, Kelp, Smoke}
+@(private = "file")
+cover_texture :: proc(t: ^testing.T, f: ^Gpu_Fixture, cover: Cover, side: int, tiles: [2]int = {1, 1}) -> (handle: gpu.Texture_Handle, outline: Outline) {
+	pixels := make([]u8, side * side * tiles.x * tiles.y * 4, context.temp_allocator)
+	width := side * tiles.x
+	for i in 0 ..< len(pixels) / 4 {
+		// Each frame turns the shape a little.
+		frame := i % width / side + i / width / side * tiles.x
+		x, y := (f32(i % width % side) + 0.5) * 2 / f32(side) - 1, (f32(i / width % side) + 0.5) * 2 / f32(side) - 1
+		turn := 0.15 * f32(frame)
+		x, y = x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn)
+		alpha: f32
+		switch cover {
+		case .Leaf: alpha = math.saturate((1.7 - (x + y) * (x + y) - 9 * (x - y) * (x - y)) * 4)
+		case .Kelp: alpha = math.saturate((0.15 * (0.9 - y * y) - abs(x - 0.4 * y * (1 - y * y))) * 20)
+		case .Smoke: alpha = math.saturate(0.9 - x * x - y * y)
+		}
+		pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3] = 255, 255, 255, u8(alpha * 255 + 0.5)
+	}
+	made: bool
+	handle, made = gpu.texture_add(&f.renderer, {pixels = pixels, width = width, height = side * tiles.y, srgb = true, name = "vfx cover"})
+	testing.expect(t, made, f.renderer.error)
+	return handle, outline_pixels(pixels, width, side * tiles.y, tiles, 0, false)
+}
+
+// Sprites drawn by their outline show what their quads show, at any size, turn and
+// stretch, also computed from their age or listed for each view, for every
+// frame of a flipbook and without a texture.
+@(test)
+sprites_drawn_by_their_outline_show_the_same_image :: proc(t: ^testing.T) {
+	SIDE :: 256
+	f, initialized := gpu_fixture(t, SIDE, SIDE, taa = false, gi = false)
+	if !initialized {return}
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {sky = 0.05})
+	leaf, leaf_outline := cover_texture(t, f, .Leaf, 128)
+	kelp, kelp_outline := cover_texture(t, f, .Kelp, 64, {2, 2})
+	shown := [2]gpu.Material_Desc{gpu.DEFAULT_MATERIAL, gpu.DEFAULT_MATERIAL}
+	shown[0].textures[.Base_Color], shown[1].textures[.Base_Color] = leaf, kelp
+	gpu.materials_set(r, shown[:])
+	Case :: struct {name: string, material: u32, outline: Outline, flipbook: [2]u32, render: effect.Particle_Render, count: u32, sort, stateless: bool, scale: [3]f32}
+	// Those that blend in the order of their births are sorted: it is not that of the GPU.
+	cases := []Case {
+		{"leaf", 1, leaf_outline, {1, 1}, .Billboard, 200, true, false, {}},
+		{"leaf across", 1, leaf_outline, {1, 1}, .Billboard, 200, true, false, {0.3, 1, 1}},
+		{"leaf by age", 1, leaf_outline, {1, 1}, .Billboard, 200, false, true, {}},
+		{"leaves listed", 1, leaf_outline, {1, 1}, .Billboard, LISTED_MIN, true, false, {}},
+		{"kelp", 2, kelp_outline, {2, 2}, .Velocity, 200, true, false, {}},
+		{"puff", 0, outline_puff(), {1, 1}, .Billboard, 200, true, false, {}},
+	}
+	for c, k in cases {
+		if !testing.expectf(t, c.outline.count > 4, "%s has an outline", c.name) {continue}
+		images: [2][]u8
+		for outlined in 0 ..< 2 {
+			e := test_emitter(1, {0, 0, -5})
+			e.capacity, e.generation, e.stateless = c.count, u32(2 * k + outlined), c.stateless
+			e.material = erender.Material_Handle(c.material)
+			// At any size, also where it saves too little for a view to take it.
+			if outlined == 1 {e.outline = c.outline;e.outline.saved = 1e6}
+			e.info.shape, e.info.shape_size, e.info.speed, e.info.scale = .Box, {3, 3, 3}, {0.2, 1}, c.scale
+			e.info.lifetime, e.info.size, e.info.stretch, e.info.rotation = 1e3, {0.02, 1.8}, 0.2, {0, 6}
+			e.info.blend, e.info.render, e.info.flipbook, e.info.intensity = .Alpha, c.render, c.flipbook, 0.5
+			e.info.flipbook_mode, e.info.flipbook_speed = .Random_Start, 3
+			e.info.colors = {{1, 0.2, 0.1, 0.6}, {0.1, 0.3, 1, 0.6}}
+			if c.sort {e.info.sort = true}
+			for i in 0 ..< 4 {
+				e.spawns = test_burst(c.count) if i == 0 || c.stateless else {}
+				testing.expect(t, frame_emitters(f, &f.sync, {e}, 1.0 / 60))
+				if !testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i) / 60}), r.error) {return}
+			}
+			pixels, _, _, ok := gpu.renderer_capture(r, context.temp_allocator)
+			if !testing.expect(t, ok, r.error) {return}
+			images[outlined] = pixels
+		}
+		most, bright := 0, 0
+		for value, i in images[0] {
+			most = max(most, abs(int(value) - int(images[1][i])))
+			if value > 40 && i % 4 != 3 {bright += 1}
+		}
+		testing.expectf(t, bright > SIDE, "%s shows: %d", c.name, bright)
+		testing.expectf(t, most <= 1, "%s: a channel differs by %d", c.name, most)
+	}
+}
+
+// What the quads and the outlines of sprites of a size on the screen cost:
+// the draw and the frame. Too small for their outline, both draw quads.
+@(test)
+bench_particle_outlines :: proc(t: ^testing.T) {
+	when VFX_BENCH_PARTICLES == 0 {return} else {
+		WIDTH :: 1920
+		HEIGHT :: 1080
+		WARM :: rhi.MAX_FRAMES_IN_FLIGHT + 6
+		SAMPLES :: 25
+		f, initialized := gpu_fixture(t, WIDTH, HEIGHT, taa = false, gi = false)
+		if !initialized {return}
+		r := &f.renderer
+		rhi.timestamps_want(f.device, true)
+		defer rhi.timestamps_want(f.device, false)
+		gpu.scene_set_environment(r, {}, {sky = 0.02})
+		outlines: [Cover]Outline
+		materials: [3]gpu.Material_Desc
+		for cover in Cover {
+			materials[int(cover)] = gpu.DEFAULT_MATERIAL
+			if cover == .Smoke {outlines[cover] = outline_puff();continue}
+			materials[int(cover)].textures[.Base_Color], outlines[cover] = cover_texture(t, f, cover, 256)
+		}
+		gpu.materials_set(r, materials[:])
+		Load :: struct {count: u32, pixels: f32, lit, stateless: bool}
+		loads := [?]Load{{VFX_BENCH_PARTICLES, 16, false, false}, {VFX_BENCH_PARTICLES, 48, false, false}, {VFX_BENCH_PARTICLES, 48, false, true}, {VFX_BENCH_PARTICLES / 2, 80, false, false}, {VFX_BENCH_PARTICLES / 2, 80, false, true}, {2000, 256, true, false}}
+		generation := u32(0)
+		for cover in Cover {for load in loads {
+			times: [2][2]f32
+			for outlined in 0 ..< 2 {
+				generation += 1
+				e := wide_box(load.count, 1, load.pixels * 2 * 10 * math.tan(math.to_radians(f32(30))) / HEIGHT, false)
+				e.generation, e.info.blend, e.info.rotation, e.info.lit = generation, .Alpha, {0, 6}, load.lit
+				e.material = erender.Material_Handle(int(cover) + 1)
+				e.stateless = load.stateless
+				if outlined == 1 {e.outline = outlines[cover]}
+				draw, frame: [SAMPLES]f32
+				for i in 0 ..< WARM + SAMPLES {
+					e.spawns = test_burst(load.count) if i == 0 || load.stateless else {}
+					testing.expect(t, frame_emitters(f, &f.sync, {e}, 1.0 / 60))
+					if !testing.expect(t, gpu.renderer_frame(r, {camera = test_camera({}), time = f32(i) / 60}), r.error) {return}
+					if i < WARM {continue}
+					stats := gpu.renderer_stats(r)
+					frame[i - WARM] = stats.gpu_ms
+					for timing in stats.timings {if timing.name == "particle sprites" {draw[i - WARM] += timing.ms}}
+				}
+				slice.sort(draw[:])
+				slice.sort(frame[:])
+				times[outlined] = {draw[SAMPLES / 2], frame[SAMPLES / 2]}
+			}
+			fmt.printfln("BENCH %-5v | %6d | %3.0f px | %s | %d points | draw %.3f -> %.3f ms (%+.0f %%) | frame %.3f -> %.3f ms |",
+				cover, load.count, load.pixels, "lit   " if load.lit else "by age" if load.stateless else "unlit ", outlines[cover].count,
+				times[0][0], times[1][0], 100 * (times[1][0] / times[0][0] - 1), times[0][1], times[1][1])
+		}}
+	}
+}

@@ -523,6 +523,26 @@ float3 particle_look_scale(uint slot, Particle_Look look) { return particle_scal
 float particle_sprite_least(float3 center) {
     return 2.0 * abs(view_clip(center).w) / max(abs(frame.proj[1][1]) * frame.resolution.y, 1.0);
 }
+// A point of the outline of a sprite, right and down its tile, in place of a
+// corner of its quad. drawn: half its sides, and pixel, metres. A level
+// spreads a texel over one and a half of its own to each side, and the
+// coarser of the two a sample takes has at most two pixels a texel. A point
+// that leaves the tile slides along its cut, so the outline covers what of it
+// is inside.
+float2 particle_outline(uint slot, uint at, float2 drawn, float pixel) {
+    uint word = particle_emitters[slot].outline[at >> 1u] >> ((at & 1u) * 16u);
+    uint2 bytes = uint2(word, word >> 8u) & 255u;
+    float2 out_of = select((bytes & OUTLINE_OUT) != 0u, float2(1.0), float2(-1.0));
+    // A hairline shows its middle all across: its quad stays whole.
+    if (any(drawn <= pixel)) return saturate(out_of);
+    float2 p = float2(bytes & (OUTLINE_OUT - 1u)) / float(OUTLINE_CELLS);
+    float aspect = asfloat(particle_emitters[slot].light_limit.y);
+    float2 share = 1.5 * pixel * exp2(frame.texturing.x) / drawn;
+    if (aspect > 0.0) p += out_of * float2(max(share.x, share.y / aspect), max(share.y, share.x * aspect));
+    float2 over = max(max(p - 1.0, -p), float2(0.0));
+    p += out_of * (over.yx - over);
+    return saturate(p);
+}
 // Every vertex path consumes the same particle and draw look.
 bool particle_vertex(uint slot, uint instance, out Particle p, out Particle_Look look,
                      out float4 pose, out Particle launch) {

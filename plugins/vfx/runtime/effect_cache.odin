@@ -1,5 +1,6 @@
 package vfx
 
+import "mirai:asset"
 import "mirai:host"
 import "mirai:std/base"
 import "plugins:vfx/runtime/effect"
@@ -82,6 +83,10 @@ effect_mesh_inputs :: proc(assets:^host.Assets,info:^effect.Particle_Info,hash:u
         key=base.hash_combine(key,u64(host.assets_material_row(assets,info.material)))
         if found:=host.assets_material(assets,info.material);found!=nil {
             key=base.hash_combine(key,u64(found.info.alpha_mode))
+            // Its sprites show the outline of this image.
+            if image,held:=asset.registry_find(&assets.registry,found.info.maps.base_color.texture);held {
+                key=base.hash_combine(key,image.content_hash)
+            }
         }
     }
     for id in info.meshes {
