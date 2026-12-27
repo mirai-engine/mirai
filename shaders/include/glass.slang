@@ -194,9 +194,9 @@ Solid_Way solid_way(Material m, uint instance, float3 origin, float3 direction, 
     float at = 0.0;
     [loop]
     for (uint i = 0u; i < MEDIA_WALK_STEPS && at < path; i++) {
-        bool zoned;
-        float end = media_walk_end(origin, direction, at, path, zoned);
-        uint points = zoned || mapped ? MEDIA_ZONE_POINTS : 1u;
+        bool zoned, fading;
+        float end = media_walk_end(origin, direction, at, path, zoned, fading);
+        uint points = fading || mapped ? MEDIA_ZONE_POINTS : 1u;
         float start = at;
         float span = 0.0; // of the next part, by the water of the one before: the first, of no length, only reads it
         [loop]

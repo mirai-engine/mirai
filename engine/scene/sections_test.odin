@@ -10,6 +10,7 @@ import "mirai:asset"
 import "mirai:core"
 import input "mirai:engine/input"
 import "mirai:host"
+import render "mirai:render"
 import "mirai:std/base"
 import "mirai:std/jobs"
 
@@ -386,6 +387,13 @@ the_launch_scene_loads_whole_before_the_network_without_an_opening_view :: proc(
     begin(&f,w,&requests,&results,&launch,&loads)
     testing.expect(t,!launch.taken && f.app.building==0,"the opening view keeps drawing while it loads")
     f.world.frame.awaiting_view=false
+    testing.expect(t,launch_at_once(w,&f.app,&launch),"a dedicated server")
+    f.app.renderer=new(render.Renderer)
+    defer {free(f.app.renderer);f.app.renderer=nil}
+    f.app.renderer.pipelines_async=true
+    testing.expect(t,!launch_at_once(w,&f.app,&launch),"a window can draw the load in phases")
+    f.app.renderer.pipelines_async=false
+    f.app.launch.players=1
     for _ in 0..<2 {
         begin(&f,w,&requests,&results,&launch,&loads)
         testing.expect(t,launch.taken && loads.job==nil && f.world.root.scene==SECTION_ROOT && f.world.root.changes==1)

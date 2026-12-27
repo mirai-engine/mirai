@@ -67,11 +67,11 @@ result_of :: proc(results:^Scene_Results,scene:base.Asset_Id,path:string="") -> 
     return
 }
 
-// Whether the launch scene still has to load in one go: a dedicated server, or a player without a renderer, has
-// no opening view to keep drawing while it comes in phases.
+// Only a player with an opening view can spend frames loading the launch scene.
+// A synchronous offscreen run counts gameplay and script frames from the start.
 @(private)
 launch_at_once :: proc(world:core.World_Ref,app:^host.App,launch:^Scene_Launch) -> bool {
-    if launch.taken || app.launch.scene=="" || app.renderer!=nil {return false}
+    if launch.taken || app.launch.scene=="" || app.renderer!=nil && app.renderer.pipelines_async {return false}
     frame:=core.world_storage_of(world,core.Frame_Input)
     return frame==nil || !frame.awaiting_view
 }

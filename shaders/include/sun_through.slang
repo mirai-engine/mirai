@@ -130,17 +130,34 @@ Media_Water media_water_at(Media_Water w, int body, float3 position) {
     return w;
 }
 
-// What a body takes of a beam at a point, with its map and the zones there,
-// or if ambient of diffuse light coming down, and in w what they make of the
-// light around, else 1: media_water_at for the light every stage traces many
-// times over, as little code as that takes.
-float4 media_loss_at(int body, float3 position, bool ambient) {
+// For short lamp and probe paths sample the middle first. The distance to
+// the boundary changes by at most the distance travelled. Only a path that
+// can touch a blend needs the other four midpoints, two on each side.
+float media_path_weight(Gpu_Volume v, float3 middle, float3 direction, float radius) {
+    float3 p = volume_local(v, middle);
+    float3 step = transform_vector(v.to_local, direction) * (0.4 * radius);
+    float sum = 0.0;
+    [loop]
+    for (int i = 0; i < 5; i++) {
+        // Centre, then pairs at +/- one and two steps.
+        int offset = (i & 1) == 0 ? i / 2 : -(i + 1) / 2;
+        float depth = shape_depth(v.kind.x, p + step * float(offset), v.shape.xyz);
+        float w = volume_fade(v, depth);
+        if (i == 0 && (radius == 0.0 || v.shape.w == 0.0 || depth <= -radius || depth >= v.shape.w + radius))
+            return w;
+        sum += w;
+    }
+    return sum * 0.2;
+}
+
+// Loss of a beam, or for ambient the diffuse loss and sky factor at the point.
+float4 media_loss_at(int body, float3 position, bool ambient, float3 direction = float3(0.0), float radius = 0.0) {
     float4 loss = frame.media.bodies[body].loss;
     if (frame.media.bodies[body].maps.x != MEDIA_MAP_NONE) loss.rgb = media_map(body, 0u, position).rgb;
     float around = 1.0;
     [loop]
     for (uint i = 0u; i < frame.media.band_texture.y; i++) {
-        float weight = volume_weight(frame.media.zones[i].volume, position);
+        float weight = media_path_weight(frame.media.zones[i].volume, position, direction, radius);
         float4 by = frame.media.zones[i].loss;
         bool add = frame.media.zones[i].volume.kind.y != 0u;
         loss += (add ? float4(by.rgb, 0.0) : by - loss) * weight;
@@ -159,28 +176,40 @@ Media_Water media_water(float3 loss, float share) {
     return w;
 }
 
-// Where the stretch of a ray that starts at `at` ends, `to` at most: where the
-// ray enters or leaves a zone next, so that in a stretch the same ones hold it.
-// zoned: some zone holds it. Without arrays nor unrolled loops: every stage
-// that lights a point carries this code, and only one with zones runs it.
-float media_walk_end(float3 origin, float3 direction, float at, float to, out bool zoned) {
-    zoned = false;
+// Split at both faces of a blend shell. A long stretch of uniform water must
+// never move the samples out of the ramp. Only intersect the core from inside
+// the outer volume. Shrinking a capsule keeps its straight section unchanged.
+float media_walk_end(float3 origin, float3 direction, float at, float to, out bool zoned, out bool fading) {
+    zoned = fading = false;
     [loop]
     for (uint i = 0u; i < frame.media.band_texture.y; i++) {
-        float2 span = volume_interval(frame.media.zones[i].volume, origin, direction);
-        if (span.y <= max(span.x, at) || span.x >= to) continue;
-        if (span.x > at) {
-            to = span.x;
-        } else {
+        Gpu_Volume v = frame.media.zones[i].volume;
+        float3 o = volume_local(v, origin), d = transform_vector(v.to_local, direction);
+        bool shell = false;
+        [loop]
+        for (uint edge = 0u; edge < 2u; edge++) {
+            float2 span = shape_interval(v.kind.x, o, d, v.shape.xyz);
+            if (span.y <= max(span.x, at) || span.x >= to) break;
+            if (span.x > at) {
+                to = span.x;
+                break;
+            }
             to = min(to, span.y);
             zoned = true;
+            shell = edge == 0u && v.shape.w > 0.0 && v.kind.x != SHAPE_UNBOUNDED;
+            if (!shell) break;
+            if (v.kind.x == SHAPE_PLANE) o.y += v.shape.w;
+            else {
+                v.shape.xyz -= v.shape.w;
+                if (any(v.shape.xyz <= 0.0)) break;
+            }
         }
+        fading = fading || shell;
     }
     return to;
 }
-// The most stretches between two places of a ray, and the places of one the
-// weights of its zones and its maps are taken at: they change over it.
-#define MEDIA_WALK_STEPS (2u * MEDIA_ZONES + 1u)
+// A ray enters and leaves each zone and its fully weighted core at most once.
+#define MEDIA_WALK_STEPS (4u * MEDIA_ZONES + 1u)
 #define MEDIA_ZONE_POINTS 4u
 // Where the k-th part of a stretch starts, of its length. A map has no end the
 // walk stops at, so its parts grow: what is near is of the water that is near.
@@ -203,9 +232,9 @@ Media_Taken media_taken(Media_Water own, int body, float3 origin, float3 directi
     taken.beam = taken.diffuse = taken.scatter = float3(0.0);
     [loop]
     for (uint i = 0u; i < MEDIA_WALK_STEPS && from < to; i++) {
-        bool zoned;
-        float end = media_walk_end(origin, direction, from, to, zoned);
-        uint points = zoned || mapped ? MEDIA_ZONE_POINTS : 1u;
+        bool zoned, fading;
+        float end = media_walk_end(origin, direction, from, to, zoned, fading);
+        uint points = fading || mapped ? MEDIA_ZONE_POINTS : 1u;
         float start = from;
         [loop]
         for (uint k = 0u; k < points; k++) {
@@ -229,7 +258,7 @@ Media_Taken media_taken(Media_Water own, int body, float3 origin, float3 directi
 // What of a segment from origin along direction, reach long, the media let
 // through: each body by its loss, the highest-priority body applying at each
 // point (frame.media.bodies are in priority order), dry bodies taking none;
-// with the zones of the water in the middle of each stretch (media_loss_at);
+// with extra samples for paths that can touch a blend (media_loss_at);
 // on a ray to the sky (reach FLT_MAX), what each surface it leaves lets in of
 // diffuse light. Light rays see the mean surface, stable while a cached hit
 // survives a wave. ambient: a local estimate of the light around in place of
@@ -252,10 +281,9 @@ float3 medium_through(float3 origin, float3 direction, float reach = FLT_MAX, bo
         int body = media_next(origin, direction, at, end, left, ambient);
         if (body >= 0) {
             if (reach == FLT_MAX && left) entering *= frame.media.bodies[body].surface.z;
-            // The way of a lamp or of a probe ray is short beside a zone: it
-            // takes the water of the middle of the stretch.
             float middle = ambient ? 0.0 : min(0.5 * (at + end), 1e6);
-            float4 water = media_loss_at(body, origin + direction * middle, ambient);
+            float radius = ambient ? 0.0 : min(0.5 * (end - at), 1e6);
+            float4 water = media_loss_at(body, origin + direction * middle, ambient, direction, radius);
             optical += water.rgb * (end - at);
             if (ambient) entering *= water.w;
         }

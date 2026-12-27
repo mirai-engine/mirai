@@ -95,9 +95,9 @@ The first tick then finds the same content whether or not it was loaded before.
   of zero, and nothing by `Time.tick`: how many passes run depends on what was loaded before.
 - There may be no seat with a body yet, so `scene.Simulation_Sources` can be empty: bound what a
   pass builds without it, as `terrain` does with `collision_distance` (only what is under bodies).
-- A dedicated server, or a player without a renderer, loads the launch scene whole and readies it at
-  the head of the first frame (`scene_launch`), before the network opens: a load never holds up a
-  handshake.
+- A dedicated server or a player without an asynchronous opening view loads the launch scene
+  whole at the head of the first frame (`scene_launch`), before the network opens. Headless
+  captures and scripts then start with the scene in place.
 
 ## The player
 
@@ -107,7 +107,8 @@ The first tick then finds the same content whether or not it was loaded before.
 The opening view draws under the loading screen: once the scene, its opening sections and their
 collision are ready, a standalone game takes one fixed step with the local input held, so that
 cameras, volumes and other providers ask for their passes while pipelines compile. The screen leaves
-after a complete draw of what they asked. Later views never reopen it.
+after a complete draw including the generated meshes of the scene. The wait for background
+builds and finer mesh pages is bounded. Later views never reopen it.
 
 ### Arguments
 

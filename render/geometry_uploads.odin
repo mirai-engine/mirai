@@ -94,6 +94,21 @@ mesh_upload_pending :: proc(r: ^Renderer, request: Mesh_Upload) -> bool {
 	return false
 }
 
+// After a draw, whether instances still lack their first geometry. Generated
+// meshes can wait outside the queue. Unused meshes and optional cuts of an
+// already drawable mesh must never hold a view open.
+renderer_geometry_pending :: proc "contextless" (r: ^Renderer) -> bool {
+	if r == nil {return false}
+	s := &r.scene
+	for &e in s.uploads.entries {
+		if e.active && !e.refinement && s.meshes[e.request.mesh].first_instance >= 0 {return true}
+	}
+	if s.uploads.waiting {
+		for &m in s.meshes {if m.upload_waiting && m.first_instance >= 0 {return true}}
+	}
+	return false
+}
+
 // Whether a mesh is unavailable for drawing, including a refused native cut.
 mesh_uploading :: proc(r: ^Renderer, mesh: Mesh_Handle) -> bool {
 	return mesh_pending(&r.scene, u32(mesh), drawing = false)

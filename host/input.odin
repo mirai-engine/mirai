@@ -30,7 +30,7 @@ first_view_drawn :: proc(app:^App,drawn:bool,pending:int) {
     if opening:=app.opening;opening!=nil {
         if input==nil {opening.page_draw=0;return}
         // Like an automatic capture, never hold the picture indefinitely for refinement.
-        if opening.page_wait<CAPTURE_LIGHT_MAX && render.renderer_pages_settling(app.renderer,&opening.page_draw) {
+        if opening.page_wait<CAPTURE_LIGHT_MAX && (app.building>0 || render.renderer_pages_settling(app.renderer,&opening.page_draw)) {
             opening.page_wait+=1
             return
         }
@@ -42,7 +42,7 @@ first_view_drawn :: proc(app:^App,drawn:bool,pending:int) {
 first_view_input :: proc(app:^App,drawn:bool,pending:int) -> ^core.Frame_Input {
     if !drawn || app.ui_only || pending!=0 {return nil}
     // Until an arriving mesh is drawable, this frame cannot say which pipelines it needs.
-    if pending_assets(app)!=0 {return nil}
+    if pending_assets(app)!=0 || render.renderer_geometry_pending(app.renderer) {return nil}
     for load in app.shaders.loads {
         if load.ticket>app.shaders.published && !sync.atomic_load(&load.dropped) {return nil}
     }

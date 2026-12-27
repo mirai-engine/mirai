@@ -119,6 +119,7 @@ a_mesh_added_over_frames_is_hidden_until_all_its_geometry_went :: proc(t: ^testi
 	testing.expect_value(t, sent, total)
 	testing.expectf(t, u64(frames) * BUDGET >= total - u64(record.vertex_span / 2) * 4 && frames > 1, "over %d frames", frames)
 	testing.expect(t, !mesh_upload_pending(r, request) && !mesh_uploading(r, big))
+	testing.expect(t, !renderer_geometry_pending(r), "the draw after publication is complete")
 	testing.expect_value(t, s.instances[shown].meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_COLLAPSED), u32(0))
 	testing.expect(t, highlight_drawn(s.instances[shown].meta.w) && s.hw_instances[shown].mask_flags != 0, "outlined, and rays meet it")
 	testing.expect(t, s.instances[2].meta.w & INSTANCE_FLAG_HIDDEN != 0, "one its description hides stays hidden")
@@ -639,11 +640,14 @@ generated_meshes_waiting_for_instances_share_the_first_draw_decode_budget :: pro
 	b, two := mesh_add_geometry(r, g, nil, &ahead)
 	geometry_uploads_install(r)
 	testing.expect(t, one && two && !geometry_uploads_left(s))
+	testing.expect(t, !renderer_geometry_pending(r), "uninstanced meshes do not hold the view")
 	if !testing.expect(t, scene_given(r, {
 		{object_id = 1, mesh = a, transform = 1},
 		{object_id = 2, mesh = b, transform = 1},
 	}, nil, {}, {})) {return}
+	testing.expect(t, renderer_geometry_pending(r), "instances waiting for slots")
 	geometry_uploads_install(r)
+	testing.expect(t, renderer_geometry_pending(r), "a generated mesh still lacks its inputs")
 	testing.expect_value(t, s.hidden_count, 1)
 	geometry_blas_inputs(r, true)
 	sent: u64

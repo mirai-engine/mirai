@@ -176,6 +176,10 @@ player_opens_on_the_complete_draw_after_the_first_update :: proc(t:^testing.T) {
                    "the first update can issue its own requests alongside those of the static scene")
     for _ in 0..<4 {frame(&app,1)}
     testing.expect(t,w.input.awaiting_view && app.stats.ticks==1 && w.presses==0)
+    app.building=1
+    frame(&app,0)
+    testing.expect(t,!w.frame.view_ready && app.stats.ticks==1,"the terrain is still building")
+    app.building=0
     frame(&app,0)
     testing.expect(t,w.frame.view_ready && app.stats.ticks==1)
     frame(&app,0)
@@ -235,6 +239,18 @@ the_player_waits_for_page_requests_from_a_complete_view_with_a_bound :: proc(t:^
         if w.frame.view_ready {break}
     }
     testing.expect(t,w.frame.view_ready && opening.page_wait==CAPTURE_LIGHT_MAX,"a looping request is bounded")
+    // Generated meshes never go through the host's asset arrival list.
+    w.frame.view_ready=false
+    resize(&r.scene.meshes,1)
+    defer delete(r.scene.meshes)
+    r.scene.meshes[0].first_instance=0
+    upload:=&r.scene.uploads.entries[0]
+    upload.active=true
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"the detail limit cannot release an undrawn mesh")
+    upload.refinement=true
+    first_view_drawn(&app,true,0)
+    testing.expect(t,w.frame.view_ready,"an optional ray cut does not hold the opening")
 }
 
 @(test)

@@ -751,7 +751,9 @@ app_draw :: proc(app:^App,window:platform.Window_Frame,on_demand:bool) -> bool {
         panels=extras.panels[:extras.panel_count],debug=extras.debug[:extras.debug_count],
         ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
         probes=extras.probes[:extras.probe_count],texture_writes=extras.texture_writes[:extras.texture_write_count],
-        output=app.output,ui_only=app.ui_only,urgent_geometry=assets_load_urgent(app.assets),
+        output=app.output,ui_only=app.ui_only,
+        // Generated meshes can arrive only after the launch load gives back its budget.
+        urgent_geometry=app.first_view!={} || assets_load_urgent(app.assets),
         on_demand=on_demand && !window.resized && !window.focus_gained && !window.exposed && app_pending(app)=={},
         refresh_hz=app.platform.window.refresh_hz if app.platform!=nil else 0,
     })
