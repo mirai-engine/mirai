@@ -232,14 +232,14 @@ the_preview_of_a_document_shows_what_its_rows_hold_and_frames_where_its_particle
 particle_api_and_preview_keep_independent_layer_edits_on_reload :: proc(t:^testing.T) {
     call:=api.Call{raw=`{"layers":[{}],"hidden":["rate"]}`,allocator=context.temp_allocator}
     params:=Particle_Inspect_Params{values=`{"rate":25}`,hidden=[]string{"rate"},
-        layers=[]Particle_Layer_Params{{values=`{"rate":2,"sort":true}`}}}
+        layers=[]Particle_Layer_Params{{values=`{"rate":2,"sort":"On"}`}}}
     file:=particle_file_of({info=effect.PARTICLE_DEFAULTS})
     if !testing.expect(t,particle_params_apply(nil,&call,&params,&file)) {return}
     testing.expect(t,file.info.rate==25 && file.layer_count==1 && file.layers[0].rate==2 && file.hidden_count==1)
     mode,reason:=asset_layer_mode(&file.layers[0])
     testing.expect(t,mode=="stateful" && reason=="depth_sort" && !preview_stateless(&file.info,file.layers[:1]))
     held,now:=file,file
-    held.layers[0].sort=false
+    held.layers[0].sort=.Off
     held.layers[0].bursts[1].count=7
     now.layers[0].bursts[1].time=0.2
     now.layers[0].rate=5
@@ -251,7 +251,7 @@ particle_api_and_preview_keep_independent_layer_edits_on_reload :: proc(t:^testi
     testing.expect(t,!preview_stateless(&orbit,held.layers[:1]))
     override:=preview_values(&held,&now)
     testing.expect_value(t,string(particle_overrides_json(&call,&override)),
-        `{"layers.1.bursts.1.count":7,"layers.1.sort":false}`)
+        `{"layers.1.bursts.1.count":7,"layers.1.sort":"Off"}`)
     testing.expect_value(t,string(particle_overrides_json(&call,&vfx.Particle_Override{})),"{}")
 }
 

@@ -1,5 +1,6 @@
 package vfx
 
+import "base:intrinsics"
 import "core:testing"
 import erender "mirai:engine/render"
 import "plugins:vfx/runtime/effect"
@@ -29,7 +30,7 @@ an_emitter_row_carries_the_light_of_its_particles :: proc(t:^testing.T) {
 
 // Which emitters give lights: those of a Light layer, also with no intensity
 // (their program may give it), and the others while their light has an
-// intensity and a range; never one drawn into an effect view.
+// intensity, whatever its range; never one drawn into an effect view.
 @(test)
 emitters_give_lights_by_their_layer_and_their_light :: proc(t:^testing.T) {
     Case :: struct {render:effect.Particle_Render,intensity,range:f32,view:erender.Texture_Handle,gives:bool}
@@ -39,7 +40,7 @@ emitters_give_lights_by_their_layer_and_their_light :: proc(t:^testing.T) {
         {.Billboard,100,2,0,true},
         {.Mesh,100,2,0,true},
         {.Billboard,0,2,0,false},
-        {.Billboard,100,0,0,false},
+        {.Billboard,100,0,0,true},
         {.Light,100,2,1,false},
     }
     for c,i in cases {
@@ -151,4 +152,32 @@ additive_and_alpha_sprites_share_the_premultiplied_pipeline :: proc(t:^testing.T
     previous:=emitter_structure(&d)
     info.info.blend=.Multiply
     testing.expect(t,blend_stage(&d).blend==.Multiply && emitter_structure(&d)!=previous)
+}
+
+// The lights of the world go to the emitters by level: the few a lamp asks
+// stay, and those that ask for more share what is left.
+@(test)
+emitters_share_the_lights_of_the_world :: proc(t:^testing.T) {
+    Case :: struct {asked:[4]u32,capacity:u32,each:f32}
+    for c in ([]Case{
+        {{1,1,2,0},128,max(f32)},
+        {{1,1024,0,0},128,(102.4-1)},
+        {{1,1024,1024,0},128,(102.4-1)/2},
+        {{32,32,32,64},100,20},
+    }) {
+        pool:Pool
+        pool.light_capacity=c.capacity
+        for asked in c.asked {
+            if asked>0 {pool.light_asked[intrinsics.count_trailing_zeros(asked)]+=1}
+        }
+        testing.expectf(t,abs(lights_each(&pool)-c.each)<1e-3,"%v of %d: %f",c.asked,c.capacity,lights_each(&pool))
+    }
+    info:Emitter_Info
+    info.info=effect.Particle_Info{lifetime=1,rate=1000,duration=1,light={intensity=5}}
+    d:=Emitter_Desc{spec=&info,capacity=2000}
+    testing.expect_value(t,emitter_lights_asked(&d),u32(1024))
+    info.info.light.max_lights=6
+    testing.expect_value(t,emitter_lights_asked(&d),u32(8))
+    info.info.light.intensity=0
+    testing.expect_value(t,emitter_lights_asked(&d),u32(0))
 }

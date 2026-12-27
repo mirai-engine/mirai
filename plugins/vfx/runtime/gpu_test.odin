@@ -231,7 +231,7 @@ particles_of_every_kind_draw_around_glass_without_validation_errors :: proc(t: ^
 	},true)
 	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	smoke := test_emitter(1, {0, 0, 0})
-	smoke.info.blend, smoke.info.lit, smoke.info.sort, smoke.info.collision = .Alpha, true, true, .World
+	smoke.info.blend, smoke.info.lit, smoke.info.sort, smoke.info.collision = .Alpha, true, .On, .World
 	smoke.info.speed, smoke.info.shape, smoke.info.shape_angle, smoke.info.acceleration = {1, 2}, .Cone, 0.4, {0, -4, 0}
 	smoke.info.noise, smoke.info.noise_frequency, smoke.info.noise_speed = 2, 1, 1
 	smoke.info.trigger, smoke.event_target, smoke.info.sub_count = .Death, 2, 4
@@ -290,7 +290,7 @@ particles_keep_steady_frames_allocation_free :: proc(t: ^testing.T) {
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -0.6, 0}, {12, 0.2, 12})}},true)
 	camera := test_camera({0, 1, 4}, {0, -0.7, -4})
 	emitters := [2]Emitter_Desc{test_emitter(1, {0, 0, 0}), test_emitter(2, {1, 0, 0})}
-	emitters[1].info.blend, emitters[1].info.sort, emitters[1].info.lit = .Alpha, true, true
+	emitters[1].info.blend, emitters[1].info.sort, emitters[1].info.lit = .Alpha, .On, true
 	for &e in emitters {e.spawns = test_rate(3, 1.0 / 60)}
 	for _ in 0 ..< 4 {
 		frame_emitters(f, &f.sync, emitters[:], 1.0 / 60)
@@ -3968,7 +3968,7 @@ particle_sprites_listed_by_view_draw_the_same_image :: proc(t: ^testing.T) {
 			e.capacity, e.generation = capacity, u32(2 * k + listed)
 			e.info.shape, e.info.shape_size, e.info.speed = .Box, {12, 6, 3}, {0.5, 3}
 			e.info.lifetime, e.info.size, e.info.stretch = 1e3, {0.02, 1.2}, 0.2
-			e.info.blend, e.info.sort, e.info.render, e.info.intensity = .Alpha, true, render, 0.5
+			e.info.blend, e.info.sort, e.info.render, e.info.intensity = .Alpha, .On, render, 0.5
 			e.info.colors = {{1, 0.2, 0.1, 0.6}, {0.1, 0.3, 1, 0.6}}
 			for i in 0 ..< 6 {
 				e.spawns = test_burst(COUNT) if i == 0 else {}
@@ -4021,7 +4021,7 @@ wide_box :: proc(count: u32, share, size: f32, sorted: bool) -> Emitter_Desc {
 	e.capacity = count
 	e.info.shape, e.info.shape_size = .Box, {10.26 / share, 5.2, 0.05}
 	e.info.lifetime, e.info.size, e.info.intensity = 1e6, size, 0.01
-	if sorted {e.info.blend, e.info.sort = .Alpha, true}
+	if sorted {e.info.blend, e.info.sort = .Alpha, .On}
 	return e
 }
 
@@ -4160,7 +4160,7 @@ sprites_drawn_by_their_outline_show_the_same_image :: proc(t: ^testing.T) {
 			e.info.blend, e.info.render, e.info.flipbook, e.info.intensity = .Alpha, c.render, c.flipbook, 0.5
 			e.info.flipbook_mode, e.info.flipbook_speed = .Random_Start, 3
 			e.info.colors = {{1, 0.2, 0.1, 0.6}, {0.1, 0.3, 1, 0.6}}
-			if c.sort {e.info.sort = true}
+			e.info.sort = .On if c.sort else .Off
 			for i in 0 ..< 4 {
 				e.spawns = test_burst(c.count) if i == 0 || c.stateless else {}
 				testing.expect(t, frame_emitters(f, &f.sync, {e}, 1.0 / 60))
@@ -4234,4 +4234,75 @@ bench_particle_outlines :: proc(t: ^testing.T) {
 				times[0][0], times[1][0], 100 * (times[1][0] / times[0][0] - 1), times[0][1], times[1][1])
 		}}
 	}
+}
+
+// The skeleton and the surface an emitter reads without a binding are those of
+// the nearest of the entities it hangs from that draws one, and one it is
+// bound to is that alone.
+@(test)
+resources_without_a_binding_take_what_their_emitter_hangs_from :: proc(t: ^testing.T) {
+	f, initialized := gpu_fixture(t, 96, 64, taa = false, gi = false)
+	if !initialized {return}
+	r := &f.renderer
+	cube := host.assets_shape(&f.assets, .Cube)
+	influences := make([]erender.Skin_Influence, cube.vertex_count, context.temp_allocator)
+	for &influence in influences {influence.weights[0] = 255}
+	posed, made := erender.skin_create(f.app.renderer, f.cube, influences, 1)
+	if !testing.expect(t, made, r.error) {return}
+	testing.expect(t, erender.skin_update(f.app.renderer, posed, {mm.MAT4_IDENTITY}, reset_motion = true))
+	for i in 0 ..< 4 {
+		if _, ready := erender.mesh_primitive_count(f.app.renderer, f.cube); ready {break}
+		if !testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i) / 60}), r.error) {return}
+	}
+	// A body that draws a skin, a hand under it and the emitter under the hand; a stone apart.
+	BODY, HAND, EMITTER, STONE :: core.Entity(1), core.Entity(2), core.Entity(3), core.Entity(4)
+	hierarchy: core.Hierarchy
+	defer delete(hierarchy.parent)
+	append(&hierarchy.parent, core.NONE, core.NONE, BODY, HAND, core.NONE)
+	body, stone := trs({2, 0, 0}, 1), trs({-2, 0, 0}, 1)
+	extras := [2]erender.Instance_Desc {
+		{object_id = u64(BODY), replace_source = true, mesh = f.cube, pose = posed, transform = body},
+		{object_id = u64(STONE), replace_source = true, mesh = f.cube, transform = stone},
+	}
+	drawn := erender.Render_Sync{world = {0, 1}}
+	meshes: core.Table(erender.Mesh_Renderer)
+	worlds: core.Table(core.World_Transform)
+	spec: Emitter_Info
+	spec.info.shape = .Surface
+	for bound in ([2]core.Entity{core.NONE, STONE}) {
+		shown := Emitter_Shown{desc = {spec = &spec}}
+		shown.needs.resources[0] = {name = base.name_hash("body"), kind = .Bones}
+		shown.needs.resources[1] = {name = base.name_hash("skin"), kind = .Surface}
+		emitter: Particle_Emitter
+		if bound != core.NONE {testing.expect(t, binding_set(&emitter, "body", entity = bound) && binding_set(&emitter, "skin", entity = bound))}
+		f.sync.frame += 1
+		rows := emitter_resources(&f.sync, &shown, &emitter, &Particle_Bindings{surface = bound}, EMITTER, extras[:], &drawn, core.read(&meshes), core.read(&worlds), {0, 1}, {}, &f.assets, f.app.renderer, nil, core.ref(&hierarchy))
+		place := body if bound == core.NONE else stone
+		testing.expect_value(t, rows[0].kind, Resource_Kind.Surface)
+		testing.expect_value(t, rows[0].transform, place)
+		testing.expect_value(t, rows[1].kind, Resource_Kind.Bones if bound == core.NONE else .None)
+		testing.expect_value(t, rows[2].transform, place)
+	}
+}
+
+// A light without a range reaches as far as its intensity shows, and a shower
+// of them leaves a lamp its own: each emitter takes its share of the lights.
+@(test)
+particle_lights_find_their_range_and_share_those_of_the_world :: proc(t: ^testing.T) {
+	f, initialized := gpu_fixture(t, 64, 64, taa = false, gi = false)
+	if !initialized {return}
+	MOST :: LIGHTS_READ
+	shower := light_emitter(1, {-1, 0, 0}, {}, 5, 0, 600)
+	shower.capacity, shower.info.bursts[0] = 600, {count = 600}
+	lamp := light_emitter(2, {1, 0, 0}, {}, 80, 0)
+	lamp.info.bursts[0] = {count = 1}
+	read := Lights_Read{sync = &f.sync}
+	given, shown, _ := lights_frames(t, f, {shower, lamp}, 4, FRONT, &read, lights = MOST)
+	testing.expectf(t, given > MOST / 4 && given <= MOST, "%d lights given of %d", given, MOST)
+	lamps := 0
+	for light in shown {
+		range := light.position_range.w
+		if abs(range - 2) < 1e-3 {lamps += 1} else {testing.expectf(t, abs(range - 0.5) < 1e-3, "range %f", range)}
+	}
+	testing.expect_value(t, lamps, 1)
 }

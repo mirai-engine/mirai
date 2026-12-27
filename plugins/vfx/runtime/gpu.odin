@@ -140,6 +140,8 @@ Gpu_Particle :: struct {
 #assert(size_of(Gpu_Particle)==64)
 RIBBON_SHIFT :: 11
 RIBBON_PIECES_SHIFT :: 3 // 4 bits
+LIGHT_END :: 20.0 // lux: where the light of a particle without a range ends
+LIGHT_RANGE_MAX :: 50.0
 MESH_CHOICE_SHIFT :: 1 // 2 bits: which of the meshes of its emitter a Mesh particle shows (PARTICLE_MESHES of them)
 SUN_SHIFT :: 7 // 1 bit: the sun reaches a lit Mesh particle, which shades it by its normal; its light is the rest
 LAMPS_SHIFT :: 8 // 3 bits: in sevenths, what of the light of the lights with shadows that reach a lit particle shaded by its normal their rays find hidden
@@ -182,7 +184,7 @@ Gpu_Emitter :: struct {
     scale:[4]f32,       // of every particle (effect.particle_scale); w: metres a ribbon repeats its texture over, 0 once over its length
     ribbons:[2][4]u32,  // the ribbon each group of births joins
     light:[4]f32,       // of effect.Particle_Light: its color (0: that of each particle), intensity (cd)
-    light_reach:[4]f32, // its range and radius (m), fraction (0: every particle), shares (erender.light_shares)
+    light_reach:[4]f32, // its range (0: by its intensity) and radius (m), fraction (negative: none given, the particles that would give one), shares (erender.light_shares)
     light_limit:[4]u32, // lights of the emitter at once (0: as many as the world shows), Outline.aspect (f32 bits), the texture of flipbook_motion (max(u32): none), its scale (f32 bits)
     swirl:[4]f32,       // vortex tangent, pull, orbit speed and added radius
     style:[4]f32,       // ribbon taper and fade, velocity alignment, spin drag
@@ -197,7 +199,7 @@ Gpu_Frame :: struct {
     births:u32,  // bytes of the rows of the frame to the births of the channels
     slots:u32,
     lights:u32,  // the most lights the particles give (Pool.light_capacity)
-    pad:u32,
+    lights_each:f32, // and an emitter without a fraction (lights_each)
 }
 #assert(size_of(Gpu_Frame)==32)
 
@@ -299,7 +301,7 @@ Emitter_Structure :: struct {
     material:erender.Material_Handle,
     mesh_count:u32,
     meshes:[effect.PARTICLE_MESHES]Mesh_Choice,
-    lights:bool, // its particles give lights (emitter_lights): the frame asks for them, Light layers first
+    lights:u32, // its particles give (emitter_lights_asked): the frame asks for them, Light layers first
     blend:effect.Particle_Blend,
     lit:bool,
 }
@@ -309,7 +311,7 @@ emitter_structure :: proc "contextless" (d:^Emitter_Desc) -> Emitter_Structure {
     return {
         program=d.program.id,births=d.program.births,prepare=d.program.prepare,render=d.info.render,
         blended=d.blended,mixed=d.mixed,view=d.view,event_target=d.event_target,material=d.material,
-        mesh_count=d.mesh_count,meshes=d.meshes,lights=emitter_lights(d),blend=d.info.blend,
+        mesh_count=d.mesh_count,meshes=d.meshes,lights=emitter_lights_asked(d),blend=d.info.blend,
         lit=d.info.lit && d.info.render!=.Light && !emitter_distorts(d),
     }
 }
@@ -397,6 +399,7 @@ Pool :: struct {
     lit:bool,                // some stateful particles gather light
     light_layers:bool,       // and some of those are of a Light layer, whose lights come first
     light_capacity:u32,      // of the frame: the most lights its particles give (Particle_Settings.max_lights)
+    light_asked:[32]u32,     // the emitters that ask for each power of two of lights
     // Of the frame, from pool_prepare.
     resources:erender.Pass_Rows,
     rows_frame:u64,          // the frame whose rows they are; 0: none
@@ -828,7 +831,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
     }
     pool.steps=u32(clamp(math.ceil(pool.dt/STEP),1,STEPS))
     header.step={pool.dt,pool.dt/f32(pool.steps),f32(pool.steps),pass.time}
-    header.lights=pool.light_capacity
+    header.lights,header.lights_each=pool.light_capacity,lights_each(pool)
     // An emitter that is not dirty starts nothing, reads nothing of the frame
     // and is not new: what each frame gives is in the rows of the dirty ones.
     at:=0
@@ -841,7 +844,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         else if s.fresh {flags|=FLAG_RESET;pool.needs_reset=true}
         if d.info.local_space {flags|=FLAG_LOCAL}
         if s.structure.lit {flags|=FLAG_LIT}
-        if d.info.sort || d.info.render==.Ribbon {flags|=FLAG_SORT}
+        if effect.particle_sorted(&d.info) || d.info.render==.Ribbon {flags|=FLAG_SORT}
         // While an effect view plays alone, the emitters of the world keep their particles as they are.
         if d.paused || pool.still && d.view==0 {flags|=FLAG_PAUSED}
         // A Mesh particle blends as its material says.
@@ -1061,7 +1064,7 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     g.data.xy={u32(pool_data_bytes(capacity))+s.attributes,s.stride}
     light:=m.light
     g.light={max(light.color.r,0),max(light.color.g,0),max(light.color.b,0),max(light.intensity,0)}
-    g.light_reach={max(light.range,0),max(light.radius,0),clamp(light.fraction,0,1),erender.light_shares(light.indirect,light.scattering)}
+    g.light_reach={max(light.range,0),max(light.radius,0),min(light.fraction,1) if light.fraction>0 else -emitter_alive(d),erender.light_shares(light.indirect,light.scattering)}
     motion:=erender.texture_index(d.motion) if m.render!=.Mesh else max(u32)
     g.light_limit={u32(light.max_lights),transmute(u32)d.outline.aspect,motion,transmute(u32)max(m.flipbook_motion_scale,0)}
 }
@@ -1073,10 +1076,46 @@ emitter_distorts :: proc "contextless" (d:^Emitter_Desc) -> bool {
 }
 
 // Whether the particles of an emitter give lights: those of a Light layer,
-// whose program may give them, or of one whose light has an intensity and a
-// range. Those of an effect view have no place in the world: none.
+// whose program may give them, or of one whose light has an intensity. Those of an effect view have no place in the world: none.
 emitter_lights :: proc "contextless" (d:^Emitter_Desc) -> bool {
-    return d.view==0 && (d.info.render==.Light || d.info.light.intensity>0 && d.info.light.range>0)
+    return d.view==0 && (d.info.render==.Light || d.info.light.intensity>0)
+}
+
+// Particles an emitter has alive at once at most. What a program or an event
+// starts is not in the values of the effect.
+@(private)
+emitter_alive :: proc "contextless" (d:^Emitter_Desc) -> f32 {
+    most:=f32(d.capacity)
+    if !d.program.births && !d.external_positions {most=min(most,effect.particle_alive(&d.info))}
+    return max(most,1)
+}
+
+// The lights the particles of an emitter may give at once, as a power of two:
+// an animated rate seldom changes it. 0: it gives none.
+@(private)
+emitter_lights_asked :: proc "contextless" (d:^Emitter_Desc) -> u32 {
+    if !emitter_lights(d) {return 0}
+    light:=&d.info.light
+    alive:=emitter_alive(d)
+    if light.fraction>0 {alive*=light.fraction}
+    if light.max_lights>0 {alive=min(alive,f32(light.max_lights))}
+    return 1<<uint(math.ceil(math.log2(max(alive,1))))
+}
+
+// The lights an emitter may give so that all fit in those of the world: the
+// few of a lamp stay while a shower of sparks gives up its own. A fifth is
+// left for the chance of the seeds.
+@(private)
+lights_each :: proc "contextless" (pool:^Pool) -> f32 {
+    left,emitters:=f32(pool.light_capacity)*0.8,f32(0)
+    for count in pool.light_asked {emitters+=f32(count)}
+    for count,k in pool.light_asked {
+        asked:=f32(u32(1)<<uint(k))
+        if asked*emitters>left {return left/emitters}
+        left-=asked*f32(count)
+        emitters-=f32(count)
+    }
+    return max(f32)
 }
 
 // What the passes of a world draw its particles with: the pipelines of the
@@ -1106,7 +1145,7 @@ Program_Group :: struct {
 @(private)
 pool_kinds :: proc(pool:^Pool) {
     pool.sprites,pool.meshes,pool.views,pool.mesh_count=false,false,false,0
-    pool.lights,pool.light_layers,pool.lit=false,false,false
+    pool.lights,pool.light_layers,pool.lit,pool.light_asked=false,false,false,{}
     for at in pool.order[:pool.order_count] {
         s:=&pool.slots[at]
         d:=&s.desc
@@ -1115,7 +1154,10 @@ pool_kinds :: proc(pool:^Pool) {
         pool.sprites||=d.info.render!=.Mesh && d.info.render!=.Light || d.blended || d.mixed || distorts
         pool.views||=d.view!=0
         pool.lit||=!s.stateless && s.structure.lit
-        pool.lights||=emitter_lights(d)
+        if asked:=s.structure.lights;asked>0 {
+            pool.lights=true
+            pool.light_asked[intrinsics.count_trailing_zeros(asked)]+=1
+        }
         pool.light_layers||=emitter_lights(d) && d.info.render==.Light
         if d.info.render==.Mesh {
             pool.meshed[pool.mesh_count]=u16(at)
@@ -1554,15 +1596,17 @@ particles_shift :: proc(pass:^erender.Pass,user:rawptr) {
 @(private)
 groups :: proc "contextless" (size,group:u32) -> u32 {return (size+group-1)/group}
 
+// How much a transform stretches its longest axis.
 @(private)
-emitter_reach :: proc(d:^Emitter_Desc,gravity,wind,motion:f32) -> f32 {
-    m:=&d.info
+transform_stretch :: proc "contextless" (m:matrix[4,4]f32) -> (longest:f32) {
+    for i in 0..<3 {longest=max(longest,linalg.length([3]f32{m[0,i],m[1,i],m[2,i]}))}
+    return
+}
+
+@(private)
+emitter_reach :: proc "contextless" (m:^effect.Particle_Info,scale,mesh_extent,gravity,wind,motion:f32) -> f32 {
     life:=max(m.lifetime.x,m.lifetime.y,0.001)
-    scale:=f32(1)
-    for i in 0..<3 {
-        axis:=[3]f32{d.transform[0,i],d.transform[1,i],d.transform[2,i]}
-        scale=max(scale,linalg.length(axis))
-    }
+    scale:=max(scale,1)
     carried:=scale if m.local_space else f32(1)
     speed:=(max(abs(m.speed.x),abs(m.speed.y))+abs(m.radial_speed))*carried
     speed+=linalg.length(linalg.max(linalg.abs(m.velocity[0]),linalg.abs(m.velocity[1])))*scale
@@ -1578,7 +1622,7 @@ emitter_reach :: proc(d:^Emitter_Desc,gravity,wind,motion:f32) -> f32 {
     size:=max(m.size.x,m.size.y)*curve*max(scaled.x,scaled.y,scaled.z)
     radius:=(linalg.length(m.shape_offset)+linalg.length(m.shape_size))*scale+m.orbit_radius*carried+noise+
         (speed+acceleration*life)*life
-    radius+=size*max(d.mesh_extent*scale,1)+
+    radius+=size*max(mesh_extent*scale,1)+
         (speed+acceleration*life+drift+abs(m.orbit_speed)*radius)*m.stretch
     if m.render==.Beam {radius+=(linalg.length(m.beam_end)+abs(m.beam_arc))*scale}
     return radius*2
@@ -1615,7 +1659,7 @@ emitter_bounds :: proc(pool:^Pool,s:^Pool_Slot) {
     if m.orbit_speed!=0 && !m.local_space && now!=prev {s.unbounded=true;return}
     motion:=linalg.length(now-prev)/max(pool.dt,1e-5)
     gravity:=max(pool.gravity_reach,linalg.length(GRAVITY))
-    radius:=emitter_reach(d,gravity,pool.wind_reach,motion)
+    radius:=emitter_reach(m,transform_stretch(d.transform),d.mesh_extent,gravity,pool.wind_reach,motion)
     if !(radius<=1e30) {s.unbounded=true;return}
     for axis in 0..<3 {
         low,high:=min(now[axis],prev[axis])-radius,max(now[axis],prev[axis])+radius
@@ -1772,7 +1816,7 @@ view_list :: proc(sync:^Particle_Sync,pass:^erender.Pass,draws:[]Pool_Draw,textu
 emitter_listed :: proc "contextless" (s:^Pool_Slot) -> bool {
     info:=&s.desc.info
     #partial switch info.render {
-    case .Billboard,.Velocity,.Horizontal: return info.sort && s.capacity>=LISTED_MIN
+    case .Billboard,.Velocity,.Horizontal: return s.capacity>=LISTED_MIN && effect.particle_sorted(info)
     }
     return false
 }
@@ -1807,7 +1851,7 @@ view_sort :: proc(sync:^Particle_Sync,pass:^erender.Pass,draws:[]Pool_Draw) -> b
     count:u32
     for draw in draws {
         info:=&pool.slots[draw.slot].desc.info
-        if !info.sort || info.render==.Ribbon {continue}
+        if !effect.particle_sorted(info) {continue}
         slots[count]=draw.slot
         count+=1
     }

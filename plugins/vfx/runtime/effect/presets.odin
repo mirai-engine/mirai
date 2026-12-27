@@ -15,7 +15,7 @@ particle_preset :: proc(preset:Particle_Preset) -> (info:Particle_Info) {
         info.rate,info.lifetime,info.size=22,{2,3},{0.25,0.55}
         info.colors={{0.24,0.23,0.22,0.65},{0.45,0.44,0.43,0.35}}
         info.size_over_life.values={0.4,0.7,1.3,2,2,2,2,2}
-        info.speed,info.noise,info.sort,info.lit={0.3,0.7},1.2,true,true
+        info.speed,info.noise,info.lit={0.3,0.7},1.2,true
     case .Sparks:
         info.rate,info.duration,info.bursts[0]=0,0.75,{count=36}
         info.lifetime,info.size,info.speed={0.25,0.7},{0.015,0.035},{3,9}

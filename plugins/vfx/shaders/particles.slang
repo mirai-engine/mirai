@@ -19,6 +19,8 @@
 //! mirai constant LIGHTS_AT uint ../runtime/gpu.odin
 //! mirai constant RIBBON_PIECES uint ../runtime/gpu.odin
 //! mirai constant TRAILS_PER_SECOND uint ../runtime/gpu.odin
+//! mirai constant LIGHT_END float ../runtime/gpu.odin
+//! mirai constant LIGHT_RANGE_MAX float ../runtime/gpu.odin
 //! mirai constant MESH_CHOICE_SHIFT uint ../runtime/gpu.odin
 //! mirai constant SUN_SHIFT uint ../runtime/gpu.odin
 //! mirai constant LAMPS_SHIFT uint ../runtime/gpu.odin
@@ -86,7 +88,7 @@ struct Particle_Emitter {
     float4 scale;         // of every particle; w metres a ribbon repeats its texture over (0: once over its length)
     uint4 ribbons[2];     // the ribbon each group of births joins
     float4 light;         // of its Particle_Light: color (0: that of each particle), intensity (cd)
-    float4 light_reach;   // its range and radius (m), fraction (0: every particle), shares (light_shares_bits)
+    float4 light_reach;   // its range (0: by its intensity) and radius (m), fraction (negative: none given, the particles that would give one), shares (light_shares_bits)
     uint4 light_limit;    // lights of the emitter at once (0: as many as the world shows), texels of a tile across by those down (bits; 0: none), the texture of flipbook_motion (INVALID: none) and its scale (bits)
     float4 swirl;         // vortex tangent, pull, orbit speed and added radius
     float4 style;         // ribbon taper and fade, velocity alignment, spin drag
@@ -240,6 +242,8 @@ uint particle_frame_births() { return particle_frame.Load(16u); }
 uint particle_frame_slot(uint index) { return particle_frame.Load(particle_frame.Load(20u) + index * 4u); }
 // The most lights the particles of the frame give (vfx.Pool.light_capacity).
 uint particle_frame_lights() { return particle_frame.Load(24u); }
+// And an emitter without a fraction of its own (vfx.lights_each).
+float particle_frame_lights_each() { return asfloat(particle_frame.Load(28u)); }
 
 // The lights the particles give, in particle_queue from LIGHTS_AT as the
 // renderer copies them (render.frame_dynamic_lights): a header of

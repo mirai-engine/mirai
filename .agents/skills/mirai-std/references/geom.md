@@ -10,6 +10,10 @@ file documents its options.
   and `hull_append_mesh` append.
 - An operation frees its temporary memory; `Slicer`, `Fracture` and workspaces reuse theirs. Without
   memory they return an error and an empty output.
+- `alpha_polygon` returns a fixed-size convex fan in texel coordinates for a packed 8-bit alpha
+  image. It bounds whole texels at or above the threshold (default 1) on the axes and diagonals.
+  With a budget of 4 to 8 vertices it trims the largest empty corners first. An empty mask
+  succeeds with zero vertices. Include filter footprints or other frames in the input if needed.
 
 ## Determinism, precision and tolerance
 

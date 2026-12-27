@@ -54,7 +54,8 @@ and goes out with the sparks. `light.fraction` lights only some of the particles
 `light.max_lights` caps the layer; they cast no shadows.
 
 ```odin
-fx.light = {color = {1, 0.7, 0.4}, intensity = 800, range = 6, radius = 0.05, max_lights = 1}
+// Without a range it reaches as far as its intensity shows: here 6 m.
+fx.light = {color = {1, 0.7, 0.4}, intensity = 800, radius = 0.05, max_lights = 1}
 ```
 
 A layer with `render = .Light` draws nothing: one particle at the barrel is one light, and its
@@ -106,4 +107,8 @@ resource inline in `Particle_Emitter.bindings` (via `vfx.binding_set` or the ins
 entity or to any entity with a transform (such as a `Bone_Attachment` on a named bone or socket).
 `mirai_vfx_transform_at(ctx, res, t)` interpolates between the previous frame (`t = 0`) and current
 frame (`t = 1`) along the shortest rotation arc, so `initialize` can place sub-frame blade sparks
-without `delta_time`. Unbound resources return `valid = false`.
+without `delta_time`.
+
+A resource with no binding finds its own: the rig is that of the nearest entity the emitter hangs
+from, and any resource takes the only entity of its name around the emitter ("Blade Tip" is
+`blade_tip`). Bind it when two could match. What finds nothing returns `valid = false`.

@@ -140,7 +140,7 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
         {proc(p:^Particle_Info) {p.render=Particle_Render(9)},"render"},
         {proc(p:^Particle_Info) {p.emission_mode=asset.Emission_Mode(7)},"emission_mode"},
         {proc(p:^Particle_Info) {p.bursts[3].interval=-1},"bursts"},
-        {proc(p:^Particle_Info) {p.render,p.sort,p.meshes[0],p.meshes[2]=.Mesh,true,{1,2},{3,4}},"sort"},
+        {proc(p:^Particle_Info) {p.render,p.sort,p.meshes[0],p.meshes[2]=.Mesh,.On,{1,2},{3,4}},"sort"},
         {proc(p:^Particle_Info) {p.mesh_weights[1]=-1},"mesh_weights"},
         {proc(p:^Particle_Info) {p.facing=Particle_Facing(5)},"facing"},
         {proc(p:^Particle_Info) {p.lifetime={0,0}},"lifetime"},
@@ -310,4 +310,34 @@ particle_override_lookup_matches_serialized_leaves_without_allocating :: proc(t:
         }
     }
     testing.expect_value(t,tracker.total_allocation_count,i64(0))
+}
+
+// Auto sorts what looks otherwise in another order: Alpha sprites of several
+// colors that overlap. On and Off are kept, but what adds or multiplies is never sorted.
+@(test)
+layers_sort_by_themselves_where_the_order_shows :: proc(t:^testing.T) {
+    Case :: struct {name:string,change:proc(p:^Particle_Info),sorted:bool}
+    for c in ([]Case{
+        {"one color over itself",proc(p:^Particle_Info) {},false},
+        {"two colors",proc(p:^Particle_Info) {p.colors[1].r=0},true},
+        {"a color over its life",proc(p:^Particle_Info) {p.color_over_life.colors[1].g=0.5},true},
+        {"lit",proc(p:^Particle_Info) {p.lit=true},true},
+        {"a material",proc(p:^Particle_Info) {p.material={1,2}},true},
+        {"lit rain",proc(p:^Particle_Info) {p.lit,p.shape,p.shape_size,p.size=true,.Box,{20,10,20},0.02},false},
+        {"off",proc(p:^Particle_Info) {p.lit,p.sort=true,.Off},false},
+        {"on",proc(p:^Particle_Info) {p.sort=.On},true},
+        {"additive",proc(p:^Particle_Info) {p.lit,p.sort,p.blend=true,.On,.Additive},false},
+        {"multiply",proc(p:^Particle_Info) {p.lit,p.sort,p.blend=true,.On,.Multiply},false},
+        {"distort",proc(p:^Particle_Info) {p.sort,p.blend=.On,.Distort},false},
+        {"a mesh asked",proc(p:^Particle_Info) {p.render,p.sort=.Mesh,.On},true},
+        {"a ribbon",proc(p:^Particle_Info) {p.render,p.sort=.Ribbon,.On},false},
+    }) {
+        info:=PARTICLE_DEFAULTS
+        c.change(&info)
+        testing.expectf(t,particle_sorted(&info)==c.sorted,"%s",c.name)
+    }
+    for preset in Particle_Preset {
+        info:=particle_preset(preset)
+        testing.expectf(t,particle_sorted(&info)==(preset==.Smoke),"%v",preset)
+    }
 }

@@ -83,11 +83,11 @@ Particle_Clocks :: struct {
 // Particles alive at once in the emitters of a world.
 @(storage,life="setting")
 Particle_Settings :: struct {
-    capacity:u32 `mirai:"min=1024,max=16777216,advanced"`, // the device may take less: then the renderer keeps the pool it has
+    capacity:u32 `mirai:"min=0,max=16777216,advanced"`, // 0: from CAPACITY up as the emitters ask; the device may take less: then the renderer keeps the pool it has
     max_lights:u32 `mirai:"min=0,max=512,advanced"`,       // lights of particles at once (effect.Particle_Light), those of Light layers first; 0 disables
 }
 
-PARTICLE_SETTINGS_DEFAULT :: Particle_Settings{capacity=CAPACITY,max_lights=PARTICLE_LIGHTS}
+PARTICLE_SETTINGS_DEFAULT :: Particle_Settings{max_lights=PARTICLE_LIGHTS}
 
 // What the renderer was told of an emitter.
 Emitter_Shown :: struct {
@@ -148,6 +148,7 @@ Particle_Sync :: struct {
     world:u64,         // as the renderer names it (erender.world_key)
     world_id:core.World_Id,
     pool:Pool,
+    grown:u32, // particles its emitters asked past CAPACITY, with a Particle_Settings.capacity of 0
     surfaces:Surfaces,
     surface_extras:map[u64]int,
     surface_frame:u64,
@@ -285,11 +286,13 @@ particles_tick :: proc(
             }
             clock.burst_seq,clock.active,clock.followed=seq,emitter.active,true
         }
-        reach,most:=clock.emission.cull_distance,clock.emission.max_instances
+        place:=&worlds.values[world_row].transform
+        // The births of a channel come wherever the game asks.
+        reach:=cull_distance_of(&clock.emission,place.scale,emitter.loop && !core.has(listeners,e))
+        most:=clock.emission.max_instances
         culled:=false
         if reach>0 || most>0 {
-            at:=worlds.values[world_row].transform.position
-            near:=scene.sources_distance(sources.ptr,at,at)
+            near:=scene.sources_distance(sources.ptr,place.position,place.position)
             culled=reach>0 && near>reach
             if !culled && most>0 {
                 append(&work.culls,Emitter_Cull{particle=emitter.particle,preset=emitter.preset,
@@ -412,6 +415,7 @@ clock_load :: proc(clocks:^Particle_Clocks,clock:^Emitter_Clock,assets:^host.Ass
         if layer>=int(clock.layers) {more.last= -max(f64)}
         values:=particle_resolve(assets,emitter.particle,&override,emitter.preset,u8(layer+1))
         more.emission=emission_of(assets,&values)
+        clock.emission.span=max(clock.emission.span,more.emission.span)
     }
     clock.layers=u8(count)
     clock.resolved=key
@@ -484,7 +488,7 @@ particles_sync :: proc(
     if still {dt=clamp(frame.dt,0,1)}
     pooled:=r!=nil && a!=nil
     if pooled {
-        capacity:=settings.capacity
+        capacity:=settings.capacity if settings.capacity>0 else max(sync.grown,CAPACITY)
         wanted:=world_work(sync) || core.count(emitters)>0 || len(asked)>0 || ui_effects!=nil && len(ui_effects.effects)>0
         if !pool_frame(&sync.pool,dt,capacity,erender.max_storage_range(app),still,wanted) {
             core.report(problems,core.NONE,"vfx.capacity","the device takes no pool of %d particles: ask a smaller Particle_Settings.capacity",capacity)
@@ -497,6 +501,7 @@ particles_sync :: proc(
         ids=core.world_table_read(world_read,core.Id),
         sync=sync,emitters=emitters,overrides=overrides,worlds=worlds,hidden=hidden,parents=parents,bindings=bindings,meshes=meshes,listeners=listeners,
         drawn=drawn.ptr,clocks=clocks.ptr,frame=frame,problems=problems,app=app,id=id,shaders=app.shaders.reloads,pooled=pooled,
+        grows=settings.capacity==0,hierarchy=hierarchy,names=core.world_table_read(world_read,core.Name),
     }
     effects_read(sync,a)
     // Restores, resimulation and writes outside particles_tick also advance the storage.
@@ -549,6 +554,9 @@ Sync_Frame :: struct {
     id:core.World_Id,
     shaders:u64,  // the shader generation of the application
     pooled:bool,  // the world has a pool to put its emitters in
+    grows:bool,   // and its size is what they ask
+    hierarchy:core.Ref(core.Hierarchy),
+    names:^core.Table(core.Name,.Read),
 }
 
 // The emitters to tell in this frame (Particle_Sync.told): those whose
@@ -694,6 +702,7 @@ emitter_tell :: proc(f:^Sync_Frame,e:core.Entity) -> (again:bool) {
     }
     shown.inputs=inputs
     key:=emission_key(emitter.particle,row_stamp(f.overrides,e),inputs,emitter.preset,f.shaders)
+    if !emitter.loop {key=base.hash_combine(key,1)|1} // it may hold fewer
     count:=int(shown.layer_count)
     load:=shown.resolved!=key
     for i in 0..<min(count,len(sync.layers)) {
@@ -742,7 +751,7 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
         override,_:=core.get(f.overrides,e)
         id:=layer_id(e,layer)
         ready:=shown_resolve(shown,sync,a,r,emitter.particle,&override,
-            {id,sub_id(core.Entity(id))},&shown.needs,nil,emitter.preset,layer=u8(layer))
+            {id,sub_id(core.Entity(id))},&shown.needs,nil,emitter.preset,layer=u8(layer),loops=emitter.loop)
         shown.resolved=key if ready else 0
         shown.desc.owner,shown.sub_desc.owner=e,e
         // Reopening a scene changes the handles that own the pool slots.
@@ -793,7 +802,7 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
     if shown.desc.info.shape==.Surface || shown.needs.resources[0].kind!=.None || shown.needs.stages[0].kind!=.None {
         bound,_:=core.get(f.bindings,e)
         emitter_copy:=emitter
-        rows:=emitter_resources(sync,shown,&emitter_copy,&bound,e,host.extras_instances(&f.app.extras),f.drawn,f.meshes,f.worlds,f.id,f.frame,a,r,f.problems)
+        rows:=emitter_resources(sync,shown,&emitter_copy,&bound,e,host.extras_instances(&f.app.extras),f.drawn,f.meshes,f.worlds,f.id,f.frame,a,r,f.problems,f.hierarchy,f.names)
         desc.resources=u32(len(sync.resources))+1
         append(&sync.resources,..rows[:])
     }
@@ -810,10 +819,28 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
         fits=pool_put(&sync.pool,sub)
     }
     fits=pool_put(&sync.pool,desc) && fits
+    if !fits && f.grows && pool_grow(sync,erender.max_storage_range(f.app),shown) {again^=true;return}
     if !fits {
         core.report(f.problems,e,"vfx.capacity","this emitter found no room among the %d particles and %d emitters of the world: ask a larger Particle_Settings.capacity, or fewer max_particles of its effect",sync.pool.capacity,EMITTER_CAPACITY)
         again^=true
     }
+}
+
+// Asks the next frame for a pool with room for what an emitter found none of,
+// as a power of two. False when the room it lacks is not of particles, or the
+// device takes no larger one. The pool made again starts without particles.
+@(private)
+pool_grow :: proc(sync:^Particle_Sync,max_bytes:u64,shown:^Emitter_Shown) -> bool {
+    pool:=&sync.pool
+    if pool.order_count>=EMITTER_CAPACITY {return false}
+    need:=u64(sync.grown)>u64(pool.capacity)?u64(sync.grown):u64(pool.capacity)+1
+    need=max(need,u64(shown.desc.capacity)+u64(shown.sub_desc.capacity))
+    for at in pool.order[:pool.order_count] {need=max(need,u64(pool.slots[at].offset)+u64(pool.slots[at].capacity)+u64(shown.desc.capacity))}
+    if need>1<<24 {return false}
+    grown:=u32(1)<<uint(math.ceil(math.log2(f64(need))))
+    if grown==pool.refused || pool_data_bytes(grown)>min(max_bytes,u64(max(u32))) {return false}
+    sync.grown=max(sync.grown,grown)
+    return true
 }
 
 // A world that goes takes its particles with it.
@@ -861,14 +888,14 @@ births_since :: proc(clock:^Emitter_Clock,started:^u64) -> (spawns:[SPAWNS]Parti
 shown_resolve :: proc(shown:^Emitter_Shown,sync:^Particle_Sync,a:^host.Assets,
     renderer:^erender.Renderer,particle:base.Asset_Id,override:^Particle_Override,ids:[2]u64,
     needs:^Program_Needs,values:^effect.Particle_Info=nil,preset:=effect.Particle_Preset.Default,
-    view:erender.Texture_Handle=0,layer:u8=0,
+    view:erender.Texture_Handle=0,layer:u8=0,loops:=true,
 ) -> bool {
     spec,sub_spec:Emitter_Info
     if values!=nil {spec.info=values^} else {spec.info=particle_resolve(a,particle,override,preset,layer)}
     resolved_needs:Program_Needs
     problem:=particle_program(a,particle,&spec.info,override,&spec.program,&resolved_needs,layer)
     emitter_look_for_view(&spec.info,view)
-    desc,ready:=emitter_desc(&spec,a,renderer,ids[0],view)
+    desc,ready:=emitter_desc(&spec,a,renderer,ids[0],view,loops)
     if a!=nil {desc.outline=outline_of(sync,a,&spec.info)}
     if a==nil && particle!={} {ready=false}
     sub:Emitter_Desc
@@ -956,10 +983,10 @@ sub_id :: proc "contextless" (e:core.Entity) -> u64 {return base.hash_combine(u6
 // What the GPU is told of an effect at an emitter, but for what each frame
 // gives. A self-contained preset needs no asset catalog.
 @(private)
-emitter_desc :: proc(spec:^Emitter_Info,a:^host.Assets,renderer:^erender.Renderer,id:u64,view:erender.Texture_Handle) -> (d:Emitter_Desc,ready:bool) {
+emitter_desc :: proc(spec:^Emitter_Info,a:^host.Assets,renderer:^erender.Renderer,id:u64,view:erender.Texture_Handle,loops:=true) -> (d:Emitter_Desc,ready:bool) {
     d.spec,d.id,d.view,ready=spec,id,view,true
     m:=&d.info
-    d.capacity=emitter_capacity(m)
+    d.capacity=emitter_capacity(m,loops)
     if a==nil {
         return d,m.render!=.Mesh && m.material=={} && m.flipbook_motion=={} &&
             m.program[0]==0 && m.sub_particle=={}
@@ -972,7 +999,11 @@ emitter_desc :: proc(spec:^Emitter_Info,a:^host.Assets,renderer:^erender.Rendere
     }
     if m.render==.Mesh {
         // A material that blends or adds draws its meshes over the lit scene, as a sprite.
-        if found:=host.assets_material(a,m.material);found!=nil {d.blended=asset.alpha_blended(found.info.alpha_mode)}
+        covers:=false
+        if found:=host.assets_material(a,m.material);found!=nil {
+            d.blended=asset.alpha_blended(found.info.alpha_mode)
+            covers=found.info.alpha_mode==.Blend
+        }
         // Each mesh of the effect with its weight; none: the cube.
         handles:[effect.PARTICLE_MESHES]erender.Mesh_Handle
         weights:[effect.PARTICLE_MESHES]f32
@@ -991,12 +1022,15 @@ emitter_desc :: proc(spec:^Emitter_Info,a:^host.Assets,renderer:^erender.Rendere
                 alpha:=row!=nil && asset.alpha_blended(row.info.alpha_mode)
                 opaque||=!alpha
                 blended||=alpha
+                covers||=alpha && row.info.alpha_mode==.Blend
             }
         }
         if count==0 && ready {
             if cube:=host.assets_shape(a,.Cube);cube!=nil {handles[0],weights[0],count=cube.handle,1,1}
         }
         if m.material=={} {d.blended,d.mixed=blended && !opaque,blended && opaque}
+        // What it covers says whether its order shows; several meshes are drawn each on its own.
+        if m.sort==.Auto && d.blended && covers && count<=1 && effect.particle_overlaps(m) {m.sort=.On}
         ready=mesh_choices(&d,renderer,handles[:count],weights[:count]) && ready
         ready||=renderer==nil
     }

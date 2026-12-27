@@ -26,14 +26,16 @@ what each field does), with their parameters.
 - `Particle_Requests` starts, stops, bursts and changes values. `Particle_Override` does it by data,
   without allocating.
 - The same emitter gives the same births: they depend on its `Id`.
-- What does not fit is `vfx.capacity` (`Particle_Settings`).
+- What does not fit is `vfx.capacity` (`Particle_Settings`); with a `capacity` of 0 the pool grows
+  instead (`pool_grow`), without its particles.
 
 ## Particle lights
 
 `Particle_Info.light` gives lights without shadow to the
 [dynamic ones](../../mirai-rendering/references/lights.md#local-lights), with a cap per layer and
-per project (`vfx.lights_over`). A layer that only gives light writes first, so sparks do not take
-its place.
+per project (`vfx.lights_over`). Without a range each reaches as far as its intensity shows, and
+without a fraction the emitters share those of the world by level (`lights_each`). A layer that only
+gives light writes first, so sparks do not take its place.
 
 ## Animation spans
 
@@ -44,13 +46,16 @@ parent, also when the action is interrupted. For a single burst use the cues of 
 ## Culling
 
 `cull_distance` and `max_instances` of the first layer pause the whole emitter, by distance to the
-simulation sources, never to the view.
+simulation sources, never to the view. Without a distance, `cull_distance_of` finds it from the
+values of the effect alone, so every machine agrees; what has no known reach never waits.
 
 ## Surfaces and resources
 
 - `Surface` births over a mesh, also posed. A program declares what it reads with
   `//! resource name surface|channel|grid|bones|transform`, and `Particle_Emitter.bindings` says
-  from which entity. One without a target reads empty (`vfx.binding`).
+  from which entity. Without one, a surface and bones are those of the nearest entity it hangs from
+  that draws them, and any resource the only entity of its name around it (`resource_named`). What
+  is still not found reads empty.
 - `medium` keeps a layer in the air or in water and ends it at the surface.
 - `vfx.run_tree` starts every emitter under an entity.
 
@@ -121,7 +126,15 @@ program is shaded per pixel.
 
 Each view sorts and draws only the sprites of a large sorted emitter that reach it
 (`particle_cull`); simulation and particle lights keep every particle. Unsorted ones are drawn
-whole: the test costs more than the vertices it saves.
+whole: the test costs more than the vertices it saves. `effect.particle_sorted` says which sort.
+
+### Outlines
+
+`outline.odin` finds once per image the convex fan (`std/geom` `alpha_polygon`) of what its frames
+show, and `particle_outline` grows it in the vertex shader by the filter of the level each sprite
+samples, so the image is the same. A view takes it only from `OUTLINE_FRAGMENTS` saved a sprite:
+below that the extra vertices cost more. Measure with `bench_particle_outlines`
+(`-define:VFX_BENCH_PARTICLES=100000`).
 
 ### Distortion
 

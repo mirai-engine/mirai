@@ -2,7 +2,7 @@
 
 ## Standard modules
 
-A `.particle` v17 layer can combine eight built-in behaviors without a custom program.
+A `.particle` v18 layer can combine eight built-in behaviors without a custom program.
 
 - Use `vortex_strength` and `vortex_pull` to swirl around local +Y, or `orbit_speed` and
   `orbit_radius` to rotate around it.
@@ -14,6 +14,23 @@ A `.particle` v17 layer can combine eight built-in behaviors without a custom pr
   `shape_size.y` half the height, and a `shell` of 1 leaves only the side.
 - Use `drag` and `spin_drag` for damping. Choose `Life`, `Loop`, `Clamp`, `Random_Frame` or
   `Random_Start` with `flipbook_mode`.
+
+## What Mirai decides
+
+Leave these alone unless you want something else; what you set is kept.
+
+- `sort` `Auto` draws `Alpha` sprites back to front only where the order shows: they overlap and
+  differ in color, light or texture. `On` and `Off` decide it. `Additive`, `Multiply` and `Distort`
+  look the same in any order and are never sorted.
+- Sprites are drawn by the convex outline of what their texture shows, over every frame of its
+  flipbook, when that saves enough. There is nothing to author. A Surface program, `Horizontal`
+  sprites, ribbons and beams keep their quads, and so do sprites of few pixels.
+- `max_particles` 0 holds what the rate, the bursts and the lifetime need. Only a program with
+  `//! births` has to say it.
+- `light.range` 0 reaches as far as the intensity of each light shows (20 lux). `light.fraction` 0
+  lights every particle while they fit in the world, then shares its lights between emitters.
+- `Particle_Settings.capacity` 0 grows with what the emitters ask. Growing starts the particles of
+  the world again, so set it if a level needs far more than 262144.
 
 ## How a layer runs
 

@@ -29,7 +29,8 @@ Emission :: struct {
     prewarm,program_births:bool,
     longest:f32, // lifetime of its particles at most
     tail:f32,    // seconds its last particles last, with those they start
-    cull_distance:f32, // of the primary layer: m from the nearest simulation source past which the emitter waits; 0: none
+    cull_distance:f32, // of the primary layer: m from the nearest simulation source past which the emitter waits; 0: what its span gives (cull_distance_of), negative: none
+    span:f32,          // of every layer, on the primary one: m its particles take across at most; INF: not known, or what it gives reaches farther
     max_instances:u16, // of the primary layer: emitters of its effect that run at once; 0: all
 }
 
@@ -68,6 +69,7 @@ Emitter_Clock :: struct {
 emission_of :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (e:Emission) {
     e={duration=max(info.duration,0.001),rate=info.rate,rate_over_distance=info.rate_over_distance,bursts=info.bursts,prewarm=info.prewarm}
     e.cull_distance,e.max_instances=info.cull_distance,info.max_instances
+    e.span=emission_span(info)
     e.longest=max(info.lifetime[0],info.lifetime[1],0.001)
     e.tail=e.longest
     if a!=nil && a.renderer!=nil {
@@ -80,6 +82,29 @@ emission_of :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (e:Emission) {
         e.tail+=max(sub.lifetime[0],sub.lifetime[1],0)
     }
     return
+}
+
+// What a layer takes across, from its values alone, so that every machine finds
+// the same. INF for one whose particles go where a program, a mesh, another
+// particle or a body takes them, or that lights what is around it.
+@(private)
+emission_span :: proc(info:^effect.Particle_Info) -> f32 {
+    if info.program[0]!=0 || info.render==.Mesh || info.render==.Light || info.light.intensity>0 ||
+        info.shape==.Surface || info.trigger!=.None && info.sub_particle!={} {return math.INF_F32}
+    return emitter_reach(info,1,0,linalg.length(GRAVITY),0,0)
+}
+
+// Metres past which an emitter waits; 0: none. By itself, one that loops
+// waits where all of it is about CULL_PIXELS of a view of 1080 lines and 60
+// degrees: a burst that waited would come late.
+CULL_PIXELS :: 4
+CULL_LEAST :: f32(50) // the camera is not where the source is
+@(private)
+cull_distance_of :: proc "contextless" (e:^Emission,scale:[3]f32,loops:bool) -> f32 {
+    if e.cull_distance!=0 {return max(e.cull_distance,0)}
+    if !loops || !(e.span<math.INF_F32) {return 0}
+    wide:=max(abs(scale.x),abs(scale.y),abs(scale.z),1)
+    return max(e.span*wide*(935.0/CULL_PIXELS),CULL_LEAST)
 }
 
 // Piecewise linear between keys at ascending times; past the ends, the end
@@ -280,13 +305,9 @@ burst_births :: proc(clock:^Emitter_Clock,burst:effect.Particle_Burst,duration:f
 }
 
 // Particles an effect needs alive at once when it does not say.
-emitter_capacity :: proc(info:^effect.Particle_Info) -> u32 {
+emitter_capacity :: proc(info:^effect.Particle_Info,loops:=true) -> u32 {
     if info.max_particles>0 {return info.max_particles}
-    longest:=max(info.lifetime[0],info.lifetime[1],0.001)
-    total:=info.rate*longest
-    for burst in info.bursts {total+=f32(burst.count)*f32(max(burst.cycles,1))}
-    if info.rate_over_distance>0 {total+=info.rate_over_distance*longest*20}
-    return u32(clamp(total*1.25+16,16,f32(1<<20)))
+    return u32(clamp(effect.particle_alive(info,loops)*1.25+16,16,f32(1<<20)))
 }
 
 // The effect inputs, the stamp of the entity's values and the shader

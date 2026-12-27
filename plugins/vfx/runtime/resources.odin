@@ -114,16 +114,26 @@ Gpu_Resource :: struct {
 #assert(size_of(Gpu_Resource)==128)
 
 // The resources an emitter reads in this frame: the surface of its shape and
-// those its program needs, from what the entity binds inline on Particle_Emitter.
+// those its program needs, from what the entity binds inline on Particle_Emitter
+// or, bound to nothing, from the entity they can only mean.
 // A resource without a source has kind None: the program reads nothing from it.
 @(private)
 emitter_resources :: proc(
     sync:^Particle_Sync,shown:^Emitter_Shown,emitter:^Particle_Emitter,bindings:^Particle_Bindings,
     e:core.Entity,extras:[]erender.Instance_Desc,drawn:^erender.Render_Sync,meshes:^core.Table(erender.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),id:core.World_Id,frame:core.Frame_Time,assets:^host.Assets,renderer:^erender.Renderer,problems:^core.Problems=nil,
+    hierarchy:core.Ref(core.Hierarchy)={},names:^core.Table(core.Name,.Read)=nil,
 ) -> (resources:[RESOURCE_ROWS]Resource_Desc) {
-    source:=bindings.surface if bindings.surface!=core.NONE else e
+    // The surface of an entity, or without one named, of the nearest of the
+    // emitter and those it hangs from that draws one.
+    surface :: proc(source,e:core.Entity,hierarchy:core.Ref(core.Hierarchy),sync:^Particle_Sync,extras:[]erender.Instance_Desc,drawn:^erender.Render_Sync,meshes:^core.Table(erender.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),id:core.World_Id,assets:^host.Assets,renderer:^erender.Renderer) -> (found:Resource_Desc) {
+        if source!=core.NONE {return entity_surface(sync,extras,drawn,meshes,worlds,id,assets,renderer,source)}
+        for at:=e;at!=core.NONE && found.kind==.None;at=core.parent_of(hierarchy,at) {
+            found=entity_surface(sync,extras,drawn,meshes,worlds,id,assets,renderer,at)
+        }
+        return
+    }
     shape:=shown.desc.info.shape if shown.desc.spec!=nil else effect.Particle_Shape.Point
-    if shape==.Surface {resources[0]=entity_surface(sync,extras,drawn,meshes,worlds,id,assets,renderer,source)}
+    if shape==.Surface {resources[0]=surface(bindings.surface,e,hierarchy,sync,extras,drawn,meshes,worlds,id,assets,renderer)}
     for need,at in shown.needs.resources {
         source,named:=core.NONE,""
         if bound,found:=binding_find(emitter,need.name,e,problems);found {
@@ -151,9 +161,12 @@ emitter_resources :: proc(
             }
             continue
         }
+        // One bound to nothing: the entity of its name around the emitter, if there is one.
+        if source==core.NONE && need.kind!=.None {source=resource_named(hierarchy,names,e,need.name)}
         if need.kind==.Bones {
-            if source!=core.NONE {
-                resources[1+at]=bones_resource(sync,extras,drawn,meshes,id,assets,renderer,source,shown.resource_previous[1+at],shown.resource_placed[1+at])
+            for near:=source if source!=core.NONE else e;near!=core.NONE && resources[1+at].kind==.None;near=core.parent_of(hierarchy,near) {
+                resources[1+at]=bones_resource(sync,extras,drawn,meshes,id,assets,renderer,near,shown.resource_previous[1+at],shown.resource_placed[1+at])
+                if source!=core.NONE {break}
             }
             continue
         }
@@ -164,9 +177,7 @@ emitter_resources :: proc(
             }
             continue
         }
-        if need.kind==.Surface && source!=core.NONE {
-            resources[1+at]=entity_surface(sync,extras,drawn,meshes,worlds,id,assets,renderer,source)
-        }
+        if need.kind==.Surface {resources[1+at]=surface(source,e,hierarchy,sync,extras,drawn,meshes,worlds,id,assets,renderer)}
     }
     // Where each was the frame before: the first frame, where it is.
     for &resource,row in resources {
@@ -175,6 +186,38 @@ emitter_resources :: proc(
         shown.resource_previous[row],shown.resource_placed[row]=resource.transform,true
     }
     return
+}
+
+// The entity a resource names by its own name ("Muzzle Tip" is muzzle_tip): the
+// only one of that name under the emitter, else under what it hangs from, and so
+// on up. NONE when two there have it, or none among the NAMED_SEEN nearest.
+NAMED_SEEN :: 256
+@(private)
+resource_named :: proc "contextless" (hierarchy:core.Ref(core.Hierarchy),names:^core.Table(core.Name,.Read),e:core.Entity,name:u64) -> core.Entity {
+    if names==nil {return core.NONE}
+    seen,below:=0,core.NONE
+    for root:=e;root!=core.NONE;root=core.parent_of(hierarchy,root) {
+        found:=core.NONE
+        for at:=root;at!=core.NONE; {
+            if seen+=1;seen>NAMED_SEEN {return core.NONE}
+            // The emitter means another, and the branch the search came up from had none.
+            searched:=at==below
+            if row:=core.row_of(names,at);row>=0 && !searched && at!=e {
+                text:=names.values[row].text
+                for &c in text {
+                    if c>='A' && c<='Z' {c+='a'-'A'} else if c==' ' {c='_'}
+                }
+                if base.name_hash(base.text_get(text[:]))==name {
+                    if found!=core.NONE {return core.NONE}
+                    found=at
+                }
+            }
+            at=core.subtree_next(hierarchy,root,at,!searched)
+        }
+        if found!=core.NONE {return found}
+        below=root
+    }
+    return core.NONE
 }
 
 // The first grid resource the stages of a program go over; -1: none.

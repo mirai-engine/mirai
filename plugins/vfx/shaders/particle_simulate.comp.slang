@@ -62,14 +62,19 @@ bool respond(inout float3 velocity, float3 n, float3 a, float h, float2 collide)
 // its most and the frame fewer than it shows; each one more counts in the
 // header, also past those (particle_finish).
 void light_give(uint slot, Particle p, Particle_Look look) {
-    float range = look.light_range;
+    float range = look.light_range > 0.0 ? look.light_range : min(sqrt(max(look.light_intensity, 0.0) / LIGHT_END), LIGHT_RANGE_MAX);
     float power = look.light_intensity * INV_PI * light_scale();
     if (!(power > 0.0) || !(range > 0.0) || !(luminance(look.light_color) > 0.0) || !(power < 1e30) || !(range < 1e30)) return;
     float fraction = particle_emitters[slot].light_reach.z;
-    if (fraction > 0.0 && float(hash_u32(p.seed ^ 0x6C696768u) >> 8) * (1.0 / 16777216.0) >= fraction) return;
+    uint most = particle_emitters[slot].light_limit.x;
+    if (fraction < 0.0) {
+        // All where they fit, else its share of those of the world.
+        float each = particle_frame_lights_each();
+        fraction = each >= min(-fraction, most != 0u ? float(most) : 1e30) ? 1.0 : each / -fraction;
+    }
+    if (float(hash_u32(p.seed ^ 0x6C696768u) >> 8) * (1.0 / 16777216.0) >= fraction) return;
     uint mine;
     InterlockedAdd(particle_states[slot].lights, 1u, mine);
-    uint most = particle_emitters[slot].light_limit.x;
     if (most != 0u && mine >= most) return;
     uint at;
     InterlockedAdd(particle_queue[PARTICLE_LIGHTS_WORD], 1u, at);

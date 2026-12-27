@@ -29,6 +29,7 @@ import shaders "plugins:vfx/runtime/shaders"
 Emitters_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),
+    names:core.Table(core.Name),
     emitters:core.Table(Particle_Emitter),
     remotes:core.Table(core.Remote),
     worlds:core.Table(core.World_Transform),
@@ -799,7 +800,7 @@ large_sorted_effects_keep_their_requested_capacity :: proc(t:^testing.T) {
     defer pool_free(&pool)
     info:Emitter_Info
     desc:=Emitter_Desc{id=1,capacity=4096,spec=&info}
-    desc.info.render,desc.info.sort=.Ribbon,true
+    desc.info.render,desc.info.sort=.Ribbon,.On
     if !testing.expect(t,pool_put(&pool,&desc)) {return}
     testing.expect_value(t,pool.slots[pool_slot_find(&pool,desc.id)].capacity,desc.capacity)
 }
@@ -1971,10 +1972,12 @@ each_layer_uses_history_only_when_an_input_requires_it :: proc(t:^testing.T) {
         {listener=true,reason=.Channel_Listener},
         {info={rate_over_distance=2},reason=.Distance_Emission},
         {moved=true,reason=.World_Space_Moving},
-        {info={sort=true},reason=.Depth_Sort},
+        {info={blend=.Alpha,sort=.On},reason=.Depth_Sort},
         {info={render=.Light},reason=.Particle_Lights},
         {info={light={intensity=1,range=2}},reason=.Particle_Lights},
-        {info={light={intensity=1}}},
+        {info={light={intensity=1}},reason=.Particle_Lights}, // its range follows its intensity
+        {info={light={range=2}}},
+        {info={blend=.Additive,sort=.On}},
         {overflow=true,reason=.Birth_Windows},
     }) {
         fields:Gpu_Fields
@@ -2813,4 +2816,131 @@ draw_candidates_follow_bounds_views_and_swapped_slots :: proc(t:^testing.T) {
         }
     }
     testing.expect_value(t,tracker.total_allocation_count,before)
+}
+
+// Without a cull_distance, an emitter that loops waits once all of it is a few
+// pixels, farther the larger it is; not one whose reach is not known, that
+// lights, that plays once or whose births come from a channel. A distance
+// given is taken as it is, and a negative one is none.
+@(test)
+emitters_wait_by_themselves_where_nothing_of_them_shows :: proc(t:^testing.T) {
+    puff:=effect.Particle_Info{lifetime=1,size=0.2,speed=0.2,scale=1}
+    e:=emission_of(nil,&puff)
+    small:=cull_distance_of(&e,1,true)
+    testing.expect(t,small>=CULL_LEAST && small<1000)
+    testing.expect_value(t,cull_distance_of(&e,1,false),f32(0))
+    testing.expect(t,abs(cull_distance_of(&e,{1,4,1},true)-4*small)<1e-2*small)
+    speck:=effect.Particle_Info{lifetime=0.1,size=0.01,scale=1}
+    e=emission_of(nil,&speck)
+    testing.expect_value(t,cull_distance_of(&e,1,true),CULL_LEAST)
+    Case :: struct {name:string,change:proc(m:^effect.Particle_Info),distance:f32}
+    for c in ([]Case{
+        {"a distance",proc(m:^effect.Particle_Info) {m.cull_distance=12},12},
+        {"no distance",proc(m:^effect.Particle_Info) {m.cull_distance= -1},0},
+        {"a program",proc(m:^effect.Particle_Info) {m.program[0]='p'},0},
+        {"a light",proc(m:^effect.Particle_Info) {m.light.intensity=10},0},
+        {"a light layer",proc(m:^effect.Particle_Info) {m.render=.Light},0},
+        {"a surface",proc(m:^effect.Particle_Info) {m.shape=.Surface},0},
+        {"a mesh",proc(m:^effect.Particle_Info) {m.render=.Mesh},0},
+        {"a sub effect",proc(m:^effect.Particle_Info) {m.trigger,m.sub_particle=.Death,{1,2}},0},
+    }) {
+        info:=puff
+        c.change(&info)
+        e=emission_of(nil,&info)
+        testing.expectf(t,cull_distance_of(&e,1,true)==c.distance,"%s: %f",c.name,cull_distance_of(&e,1,true))
+    }
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
+    f.sources.count=1
+    at:=[3]f32{1e5,0,0}
+    looping:=fixture_emitter(f,Particle_Emitter{active=true,loop=true},at)
+    once:=fixture_emitter(f,Particle_Emitter{active=true},at)
+    listening:=fixture_emitter(f,Particle_Emitter{active=true,loop=true},at)
+    channel:Particle_Channel
+    base.text_set(channel.name[:],"impacts")
+    core.add(&f.listeners,listening,channel)
+    fixture_settle(f)
+    fixture_tick(f,TICK)
+    testing.expect(t,clock_find(&f.clocks,looping).culled)
+    testing.expect(t,!clock_find(&f.clocks,once).culled && !clock_find(&f.clocks,listening).culled)
+}
+
+// Bursts of the cycles a life spans are alive together where the effect loops.
+@(test)
+a_capacity_holds_the_bursts_of_every_cycle_alive :: proc(t:^testing.T) {
+    info:=effect.Particle_Info{duration=0.5,lifetime=2}
+    info.bursts[0]={count=100}
+    e:=emission(info)
+    clock:Emitter_Clock
+    for _ in 0..<60*4 {emission_step(&clock,&e,true,true,{},1.0/60)}
+    alive:=u32(0)
+    for b in clock.births[:clock.birth_count] {if b.time>clock.time-2 {alive+=b.count}}
+    testing.expect(t,alive>=400 && emitter_capacity(&info)>=alive)
+    testing.expect(t,emitter_capacity(&info,false)>=100 && emitter_capacity(&info,false)<200)
+}
+
+// A resource bound to nothing is the entity of its name nearest around its
+// emitter, if there is only one there.
+@(test)
+resources_without_a_binding_find_the_entity_of_their_name :: proc(t:^testing.T) {
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
+    make_child :: proc(f:^Emitters_Fixture,parent:core.Entity,name:string) -> core.Entity {
+        e:=fixture_emitter(f,{})
+        named:core.Name
+        base.text_set(named.text[:],name)
+        core.add(&f.names,e,named)
+        if parent!=core.NONE {core.add(&f.parents,e,core.Parent{entity=parent})}
+        return e
+    }
+    root:=make_child(f,core.NONE,"Root")
+    far:=make_child(f,root,"Blade Tip")
+    sword:=make_child(f,root,"Sword")
+    emitter:=make_child(f,sword,"Blade Tip")
+    near:=make_child(f,sword,"blade_tip")
+    twin,other:=make_child(f,root,"Twin"),make_child(f,root,"twin")
+    fixture_settle(f)
+    core.hierarchy_settle(&f.hierarchy,&f.parents,&f.entities)
+    find :: proc(f:^Emitters_Fixture,e:core.Entity,name:string) -> core.Entity {
+        return resource_named(core.ref(&f.hierarchy),core.read(&f.names),e,base.name_hash(name))
+    }
+    testing.expect_value(t,find(f,emitter,"blade_tip"),near)
+    testing.expect_value(t,find(f,twin,"blade_tip"),core.NONE)
+    testing.expect_value(t,find(f,near,"root"),root)
+    testing.expect_value(t,find(f,emitter,"twin"),core.NONE)
+    testing.expect_value(t,find(f,emitter,"nothing"),core.NONE)
+    testing.expect(t,far!=other)
+    // One given wins over the one that would be found.
+    core.edit(&f.worlds,near).transform.position={1,2,3}
+    core.edit(&f.worlds,far).transform.position={4,5,6}
+    shown:Emitter_Shown
+    shown.needs.resources[0]={name=base.name_hash("blade_tip"),kind=.Transform}
+    for given in ([2]core.Entity{core.NONE,far}) {
+        em:Particle_Emitter
+        if given!=core.NONE {testing.expect(t,binding_set(&em,"blade_tip",entity=given))}
+        shown.resource_placed={}
+        rows:=emitter_resources(&f.sync,&shown,&em,&Particle_Bindings{},emitter,nil,nil,core.read(&f.meshes),core.read(&f.worlds),{0,1},FRAME,nil,nil,&f.problems,core.ref(&f.hierarchy),core.read(&f.names))
+        testing.expect_value(t,rows[1].kind,Resource_Kind.Transform)
+        testing.expect_value(t,rows[1].transform[0,3],f32(1 if given==core.NONE else 4))
+    }
+}
+
+// A pool whose size is left to the emitters grows to a power of two that holds
+// what found no room, while the device takes it.
+@(test)
+a_pool_grows_for_the_emitter_that_found_no_room :: proc(t:^testing.T) {
+    sync:=new(Particle_Sync)
+    defer free(sync)
+    defer particle_sync_free(sync)
+    if !testing.expect(t,pool_make(&sync.pool,1024)) {return}
+    spec:Emitter_Info
+    first,shown:=Emitter_Desc{id=1,capacity=900,spec=&spec},Emitter_Shown{desc={id=2,capacity=3000,spec=&spec}}
+    testing.expect(t,pool_put(&sync.pool,&first) && !pool_put(&sync.pool,&shown.desc))
+    testing.expect(t,!pool_grow(sync,pool_data_bytes(2048),&shown) && sync.grown==0,"the device takes no larger one")
+    testing.expect(t,pool_grow(sync,max(u64),&shown))
+    testing.expect_value(t,sync.grown,u32(4096))
+    testing.expect(t,pool_frame(&sync.pool,0,sync.grown,max(u64),false,true))
+    testing.expect(t,pool_put(&sync.pool,&first) && pool_put(&sync.pool,&shown.desc))
+    sync.pool.refused=8192
+    testing.expect(t,!pool_grow(sync,max(u64),&shown),"a refused one is not asked again")
 }

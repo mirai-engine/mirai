@@ -194,7 +194,7 @@ fields_affect :: proc(f:^Gpu_Fields,d:^Emitter_Desc) -> bool {
     wind:=d.info.drag!=0 && f.wind.count.x>0
     if !gravity && !wind {return false}
     center:=[3]f32{d.transform[0,3],d.transform[1,3],d.transform[2,3]}
-    radius:=emitter_reach(d,linalg.length(GRAVITY),0,0)
+    radius:=emitter_reach(&d.info,transform_stretch(d.transform),d.mesh_extent,linalg.length(GRAVITY),0,0)
     meets :: proc(volumes:[]volume.Gpu_Volume,center:[3]f32,radius:f32) -> bool {
         for &v in volumes {
             if v.kind.x>=volume.VOLUME_NONE {continue}

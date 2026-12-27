@@ -62,7 +62,7 @@ births_cap :: proc(births:[]Particle_Birth,skip:^[SPAWNS]u32,excess:u64) {
     skip^=kept
 }
 
-stateless_spawns_from_clock :: proc(info:^effect.Particle_Info,clock:^Emitter_Clock,
+stateless_spawns_from_clock :: proc(info:^effect.Particle_Info,clock:^Emitter_Clock,most:u32=0,
 ) -> (spawns:[SPAWNS]Particle_Spawn) {
     if clock==nil {return}
     low:=clock.time-f64(max(info.lifetime.x,info.lifetime.y,0.001))
@@ -73,7 +73,7 @@ stateless_spawns_from_clock :: proc(info:^effect.Particle_Info,clock:^Emitter_Cl
         skip[i]=births_through(b,low)
         total+=u64(b.count-skip[i])
     }
-    capacity:=u64(emitter_capacity(info))
+    capacity:=u64(most if most>0 else emitter_capacity(info))
     if total>capacity {births_cap(births,&skip,total-capacity)}
     n:=0
     for b,i in births {
@@ -100,7 +100,7 @@ emitter_schedule :: proc(d:^Emitter_Desc,clock:^Emitter_Clock,sync:^Particle_Syn
     if clock==nil {return}
     d.age,d.born=f32(clock.time),u32(started^)
     if d.stateless || previous {
-        d.spawns=stateless_spawns_from_clock(&d.info,clock)
+        d.spawns=stateless_spawns_from_clock(&d.info,clock,d.capacity)
         started^=clock.emitted
     } else {
         d.spawns=births_since(clock,started)

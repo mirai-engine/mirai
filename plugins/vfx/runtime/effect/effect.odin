@@ -2,6 +2,7 @@ package effect
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:strconv"
@@ -41,6 +42,9 @@ Particle_Render :: enum u32 {Billboard,Velocity,Horizontal,Ribbon,Mesh,Beam,Ligh
 // A Mesh particle blends as the alpha mode of its material says.
 Particle_Blend :: enum u32 {Additive,Alpha,Multiply,Distort}
 Particle_Collision :: enum u32 {None,World}
+// Whether blended particles are drawn back to front (particle_sorted). Auto:
+// where the order shows.
+Particle_Sort :: enum u32 {Auto,On,Off}
 // Where particles of a layer may live: Any anywhere, Air only outside fluids
 // (dying/splashing on entering fluid), Fluid only inside fluids (dying on
 // leaving fluid, e.g. underwater bubbles popping at the surface).
@@ -85,14 +89,14 @@ Particle_Gradient :: struct {
 // GPU moves them and light what the lights without shadows light. Their color
 // and intensity follow those of each particle at its age (its color, by
 // color_over_life), and its Vfx program may give its own
-// (Mirai_Vfx_Visual.light_*). intensity or range of 0: none, at no cost,
-// unless a Light layer's program gives them.
+// (Mirai_Vfx_Visual.light_*). An intensity of 0: none, at no cost, unless a
+// Light layer's program gives them.
 Particle_Light :: struct {
     color:[3]f32 `mirai:"color"`,          // tint; {0,0,0}: the color of each particle
     intensity:f32 `mirai:"min=0,unit=cd"`, // at an alpha of 1 of the particle; 0 disables
-    range:f32 `mirai:"min=0,unit=m"`,      // attenuation range; 0 disables
+    range:f32 `mirai:"min=0,unit=m"`,      // attenuation range; 0: as far as the intensity of each light shows
     radius:f32 `mirai:"min=0,unit=m"`,     // source sphere radius, which widens its highlights
-    fraction:f32 `mirai:"min=0,max=1"`,    // of the particles that give one, picked by their seed; 0: all
+    fraction:f32 `mirai:"min=0,max=1"`,    // of the particles that give one, picked by their seed; 0: as many as max_lights and the world leave them, all where they fit
     max_lights:u16,                        // of an emitter at once; 0: as many as the world shows (vfx.Particle_Settings.max_lights)
     indirect:f32 `mirai:"min=0"`,          // indirect GI bounce multiplier
     scattering:f32 `mirai:"min=0"`,        // volumetric fog scattering multiplier
@@ -111,7 +115,7 @@ Particle_Info :: struct {
     prewarm:bool,                             // a looping instance starts as if it had run a whole life
     max_instances:u16,                        // of the primary layer: emitters of the effect that run at once, those nearest a simulation source (scene.Simulation_Sources); the others pause and are not drawn; 0: all
     max_particles:u32,                        // alive at once; 0: what the rate, the bursts and the lifetime need (an effect whose program gives its births says it)
-    cull_distance:f32 `mirai:"min=0,unit=m"`, // of the primary layer: its emitters farther than this from every simulation source pause and are not drawn; 0: at any distance
+    cull_distance:f32 `mirai:"min=-1,unit=m"`, // of the primary layer: its emitters farther than this from every simulation source pause and are not drawn; 0: once the whole effect is a few pixels, if it loops, gives no lights and has a known reach; negative: at any distance
     rate:f32 `mirai:"min=0,unit=1/s"`,
     rate_over_distance:f32 `mirai:"min=0,unit=1/m"`, // per metre the entity travels
     bursts:[PARTICLE_BURSTS]Particle_Burst,
@@ -155,7 +159,7 @@ Particle_Info :: struct {
     blend:Particle_Blend,
     distortion:f32 `mirai:"min=0,unit=m"`,    // Distort: how far it shifts what is behind it, at the particle, along the slope of its normal map or of its puff
     lit:bool,                                 // the sun, the lights and the light probes light it
-    sort:bool,                                // blended particles drawn back to front
+    sort:Particle_Sort,                       // blended particles drawn back to front; those that add or multiply never need it
     material:base.Asset_Id,                   // its base color texture is the flipbook; none: a soft puff
     meshes:[PARTICLE_MESHES]base.Asset_Id,    // of Mesh particles, each picked by its weight; none: a cube
     mesh_weights:[PARTICLE_MESHES]f32 `mirai:"min=0"`, // how often each of meshes is picked; all 0: each as often
@@ -303,6 +307,7 @@ particle_info_problem :: proc(p:^Particle_Info,coupled:bool) -> Particle_Problem
     if p.shape>max(Particle_Shape) {return {"shape","Use Point, Sphere, Hemisphere, Cone, Box, Circle, Line, Surface or Cylinder"}}
     if p.render>max(Particle_Render) {return {"render","Use Billboard, Velocity, Horizontal, Ribbon, Mesh, Beam or Light"}}
     if p.blend>max(Particle_Blend) {return {"blend","Use Additive, Alpha, Multiply or Distort"}}
+    if p.sort>max(Particle_Sort) {return {"sort","Use Auto, On or Off"}}
     if p.distortion<0 {return {"distortion","Use a distance of zero or more metres"}}
     if p.flipbook_motion_scale<0 {return {"flipbook_motion_scale","Use a scale of zero or more; 0 keeps the frames still"}}
     if p.flipbook_mode>max(Particle_Flipbook_Mode) {
@@ -321,16 +326,15 @@ particle_info_problem :: proc(p:^Particle_Info,coupled:bool) -> Particle_Problem
     for scale in p.scale {if scale<0 {return {"scale","Use scales of zero or more; 0 keeps that axis at 1"}}}
     if p.ribbon_tile<0 {return {"ribbon_tile","Use a length of zero or more metres; 0 spans the texture over the whole ribbon"}}
     for weight in p.mesh_weights {if weight<0 {return {"mesh_weights","Use weights of zero or more"}}}
-    if coupled && p.render==.Mesh && p.sort {
+    if coupled && p.render==.Mesh && p.sort==.On {
         meshes:=0
         for id in p.meshes {meshes+=1 if id!={} else 0}
-        if meshes>1 {return {"sort","A sorted effect draws one mesh back to front: keep one of meshes, or turn sort off"}}
+        if meshes>1 {return {"sort","A sorted effect draws one mesh back to front: keep one of meshes, or leave sort at Auto"}}
     }
     if p.trigger>max(Particle_Event) {return {"trigger","Use None, Death, Collision or Trail"}}
     if p.emission_mode>max(asset.Emission_Mode) {return {"emission_mode","Use Physical or Relative"}}
     if len(serial.text_field(p.program[:]))==len(p.program) {return {"program","Name the program in fewer than 64 bytes"}}
     if p.duration<0 {return {"duration","Use a duration of zero or more seconds"}}
-    if p.cull_distance<0 {return {"cull_distance","Use a distance of zero or more metres; 0 runs its emitters at any distance"}}
     if p.rate<0 || p.rate_over_distance<0 {return {"rate","Use rates of zero or more"}}
     for size in p.shape_size {if size<0 {return {"shape_size","Use sizes of zero or more"}}}
     if p.shape_angle<0 {return {"shape_angle","Use an angle of zero or more"}}
@@ -373,6 +377,21 @@ particle_scale :: proc "contextless" (info:^Particle_Info) -> [3]f32 {
     return scale
 }
 
+// Particles alive at once at most, by the rate, the bursts and the lifetime.
+// loops: the bursts of the cycles a life spans are alive together.
+particle_alive :: proc "contextless" (info:^Particle_Info,loops:=true) -> f32 {
+    longest:=max(info.lifetime[0],info.lifetime[1],0.001)
+    total:=info.rate*longest
+    cycles:=math.floor(longest/max(info.duration,0.001))+1 if loops else 1
+    for burst in info.bursts {
+        repeats:=f32(1)
+        if burst.interval>0 {repeats=min(f32(max(burst.cycles,1)),math.floor(longest/burst.interval)+1)}
+        total+=f32(burst.count)*repeats*cycles
+    }
+    if info.rate_over_distance>0 {total+=info.rate_over_distance*longest*20}
+    return total
+}
+
 particle_curl_rate :: proc "contextless" (info:^Particle_Info) -> f32 {
     return 4*(1+max(info.noise_frequency,0)+abs(info.noise_speed))
 }
@@ -392,7 +411,8 @@ particle_curl_bounds :: proc "contextless" (info:^Particle_Info) -> (reach,speed
 particle_field_applies :: proc(info:^Particle_Info,top:string) -> bool {
     switch top {
     case "blend": return info.render!=.Light
-    case "lit","sort","material","soft","scale": return info.render!=.Light
+    case "sort": return info.render==.Mesh || info.blend==.Alpha && info.render!=.Light && info.render!=.Ribbon
+    case "lit","material","soft","scale": return info.render!=.Light
     case "distortion": return info.blend==.Distort && info.render!=.Light
     case "flipbook","flipbook_mode","flipbook_speed","flipbook_motion","flipbook_motion_scale":
         return info.render!=.Mesh && info.render!=.Light
