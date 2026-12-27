@@ -31,6 +31,10 @@ uint work_count(uint slot) {
     case 4u: return particle_states[slot].live_count[params.parity];
     case 10u: return (range.w & PARTICLE_FLAG_LIT) != 0u ?
         particle_states[slot].live_count[params.parity] : 0u;
+    case 11u:
+        // The list of the view starts empty (particle_cull).
+        particle_states[slot].instance_count = 0u;
+        return particle_states[slot].live_count[params.parity];
     default: break;
     }
     Particle_Stage stage = particle_stage_of(slot, params.stage);

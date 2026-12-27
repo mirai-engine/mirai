@@ -119,6 +119,10 @@ Simulation, lights and sorting go in `Simulate`; opaque meshes in `Lit`; the res
 the volumes. Unlit sprites cost much less than lit ones, and one with a normal map or a Surface
 program is shaded per pixel.
 
+Each view sorts and draws only the sprites of a large sorted emitter that reach it
+(`particle_cull`); simulation and particle lights keep every particle. Unsorted ones are drawn
+whole: the test costs more than the vertices it saves.
+
 ### Distortion
 
 `Distort` moves the image behind, once for all, and never drags what is in front.

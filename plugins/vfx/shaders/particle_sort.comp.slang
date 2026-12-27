@@ -186,9 +186,11 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     bool view = params.mode != 0u;
     uint slot = view ? particle_sort_slots[group.x] : particle_queue[SORT_AT / 4u + 4u + group.x];
     uint t = local.x;
-    uint alive = particle_states[slot].alive;
+    uint kind = particle_emitters[slot].kinds.y;
+    // Of sprites, those the view lists (particle_cull).
+    uint alive = view && kind <= PARTICLE_RENDER_HORIZONTAL ? particle_states[slot].instance_count : particle_states[slot].alive;
     if (alive < 2u) return;
-    bool ribbon = particle_emitters[slot].kinds.y == PARTICLE_RENDER_RIBBON;
+    bool ribbon = kind == PARTICLE_RENDER_RIBBON;
     uint base = particle_emitters[slot].range.x;
     uint capacity = particle_emitters[slot].program.y;
     uint drawn = capacity + base;

@@ -379,6 +379,7 @@ Pool :: struct {
     step:u64,                // steps simulated: the half of the events each one writes
     made:bool,               // the buffers have the size of capacity
     origin:[3]f32,           // what the places its buffers keep are relative to: the origin of the renderer when they last moved
+    listed:Listed_View,      // the view the drawn lists of the sprites were made for last
     left_out:core.Entity,    // the views draw none of its emitters: an audit counts the pixels they drew; NONE: none is left out
     gpu:[]Gpu_Emitter,       // the rows of the table of emitters, as the GPU has them once those of dirty are written
     frame_bytes:[dynamic]u8, // header, grids, volumes, resources, stages and channel births
@@ -1080,7 +1081,7 @@ emitter_lights :: proc "contextless" (d:^Emitter_Desc) -> bool {
 // asked again when the shaders are, or when the renderer takes another
 // variant of a stage (the one particle_simulate gives changes).
 Particle_Pipelines :: struct {
-    shift,data_copy,begin,emit,simulate,light,finish,sort,mesh_draws,surface,bones,stage,volume_light,world_texture,volume:erender.Pipeline,
+    shift,data_copy,begin,emit,simulate,light,finish,sort,cull,mesh_draws,surface,bones,stage,volume_light,world_texture,volume:erender.Pipeline,
     reads_normal:bool,
     groups:[dynamic]Program_Group, // first: emitters without a program
     by_program:map[u32]int,
@@ -1249,6 +1250,7 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         p.finish=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_finish",name="particle finish"})
         p.mesh_draws=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_mesh_draws",name="particle mesh LOD"})
         p.sort=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_sort",name="particle sort"})
+        p.cull=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_cull",name="particle cull"})
         p.surface=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_surface",name="particle surface"})
         p.bones=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_bones",name="particle bones"})
         p.stage=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_stage",name="particle stage"})
@@ -1271,7 +1273,7 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         ready&&=p.volume_light!=0 && p.volume!=0
     }
     if !ready || simulate==0 || p.shift==0 || p.begin==0 || p.emit==0 || p.finish==0 ||
-       p.sort==0 || p.mesh_draws==0 || p.surface==0 || p.bones==0 || p.stage==0 ||
+       p.sort==0 || p.cull==0 || p.mesh_draws==0 || p.surface==0 || p.bones==0 || p.stage==0 ||
        p.world_texture==0 {
         // Ask for the programs in the same frame so the renderer builds them together.
         programs_find(sync,app.renderer,app.assets)
@@ -1490,7 +1492,7 @@ pool_drawn :: proc(pool:^Pool) {
     pool.stateful_allocated||=pool.stateful_count>0
 }
 
-Work_Kind :: enum u32 {Reset, Prepare, Emit, Channel, Alive, Particles, Cells, Grid_Copy, Swap_Cells, Swap_Particles, Lit}
+Work_Kind :: enum u32 {Reset, Prepare, Emit, Channel, Alive, Particles, Cells, Grid_Copy, Swap_Cells, Swap_Particles, Lit, Listed}
 
 @(private)
 particle_work :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Params,span:Program_Span,kind:Work_Kind,pipeline:erender.Pipeline,mode:u32) {
@@ -1741,6 +1743,60 @@ mesh_draws_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,draws:[]Pool_D
     return true
 }
 
+// The view the sprites are culled and sorted for: both sides of its glass draw the same lists.
+@(private)
+Listed_View :: struct {
+    frame:u64,
+    projection:mm.Mat4,
+    eye:[3]f32,
+    texture:erender.Texture_Handle,
+}
+
+@(private)
+view_list :: proc(sync:^Particle_Sync,pass:^erender.Pass,draws:[]Pool_Draw,texture:erender.Texture_Handle) -> bool {
+    view:=Listed_View{pass.frame,pass.view_projection,pass.camera.position,texture}
+    if sync.pool.listed==view {return true}
+    sync.pool.listed={}
+    if !view_cull(sync,pass,draws) || !view_sort(sync,pass,draws) {return false}
+    sync.pool.listed=view
+    return true
+}
+
+// Whether the GPU lists the sprites of an emitter that reach each view before it
+// sorts them. Only the sort pays for it: finding those out of view costs more
+// than the vertices they would take.
+@(private)
+emitter_listed :: proc "contextless" (s:^Pool_Slot) -> bool {
+    info:=&s.desc.info
+    #partial switch info.render {
+    case .Billboard,.Velocity,.Horizontal: return info.sort && s.capacity>=LISTED_MIN
+    }
+    return false
+}
+LISTED_MIN :: 4096 // particles: several tiles of the sort (SORT_TILE)
+
+@(private)
+view_cull :: proc(sync:^Particle_Sync,pass:^erender.Pass,draws:[]Pool_Draw) -> bool {
+    pool:=&sync.pool
+    // The rows of the frame particle_work reads: the slots alone.
+    rows:struct {frame:Gpu_Frame,slots:[EMITTER_CAPACITY]u32}
+    count:u32
+    for draw in draws {
+        if !emitter_listed(&pool.slots[draw.slot]) {continue}
+        rows.slots[count]=draw.slot
+        count+=1
+    }
+    if count==0 {return true}
+    rows.frame.slots=size_of(Gpu_Frame)
+    if bound,_:=pool_bind(pass,pool);!bound {return false}
+    erender.pass_buffer(pass,6,world_buffer(sync))
+    if !erender.pass_upload(pass,4,&rows,size_of(Gpu_Frame)+int(count)*size_of(u32)) {return false}
+    erender.pass_timestamp(pass,"particle cull")
+    params:=Simulate_Params{parity=u32(pool.step&1)}
+    particle_work(sync,pass,&params,{count=count},.Listed,sync.pipelines.cull,0)
+    return true
+}
+
 @(private)
 view_sort :: proc(sync:^Particle_Sync,pass:^erender.Pass,draws:[]Pool_Draw) -> bool {
     pool:=&sync.pool
@@ -1805,7 +1861,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
     if pass.world!=sync.world || !pool_drawable(pass,sync) || !pool.sprites {return}
     view:=pass.texture if pass.stage==.Effect else 0
     draws:=draw_list(pool,pass,false,view)
-    if len(draws)==0 || !mesh_draws_prepare(sync,pass,draws) || !view_sort(sync,pass,draws) {return}
+    if len(draws)==0 || !mesh_draws_prepare(sync,pass,draws) || !view_list(sync,pass,draws,view) {return}
     media:=erender.pass_media(pass,MEDIA_SLOT)
     erender.pass_blend_begin(pass,"particle sprites")
     state:=sprites_bind(pass,sync)

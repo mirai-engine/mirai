@@ -3937,3 +3937,158 @@ fluid_medium_culls_air_and_fluid_particles_at_surface :: proc(t: ^testing.T) {
 	testing.expect_value(t, count_by_id(&f.sync, late[0], 6), 8)
 	testing.expect_value(t, count_by_id(&f.sync, late[0], 7), 4)
 }
+
+// Two views, with glass and without, draw the same image whether the GPU lists the sprites that
+// reach each one (an emitter of LISTED_MIN) or draws them all (one below it),
+// those across the edges too. The list of a view holds each once, back to front,
+// and the living stay for the simulation.
+@(test)
+particle_sprites_listed_by_view_draw_the_same_image :: proc(t: ^testing.T) {
+	SIDE :: 128
+	COUNT :: LISTED_MIN - 24
+	f, initialized := gpu_fixture(t, 2 * SIDE, SIDE, taa = false, gi = false)
+	if !initialized {return}
+	r := &f.renderer
+	gpu.materials_set(r, {{base_color = 1, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
+	scene := [2]gpu.Instance_Desc {
+		{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {60, 60, 0.2}), tint = 0.1},
+		{object_id = 2, mesh = f.cube, transform = trs({0, 0, -6}, {4, 4, 0.05}), material = 1, tint = 1},
+	}
+	gpu.scene_set_environment(r, {}, {sky = 0.05})
+	views := [2]gpu.Frame_View {
+		{camera = test_camera({0, 0, 2}), rect = {0, 0, SIDE, SIDE}},
+		{camera = test_camera({3, 4, 0}, {-0.3, -0.6, -1}, 40), rect = {SIDE, 0, SIDE, SIDE}},
+	}
+	for render, k in ([4]effect.Particle_Render{.Billboard, .Velocity, .Horizontal, .Billboard}) {
+		// The first without glass.
+		gpu.scene_update(r, 0, scene[:min(k + 1, 2)], true)
+		images: [2][]u8
+		for capacity, listed in ([2]u32{COUNT, LISTED_MIN}) {
+			e := test_emitter(1, {0, 0, -7})
+			e.capacity, e.generation = capacity, u32(2 * k + listed)
+			e.info.shape, e.info.shape_size, e.info.speed = .Box, {12, 6, 3}, {0.5, 3}
+			e.info.lifetime, e.info.size, e.info.stretch = 1e3, {0.02, 1.2}, 0.2
+			e.info.blend, e.info.sort, e.info.render, e.info.intensity = .Alpha, true, render, 0.5
+			e.info.colors = {{1, 0.2, 0.1, 0.6}, {0.1, 0.3, 1, 0.6}}
+			for i in 0 ..< 6 {
+				e.spawns = test_burst(COUNT) if i == 0 else {}
+				testing.expect(t, frame_emitters(f, &f.sync, {e}, 1.0 / 60))
+				if !testing.expect(t, gpu.renderer_frame(r, {views = views[:], time = f32(i) / 60}), r.error) {return}
+			}
+			pixels, _, _, ok := gpu.renderer_capture(r, context.temp_allocator)
+			if !testing.expect(t, ok, r.error) {return}
+			images[listed] = pixels
+			pool := &f.sync.pool
+			slot := pool_slot_find(pool, e.id)
+			if !testing.expect(t, slot >= 0) {return}
+			states := make([]Gpu_State, slot + 1, context.temp_allocator)
+			lists := make([]u32, 2 * pool.capacity, context.temp_allocator)
+			particles := make([]Gpu_Particle, pool.capacity, context.temp_allocator)
+			testing.expect(t, gpu.extension_buffer_read(r, f.sync.world, pool_buffer(pool, .State), 0, slice.to_bytes(states)))
+			testing.expect(t, gpu.extension_buffer_read(r, f.sync.world, pool_buffer(pool, .Lists), 0, slice.to_bytes(lists)))
+			testing.expect(t, gpu.extension_buffer_read(r, f.sync.world, pool_buffer(pool, .Particles), 0, slice.to_bytes(particles)))
+			state := states[slot]
+			drawn := state.draw[1]
+			testing.expect_value(t, state.live_count[pool.step & 1], u32(COUNT))
+			testing.expectf(t, drawn == COUNT if listed == 0 else drawn > 0 && drawn < COUNT, "%v capacity %d draws %d", render, capacity, drawn)
+			seen := make(map[u32]bool, context.temp_allocator)
+			nearest := max(f32)
+			for index in lists[pool.capacity + pool.slots[slot].offset:][:min(drawn, COUNT)] {
+				testing.expect(t, !(index in seen))
+				seen[index] = true
+				depth := linalg.dot(particles[index].position, linalg.normalize(views[1].camera.forward))
+				testing.expectf(t, depth <= nearest + 1e-3, "back to front: %f after %f", depth, nearest)
+				nearest = depth
+			}
+		}
+		most := 0
+		for value, i in images[0] {most = max(most, abs(int(value) - int(images[1][i])))}
+		bright := 0
+		for value in images[0] {if value > 40 {bright += 1}}
+		testing.expect(t, bright > SIDE * SIDE, "the sprites show")
+		testing.expectf(t, most <= 1, "%v: a channel differs by %d", render, most)
+	}
+}
+
+// Optional, on an idle GPU and one thread:
+// -define:VFX_BENCH_PARTICLES=100000 -define:ODIN_TEST_THREADS=1.
+VFX_BENCH_PARTICLES :: #config(VFX_BENCH_PARTICLES, 0)
+
+// A thin box of still particles across the middle of the view, a share of it in the view.
+@(private = "file")
+wide_box :: proc(count: u32, share, size: f32, sorted: bool) -> Emitter_Desc {
+	e := test_emitter(1, {0, 0, -10})
+	e.capacity = count
+	e.info.shape, e.info.shape_size = .Box, {10.26 / share, 5.2, 0.05}
+	e.info.lifetime, e.info.size, e.info.intensity = 1e6, size, 0.01
+	if sorted {e.info.blend, e.info.sort = .Alpha, true}
+	return e
+}
+
+// What the views of 100000 particles in one emitter cost with 10, 50 and 100 %
+// of them in view: all they dispatch before their draw ("particle view") and
+// the draw. Sprites of 2 pixels are all vertices; those of 28, overdraw.
+@(test)
+bench_particle_views :: proc(t: ^testing.T) {
+	when VFX_BENCH_PARTICLES == 0 {return} else {
+		WIDTH :: 1920
+		HEIGHT :: 1080
+		WARM :: rhi.MAX_FRAMES_IN_FLIGHT + 6
+		SAMPLES :: 25
+		f, initialized := gpu_fixture(t, 2 * WIDTH, HEIGHT, taa = false, gi = false)
+		if !initialized {return}
+		r := &f.renderer
+		rhi.timestamps_want(f.device, true)
+		defer rhi.timestamps_want(f.device, false)
+		gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, -50, 0}, 1)}}, true)
+		gpu.scene_set_environment(r, {}, {sky = 0.02})
+		mark :: proc(pass: ^erender.Pass, user: rawptr) {erender.pass_timestamp(pass, "particle view")}
+		Load :: struct {name: string, count: u32, size: f32, sorted: bool}
+		loads := [?]Load {
+			{"2 px", VFX_BENCH_PARTICLES, 0.02, false},
+			{"28 px", VFX_BENCH_PARTICLES, 0.3, false},
+			{"2 px sorted", VFX_BENCH_PARTICLES, 0.02, true},
+			{"2 px few", 2000, 0.02, false},
+		}
+		views := [2]gpu.Frame_View {
+			{camera = test_camera({}), rect = {0, 0, WIDTH, HEIGHT}},
+			{camera = test_camera({0, 0, -20}, {0, 0, 1}), rect = {WIDTH, 0, WIDTH, HEIGHT}},
+		}
+		// A box across the frustum: one emitter for all, so the CPU culls none.
+		for load in loads {for seen in 1 ..= 2 {for share in ([3]f32{0.1, 0.5, 1}) {
+			emitter := wide_box(load.count, share, load.size, load.sorted)
+			emitter.generation = u32(share * 10) + u32(seen) * 100
+			before, draw, frame: [SAMPLES]f32
+			for i in 0 ..< WARM + SAMPLES {
+				emitter.spawns = test_burst(load.count) if i == 0 else {}
+				erender.frame_node(f.app.renderer, {stage = .Blend, name = "particle view", record = mark})
+				testing.expect(t, frame_emitters(f, &f.sync, {emitter}, 1.0 / 60))
+				if !testing.expect(t, gpu.renderer_frame(r, {views = views[:seen], time = f32(i) / 60}), r.error) {return}
+				if i < WARM {continue}
+				stats := gpu.renderer_stats(r)
+				frame[i - WARM] = stats.gpu_ms
+				for timing in stats.timings {
+					switch timing.name {
+					case "particle view", "particle cull": before[i - WARM] += timing.ms
+					case "particle sprites": draw[i - WARM] += timing.ms
+					}
+				}
+			}
+			both: [SAMPLES]f32
+			for &ms, i in both {ms = before[i] + draw[i]}
+			for values in ([][]f32{before[:], draw[:], both[:], frame[:]}) {slice.sort(values)}
+			// How many the CPU finds in the last view, and how many it drew.
+			rhi.device_wait_idle(f.device)
+			particles := make([]Gpu_Particle, load.count, context.temp_allocator)
+			states := make([]Gpu_State, 1, context.temp_allocator)
+			gpu.extension_buffer_read(r, f.sync.world, pool_buffer(&f.sync.pool, .Particles), 0, slice.to_bytes(particles))
+			gpu.extension_buffer_read(r, f.sync.world, pool_buffer(&f.sync.pool, .State), 0, slice.to_bytes(states))
+			inside := 0
+			for p in particles {if abs(p.position.x) < abs(p.position.z - views[seen - 1].camera.position.z) * math.tan(math.to_radians(f32(30))) * WIDTH / HEIGHT {inside += 1}}
+			testing.expectf(t, int(states[0].draw[1]) >= inside, "%d drawn of %d in view", states[0].draw[1], inside)
+			M :: SAMPLES / 2
+			fmt.printfln("BENCH %-11s | %6d | %d view | %3.0f %% | in view %6d | drawn %6d | before %.3f | draw %.3f | both %.3f ms | frame %.3f ms |",
+				load.name, load.count, seen, share * 100, inside, states[0].draw[1], before[M], draw[M], both[M], frame[M])
+		}}}
+	}
+}

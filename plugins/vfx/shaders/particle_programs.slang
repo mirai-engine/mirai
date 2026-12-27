@@ -519,6 +519,10 @@ Particle_Look particle_draw_look(uint slot, uint index) {
 // of the particle along each axis: that of its effect by that of its program.
 bool particle_look_turned(Particle_Look look) { return dot(look.orientation, look.orientation) > 0.0; }
 float3 particle_look_scale(uint slot, Particle_Look look) { return particle_scale(slot) * look.scale; }
+// Half the least width a sprite at center is drawn with, metres: a pixel to each side.
+float particle_sprite_least(float3 center) {
+    return 2.0 * abs(view_clip(center).w) / max(abs(frame.proj[1][1]) * frame.resolution.y, 1.0);
+}
 // Every vertex path consumes the same particle and draw look.
 bool particle_vertex(uint slot, uint instance, out Particle p, out Particle_Look look,
                      out float4 pose, out Particle launch) {

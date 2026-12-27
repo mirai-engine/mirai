@@ -199,7 +199,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         // by the share of it the particle covers: a hairline streak or spark is
         // seen every frame with the light it has instead of falling between
         // pixel centres.
-        float pixel = 2.0 * abs(view_clip(center).w) / max(abs(frame.proj[1][1]) * frame.resolution.y, 1.0);
+        float pixel = particle_sprite_least(center);
         float2 drawn = max(abs(extent), float2(pixel));
         share = (abs(extent.x) / drawn.x) * (abs(extent.y) / drawn.y);
         if (abs(extent.x) < pixel) uv.x = 0.5;
