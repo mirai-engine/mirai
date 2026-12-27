@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:testing"
 import "core:time"
 import cmath "core:math"
+import "mirai:std/base"
 
 // 200 hulls of 12 sides lying on their side, floating in the sea, against the same hulls lying on a floor
 // with no fluid. Nothing sleeps, so both pay for every body in every step.
@@ -183,4 +184,80 @@ bench_spectra :: proc(t:^testing.T) {
         best=min(best,time.duration_milliseconds(time.tick_since(lap)))
     }
     fmt.printfln("BENCH spectrum exact surface of %v modes at a place: %.3f ms",len(kept),best)
+}
+
+// A sea of 8 waves of Gerstner with `volumes` pools in it and as many dry rooms, 12 m apart, 256 boxes that
+// float among them and 4096 places asked: what the places take, what finding the waters of the bodies takes and
+// what a step takes, on one thread. The hashes are of every answer and of the state after the last step: a
+// change of how the fluids are found keeps both.
+@(test)
+bench_fluid_volumes :: proc(t:^testing.T) {
+    if !PHYSICS_BENCH {return}
+    PROBES :: 4096
+    for volumes in ([3]int{1,64,512}) {
+        w:=new(World)
+        defer free(w)
+        world:=world_desc_default()
+        world.body_capacity,world.shape_capacity,world.contact_capacity,world.joint_capacity=512,512,2048,16
+        world.fluid_capacity,world.sleep_disabled=1+2*volumes,true
+        if !testing.expect(t,world_init(w,world)) {return}
+        defer world_destroy(w)
+        waves:Fluid_Waves
+        waves.count,waves.steepness=FLUID_WAVES,0.6
+        for i in 0..<FLUID_WAVES {
+            angle,length:=0.4*f32(i)-1.4,60/(1+0.6*f32(i))
+            waves.waves[i]={direction={cmath.cos(angle),cmath.sin(angle)},length=length,amplitude=0.012*length,
+                speed=cmath.sqrt(SPECTRUM_GRAVITY*length/(2*PI)),phase=f32(i)}
+        }
+        testing.expect(t,fluid_create(w,{shape=.Plane,density=1025,waves=waves})!={})
+        side:=int(cmath.ceil(cmath.sqrt(f32(2*volumes))))
+        span:=12*f32(side)
+        for i in 0..<2*volumes {
+            center:=Vec3{12*f32(i%side)+6-0.5*span,0,12*f32(i/side)+6-0.5*span}
+            dry:=i&1==1
+            testing.expect(t,box_prism(w,center,{3,3,3},dry?0:1000,0.1*f32(i%7),dry?2:1)!={})
+        }
+        span=max(span,120)
+        place :: proc(i,count:int,span:f32) -> [2]f32 {
+            // The additive sequence of the plastic number: even over the square, the same everywhere.
+            x,z:=f64(i)*0.7548776662466927,f64(i)*0.5698402909980532
+            return {f32(x-cmath.floor(x)-0.5)*span,f32(z-cmath.floor(z)-0.5)*span}
+        }
+        for i in 0..<256 {
+            at:=place(i,256,span)
+            solid(w,Box{{0.4,0.3,0.5}},{at.x,0.1,at.y},500)
+        }
+        for _ in 0..<60 {world_step(w,1.0/60)}
+        times:[3]^Bench_Times
+        for &kind in times {kind=new(Bench_Times)}
+        defer for kind in times {free(kind)}
+        answers:u64
+        for _ in 0..<BENCH_STEPS {
+            lap:=time.tick_now()
+            world_step(w,1.0/60)
+            bench_record(times[2],time.duration_milliseconds(time.tick_since(lap)),{})
+            lap=time.tick_now()
+            fluids_prepare(w)
+            bench_record(times[1],time.duration_milliseconds(time.tick_since(lap)),{})
+        }
+        samples:=make([]Fluid_Sample,PROBES)
+        defer delete(samples)
+        for _ in 0..<32 {
+            lap:=time.tick_now()
+            memo:Wave_Memo
+            for i in 0..<PROBES {
+                at:=place(i,PROBES,span)
+                samples[i],_=fluid_sample(w,{at.x,f32(i%5)-2,at.y},&memo)
+            }
+            bench_record(times[0],time.duration_milliseconds(time.tick_since(lap)),{})
+        }
+        for s in samples {
+            words:=[9]u32{transmute(u32)s.height,transmute(u32)s.normal.x,transmute(u32)s.normal.y,transmute(u32)s.normal.z,
+                transmute(u32)s.current.x,transmute(u32)s.current.y,transmute(u32)s.current.z,transmute(u32)s.density,u32(base.handle_index(base.Handle(s.fluid)))}
+            for word in words {answers=base.hash_u64(answers~u64(word))}
+        }
+        probes,prepare,step:=bench_result(times[0]),bench_result(times[1]),bench_result(times[2])
+        fmt.printfln("BENCH fluid volumes | %d wet + %d dry | %d places median %.3f ms (best %.3f) | waters of 256 bodies %.3f ms (best %.3f) | step %.3f ms (best %.3f) | answers %16x state %16x",
+            volumes,volumes,PROBES,probes.median,probes.best,prepare.median,prepare.best,step.median,step.best,answers,world_hash(w))
+    }
 }

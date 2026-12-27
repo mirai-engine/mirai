@@ -154,6 +154,7 @@ fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_H
     w.fluid_count+=1
     stamp(w,.Fluids,index)
     fluid_put(w,index,desc,points,w.fluids[index].generation+1)
+    fluid_index_put(w,index)
     refreshed:=fluid_spectra_refresh(w)
     assert(refreshed,"the grid of the sea was made before it")
     fluid_changed(w,w.fluids[index].bounds)
@@ -165,6 +166,7 @@ fluid_destroy :: proc(w:^World,h:Fluid_Handle) {
     if f==nil {return}
     fluid_changed(w,f.bounds)
     f^={generation=f.generation+1,next_free=w.fluid_free}
+    fluid_index_put(w,index)
     w.fluid_free=index
     w.fluid_count-=1
 }
@@ -180,6 +182,7 @@ fluid_set :: proc(w:^World,h:Fluid_Handle,desc:Fluid_Desc,points:[]Path_Point={}
     stamp(w,.Fluids,index)
     before:=f.bounds
     fluid_put(w,index,desc,points,f.generation)
+    fluid_index_put(w,index)
     refreshed:=fluid_spectra_refresh(w)
     assert(refreshed,"the grid of the sea was made before it")
     fluid_changed(w,before)
@@ -359,7 +362,7 @@ fluid_round :: #force_inline proc "contextless" (f:^Fluid) -> math.Revolution {
 // What a fluid is over (x, z) of a point at the time of the world: whether its column holds the point, its
 // free surface there (its waves over its still surface) with its normal, its bottom and its current; of a
 // path, the segment it is nearest on, looked for from the segment `hint` (path_spot). The one place that
-// knows its shape, which every reader follows.
+// knows its shape, which every reader follows. memo: of the run of queries this one is of, if any.
 @(private)
 Fluid_Spot :: struct {
     top,bottom:f32,
@@ -369,7 +372,7 @@ Fluid_Spot :: struct {
 }
 
 @(private)
-fluid_spot :: proc "contextless" (w:^World,index:i32,p:Vec3,hint:i32=-1) -> (spot:Fluid_Spot) #no_bounds_check {
+fluid_spot :: proc "contextless" (w:^World,index:i32,p:Vec3,hint:i32=-1,memo:^Wave_Memo=nil) -> (spot:Fluid_Spot) #no_bounds_check {
     f:=&w.fluids[index]
     switch f.shape {
     case .Path:
@@ -401,8 +404,14 @@ fluid_spot :: proc "contextless" (w:^World,index:i32,p:Vec3,hint:i32=-1) -> (spo
         }
     } else if f.waves.count>0 && spot.inside {
         origin:=wave_origin(p.x,p.z)
-        terms,count:=wave_terms(&f.waves,w.time,origin)
-        height,normal:=wave_surface(terms[:count],f32(f64(p.x)-origin.x),f32(f64(p.z)-origin.y))
+        own:[FLUID_WAVES]Wave_Term=---
+        terms:[]Wave_Term
+        if memo!=nil {terms=wave_memo_terms(memo,w,index,origin)} else {
+            count:int
+            own,count=wave_terms(&f.waves,w.time,origin)
+            terms=own[:count]
+        }
+        height,normal:=wave_surface(terms,f32(f64(p.x)-origin.x),f32(f64(p.z)-origin.y))
         spot.top+=height
         spot.normal=normal
     }
@@ -488,24 +497,29 @@ prism_walls :: proc "contextless" (points:[]Path_Point,p:Vec3,reach:f32,out:^[PR
 }
 
 // Of the fluids whose column holds the point (a pool can stand over the sea), of the slots of `among` or of
-// all, the one that holds it, else the nearest under it, else the nearest over it; then the one of higher
+// all (among nil), the one that holds it, else the nearest under it, else the nearest over it; then the one of higher
 // priority, then the first. -1 without one.
 @(private)
-fluid_find :: proc "contextless" (w:^World,p:Vec3,among:[]i32=nil) -> (found:i32,found_spot:Fluid_Spot) #no_bounds_check {
+fluid_find :: proc(w:^World,p:Vec3,among:[]i32=nil,memo:^Wave_Memo=nil) -> (found:i32,found_spot:Fluid_Spot) #no_bounds_check {
     found=-1
     found_rank:=3
     found_distance:f32
-    for k in 0..<(among==nil?int(w.fluid_high):len(among)) {
-        i:=among==nil?i32(k):among[k]
+    walk:=among==nil?fluid_walk_column(w,p):Fluid_Walk{slots=among,count=len(among)}
+    for i in fluid_walk_next(w,&walk) {
         f:=&w.fluids[i]
-        if f.generation&1==0 || f.density<=0 {continue}
-        spot:=fluid_spot(w,i,p)
+        if f.density<=0 {continue}
+        spot:=fluid_spot(w,i,p,memo=memo)
         if !spot.inside {continue}
         rank,distance:=0,f32(0)
         if p.y>spot.top {
             rank,distance=1,p.y-spot.top
         } else if p.y<spot.bottom {rank,distance=2,spot.bottom-p.y}
-        if rank>found_rank || rank==found_rank && (distance>found_distance || distance==found_distance && f.priority<=w.fluids[found].priority) {continue}
+        if rank>found_rank {continue}
+        if rank==found_rank {
+            if distance>found_distance {continue}
+            held:=w.fluids[found].priority
+            if distance==found_distance && (f.priority<held || f.priority==held && i>found) {continue}
+        }
         found,found_rank,found_distance,found_spot=i,rank,distance,spot
     }
     return
@@ -516,29 +530,34 @@ fluid_find :: proc "contextless" (w:^World,p:Vec3,among:[]i32=nil) -> (found:i32
 // The stretches of the column of a point that hold the fluid, at its spot there, bottom up: the fluid less
 // the dry boxes over it in priority. Returns how many.
 @(private)
-fluid_column :: proc "contextless" (w:^World,fluid:i32,spot:Fluid_Spot,p:Vec3,out:^[FLUID_COLUMN_DRY+1]Fluid_Interval) -> int #no_bounds_check {
+fluid_column :: proc(w:^World,fluid:i32,spot:Fluid_Spot,p:Vec3,out:^[FLUID_COLUMN_DRY+1]Fluid_Interval) -> int #no_bounds_check {
     f:=&w.fluids[fluid]
     top,bottom:=spot.top,spot.bottom
     if !(top>bottom) {return 0}
+    Dry :: struct {using hole:Fluid_Interval,slot:i32}
+    dry:[FLUID_COLUMN_DRY]Dry
+    dry_count:=0
+    walk:=fluid_walk_column(w,p)
+    for i in fluid_walk_next(w,&walk) {
+        d:=&w.fluids[i]
+        if d.density>0 || d.priority<=f.priority {continue}
+        air:=fluid_spot(w,i,p)
+        if !air.inside || air.top<=bottom || air.bottom>=top {continue}
+        dry_count=slots_keep(dry[:],dry_count,Dry{{air.bottom,air.top},i})
+    }
     holes:[FLUID_COLUMN_DRY]Fluid_Interval
-    hole_count:=0
-    for &d,i in w.fluids[:w.fluid_high] {
-        if d.generation&1==0 || d.density>0 || d.priority<=f.priority {continue}
-        air:=fluid_spot(w,i32(i),p)
-        if !air.inside {continue}
-        hole:=Fluid_Interval{air.bottom,air.top}
-        if hole.top<=bottom || hole.bottom>=top || hole_count==FLUID_COLUMN_DRY {continue}
+    for air,hole_count in dry[:dry_count] {
+        hole:=air.hole
         at:=hole_count
         for at>0 && holes[at-1].bottom>hole.bottom {
             holes[at]=holes[at-1]
             at-=1
         }
         holes[at]=hole
-        hole_count+=1
     }
     count:=0
     from:=bottom
-    for hole in holes[:hole_count] {
+    for hole in holes[:dry_count] {
         if hole.bottom>from {
             out[count]={from,hole.bottom}
             count+=1
@@ -554,9 +573,9 @@ fluid_column :: proc "contextless" (w:^World,fluid:i32,spot:Fluid_Spot,p:Vec3,ou
 
 // The fluid at a point, through the one contract its readers share (fluid_spot): the physics, and what
 // draws, splashes or navigates it. False where no fluid's column holds the point, or where dry boxes take
-// all of it.
-fluid_sample :: proc(w:^World,p:Vec3) -> (sample:Fluid_Sample,ok:bool) #no_bounds_check {
-    fluid,spot:=fluid_find(w,p)
+// all of it. memo: of the run of queries this one is of, if any.
+fluid_sample :: proc(w:^World,p:Vec3,memo:^Wave_Memo=nil) -> (sample:Fluid_Sample,ok:bool) #no_bounds_check {
+    fluid,spot:=fluid_find(w,p,memo=memo)
     if fluid<0 {return}
     column:[FLUID_COLUMN_DRY+1]Fluid_Interval
     count:=fluid_column(w,fluid,spot,p,&column)

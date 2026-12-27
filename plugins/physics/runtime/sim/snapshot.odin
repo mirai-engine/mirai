@@ -98,14 +98,18 @@ world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
         slots[.Pieces]=max(slots[.Pieces],int(src.piece_hull_high),int(dst.piece_hull_high))
         if dst.breaking.made {dst.piece_hull_high=src.piece_hull_high}
     }
+    fluids_moved:=false
+    fluids_high:=max(dst.fluid_high,src.fluid_high)
     for pool in Pool {
         bytes:=base.chunks_copy(copies[pool][:counts[pool]],dst.stamps[pool],src.stamps[pool],slots[pool],whole)
         if pool==.Contacts && bytes>0 {dst.step.pair_set.dirty=true}
         if (pool==.Contacts || pool==.Bodies) && bytes>0 {dst.step.awake_contacts_stale=true}
+        fluids_moved||=pool==.Fluids && bytes>0
         if (pool==.Contacts || pool==.Shapes) && bytes>0 {for &box in dst.step.paired {box=math.AABB_EMPTY}}
         written+=bytes
     }
     dst.state=src.state
+    if fluids_moved {for slot in 0..<fluids_high {fluid_index_put(dst,slot)}}
     dst.character_push_force=src.character_push_force
     dst.push_rule_count=src.push_rule_count
     dst.push_rules=src.push_rules

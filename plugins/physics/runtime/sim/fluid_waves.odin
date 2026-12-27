@@ -43,6 +43,39 @@ Wave_Term :: struct {
     amplitude:f32,
     across:f32,   // m the water moves along the direction
     phase:f32,    // radians at the origin, at the time
+    number:f32,   // the length of k
+    direction:[2]f32, // of k, of length 1
+}
+
+// The terms of the waves a run of queries asks at one time, each made once for the queries of a fluid measured
+// from one origin. Of one procedure, which neither shares it with another thread nor keeps it past a change of
+// a fluid or a step.
+@(private) WAVE_MEMO :: 4
+@(private)
+Wave_Memo :: struct {
+    entries:[WAVE_MEMO]Wave_Memo_Entry,
+    next:u32, // the entry the next terms take
+}
+@(private)
+Wave_Memo_Entry :: struct {
+    origin:[2]f64,
+    fluid:i32, // slot
+    count:i32, // 0 for an entry not in use
+    terms:[FLUID_WAVES]Wave_Term,
+}
+
+// The terms of a fluid with waves of Gerstner at the time of the world.
+@(private)
+wave_memo_terms :: proc "contextless" (memo:^Wave_Memo,w:^World,fluid:i32,origin:[2]f64) -> []Wave_Term #no_bounds_check {
+    for &e in memo.entries {
+        if e.count>0 && e.fluid==fluid && e.origin==origin {return e.terms[:e.count]}
+    }
+    e:=&memo.entries[memo.next%WAVE_MEMO]
+    memo.next+=1
+    count:int
+    e.terms,count=wave_terms(&w.fluids[fluid].waves,w.time,origin)
+    e.origin,e.fluid,e.count=origin,fluid,i32(count)
+    return e.terms[:count]
 }
 
 @(private)
@@ -92,7 +125,10 @@ wave_terms :: proc "contextless" (waves:^Fluid_Waves,time:f64,origin:[2]f64) -> 
         k:=[2]f64{f64(wave.direction.x),f64(wave.direction.y)}*number
         turned:=f64(wave.phase)-number*f64(wave.speed)*time+k.x*origin.x+k.y*origin.y
         turned-=cmath.floor(turned/(2*cmath.PI)+0.5)*2*cmath.PI
-        terms[i]={k={f32(k.x),f32(k.y)},amplitude=wave.amplitude,across=wave.amplitude*share,phase=f32(turned)}
+        term:=Wave_Term{k={f32(k.x),f32(k.y)},amplitude=wave.amplitude,across=wave.amplitude*share,phase=f32(turned)}
+        term.number=cmath.sqrt(term.k.x*term.k.x+term.k.y*term.k.y)
+        term.direction=term.k/term.number
+        terms[i]=term
     }
     return
 }
@@ -105,13 +141,12 @@ wave_point :: proc "contextless" (terms:[]Wave_Term,p:[2]f32) -> (offset:Vec3,no
     slope:[2]f32
     for term in terms {
         s,c:=cmath.sincos(term.k.x*p.x+term.k.y*p.y+term.phase)
-        number:=cmath.sqrt(term.k.x*term.k.x+term.k.y*term.k.y)
-        d:=term.k/number
+        d:=term.direction
         offset.x-=term.across*d.x*s
         offset.z-=term.across*d.y*s
         offset.y+=term.amplitude*c
         slope-=term.amplitude*s*term.k
-        bend:=term.across*number*c
+        bend:=term.across*term.number*c
         j[0,0]-=bend*d.x*d.x
         j[0,1]-=bend*d.x*d.y
         j[1,0]-=bend*d.y*d.x

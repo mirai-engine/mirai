@@ -135,7 +135,13 @@ fluid_scratch_make :: proc(w:^World) -> bool {
         delete(wet,w.allocator)
         return false
     }
-    st.wet,st.clips=wet,clips
+    index,index_made:=fluid_index_make(len(w.fluids),w.allocator)
+    if !index_made {
+        delete(wet,w.allocator)
+        delete(clips,w.allocator)
+        return false
+    }
+    st.wet,st.clips,st.fluid_index=wet,clips,index
     return true
 }
 
@@ -146,6 +152,7 @@ fluids_prepare :: proc(w:^World) {
     st.fluid_active=w.fluid_count>0 && len(st.wet)>0
     if !st.fluid_active {return}
     world_parallel(w,st.awake_count,64,w,fluids_prepare_task)
+    memo:Wave_Memo
     for &cs in st.characters[:st.character_count] {
         if cs.c<0 {continue}
         wet:=&st.wet[cs.c]
@@ -154,7 +161,7 @@ fluids_prepare :: proc(w:^World) {
         body:=&w.bodies[cs.body]
         water:=&wet.waters[0]
         column:[FLUID_COLUMN_DRY+1]Fluid_Interval
-        count:=fluid_column(w,water.fluid,fluid_spot(w,water.fluid,body.position,water.segment),body.position,&column)
+        count:=fluid_column(w,water.fluid,fluid_spot(w,water.fluid,body.position,water.segment,&memo),body.position,&column)
         wet.column_count=i32(min(count,WET_COLUMN))
         copy(wet.column[:],column[:wet.column_count])
     }
@@ -164,17 +171,18 @@ fluids_prepare :: proc(w:^World) {
 fluids_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
     st:=&w.step
+    memo:Wave_Memo
     for i in first..<last {
         st.wet[i]={character=-1}
         if st.masses[i].inv_mass==0 {continue}
-        wet_find(w,&w.bodies[st.awake[i]],st.bodies[i].v*st.dt,&st.wet[i])
+        wet_find(w,&w.bodies[st.awake[i]],st.bodies[i].v*st.dt,&st.wet[i],&memo)
     }
 }
 
 // The waters a body is in, by the rule of fluid_find at its center, at the lowest point of its box and at
 // the corners of its bottom, among the fluids its box swept by `reach` meets; and the dry boxes it meets.
 @(private)
-wet_find :: proc "contextless" (w:^World,body:^Body,reach:Vec3,wet:^Wet) #no_bounds_check {
+wet_find :: proc(w:^World,body:^Body,reach:Vec3,wet:^Wet,memo:^Wave_Memo=nil) #no_bounds_check {
     wet^={character=-1}
     if body.shape_list<0 {return}
     shapes:=w.shapes[body.shape_list].aabb
@@ -182,22 +190,23 @@ wet_find :: proc "contextless" (w:^World,body:^Body,reach:Vec3,wet:^Wet) #no_bou
     box:=math.aabb_merge(shapes,{shapes.min+reach,shapes.max+reach})
     near:[WET_NEAR]i32
     near_count:=0
-    for &f,k in w.fluids[:w.fluid_high] {
-        if f.generation&1==0 || f.density<=0 || !math.aabb_overlaps(f.bounds,box) || near_count==WET_NEAR {continue}
-        near[near_count]=i32(k)
-        near_count+=1
+    walk:=fluid_walk(w,box)
+    for slot in fluid_walk_next(w,&walk) {
+        f:=&w.fluids[slot]
+        if f.density<=0 || !math.aabb_overlaps(f.bounds,box) {continue}
+        near_count=slots_keep(near[:],near_count,slot)
     }
     if near_count==0 {return}
     c,lo,hi:=body.center,shapes.min,shapes.max
-    for probe in ([6]Vec3{c,{c.x,lo.y,c.z},lo,{hi.x,lo.y,lo.z},{lo.x,lo.y,hi.z},{hi.x,lo.y,hi.z}}) {
-        fluid,_:=fluid_find(w,probe,near[:near_count])
+    for probe,k in ([6]Vec3{c,{c.x,lo.y,c.z},lo,{hi.x,lo.y,lo.z},{lo.x,lo.y,hi.z},{hi.x,lo.y,hi.z}}) {
+        fluid,spot:=fluid_find(w,probe,near[:near_count],memo)
         if fluid<0 || wet.water_count>0 && wet.waters[0].fluid==fluid {continue}
-        spot:=fluid_spot(w,fluid,c)
+        if k>0 {spot=fluid_spot(w,fluid,c,memo=memo)}
         over:=spot.top
         if w.fluids[fluid].shape==.Round {over=w.fluids[fluid].bounds.max.y} // its planes close it over the body
         wet.waters[wet.water_count]={fluid=fluid,segment=spot.segment,surface={spot.normal,dot(spot.normal,Vec3{c.x,over,c.z})},height=spot.top,current=spot.current,density=w.fluids[fluid].density}
         wet.water_count+=1
-        if wet.water_count==len(wet.waters) {break}
+        if int(wet.water_count)==min(len(wet.waters),near_count) {break} // no other is left to find
     }
     if wet.water_count==0 {return}
     wet.current=wet.waters[0].current
@@ -208,12 +217,14 @@ wet_find :: proc "contextless" (w:^World,body:^Body,reach:Vec3,wet:^Wet) #no_bou
     }
     priority:=w.fluids[wet.waters[0].fluid].priority
     for water in wet.waters[1:wet.water_count] {priority=min(priority,w.fluids[water.fluid].priority)}
-    for &d,k in w.fluids[:w.fluid_high] {
-        if d.generation&1==0 || d.density>0 || d.priority<=priority || wet.dry_count==WET_DRY {continue}
-        if !math.aabb_overlaps(d.bounds,box) {continue}
-        wet.dry[wet.dry_count]=i32(k)
-        wet.dry_count+=1
+    dry_count:=0
+    walk=fluid_walk(w,box)
+    for slot in fluid_walk_next(w,&walk) {
+        d:=&w.fluids[slot]
+        if d.density>0 || d.priority<=priority || !math.aabb_overlaps(d.bounds,box) {continue}
+        dry_count=slots_keep(wet.dry[:],dry_count,slot)
     }
+    wet.dry_count=i32(dry_count)
 }
 
 // A body in a fluid after the last step: what of it is under the surface, for what shows the water

@@ -110,6 +110,10 @@ Volumes of water with a closed formula, part of the snapshot and drawn by
   body, so the error grows with the size of the body over that of the volume. It takes no waves.
 - One query answers for bodies, characters and the game (`fluid_sample`). Waves and their sources:
   [waves](../../mirai-world/references/waves.md).
+- The fluids are found by an index (`fluid_index.odin`): a tree of those with a box, and apart those
+  without end. It is derived, not state, and its order depends on the history of the world, so what
+  walks it breaks ties and fills its limits by slot. A run of queries shares the terms of the waves
+  through a `Wave_Memo` of its own, never one of the world: queries run in parallel.
 - **Spectral sea** (`Fourier`): only for a `Plane`. One generator (`spectrum_mode`) serves the CPU
   and the GPU, and the CPU takes only the longest waves of each patch. Its grid is derived, not
   state: a query of any time gives the same whatever was asked before. The design is in

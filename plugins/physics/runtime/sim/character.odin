@@ -805,11 +805,12 @@ character_fluid_keep :: proc(w:^World,ch:^Character,body:^Body) #no_bounds_check
     if w.fluid_count==0 {return}
     d:=&ch.desc
     head:=body.position+UP*d.height
-    sample,ok:=fluid_sample(w,head)
+    memo:Wave_Memo
+    sample,ok:=fluid_sample(w,head,&memo)
     if !ok {return}
     state.head_depth=sample.normal.y>0?sample.height-head.y:head.y-sample.height
     state.depth=state.head_depth+d.height
-    fluid,spot:=fluid_find(w,body.position)
+    fluid,spot:=fluid_find(w,body.position,memo=&memo)
     if fluid<0 {return}
     column:[FLUID_COLUMN_DRY+1]Fluid_Interval
     count:=fluid_column(w,fluid,spot,body.position,&column)

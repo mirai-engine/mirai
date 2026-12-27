@@ -30,7 +30,6 @@ dry_box :: proc(w:^World,center,half:Vec3,yaw:f32=0) -> Fluid_Handle {
     return box_prism(w,center,half,0,yaw,1)
 }
 
-@(private="file")
 solid :: proc(w:^World,geometry:Geometry,position:Vec3,density:f32,rotation:=QUAT_IDENTITY,locks:=Body_Flags{}) -> Body_Handle {
     desc:=BODY_DESC_DEFAULT
     desc.position,desc.rotation,desc.locks=position,rotation,locks

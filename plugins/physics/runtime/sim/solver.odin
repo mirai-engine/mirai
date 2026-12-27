@@ -146,6 +146,7 @@ Step :: struct {
     tire_count:int,
     wet:[]Wet,                // per awake body, while fluid_active; made with the first fluid
     clips:[]Clip_Scratch,     // per worker, made with the first fluid
+    fluid_index:Fluid_Index,  // of the fluids of the world, made with the first
     fluid_active:bool,        // the world has fluids in this step
     ccd:Continuous,
 }
@@ -240,6 +241,7 @@ step_destroy :: proc(st:^Step,a:mem.Allocator) {
     delete(st.joint_blocks,a);delete(st.joint_lanes,a);delete(st.joint_scratch,a);delete(st.joint_singles,a)
     delete(st.joint_single_slots,a);delete(st.joint_solved,a)
     delete(st.characters,a);delete(st.tire_solvers,a);delete(st.wet,a);delete(st.clips,a)
+    fluid_index_free(&st.fluid_index,a)
     continuous_destroy(&st.ccd,a)
     st^={}
 }
