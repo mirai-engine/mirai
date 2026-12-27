@@ -34,13 +34,36 @@ settings_reach :: proc(settings:Terrain_Settings,data:^Terrain_Data,terrains:^co
     return settings
 }
 
+@(private)
+sources_whole_cost :: proc "contextless" (data:^Terrain_Data) -> (whole:int) {
+    for &entry in data.entries {whole+=entry.whole_cost}
+    return
+}
+
+// In Play a World that does not stream holds every page of its sources, as far as they fit. What
+// collides reads them once and which it has built outlives a rollback: were its pages to come and go
+// with it, a tick run again would find another ground (ground_probe) than the first time.
+@(private)
+sources_hold :: proc(data:^Terrain_Data,resident:^Terrain_Resident,settings:Terrain_Settings,terrains:^core.Table(Terrain,$A),problems:^core.Problems) {
+    room:=int(data.settings.samples)-sources_whole_cost(data)
+    holds:=settings.resident_distance==0 && room>=0
+    resident.hold_room=holds?room:0
+    for &entry in data.entries {
+        s:=&entry.source
+        if !source_paged(s) || entry.held==holds {continue}
+        entry.held=holds
+        if !holds {source_let_go(&entry);continue}
+        before:=source_cost(s)
+        if !source_region_read(s,{},s.field.size-1,&entry) {page_unread(problems,source_owner(terrains,entry.id),resident.assets,entry.id)}
+        data.samples+=u32(source_cost(s)-before)
+    }
+}
+
 // How far from a source chunks stay so that their pages fit in Terrain_Settings.samples, in whole chunks and
 // one at least; 0 while every page of every source fits.
 @(private)
 resident_reach :: proc(data:^Terrain_Data,terrains:^core.Table(Terrain,$A),worlds:^core.Table(core.World_Transform,.Read)) -> f32 {
-    whole:=0
-    for &entry in data.entries {whole+=entry.whole_cost}
-    if whole<=int(data.settings.samples) {return 0}
+    if sources_whole_cost(data)<=int(data.settings.samples) {return 0}
     // The densest ground there is: samples in a square metre of the world.
     densest,width:=f32(0),f32(0)
     for row in 0..<core.count(terrains) {

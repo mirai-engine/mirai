@@ -420,10 +420,11 @@ the_fog_of_a_lake_scatters_as_its_map_says :: proc(t: ^testing.T) {
 	defer free(f)
 	if !gpu_fixture_init(t, f, indirect = false) {return}
 	defer gpu_fixture_destroy(f)
-	f.fog = new(fog.Fog_Gpu)
+	medium := new(fog.Fog_Gpu)
 	defer {
-		fog.fog_gpu_free(f.fog)
-		free(f.fog)
+		f.fog = nil
+		fog.fog_gpu_free(medium)
+		free(medium)
 	}
 	w := &f.world
 	lake := core.create(&w.entities)
@@ -435,12 +436,16 @@ the_fog_of_a_lake_scatters_as_its_map_says :: proc(t: ^testing.T) {
 	for some, i in ([2]f32{0, 0.2}) {
 		scatter := [4][4]f32{{0, 0, 0, 1}, {some, some, some, 1}, {0, 0, 0, 1}, {some, some, some, 1}}
 		core.add(&w.waters, lake, Water{sun_scale = 1, ambient_scale = 1, map_bounds = {-6, -6, 12, 12}, loss_map = map_texture(t, f, loss[:], 2, true), scatter_map = map_texture(t, f, scatter[:], 2, true)})
-		pixels, ok := water_frame(t, f, {sun = linalg.normalize([3]f32{0.1, 1, 0.05})})
-		if !ok {return}
-		delete(pixels)
-		for p, k in ([2][2]f32{{-4, 0}, {4, 0}}) {
-			x, y := on_image(p)
-			sent[i][k] = light_at(t, f, f.renderer.main.targets.display, x, y).g
+		// Over the same lake without its fog: what the water scatters ahead lights the floor too.
+		for with in ([2]^fog.Fog_Gpu{nil, medium}) {
+			f.fog = with
+			pixels, ok := water_frame(t, f, {sun = linalg.normalize([3]f32{0.1, 1, 0.05})})
+			if !ok {return}
+			delete(pixels)
+			for p, k in ([2][2]f32{{-4, 0}, {4, 0}}) {
+				x, y := on_image(p)
+				sent[i][k] += (1 if with != nil else -1) * light_at(t, f, f.renderer.main.targets.display, x, y).g
+			}
 		}
 	}
 	// The sun scattered once straight back, over 2 m of water down and up, through its surface twice.

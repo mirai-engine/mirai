@@ -714,6 +714,17 @@ source_value :: proc(b:^Schema_Source,pkg:^Package,file:^ast.File,expr:^ast.Expr
     if expr==nil || depth>serial.SCHEMA_MAX_DEPTH {return false}
     s:=&b.schema
     t:=s.types[index]
+    // Odin gives a scalar to every element of an array.
+    if t.kind==.Array && t.id!=quaternion128 {
+        #partial switch _ in expr.derived {
+        case ^ast.Basic_Lit,^ast.Unary_Expr,^ast.Binary_Expr,^ast.Call_Expr:
+            size:=s.types[t.elem].size
+            first:=dst[:size]
+            if !source_value(b,pkg,file,expr,t.elem,first,depth+1) {return false}
+            for k in 1..<t.count {copy(dst[k*size:][:size],first)}
+            return true
+        }
+    }
     #partial switch e in expr.derived {
     case ^ast.Paren_Expr:
         return source_value(b,pkg,file,e.expr,index,dst,depth+1)

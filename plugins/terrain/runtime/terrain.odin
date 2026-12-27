@@ -90,6 +90,7 @@ Terrain_Data :: struct {
 Source_Load :: struct {
     using input:host.Content_File,
     entry:Data_Source,
+    room:int, // samples its pages may take: the job reads them all when they fit, ahead of sources_hold
     ok:bool,
     timing:Work_Timing,
 }
@@ -112,6 +113,7 @@ Data_Source :: struct {
     leaving:[PAGES_LEAVING][2][3]int `mirai:"transient"`, // regions of samples something stopped reading: their pages may go (pages_leave)
     leaving_count:int `mirai:"transient"`,
     whole:bool `mirai:"transient"`, // pages came that no piece asked for, as those of the World it was copied from: the next look is at all of it
+    held:bool `mirai:"transient"`,  // every page is in memory and none leaves (sources_hold)
     ground:Ground_Marks, // where the ground it gives changed since terrain_update last announced it
     allocator:runtime.Allocator, // of versions, nodes, edits, borders and dirty
 }
@@ -260,6 +262,7 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
 @(storage,life="world_host",replay_driver)
 Terrain_Resident :: struct {
     loads:[dynamic]^Source_Load,
+    hold_room:int, // samples left for the pages of a source to come, while the World holds all of its own (sources_hold)
     writes:[dynamic]Terrain_Write,
     geometry:map[base.Asset_Id]^Ground_Geometry,
     cover_changed:bool,
@@ -594,6 +597,7 @@ terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
     for &entry,i in src.entries {
         target:=&dst.entries[i]
         if !entry_copy(target,&entry) {return false}
+        target.held=entry.held
         dst.samples+=u32(source_cost(&target.source))
     }
     epoch:=max(dst.epoch,src.epoch)+1;if epoch==0 {epoch=1}
@@ -694,7 +698,9 @@ entry_copy :: proc(target,entry:^Data_Source) -> bool {
 // install it. Its compressed blocks are shared by every snapshot and view.
 @(private)
 data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_Id,replaces:=false,ahead:=false) -> ^Source_Load {
-    return host.content_file(app,&resident.loads,id,TERRAIN_KIND,source_load_job,replaces=replaces,ahead=ahead)
+    load:=host.content_file(app,&resident.loads,id,TERRAIN_KIND,source_load_job,replaces=replaces,ahead=ahead)
+    if load!=nil && load.ticket.start!=nil {load.room=resident.hold_room}
+    return load
 }
 
 // A job: the source of a load, its coarse grid and its chunks, in memory of its own.
@@ -720,6 +726,9 @@ source_load_job :: proc(load:^Source_Load,worker:int) {
     load.entry.id,load.entry.stamp,load.entry.change=load.id,load.stamp,1
     zone=work_zone(load.ticket.system,worker,"terrain source pieces")
     load.ok=data_chunks_allocate(&load.entry,context.allocator,load.ticket.system,worker)
+    // What cannot be read here is read, and told, where the World takes it.
+    s:=&load.entry.source
+    if load.ok && load.entry.whole_cost<=load.room {_=source_region_read(s,{},s.field.size-1)}
     base.profile_end(zone)
 }
 
@@ -901,7 +910,7 @@ data_reload :: proc(data:^Terrain_Data,entry:^Data_Source,a:^host.Assets,problem
         }
     }
     before:=source_cost(&entry.source)
-    entry.whole=true
+    entry.whole,entry.held=true,false
     if shape_changed {
         replacement:=Data_Source{id=entry.id,stamp=entry.stamp,change=entry.change+1,source=next}
         if !data_chunks_allocate(&replacement,a.allocator,data.jobs) {data_entry_free(&replacement);source_memory(problems,owner,a,entry.id);return false}

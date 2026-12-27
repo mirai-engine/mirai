@@ -328,7 +328,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
         {"volume","Spline",`"count": 2`},
         {"navigation","Nav_Area",`"area": "blocked"`},
         {"navigation","Nav_Link",`"enabled": true`},
-        {"decals","Decal",`"writes": ["Color", "Normal"]`},
+        {"decals","Decal",`"fade": 0.35`},
         {"shapes","Shape",`"point_count": 4`},
         {"terrain","Terrain_Dust",`"channel": "dust"`},
         {"terrain","Terrain_Debris",`"pieces_per_tick": 8`},
@@ -374,6 +374,8 @@ LABEL :: "hello"
 ESCAPED :: "a\nb"
 RAW :: ` + "`xyz`" + `
 Base_Cfg :: struct {weight:f32,step:i32}
+Tint_Cfg :: struct {tint:[2]i32}
+SCALAR :: f32(0.5)
 BASE_CFG_DEFAULT :: Base_Cfg{weight=2.5,step=4}
 UNKNOWN_CFG :: MISSING_CFG
 @(component)
@@ -401,6 +403,10 @@ Const_Eval :: struct {
     weight:f32,
     step:i32,
     code:Code,
+    tint:[3]f32,
+    looks:[2]Tint_Cfg,
+    scalar_const:[2]f32,
+    turned:quaternion128,
 }
 CONST_EVAL_DEFAULT :: Const_Eval{
     enum_len=len(Tag),
@@ -419,6 +425,10 @@ CONST_EVAL_DEFAULT :: Const_Eval{
     weight=BASE_CFG_DEFAULT.weight+0.5,
     step=BASE_CFG_DEFAULT.step,
     code=CODE_OK,
+    tint=1,
+    looks={{tint=-3},{}},
+    scalar_const=SCALAR,
+    turned=1,
 }
 `
     f:Records_Fixture
@@ -458,6 +468,10 @@ CONST_EVAL_DEFAULT :: Const_Eval{
             `"weight": 3`,
             `"step": 4`,
             `"code": "ok"`,
+            `"tint": [1, 1, 1]`,
+            `"tint": [-3, -3]`,
+            `"scalar_const": [0.5, 0.5]`,
+            `"turned": [0, 0, 0, 1]`,
         }) {
             testing.expectf(t,strings.contains(text,want),"missing %q in %s",want,text)
         }

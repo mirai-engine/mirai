@@ -88,6 +88,9 @@ short for the next one.
 
 It answers `core.Ground_Queries`, so vegetation and navigation follow it without importing it. Far
 away it answers from the coarse heights, and `Unloaded` for a volume that is not in memory.
+In Play a world that does not stream holds every page of its sources (`sources_hold`), so a tick run
+again finds the same ground. One that streams answers by the pages it holds, which a rollback does
+not restore.
 
 ## Network
 

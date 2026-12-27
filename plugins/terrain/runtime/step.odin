@@ -1069,6 +1069,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
 @(private)
 pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source) -> bool {
     s:=&entry.source
+    if entry.held {entry.leaving_count,entry.whole=0,false;return false}
     if entry.leaving_count==0 || !source_paged(s) || pages_reading(data,entry.id) {return false}
     regions:=entry.leaving[:entry.leaving_count]
     if entry.whole {
@@ -1521,6 +1522,7 @@ terrain_update :: proc(
     // What follows chooses with every source there is.
     settings:=settings_reach(settings,data,terrains,worlds)
     data.settings.resident_distance=settings.resident_distance
+    if time.playing {sources_hold(data,resident,settings,terrains,problems)}
     terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)
     if time.playing {
         // Entering Play from an edited World retires editor picking children.

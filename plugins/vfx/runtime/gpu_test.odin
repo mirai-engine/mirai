@@ -70,9 +70,17 @@ gpu_fixture :: proc(t: ^testing.T, width, height: u32, taa := gpu.DEFAULT_SETTIN
 	cube := host.assets_shape(&f.assets, .Cube)
 	if !testing.expect(t, cube != nil) {return}
 	f.cube = cube.handle
-	f.cube_primitives, _ = erender.mesh_primitive_count(f.app.renderer, f.cube)
 	f.sync.world = 1
 	gpu.scene_world(&f.renderer, f.sync.world)
+	// Its geometry goes to the GPU over frames: before, it has no triangles to give.
+	for _ in 0 ..< 16 {
+		if !gpu.mesh_uploading(&f.renderer, f.cube) {break}
+		if !testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = FRONT, urgent_geometry = true}), f.renderer.error) {return}
+		rhi.device_wait_idle(device)
+	}
+	count, there := erender.mesh_primitive_count(f.app.renderer, f.cube)
+	if !testing.expect(t, there && count > 0, "the cube is on the GPU") {return}
+	f.cube_primitives = count
 	return f, true
 }
 

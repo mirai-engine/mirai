@@ -78,6 +78,46 @@ a_terrain_past_its_budget_streams_what_fits_around_a_source :: proc(t:^testing.T
     }
 }
 
+// In Play the ground of a World that does not stream is all there, whatever was built of it, and a tick run
+// again over a copy of the World of before finds the same. One that no longer fits, or streams, lets it go.
+@(test)
+the_ground_in_play_does_not_follow_what_collides :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{375,376}
+    reach_source(t,root,id,.Volume,{65,33,65})
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=256})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    w.settings={bodies=64,shapes=512,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=1}
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    reach_owner(&w,id)
+    before:Terrain_Data
+    defer terrain_data_free(&before)
+    held :: proc(w:^Terrain_Test_World) -> bool {
+        s:=&w.data.entries[0].source
+        return source_region_held(s,{},s.field.size-1) && int(w.data.samples)==source_cost(s)
+    }
+    for tick in 0..<4*GROUND_TURN {
+        if tick==2 {testing.expect(t,terrain_data_copy(&before,&w.data))}
+        terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60,tick=u64(tick)},{},{})
+        testing.expectf(t,held(&w),"tick %d: a page is not in memory",tick)
+    }
+    // Everything is built: nothing reads the pages of the copy again.
+    testing.expect(t,terrain_data_copy(&w.data,&before))
+    for tick in 2..<6 {
+        terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60,tick=u64(tick),resimulating=true},{},{})
+        testing.expectf(t,held(&w),"tick %d again: a page is not in memory",tick)
+    }
+    w.simulation.count=1
+    for tick in 6..<6+4*GROUND_TURN {terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60,tick=u64(tick)},{},{resident_distance=16})}
+    testing.expect(t,!held(&w),"a World that streams keeps every page")
+}
+
 // Volumes with more to collide with than the physics has slots collide around the simulation sources; those that
 // fit, and those told a distance or none, as they are told.
 @(test)
