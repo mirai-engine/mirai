@@ -225,7 +225,11 @@ morph_bind :: proc(state:^Morph_Playing,rig:Skin_Rig,config:Morph_Weights,path_h
     count:=len(rig.morphs)
     fresh:=len(state.current)!=count || state.mesh!=rig.id || state.revision!=rig.revision
     if len(state.current)!=count {
-        next:=Morph_Playing{entity=state.entity,source=state.source}
+        // Mesh discovery and path lookup can both skip the next tick.
+        next:=Morph_Playing{
+            entity=state.entity,source=state.source,rig=state.rig,seen=state.seen,
+            named=state.named,named_stamp=state.named_stamp,
+        }
         if !binding_size(&next.current,count) || !binding_size(&next.previous,count) ||
             !binding_size(&next.tracks,count) || !binding_size(&next.names,count) ||
             !binding_size(&next.entries,count) || !binding_size(&next.curve_rows,count) {

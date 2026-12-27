@@ -440,6 +440,39 @@ morph_bind_without_memory_is_refused_whole :: proc(t:^testing.T) {
 }
 
 @(test)
+morph_replay_keeps_the_discovered_rig_after_the_first_bind :: proc(t:^testing.T) {
+    w,replay:Morph_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    if !test_world_init(t,&replay) {return}
+    defer test_world_destroy(&replay)
+    plain,face:=base.Asset_Id{98,1},base.Asset_Id{98,2}
+    core.add(&w.meshes,core.create(&w.entities),{mesh=plain})
+    entity:=core.create(&w.entities)
+    core.add(&w.meshes,entity,{mesh=face})
+    test_world_settle(&w)
+    target:=asset.Morph_Target{weight=.25}
+    base.text_set(target.name[:],"Blink")
+    cache:Skin_Runtime
+    cache.rig_rows=make(map[base.Asset_Id]u32)
+    defer {delete(cache.rig_rows);delete(cache.rigs)}
+    append(&cache.rigs,Skin_Rig{id=plain,checked=1,revision=1},
+        Skin_Rig{id=face,checked=1,revision=1,morphs={target}})
+    cache.rig_rows[plain],cache.rig_rows[face]=0,1
+    assets:host.Assets
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    playback:Playback
+    morph_test_step(&w,&playback,&cache,&w.morphs,&app)
+    if !testing.expect(t,test_world_copy(&replay,&w)) {return}
+    morph_test_step(&w,&playback,&cache,&w.morphs,&app)
+    morph_test_step(&replay,&playback,&cache,&replay.morphs,&app,resimulating=true)
+    testing.expect_value(t,core.world_state_hash(&w,test_world_info(&w)),
+        core.world_state_hash(&replay,test_world_info(&replay)))
+    state,ok:=animation_morph_state(core.ref(&w.morphs),entity)
+    testing.expect(t,ok && state.mesh==face && len(state.weights)==1 && state.weights[0]==.25)
+}
+
+@(test)
 morph_replay_uses_resident_targets_without_changing_the_simulation :: proc(t:^testing.T) {
     w,snapshot:Morph_World
     if !test_world_init(t,&w) {return}
