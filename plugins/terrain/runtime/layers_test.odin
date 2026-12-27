@@ -334,7 +334,7 @@ the_table_of_the_layers_holds_each_layer_where_the_program_reads_it :: proc(t:^t
     // Its tiling as the program reads it: repeats a metre, near and far, and
     // where far takes over.
     for i in 0..<6 {
-        testing.expect_value(t,word(pixels,i,0),max(u32))
+        for texel in ([4]int{0,1,9,10}) {testing.expect_value(t,word(pixels,i,texel),max(u32))}
         testing.expect_value(t,transmute(f32)word(pixels,i,4),1/f32(i+1))
         testing.expect_value(t,transmute(f32)word(pixels,i,5),i==0?0:1/f32(10*i))
         testing.expect(t,abs(transmute(f32)word(pixels,i,7)-(math.log2(f32(FAR_PIXELS)/f32(i+1))+1))<1e-5)
@@ -407,6 +407,13 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     // table holds its shade and softness; without it they are as before.
     painted:=asset.MATERIAL_DEFAULTS
     painted.stylized={enabled=true,softness=0.2,shade={0.2,0.4,0.6}}
+    for kind,i in ([2]asset.Material_Map_Kind{.Metallic_Roughness,.Occlusion}) {
+        texture,ok:=host.assets_texture_generate(&assets,{64,128,255,255},1,1,false)
+        if !testing.expect(t,ok) {return}
+        host.assets_texture_image(&assets,texture).handle=render.Texture_Handle(i+1)
+        asset.material_maps(&painted.maps)[kind].texture=texture
+    }
+    painted.occlusion_strength=0.25
     material,made:=host.assets_material_generate(&assets,painted)
     if !testing.expect(t,made) {return}
     grass.material=material
@@ -417,6 +424,9 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     testing.expect_value(t,(^f32)(&table[4*4])^,-1/grass.tiling)
     testing.expect_value(t,(^[4]u8)(&table[4*8])^,[4]u8{51,102,153,51})
     testing.expect_value(t,(^f32)(&table[4*(LAYERS_TEXELS+4)])^,1/rock.tiling)
+    testing.expect_value(t,(^u32)(&table[4*9])^,render.texture_index(1))
+    testing.expect_value(t,(^u32)(&table[4*10])^,render.texture_index(2))
+    testing.expect_value(t,(^f32)(&table[4*11])^,painted.occlusion_strength)
     grass.material={}
     request_layer(&w.terrain_requests,owner,0,grass)
     terrain_test_update(&w,&resident,&app)

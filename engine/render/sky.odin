@@ -65,6 +65,7 @@ Sky_Look :: struct {
     image:base.Asset_Id,              // the whole sky, twice as wide as tall, its horizon across its middle; none: a gradient of luminance
     material:base.Asset_Id,           // a material whose Sky program draws the sky in place of image, as Sky.material
     atmosphere:bool,                  // the air of the sky lit by the sun, as Sky.atmosphere
+    tint:[3]f32 `mirai:"min=0"`,       // as Sky.tint
 }
 
 @(component,single,replicated,description="The light of the sky and what shows behind the scene. Its images turn with the entity; a material whose program is a Sky one draws the whole sky in place of image, its values times luminance. With use_background the camera, mirrors and glass see the background while the sky lights the scene; a lit atmosphere shows itself instead. The world uses one at a time: turning one on turns off the one that was on; without one, no light comes from the sky and the background is black.")
@@ -76,6 +77,7 @@ Sky :: struct {
     background_image:base.Asset_Id,   // what shows behind in place of the sky, as image is; none: background alone
     use_background:bool,              // the camera and what reflects the sky see the background; the sky still lights the scene
     atmosphere:bool `mirai:"section=Light"`, // the air lit by the Sun, in place of luminance and image: the sky, the light of the sun and the haze of what is far follow its direction and its illuminance, so a day is turning the sun
+    tint:[3]f32 `mirai:"min=0,section=Light"`, // scales the radiance of the lit atmosphere only
     air:Air `mirai:"section=Air"`,           // of the atmosphere
     from:Sky_Look `mirai:"section=Change"`, // what a change on its way comes from
     fade:f32 `mirai:"min=0,max=1"`,         // how much of from still shows: 1 as the change starts, 0 once it is done
@@ -87,7 +89,7 @@ Sky :: struct {
 // The air lit by the Sun, so that a Sky and a Sun alone are a clear day at any
 // direction of the sun. Without a Sun on, what a world with no sun has always
 // had: the light of a clear sky (under 100000 lux) and a dark backdrop.
-SKY_DEFAULT :: Sky{luminance={5000,5000,5000},background={27,37,64},use_background=true,atmosphere=true,air=AIR_DEFAULT}
+SKY_DEFAULT :: Sky{luminance={5000,5000,5000},background={27,37,64},use_background=true,atmosphere=true,tint=1,air=AIR_DEFAULT,from={tint=1}}
 
 // A game derives these factors from its clock or weather. The saved Sun and
 // Sky keep their values. The atmosphere takes its light from the sun alone.
@@ -195,9 +197,11 @@ environment_activate :: proc(
 // What a sky shows now, with the change on its way taken where it is.
 @(private)
 sky_look_now :: proc(sky:Sky) -> Sky_Look {
-    if sky.fade<=0 {return {sky.luminance,sky.image,sky.material,sky.atmosphere}}
+    if sky.fade<=0 {return {sky.luminance,sky.image,sky.material,sky.atmosphere,sky.tint}}
     // An image cannot be half of another: the look keeps the one that shows most.
-    look:=Sky_Look{luminance=mm.lerp(sky.luminance,sky.from.luminance,sky.fade),image=sky.image,material=sky.material,atmosphere=sky.atmosphere}
+    look:=Sky_Look{luminance=mm.lerp(sky.luminance,sky.from.luminance,sky.fade),image=sky.image,material=sky.material,atmosphere=sky.atmosphere,tint=sky.tint}
+    if sky.atmosphere && sky.from.atmosphere {look.tint=mm.lerp(sky.tint,sky.from.tint,sky.fade)}
+    if !sky.atmosphere {look.tint=sky.from.tint}
     if sky.fade>0.5 {look.image,look.material,look.atmosphere=sky.from.image,sky.from.material,sky.from.atmosphere}
     return look
 }
@@ -226,12 +230,15 @@ sky_environment :: proc(e:core.Entity,sky:Sky,found,sunlit:bool,worlds:^core.Tab
     environment.sky_program=sky_program(a,e,sky.material,problems)
     if environment.use_background {environment.background_texture=image_texture(a,sky.background_image)}
     environment.sky_atmosphere=atmosphere
+    environment.sky_tint=sky.tint
     environment.air=air_metres(sky.air)
     switch {
     case sky.arrival>0:
+        environment.sky_from_tint=sky.arrival_from.tint
         environment.sky_from,environment.sky_from_texture,environment.sky_from_weight=sky.arrival_from.luminance,image_texture(a,sky.arrival_from.image),min(sky.arrival,1)
         environment.sky_from_program,environment.sky_from_atmosphere=sky_program(a,e,sky.arrival_from.material,nil),sky.arrival_from.atmosphere
     case sky.fade>0:
+        environment.sky_from_tint=sky.from.tint
         environment.sky_from,environment.sky_from_texture,environment.sky_from_weight=sky.from.luminance,image_texture(a,sky.from.image),min(sky.fade,1)
         environment.sky_from_program,environment.sky_from_atmosphere=sky_program(a,e,sky.from.material,problems),sky.from.atmosphere
     }

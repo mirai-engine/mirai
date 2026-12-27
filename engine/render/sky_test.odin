@@ -60,6 +60,17 @@ a_sky_turned_on_blends_from_the_one_that_was_on :: proc(t:^testing.T) {
     // The air shows only when a sun lights it, and then nothing shows behind it.
     lit:=sky_environment(e,SKY_DEFAULT,true,true,core.read(&w.worlds),nil,nil)
     testing.expect(t,lit.sky_atmosphere && !lit.use_background)
+    testing.expect_value(t,lit.sky_tint,[3]f32{1,1,1})
+    dusk:=SKY_DEFAULT
+    dusk.tint={0,0.5,2}
+    dusk.from.atmosphere,dusk.fade=true,0.5
+    blend:=sky_environment(e,dusk,true,true,core.read(&w.worlds),nil,nil)
+    testing.expect_value(t,blend.air,lit.air)
+    testing.expect_value(t,blend.sky_tint,dusk.tint)
+    testing.expect_value(t,blend.sky_from_tint,lit.sky_tint)
+    dusk.arrival_from,dusk.arrival=sky_look_now(dusk),1
+    arrival:=sky_environment(e,dusk,true,true,core.read(&w.worlds),nil,nil)
+    testing.expect_value(t,arrival.sky_from_tint,[3]f32{0.5,0.75,1.5})
     unlit:=sky_environment(e,SKY_DEFAULT,true,false,core.read(&w.worlds),nil,nil)
     testing.expect(t,!unlit.sky_atmosphere && unlit.use_background && unlit.sky==SKY_DEFAULT.luminance)
 }

@@ -52,7 +52,7 @@ struct Nested_View {
 struct Media_Body {
     float4 surface;   // x the height of its still surface, y m its waves reach over it; z the share of diffuse light its top lets in; w the index of refraction of its top
     float4 loss;      // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
-    float4 albedo;    // rgb of what it takes by its loss map, the share it scatters; w 0
+    float4 albedo;    // rgb scattering albedo, w the share scattered forward
     float4 map_place; // of its maps: xy their lowest corner (x, z), zw 1 over their size
     uint4 maps;       // in the texture table, MEDIA_MAP_NONE without: x rgb its loss, a what the sun pattern is times; y rgb what it scatters, a what the light of the sun is times; zw 0
 };
@@ -101,7 +101,7 @@ struct Frame_Data {
     float4 camera_forward;    // xyz, w = far plane
     float4 sun_direction;     // xyz towards the sun, w = 0 no sun, 1 active, SUN_UNSHADOWED active and no ray goes to it
     float4 sun_color;         // rgb its illuminance over pi, render units (above the air of an atmosphere: sun_light), w = the angular radius of its disc in the sky; 0: it is not seen
-    float4 sky_color;         // rgb the luminance of the sky, render units, w = the light scale: render units per nit
+    float4 sky_color;         // rgb sky luminance in render units or atmospheric tint, w = the light scale: render units per nit
     float4 background;        // rgb luminance shown where no geometry is visible, render units (with an image, what multiplies it), w = 1 to use it instead of the sky
     float4 frustum[6];        // world planes (xyz normal, w distance), inside when dot >= 0
     float4 volume_cascades[2 * VOLUME_CASCADES_MAX]; // xyz the place of the probe at the lowest corner of each cascade, relative to the origin, w its spacing
@@ -143,7 +143,7 @@ struct Frame_Data {
     float4 ground_slabs;     // x where the first slab of that table starts along y, relative to the origin; y slabs a metre, 0: none; zw 0
     float4 sky_map;          // x = the image of the sky in the texture table, y = 1 for an atmosphere lit by the sun, z = its last level, w = 1 with an image
     float4 sky_orientation;  // the turn of the sky, a quaternion (xyz, w): a direction of the world is one of the sky by its inverse
-    float4 sky_from;         // a change of the sky on its way: rgb the luminance it changes from (render units), a how much of it still shows
+    float4 sky_from;         // rgb as sky_color, a how much of it still shows
     float4 sky_from_map;     // the image it changes from, as sky_map
     float4 background_map;   // the image of the background, as sky_map, turned as the sky; y = 1 when what reflects the sky shows the background
     float4 tint;             // rgb what the image is multiplied by before the display; w the Display_Transform of the view (display_encode_view)

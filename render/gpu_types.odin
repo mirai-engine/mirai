@@ -21,7 +21,7 @@ Gpu_Frame :: struct {
 	camera_forward:  Vec4, // w = far
 	sun_direction:   Vec4, // w = 0: no sun; 1: active; SUN_UNSHADOWED: active, and no ray goes to it
 	sun_color:       Vec4, // above the air of an atmosphere; w = the angular radius of its disc in the sky, radians; 0: it is not seen
-	sky_color:       Vec4, // rgb the luminance of the sky, render units; w the light scale, render units per nit
+	sky_color:       Vec4, // rgb sky luminance in render units or atmospheric tint; w the light scale, render units per nit
 	background:      Vec4, // rgb shown where no geometry is visible, render units (with an image, what multiplies it); w = 1: instead of the sky
 	frustum:         [6]Vec4,
 	volume_cascades: [2 * VOLUME_CASCADES_MAX]Vec4, // xyz the place of the probe at the lowest corner of each cascade, relative to the origin, w its spacing
@@ -58,7 +58,7 @@ Gpu_Frame :: struct {
 	ground_slabs:     Vec4, // x where its first slab starts along y, relative to the origin; y slabs a metre, 0: none (ground.odin)
 	sky_map:          Vec4, // x = the image of the sky in the texture table, y = 1 for an atmosphere lit by the sun, z = its last level, w = 1 with an image
 	sky_orientation:  Vec4, // the turn of the sky, a quaternion (xyz, w)
-	sky_from:         Vec4, // rgb the luminance a change of the sky comes from (render units), a how much of it still shows
+	sky_from:         Vec4, // rgb as sky_color, a how much of it still shows
 	sky_from_map:     Vec4, // the image it comes from, as sky_map
 	background_map:   Vec4, // the image of the background, as sky_map; y = 1 when what reflects the sky shows the background
 	tint:             Vec4, // rgb what the image is multiplied by before the display; w the Display_Transform of the view
@@ -91,7 +91,7 @@ Gpu_Frame :: struct {
 Gpu_Media_Body :: struct {
 	surface: Vec4,    // x the height of its still surface, y m its waves reach over it; z the share of diffuse light its top lets in; w the index of refraction of its top
 	loss:    Vec4,    // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
-	albedo:  Vec4,    // rgb of what it takes by its loss map, the share it scatters; w 0
+	albedo:  Vec4,    // rgb scattering albedo, w the share scattered forward
 	map_place: Vec4,  // of its maps: xy their lowest corner (x, z), zw 1 over their size
 	maps:    [4]u32,  // in the texture table, abi.MEDIA_MAP_NONE without: x Media_Map.loss, y Media_Map.scatter; zw 0
 }

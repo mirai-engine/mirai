@@ -334,7 +334,10 @@ float3 sky_atmosphere_irradiance(float3 normal) {
 // negative), or in the direction of the sky its image at the level that
 // spread picks (or below_last levels under its last one), or its gradient.
 float3 sky_look(float4 map, float3 color, float3 world_dir, float3 dir, float spread, float below_last) {
-    if (map.y > 0.5) return below_last >= 0.0 ? sky_atmosphere_irradiance(world_dir) : sky_atmosphere(world_dir);
+    if (map.y > 0.5) {
+        float3 air = below_last >= 0.0 ? sky_atmosphere_irradiance(world_dir) : sky_atmosphere(world_dir);
+        return color * air;
+    }
     if (map.w < 0.5) return sky_gradient(color, dir);
     if (below_last >= 0.0) return sky_image_irradiance(map, color, dir, max(map.z - below_last, 0.0));
     return sky_image(map, color, dir, saturate(spread) * max(map.z - SKY_GATHER_LEVELS, 0.0));

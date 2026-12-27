@@ -192,14 +192,15 @@ float media_walk_part(uint k, uint points, bool mapped) {
 // What a water takes of the light along a ray from `from` to `to`, in units
 // of a direction of length 1, with the maps of its body (MEDIA_AIR: none known)
 // and the zones on the way: of a beam, and of diffuse light coming down.
-struct Media_Taken { float3 beam, diffuse; };
+struct Media_Taken { float3 beam, diffuse, scatter; };
 Media_Taken media_taken(Media_Water own, int body, float3 origin, float3 direction, float from, float to) {
     Media_Taken taken;
     taken.beam = own.loss * (to - from);
     taken.diffuse = taken.beam * own.share;
+    taken.scatter = own.scatter * (to - from);
     if (!media_varies()) return taken;
     bool mapped = media_mapped(body);
-    taken.beam = taken.diffuse = float3(0.0);
+    taken.beam = taken.diffuse = taken.scatter = float3(0.0);
     [loop]
     for (uint i = 0u; i < MEDIA_WALK_STEPS && from < to; i++) {
         bool zoned;
@@ -215,6 +216,7 @@ Media_Taken media_taken(Media_Water own, int body, float3 origin, float3 directi
             start = next;
             taken.beam += w.loss * part;
             taken.diffuse += w.loss * (w.share * part);
+            taken.scatter += w.scatter * part;
         }
         from = end;
     }
@@ -425,7 +427,7 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
             if (banded) band_top = height;
         }
     }
-    float3 optical = 0.0, diffuse = 0.0;
+    float3 optical = 0.0, diffuse = 0.0, forward = 0.0;
     float entering = 1.0;
     float at = 0.0;
     int last = -1; // the last body the way leaves
@@ -440,7 +442,11 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
                 last = through;
             }
             float4 loss = frame.media.bodies[through].loss;
-            Media_Taken taken = media_taken(media_water(loss.rgb, loss.w), through, position, toward, at, end);
+            float4 albedo = frame.media.bodies[through].albedo;
+            Media_Water water = media_water(loss.rgb, loss.w);
+            water.scatter = loss.rgb * albedo.rgb;
+            Media_Taken taken = media_taken(water, through, position, toward, at, end);
+            forward += taken.scatter * albedo.w;
             optical += taken.beam;
             diffuse += taken.diffuse;
         }
@@ -450,9 +456,19 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
     float3 kept = exp(-optical);
     r.toward = toward;
     r.beam = entering * kept;
-    // What comes down around: only where the point is in the water, which
-    // scatters it there; a dry room keeps what its walls and windows let in.
-    if (wet) r.down = entering * max(exp(-diffuse * toward.y) - kept, 0.0);
+    // With the mean coefficients along the path, integrate forward scattering
+    // from the beam at fraction u, attenuated as diffuse light the rest of
+    // the way: integral of exp(-optical*u - d*(1-u)) over 0..1. Near equal
+    // depths use the limiting mean to avoid cancellation. Absorption alone
+    // never sends light into a shadow, even at grazing incidence.
+    if (wet) {
+        float3 d = diffuse * toward.y;
+        float3 around = exp(-d);
+        float3 gap = abs(optical - d);
+        float3 mean = select(gap < 1e-3, 0.5 * (around + kept),
+                             abs(around - kept) / max(gap, 1e-3));
+        r.down = entering * min(forward, optical) * mean;
+    }
     int patterned_body = int(frame.media.counts.y) - 1;
     float strength = frame.media.pattern_map.w;
     if (media_varies() && wet) {

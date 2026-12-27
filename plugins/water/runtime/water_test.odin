@@ -140,7 +140,7 @@ the_bodies_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
     media_publish(&state,r,false)
     testing.expect_value(t,r.media_count,4)
     testing.expect(t,r.media[0]==room && r.media[1].ior==1.4 && r.media[2]==room,"by priority, a water before the room that does not outrank it")
-    testing.expect_value(t,r.media[3],render.Media_Body{still=-7,shape=.Plane,ior=1.33,loss={2,1,0},diffuse_share=0.6,albedo={0.1,0.2,0.3},reach=phys.waves_reach(state.waves[0]),optics={loss=5,size={10,20}}})
+    testing.expect_value(t,r.media[3],render.Media_Body{still=-7,shape=.Plane,ior=1.33,loss={2,1,0},diffuse_share=0.6,albedo={0.1,0.2,0.3},forward=0.8,reach=phys.waves_reach(state.waves[0]),optics={loss=5,size={10,20}}})
     testing.expect(t,state.bodies[0].surface.z==3 && state.bodies[1].surface.z==1,"how many places outrank each")
 }
 

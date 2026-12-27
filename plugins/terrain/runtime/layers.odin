@@ -390,10 +390,10 @@ piece_material :: proc "contextless" (s:^Source,holed:=false) -> base.Asset_Id {
 // (terrain_surface.slang): a row of LAYERS_TEXELS texels for each layer,
 // each texel four bytes of a value, those of its tiling as the program reads
 // them, so no point works them out; the scale of a stylized layer is negative
-// and the last texel its shade and softness. The textures of a layer are by their
+// and texel 8 its shade and softness. The textures of a layer are by their
 // place in the texture table of the renderer, INVALID without one. True with
 // a stylized layer.
-LAYERS_TEXELS :: 9
+LAYERS_TEXELS :: 12
 layers_table :: proc(a:^host.Assets,s:^Source,pixels:[]u8) -> (stylized:bool) {
     word :: proc(pixels:[]u8,layer,texel:int,value:u32) {
         at:=4*(texel+LAYERS_TEXELS*layer)
@@ -404,7 +404,7 @@ layers_table :: proc(a:^host.Assets,s:^Source,pixels:[]u8) -> (stylized:bool) {
         for v,i in values {pixels[at+i]=u8(clamp(v,0,1)*255+0.5)}
     }
     index :: proc(a:^host.Assets,id:base.Asset_Id) -> u32 {
-        if a==nil {return max(u32)}
+        if a==nil || id=={} {return max(u32)}
         texture:=host.assets_texture_image(a,id)
         if texture==nil || texture.failed || texture.handle==0 {return max(u32)}
         return render.texture_index(texture.handle)
@@ -427,6 +427,9 @@ layers_table :: proc(a:^host.Assets,s:^Source,pixels:[]u8) -> (stylized:bool) {
         word(pixels,i,7,transmute(u32)(math.log2(f32(FAR_PIXELS)*scale)+1))
         shade:=info.stylized.shade
         bytes(pixels,i,8,{shade.r,shade.g,shade.b,info.stylized.softness})
+        word(pixels,i,9,index(a,maps[.Metallic_Roughness].texture))
+        word(pixels,i,10,index(a,maps[.Occlusion].texture) if info.occlusion_strength>0 else max(u32))
+        word(pixels,i,11,transmute(u32)info.occlusion_strength)
         stylized||=info.stylized.enabled
     }
     return

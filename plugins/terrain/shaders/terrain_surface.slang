@@ -1,3 +1,4 @@
+//! mirai constant LAYERS_TEXELS int ../runtime/layers.odin
 //! mirai constant WEIGHT_FULL int ../runtime/layers.odin
 //! mirai constant WEIGHT_LAYER_BITS int ../runtime/layers.odin
 //! mirai constant WEIGHT_VALUES_SHIFT int ../runtime/layers.odin
@@ -123,6 +124,9 @@ Terrain_Mix terrain_weights_at(uint control, float2 size, float2 at) {
 struct Terrain_Layer {
     uint color;            // its base color map, the alpha its height; INVALID: none
     uint normal;           // its normal map
+    uint metallic_roughness;
+    uint occlusion;
+    float occlusion_strength;
     float3 tint;           // the base color of its material
     float roughness;
     float metallic;
@@ -151,6 +155,9 @@ Terrain_Layer terrain_layer(uint table, uint layer) {
     l.far_scale = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(5, y))));
     l.normal_strength = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(6, y))));
     l.far_bias = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(7, y))));
+    l.metallic_roughness = terrain_word(TERRAIN_TEXEL(table, int2(9, y)));
+    l.occlusion = terrain_word(TERRAIN_TEXEL(table, int2(10, y)));
+    l.occlusion_strength = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(11, y))));
     return l;
 }
 // The shade (rgb) and the softness of a stylized layer.

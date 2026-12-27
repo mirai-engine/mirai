@@ -288,6 +288,26 @@ terrain_layers_blend_two_at_a_time_without_a_step :: proc(t: ^testing.T) {
 		testing.expectf(t, differs < 1e-5, "%v: the layers last in the palette show as the first: %v apart", c, differs)
 	}
 
+	// Red has only a packed map, green its usual color and normal. A shared
+	// texture costs one sample, even where the layers meet.
+	packed := new(Layers_Run)
+	defer free(packed)
+	layers_table_texels(packed, 0)
+	packed.texels[3].r = 0.5
+	packed.texels[9], packed.texels[10] = texel_of(TEST_NORMALS), texel_of(TEST_NORMALS)
+	packed.texels[11] = texel_of(transmute(u32)f32(0.5))
+	packed.params.side, packed.params.kind, packed.params.piece = SIDE, 5, {2, 2, 1, 1}
+	packed.name = "terrain packed maps"
+	if results, read := layers_run(t, r, packed); read {
+		for x in 0 ..< SIDE {
+			color, values := results[2 * x], results[2 * x + 1]
+			testing.expect_value(t, color.a, f32(int(color.r > 0) + 2 * int(color.g > 0)))
+			testing.expect(t, abs(values.r - (1 - 0.125 * color.r)) < 1e-3)
+			testing.expect(t, abs(values.g - (1 - 0.5 * color.r)) < 1e-3)
+			testing.expect(t, abs(values.b - 0.5 * color.r) < 1e-3)
+		}
+	}
+
 	// A stylized red with green, the weight of red rising along x: the shade
 	// and the softness go by weight from 1, those of plain diffuse light.
 	painted := new(Layers_Run)

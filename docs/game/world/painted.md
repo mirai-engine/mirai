@@ -32,6 +32,9 @@ parameters or sun change: a few milliseconds, not something to do every frame.
   `scale^ = {active=true, sun=0.5, sky={0.3,0.4,0.6}}` halves direct light and tints both
   skies in a blend. The atmosphere follows the sun. A separate background stays unchanged.
   Use `scale^ = {}` to restore the authored levels. Only the clock needs saving.
+- With a lit atmosphere, `Sky.tint` scales the sky and its indirect light per channel.
+  Use `[1,1,1]` for natural light or `[0.5,0.5,0.5]` to halve it. The direct sun and haze
+  still follow the physical air.
 - To blend between authored skies use `render.activate` with a duration.
 - Clouds that drift: turn the entity of the `Sky` slowly; turning it draws nothing again.
 - A painted backdrop that does not light the world: `use_background` with a `background_image`.

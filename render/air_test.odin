@@ -35,7 +35,7 @@ sun_at :: proc(degrees: f32) -> Sun_Desc {
 }
 
 @(private = "file")
-AIR_SKY :: Environment{sky_atmosphere = true, air = AIR_EARTH}
+AIR_SKY :: Environment{sky_atmosphere = true, sky_tint = 1, air = AIR_EARTH}
 
 // Looking toward -z, the horizon across the middle of the view.
 @(private = "file")
@@ -78,6 +78,13 @@ the_air_is_blue_by_day_red_at_sunset_and_still_lit_at_dusk :: proc(t: ^testing.T
 	testing.expectf(t, luminance_of(horizon) > luminance_of(high), "and lighter toward the horizon: %v against %v", horizon, high)
 	zenith := sky_frame(t, &f, noon, UP, 0.5, 0.5)
 	testing.expectf(t, luminance_of(zenith) > 1000 && luminance_of(zenith) < 20000, "the zenith of a clear day is some thousands of nits: %v", zenith)
+
+	// Away from the sun disc and glow, only the tint scales the sky.
+	tinted := AIR_SKY
+	tinted.sky_tint = {0.5, 1, 2}
+	plain := sky_frame(t, &f, sun_at(45), UP, 0.5, 0.5)
+	changed := sky_frame(t, &f, sun_at(45), UP, 0.5, 0.5, tinted)
+	for scale, i in tinted.sky_tint {testing.expect(t, abs(changed[i] / plain[i] - scale) < 0.01)}
 
 	sunset := sky_frame(t, &f, sun_at(2), LEVEL, 0.5, 0.49)
 	testing.expectf(t, sunset.r > sunset.b, "toward a setting sun the horizon is red: %v", sunset)

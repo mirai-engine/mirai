@@ -110,7 +110,7 @@ Room :: struct {
 // What the light under a water takes from its Water besides its Gpu_Body.
 @(private)
 Body_Optics :: struct {
-    albedo:[3]f32, // of what it absorbs by its map, the share it scatters
+    albedo:[3]f32, // of what it stops, the share it scatters
     maps:render.Media_Map,
 }
 
@@ -142,7 +142,7 @@ media_publish :: proc(state:^Water_Gpu,renderer:^render.Renderer,shafts_even:boo
         placed[i],b.surface.z=count,f32(count)
         bodies[count]={
             to_box=b.to_box,still=b.surface.x,shape=render.Media_Shape(min(b.surface.y,f32(render.Media_Shape.Capsule))),
-            ior=b.look.z,loss=b.absorption.xyz,diffuse_share=b.look.y,albedo=optics.albedo,optics=optics.maps,
+            ior=b.look.z,loss=b.absorption.xyz,diffuse_share=b.look.y,albedo=optics.albedo,forward=MEDIUM_FORWARD,optics=optics.maps,
             reach=i==ocean_body(state)?b.absorption.w:phys.waves_reach(state.waves[i]),
         }
         count+=1
@@ -573,6 +573,7 @@ absorption :: proc "contextless" (look:Water) -> (taken:[3]f32) {
 // this anisotropy, and of what it scatters (1 + it) / 2 goes on ahead, down
 // with the light it was part of.
 MEDIUM_ANISOTROPY :: f32(0.6)
+MEDIUM_FORWARD :: (1+MEDIUM_ANISOTROPY)*0.5
 // The mean cosine of the light that comes down around a point under the
 // water, scattered off the beam of the sun: it crosses 1 / it metres of water
 // for each metre of depth.
@@ -587,7 +588,7 @@ diffuse_share :: proc "contextless" (look:Water) -> f32 {
     scattered:=clamp((look.scatter_color.r+look.scatter_color.g+look.scatter_color.b)/3,0,1)
     // Near the surface, where diffuse light comes down slanted: in water that scatters little K passes c
     // (a / the mean cosine). Tessendorf §7.1's a < K < c is of the K deep down (the asymptotic limit).
-    return (1-scattered*(1+MEDIUM_ANISOTROPY)*0.5)/DIFFUSE_COSINE
+    return (1-scattered*MEDIUM_FORWARD)/DIFFUSE_COSINE
 }
 
 // The scalar density stores the largest extinction coefficient so the

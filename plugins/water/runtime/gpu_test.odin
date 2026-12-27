@@ -1297,6 +1297,16 @@ the_water_lights_what_lies_in_shadow_under_it :: proc(t: ^testing.T) {
 	shade, lit := pixel_at(pixels, sx, sy), pixel_at(pixels, lx, ly)
 	testing.expectf(t, shade.g > 20 && shade.b > 20, "the floor in the shadow of the raft takes what the water scatters: %v", shade)
 	testing.expectf(t, lit.g > shade.g + 20, "and stays darker than the floor in the sun: %v and %v", shade, lit)
+	// Before the camera path through the water, the floor in shadow receives
+	// no red from a water that absorbs every red photon it stops.
+	look := WATER_DEFAULT
+	look.scatter_color.r = 0
+	core.add(&w.waters, lake, look)
+	absorbing, read := water_frame(t, f, {sun = {1, 1, 0}}, shown)
+	if !read {return}
+	defer delete(absorbing)
+	down := light_at(t, f, f.renderer.main.targets.scene_copy, sx, sy)
+	testing.expectf(t, down.b > 0 && down.r < 0.01 * down.b, "only scattered channels reach the shadow: %v", down)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 

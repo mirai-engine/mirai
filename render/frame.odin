@@ -992,8 +992,12 @@ frame_sun_sky :: proc(f: ^Gpu_Frame, sun: Sun_Desc, environment: Environment, sc
 		f.sun_color = {light.x, light.y, light.z, disc if sun.disc else 0}
 		f.sun_shares = {sun.indirect, sun.scattering, 0, 0}
 	}
-	sky := environment.sky * scale
+	sky := environment.sky_tint if air && environment.sky_atmosphere else environment.sky * scale
 	f.sky_color = {sky.x, sky.y, sky.z, scale}
+	if weight := clamp(environment.sky_from_weight, 0, 1); weight > 0 {
+		from := environment.sky_from_tint if air && environment.sky_from_atmosphere else environment.sky_from * scale
+		f.sky_from = {from.x, from.y, from.z, weight}
+	}
 	background := environment.background * scale
 	f.background = {background.x, background.y, background.z, 1 if environment.use_background else 0}
 }
@@ -1170,10 +1174,6 @@ view_begin :: proc(p: ^Pass) -> bool {
 	orientation := s.environment.sky_orientation
 	if orientation == {} {orientation = 1}
 	f.sky_orientation = {imag(orientation), jmag(orientation), kmag(orientation), real(orientation)}
-	if weight := clamp(s.environment.sky_from_weight, 0, 1); weight > 0 {
-		from := s.environment.sky_from * scale
-		f.sky_from = {from.x, from.y, from.z, weight}
-	}
 	if r.has_backdrop && !p.texture {
 		backdrop := r.backdrop * scale
 		f.background = {backdrop.x, backdrop.y, backdrop.z, 1}

@@ -164,6 +164,7 @@ Environment :: struct {
 	sky_from_weight: f32, // how much of what it changes from still shows, 0 to 1
 	sky_atmosphere: bool, // the sky is the air lit by the sun (air.odin), whose light it crosses: sky does not apply
 	sky_from_atmosphere: bool, // and what it changes from, of the same air
+	sky_tint, sky_from_tint: Vec3, // multipliers of atmospheric radiance for the two looks
 	air:            Air,  // of an atmosphere
 	background:     Vec3, // luminance behind the scene, nits; with an image, what multiplies its values
 	background_texture: Texture_Handle, // an image behind the scene, as sky_texture, turned as the sky; 0: background alone

@@ -42,7 +42,9 @@ $P terrain.layer '{"entity":"Hills","material":"hills/rock.mat","automatic":true
   and grass on flat ones with no painting. `detile` (0 to 1) breaks the repeats of a large flat
   layer, `variation` (0 to 1) darkens and brightens it slowly over the world and `far_tiling`
   repeats it larger far away. Layer materials are `.mat`
-  assets: import a PBR texture set ([assets](../assets.md)) and give their paths.
+  assets. Import a PBR texture set ([assets](../assets.md)) and give their paths. The base
+  color, normal, metallic-roughness and occlusion maps share the layer tiling. Bind the same
+  texture for occlusion and metallic-roughness to read all three channels in one sample.
 - `terrain.sample {entity,at}` reads what is under a point; `terrain.heightmap` imports or exports a
   16-bit PNG; `terrain.resize` changes the samples.
 - `Terrain.solid` makes the ground collide (the default of a new one); a character walks on it.

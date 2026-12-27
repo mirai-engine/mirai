@@ -404,7 +404,8 @@ Media_Body :: struct {
 	ior:           f32,     // of its top, over 0; 0: a dry body, which takes the bodies of lower priority out of itself
 	loss:          Vec3,    // 1/m it takes of each colour of light that crosses it
 	diffuse_share: f32,     // of loss, what diffuse light coming down takes (K / c)
-	albedo:        Vec3,    // of loss, the share it scatters where its map gives the loss
+	albedo:        Vec3,    // of loss, the share it scatters
+	forward:       f32,     // share of scattered light that continues down
 	reach:         f32,     // m its waves reach over its still surface
 	optics:        Media_Map,
 }
@@ -462,6 +463,7 @@ frame_media :: proc(r: ^Renderer, bodies: []Media_Body, pattern: Media_Pattern =
 		if !(b.ior > 0) {held, room = &dry, MEDIA_CUTS}
 		if held^ >= room {continue}
 		finite := b.still - b.still == 0 && b.reach - b.reach == 0 && b.albedo - b.albedo == {} && b.optics.low - b.optics.low == {} && b.optics.size - b.optics.size == {} && b.loss - b.loss == {} && b.ior - b.ior == 0 && b.diffuse_share - b.diffuse_share == 0
+		finite &&= b.forward >= 0 && b.forward <= 1
 		if floor, given := b.air_floor.?; given {finite &&= floor - floor == 0}
 		for row in b.to_box {finite &&= row - row == {}}
 		if !finite {continue}
@@ -504,7 +506,7 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 		body^ = {
 			surface = {m.places[i].room.y, max(b.reach, 0), mm.fresnel_diffuse_transmittance(b.ior), b.ior},
 			loss    = {b.loss.x, b.loss.y, b.loss.z, b.diffuse_share},
-			albedo  = {b.albedo.x, b.albedo.y, b.albedo.z, 0},
+			albedo  = {b.albedo.x, b.albedo.y, b.albedo.z, b.forward},
 			maps    = {abi.MEDIA_MAP_NONE, abi.MEDIA_MAP_NONE, 0, 0},
 		}
 		if o := b.optics; o.size.x > 0 && o.size.y > 0 {

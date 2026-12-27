@@ -6,6 +6,24 @@ import "core:testing"
 import "mirai:rhi"
 
 @(test)
+atmospheric_tints_are_unitless_and_leave_the_sun_alone :: proc(t: ^testing.T) {
+	sun := Sun_Desc{enabled = true, color = 1, illuminance = 2000}
+	e := Environment{sky = 100, sky_from = 50, sky_from_weight = 0.25, air = AIR_EARTH,
+	                 sky_atmosphere = true, sky_from_atmosphere = true, sky_tint = 1}
+	clear, tinted, painted: Gpu_Frame
+	frame_sun_sky(&clear, sun, e, 0.125, 0, true, false)
+	e.sky_tint, e.sky_from_tint = {0, 0.5, 2}, {2, 1, 0}
+	frame_sun_sky(&tinted, sun, e, 0.125, 0, true, false)
+	testing.expect_value(t, tinted.sky_color, Vec4{0, 0.5, 2, 0.125})
+	testing.expect_value(t, tinted.sky_from, Vec4{2, 1, 0, 0.25})
+	testing.expect_value(t, tinted.sun_color, clear.sun_color)
+	e.sky_atmosphere, e.sky_from_atmosphere = false, false
+	frame_sun_sky(&painted, sun, e, 0.125, 0, true, false)
+	testing.expect_value(t, painted.sky_color.xyz, Vec3{12.5, 12.5, 12.5})
+	testing.expect_value(t, painted.sky_from.xyz, Vec3{6.25, 6.25, 6.25})
+}
+
+@(test)
 glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^testing.T) {
 	for id in ([]Shader_Id{.Glass_Points_Comp, .Glass_Points_Hw_Comp, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp}) {
 		code := &SHADERS[id]

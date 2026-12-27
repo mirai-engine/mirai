@@ -9,7 +9,7 @@
 #define MIRAI_GROUP_Z 1
 
 // A test texture is TEST_SIDE texels a side, from row TEST_SIDE * TEST_SIDE * index.
-#define TEST_SIDE 9
+#define TEST_SIDE LAYERS_TEXELS
 // The maps of the layers sample by index: colors from TEST_COLORS and their
 // normal maps from TEST_NORMALS.
 #define TEST_COLORS 100u
@@ -20,6 +20,7 @@ struct Params_Block {
     uint kind;     // 0: a cell of a Heightfield over the control map; 1: a Volume turning its normal (sweep_normal);
                    // 2: a Volume of two layers whose weights cross along x; 3: the same two last in its palette;
                    // 4: as 2, giving the look: whether it is stylized, its shade and softness
+                   // 5: as 2, giving the occlusion, roughness and metallic
     float time;
     uint pad;
     float4 piece;
@@ -66,7 +67,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     ctx.normal = float3(0.0, 1.0, 0.0);
     if (params.kind == 0u) {
         ctx.uv0 = f / max(params.piece.xy, float2(1.0));
-    } else if (params.kind == 2u || params.kind == 4u) {
+    } else if (params.kind == 2u || params.kind == 4u || params.kind == 5u) {
         ctx.uv0 = float2(f.x, 1.0 - f.x);
     } else if (params.kind == 3u) {
         ctx.uv1 = float2(f.x, 1.0 - f.x);
@@ -83,6 +84,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     Mirai_Surface s = Terrain_Layers::evaluate(ctx, p);
     results[2u * id.x] = float4(s.base_color, float(test_samples));
     results[2u * id.x + 1u] = float4(s.normal, s.roughness);
+    if (params.kind == 5u)
+        results[2u * id.x + 1u] = float4(s.occlusion, s.roughness, s.metallic, 0.0);
     if (params.kind == 4u) {
         results[2u * id.x] = float4(s.base_color.rg, s.stylized ? 1.0 : 0.0, 0.0);
         results[2u * id.x + 1u] = float4(s.stylized_shade, s.stylized_softness);

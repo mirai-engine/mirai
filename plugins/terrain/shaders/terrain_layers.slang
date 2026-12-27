@@ -28,13 +28,20 @@ struct Parameters {
     float4 piece;float4 palette;
 };
 
-// The base color (its alpha the height) and the normal map of a layer along
+// Every other map follows the shifts and height blend of the base color.
+float3 shifted_map(uint index, float2 a, float2 b, float2 dx, float2 dy, float t) {
+    float3 value = TERRAIN_SAMPLE(index, t >= 1.0 ? b : a, dx, dy).rgb;
+    if (t > 0.0 && t < 1.0) value = lerp(value, TERRAIN_SAMPLE(index, b, dx, dy).rgb, t);
+    return value;
+}
+
+// The base color (its alpha the height) and the other maps of a layer along
 // a projection at one scale. With detile, a slow noise of the world (a
 // feature every few repeats) runs through bands, each with a shift of the
 // repeats of its own; a point blends the shifts of the two bands it lies
 // between, the higher texel (alpha) first: no repeat lines up with the next.
 void tiled(Mirai_Surface_Context ctx, Terrain_Layer l, Projection p, float scale,
-           out float4 c, out float2 n) {
+           out float4 c, out float2 n, out float3 orm) {
     float2 shift = float2(origin_phase(ctx.origin, p.u * scale),
                           origin_phase(ctx.origin, p.v * scale));
     float2 uv = shift + float2(dot(ctx.world_position, p.u), dot(ctx.world_position, p.v)) * scale;
@@ -65,21 +72,27 @@ void tiled(Mirai_Surface_Context ctx, Terrain_Layer l, Projection p, float scale
         t = smoothstep(0.2, 0.8, fraction);
     }
     n = float2(0.5);
-    if (l.normal_strength > 0.0) {
-        n = TERRAIN_SAMPLE(l.normal, t >= 1.0 ? b : a, dx, dy).rg;
-        if (t > 0.0 && t < 1.0) n = lerp(n, TERRAIN_SAMPLE(l.normal, b, dx, dy).rg, t);
-    }
+    if (l.normal_strength > 0.0) n = shifted_map(l.normal, a, b, dx, dy, t).rg;
+    orm = float3(1.0);
+    if (l.metallic_roughness != 0xffffffffu)
+        orm = shifted_map(l.metallic_roughness, a, b, dx, dy, t);
+    if (l.occlusion == 0xffffffffu) orm.r = 1.0;
+    else if (l.occlusion != l.metallic_roughness)
+        orm.r = shifted_map(l.occlusion, a, b, dx, dy, t).r;
 }
 
 // The base color and the normal in the world of a layer: each projection
 // turns its normal map onto the surface (whiteout); far away its far tiling
 // takes over from its tiling, over an octave of the footprint.
 void layer_read(Mirai_Surface_Context ctx, Terrain_Layer l, float3 n, float3 weights,
-                out float4 c, out float3 bent) {
+                out float4 c, out float3 bent, out float3 orm) {
     c = float4(0.0);
     bent = float3(0.0);
+    orm = float3(0.0);
     // Without maps every projection reads white and turns no normal.
-    if (l.color == 0xffffffffu && (l.normal_strength <= 0.0 || l.normal == 0xffffffffu)) {
+    if (l.color == 0xffffffffu && l.normal_strength <= 0.0 &&
+        l.metallic_roughness == 0xffffffffu && l.occlusion == 0xffffffffu) {
+        orm = float3(1.0);
         c = float4(1.0);
         bent = n;
         return;
@@ -98,7 +111,9 @@ void layer_read(Mirai_Surface_Context ctx, Terrain_Layer l, float3 n, float3 wei
             float share = tiling == 0 ? 1.0 - far : far;
             float4 a;
             float2 b;
-            tiled(ctx, l, p, tiling == 0 ? l.scale : l.far_scale, a, b);
+            float3 factors;
+            tiled(ctx, l, p, tiling == 0 ? l.scale : l.far_scale, a, b, factors);
+            orm += (w * share) * factors;
             color += share * a; map += share * b;
             if (far <= 0.0) break;
         }
@@ -153,7 +168,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     mhalf3 red = mhalf3(0.0), green = mhalf3(0.0), blue = mhalf3(0.0);
     mhalf3 bent_x = mhalf3(0.0), bent_y = mhalf3(0.0), bent_z = mhalf3(0.0);
     mhalf3 heights = mhalf3(0.0), height_blend = mhalf3(0.0);
-    mhalf3 roughness = mhalf3(0.0), metallic = mhalf3(0.0);
+    mhalf3 roughness = mhalf3(0.0), metallic = mhalf3(0.0), occlusion = mhalf3(0.0);
     bool3 stylized = bool3(false);
     bool have_variation = false;
     float variation_noise = 0.0;
@@ -163,12 +178,13 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         if (dot(float3(at), share) <= 0.0) continue;
         Terrain_Layer layer = terrain_layer(p.layers, uint(dot(float3(at), float3(layers))));
         height_blend = select(at, mhalf3(layer.height_blend), height_blend);
-        roughness = select(at, mhalf3(layer.roughness), roughness);
-        metallic = select(at, mhalf3(layer.metallic), metallic);
         stylized = select(at, bool3(layer.stylized), stylized);
         float4 c;
-        float3 bent;
-        layer_read(ctx, layer, n, weights, c, bent);
+        float3 bent, orm;
+        layer_read(ctx, layer, n, weights, c, bent, orm);
+        roughness = select(at, mhalf3(layer.roughness * orm.g), roughness);
+        metallic = select(at, mhalf3(layer.metallic * orm.b), metallic);
+        occlusion = select(at, mhalf3(lerp(1.0, orm.r, layer.occlusion_strength)), occlusion);
         // The alpha of the base color map is the height of the layer.
         heights = select(at, mhalf3(c.a), heights);
         // Whiteout adds the surface slope before the final normalization.
@@ -202,6 +218,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     s.roughness = saturate(dot(blend, float3(roughness)) + (paint.a * 255.0 - neutral) /
                           (255.0 - neutral));
     s.metallic = dot(blend, float3(metallic));
+    s.occlusion = dot(blend, float3(occlusion));
     if (any(stylized)) {
         // The others weigh as a softness and a shade of 1, which is their own diffuse
         // light: the look fades with no step where a layer comes in.
