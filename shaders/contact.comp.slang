@@ -33,6 +33,12 @@ struct Params_Block { uint scale; uint layers; uint transmission; uint geometry;
 // is none, packed; untouched while MIRAI_GATHER_UNLAYERED.
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_back : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 
+// The points of a group and one around them, which the mean of each reads.
+#define CONTACT_TILE (MIRAI_GROUP_X + 2)
+groupshared float tile_depth[CONTACT_TILE * CONTACT_TILE]; // empty outside the view
+groupshared mhalf3 tile_normal[CONTACT_TILE * CONTACT_TILE];
+groupshared mhalf4 tile_bent_hidden[CONTACT_TILE * CONTACT_TILE];
+
 // Project the increments of vis_geometry_offset onto the plane once per receiver.
 // Each tap then needs only the signed depth to recover its height above the plane.
 struct Contact_Plane {
@@ -47,11 +53,34 @@ mhalf4 contact_bent_hidden(uint2 raw) {
     return mhalf4(float4(gbuffer_normal_unpack(raw.y), float(hidden) / 65535.0));
 }
 
+// Leaves point q, at `cell` of the tile, to the group. Returns its texel.
+uint2 contact_tile_load(int2 q, int2 cell, int2 points, int scale) {
+    float d = 0.0;
+    uint2 raw = uint2(0u);
+    if (all(uint2(q) < uint2(points))) {
+        d = opaque_depth_at(g_depth, q * scale);
+        raw = contact_raw.Load(int3(q, 0));
+    }
+    uint i = uint(cell.x + cell.y * CONTACT_TILE);
+    tile_depth[i] = d;
+    tile_normal[i] = mhalf3(gbuffer_normal_unpack(raw.x));
+    tile_bent_hidden[i] = contact_bent_hidden(raw);
+    return raw;
+}
+
+// Each of the 36 cells around the points of a group.
+int2 contact_tile_edge(int i) {
+    const int last = CONTACT_TILE - 1;
+    if (i < 2 * CONTACT_TILE) return int2(i % CONTACT_TILE, i < CONTACT_TILE ? 0 : last);
+    i -= 2 * CONTACT_TILE;
+    return int2((i & 1) != 0 ? last : 0, 1 + (i >> 1));
+}
+
 // The weight of a tap of linear depth `d`, `offset` pixels from p.
-mhalf contact_weight(uint2 raw, float d, int2 p, int2 offset, float3 position, float3 n,
+mhalf contact_weight(mhalf3 normal, float d, int2 p, int2 offset, float3 position, float3 n,
                      float depth, Contact_Plane plane) {
     if (depth_empty(d) || !depth_same_side(d, depth)) return mhalf(0.0);
-    mhalf facing = mhalf(saturate(dot(mhalf3(gbuffer_normal_unpack(raw.x)), mhalf3(n))));
+    mhalf facing = mhalf(saturate(dot(normal, mhalf3(n))));
     if (facing < 0.5) return mhalf(0.0);
     float height = plane.dz * (d - depth) + dot(float2(offset), plane.eye + plane.ray * d);
 #ifdef MIRAI_NESTED_VIEWS
@@ -71,9 +100,9 @@ float3 contact_anisotropy_axis(float4 tangent, float3 normal, float2 rotation) {
     return axis - normal * dot(normal, axis);
 }
 
-// The mean occlusion around point q (own: its texel) of the points on its
+// The mean occlusion around point q (own: its cell) of the points on its
 // plane, and its bent normal. It is of the hidden share, so that open ground stays exactly open.
-float filter_contact(int2 q, int2 points, int scale, uint2 own, float3 position, float3 n,
+float filter_contact(int2 q, int2 own, int scale, float3 position, float3 n,
                      float depth, out float3 bent) {
     int2 p = q * scale;
     Vis_Geometry_Steps steps = vis_geometry_steps(p);
@@ -87,7 +116,7 @@ float filter_contact(int2 q, int2 points, int scale, uint2 own, float3 position,
     float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
     plane.falloff = 1.44269504 / (width * float(scale + 1)); // log2(e) per kernel width
     float far_falloff = 1.44269504 / (width * float(2 * scale + 1));
-    mhalf4 sum = contact_bent_hidden(own);
+    mhalf4 sum = tile_bent_hidden[own.x + own.y * CONTACT_TILE];
     mhalf weights = mhalf(1.0);
     [ForceUnroll]
     for (int y = -1; y <= 2; y++) {
@@ -96,14 +125,12 @@ float filter_contact(int2 q, int2 points, int scale, uint2 own, float3 position,
             if (MIRAI_CONTACT_SCREEN && (x == 2 || y == 2)) continue;
             if (x == 0 && y == 0) continue;
             int2 delta = int2(x, y) * direction;
-            int2 tap = q + delta;
-            if (any(uint2(tap) >= uint2(points))) continue;
-            float d = opaque_depth_at(g_depth, tap * scale);
-            uint2 raw = contact_raw.Load(int3(tap, 0));
+            int2 tap = own + delta;
+            uint i = uint(tap.x + tap.y * CONTACT_TILE);
             Contact_Plane kernel = plane;
             if (x == 2 || y == 2) kernel.falloff = far_falloff;
-            mhalf w = contact_weight(raw, d, p, delta * scale, position, n, depth, kernel);
-            sum += contact_bent_hidden(raw) * w;
+            mhalf w = contact_weight(tile_normal[i], tile_depth[i], p, delta * scale, position, n, depth, kernel);
+            sum += tile_bent_hidden[i] * w;
             weights += w;
         }
     }
@@ -113,11 +140,23 @@ float filter_contact(int2 q, int2 points, int scale, uint2 own, float3 position,
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 thread : SV_DispatchThreadID) {
+void main(uint3 thread : SV_DispatchThreadID, uint3 local : SV_GroupThreadID,
+          uint index : SV_GroupIndex) {
     int scale = int(params.scale);
     bool layered = !MIRAI_GATHER_UNLAYERED && params.layers != 0u;
     int2 points = direct_points(scale);
     int2 q = int2(thread.xy);
+    int2 cell = int2(local.xy) + 1;
+    uint2 raw = uint2(0u);
+    // Before any return: every thread fills the tile and meets the barrier.
+    if (!MIRAI_GATHER_ONLY) {
+        raw = contact_tile_load(q, cell, points, scale);
+        if (index < 4u * (CONTACT_TILE - 1)) {
+            int2 edge = contact_tile_edge(int(index));
+            contact_tile_load(q - int2(local.xy) + edge - 1, edge, points, scale);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
     if (any(q >= points)) return;
     int2 p = q * scale;
     float depth = opaque_depth_at(g_depth, p);
@@ -135,9 +174,8 @@ void main(uint3 thread : SV_DispatchThreadID) {
     if (MIRAI_GATHER_ONLY) {
         plane = bent = vis_geometry_plane(p, depth, hit, id);
     } else {
-        uint2 raw = contact_raw.Load(int3(q, 0));
         plane = gbuffer_normal_unpack(raw.x);
-        contact = filter_contact(q, points, scale, raw, position, plane, depth, bent);
+        contact = filter_contact(q, cell, scale, position, plane, depth, bent);
     }
     // Only scalar lobe widths and presence come from the row. Maps, programs
     // and layer response are evaluated once at the receiving pixel.
