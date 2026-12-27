@@ -2,6 +2,8 @@ package terrain
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem"
+import scene "mirai:engine/scene"
 import "core:slice"
 import "core:testing"
 import "mirai:asset"
@@ -122,18 +124,25 @@ roots_that_no_call_waits_for_are_built_in_the_background_a_few_at_a_time :: proc
             work_wait(&s.v.data)
             if call>20 && !work_busy(&s.v.data) && s.v.resident.stats.pending=={} {break}
         }
-            testing.expect_value(t,most,cap_)
+        testing.expect_value(t,most,cap_)
         testing.expect_value(t,s.v.resident.stats.visual.waited,0)
         testing.expect_value(t,s.v.resident.stats.pending,Terrain_Pending{})
         entry:=&s.v.data.entries[0]
         closed,opened:=0,0
         for i in q.first[q.depth]..<quad_total(q) {
-            testing.expect(t,slot_at(&source.chunks,i).shown)
-            if !piece_empty(entry,slot_at(&source.chunks,i),i,true) {continue}
-            testing.expect(t,slot_at(&source.chunks,i).mesh=={})
-            if slot_at(&owner.nodes,i).open {opened+=1;continue}
+            node,chunk:=slot_at(&owner.nodes,i),slot_at(&source.chunks,i)
+            if base.bits_test(entry.roots,i-q.first[q.depth]) {
+                testing.expect(t,chunk!=nil && chunk.shown)
+                continue
+            }
+            if node!=nil && node.visit==s.v.resident.lod_pass {
+                low,high:=node_box(&entry.source,q,nil,i)
+                testing.expect(t,scene.box_distance(low,high,s.view.position)<=GROUND_REACH*32 && node.open && chunk.mesh=={})
+                opened+=1
+                continue
+            }
             closed+=1
-            testing.expect(t,slot_at(&owner.nodes,i).ground>GROUND_REACH && slot_at(&owner.nodes,i).visible)
+            testing.expect(t,chunk==nil || !chunk.shown && !chunk.resident && !chunk.dirty)
             for child in quad_children(q,i) {testing.expect(t,child<0 || slot_at(&owner.nodes,child)==nil || slot_at(&owner.nodes,child).visit!=s.v.resident.lod_pass)}
         }
         testing.expectf(t,closed>0,"%d threads: no empty root stays closed, %d open",threads,opened)
@@ -381,4 +390,80 @@ the_draws_follow_only_the_pieces_that_change :: proc(t:^testing.T) {
     made,changed:=draws(t,s,false)
     testing.expect(t,changed && made==1 && slot_at(&owner.nodes,node).draw==place)
     check(t,v,"again")
+}
+
+@(test)
+private_volume_builds_release_their_pages_and_buffers :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{384,1}
+    stream_source(t,root,id,{65,65,65},30)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=128})) {return}
+    defer host.assets_destroy(&assets)
+    entry:=Data_Source{id=id,change=1}
+    defer data_entry_free(&entry)
+    if !testing.expect(t,terrain_read(&entry.source,&assets,id,paged=true) && data_chunks_allocate(&entry,context.allocator)) {return}
+    i:=entry.quad.first[entry.quad.depth]
+    for renderer in ([2]bool{false,true}) {
+        tracker:mem.Tracking_Allocator
+        mem.tracking_allocator_init(&tracker,context.allocator)
+        defer mem.tracking_allocator_destroy(&tracker)
+        data:Terrain_Data
+        if !testing.expect(t,work_ready(&data,nil,mem.tracking_allocator(&tracker))) {return}
+        slot:=data.work[0]
+        for _ in 0..<8 {
+            if !testing.expect(t,work_build(&data,slot,&entry,core.NONE,i,{},false,false,.Render,{renderer=renderer})) {break}
+            testing.expect(t,slot.private && slot.ok && len(slot.mesh.geometry.indices)>0)
+            testing.expect(t,source_cost(&slot.views[0])>0 && source_cost(&entry.source)==0)
+            work_release(&data,slot)
+            testing.expect(t,!slot.private && slot.views[0].field.size=={} && data.room<=WORK_ROOM)
+        }
+        work_free(&data)
+        testing.expect_value(t,tracker.current_memory_allocated,0)
+    }
+}
+
+// Loading and retiring a visible far form never takes a cover slot, even
+// with a view cut or when completed jobs wait to be taken.
+@(test)
+far_volume_roots_follow_the_view_one_background_build_at_a_time :: proc(t:^testing.T) {
+    context.allocator=runtime.heap_allocator()
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{384,2}
+    stream_source(t,root,id,{129,33,129},16)
+    for threads in ([2]int{0,7}) {
+        s:=new(Stream);defer free(s)
+        defer stream_free(s,threads)
+        if !stream_init(t,s,root,threads,{resident_distance=64,samples=32<<20,chunks=64}) {return}
+        e:=stream_owner(s,id,{0,0,-500})
+        kept:core.Table(scene.Far_Kept)
+        core.table_init(&kept,"Far_Kept");defer core.table_destroy(&kept)
+        core.add(&kept,e,scene.Far_Kept{})
+        if !testing.expect(t,core.table_settle(&kept,&s.w.entities) && core.has(&kept,e)) {return}
+        w,v:=&s.w,&s.v
+        source_place(w,s.view.position)
+        terrain_test_tick(w,&s.fixed,&s.app,{playing=true,dt=1.0/60},s.view,s.settings)
+        Case :: struct {far:f32,back:bool,roots:int}
+        for c in ([]Case{{100,false,0},{1000,false,4},{1000,true,0},{0,false,4},{100,false,0}}) {
+            s.view.far=c.far
+            s.view.rotation=c.back?quaternion128(1j):1
+            for frame in 0..<10 {
+                work_wait(&v.data)
+                if !testing.expect(t,visual_prepare(v,core.ref(&w.data),&s.app,s.settings,core.read(&w.terrains),core.read(&w.ids),core.read(&w.transforms),core.read(&w.worlds),core.read(&kept),core.ref(&w.streaming),core.ref(&w.simulation),s.view,{},w.settings,&w.problems)) {return}
+                builds:=0
+                for slot in v.data.work {
+                    if slot.kind!=.Build {continue}
+                    builds+=1
+                    testing.expect(t,slot.background && !slot.covers && !slot.urgent)
+                }
+                testing.expect(t,builds<=1)
+                if frame==0 {testing.expect_value(t,builds,min(1,c.roots))}
+                if !work_busy(&v.data) && v.resident.stats.pending=={} {break}
+            }
+            testing.expect_value(t,len(v.resident.owners[0].visit),c.roots)
+            testing.expect_value(t,int(v.resident.stats.meshes),c.roots)
+            testing.expect_value(t,len(v.resident.sources[0].pending),0)
+        }
+        testing.expect_value(t,w.problems.count,0)
+    }
 }

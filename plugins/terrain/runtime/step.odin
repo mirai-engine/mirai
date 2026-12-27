@@ -213,7 +213,8 @@ owners_sync :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,data:^Terrain_Dat
         entry:=data_find(data,marker.source)
         if entry==nil || resident_source(resident,entry,e,problems)==nil {continue}
         if owner:=resident_owner(resident,e,entry,problems);owner!=nil {
-            owner.far=kept!=nil && core.has(kept,e)
+            far:=kept!=nil && core.has(kept,e)
+            if far!=owner.far {owner.far=far;resident.marks+=1}
             owner.solid=marker.solid && !owner.far
             owner.held=false
             if references!=nil {
@@ -927,7 +928,13 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
     // Whether a Volume can start another build of each, and the samples those that run read together.
     builds:=[2]bool{true,true}
     reading:=0
-    for slot in data.work {reading+=slot.samples}
+    // An unloaded section may start one Volume root while no other
+    // background Volume detail is waiting to be taken, even without workers.
+    background:=false
+    for slot in data.work {
+        reading+=slot.samples
+        background||=slot.kind==.Build && slot.private && !slot.covers
+    }
     entry:^Data_Source
     for piece in resident.order {
         if asked {free,asked=[2]bool{work_room(data),work_slot(data,true,false)!=nil},false}
@@ -968,6 +975,11 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
             border:^Piece_Border
             edges:[SIDES]Edge_Read
             owner:=resident_owner_find(resident,source.owner,source.id)
+            if s.kind==.Volume && !empty && background && owner!=nil && owner.far {
+                keep=true
+                waiting.slots+=1
+                break build
+            }
             if owner!=nil && (s.kind==.Heightfield || chunk.wanted.join!=0) {edges=owner_edges(resident,data,owner)}
             if s.kind==.Volume {
                 if empty {
@@ -1037,6 +1049,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
                 keep=true
                 break build
             }
+            background||=slot.private && !covers
             slot.samples=reads
             reading+=reads
             asked=true

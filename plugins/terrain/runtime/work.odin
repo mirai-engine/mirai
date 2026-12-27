@@ -369,7 +369,7 @@ work_views :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,join:^T
 // for the copies, with the slot free.
 @(private)
 work_views_own :: proc(slot:^Work_Slot,entry:^Data_Source,region:[2][3]int,edges:[SIDES]Edge_Read) -> bool {
-    context.allocator=runtime.heap_allocator()
+    context.allocator=slot.mesh.uv1s.allocator
     slot.private,slot.reads,slot.regions=true,slot.join.ground!=nil,{}
     slot.views[0],slot.reading[0],slot.regions[0]={},{},region
     held:=source_clone(&slot.views[0],&entry.source,region=region)

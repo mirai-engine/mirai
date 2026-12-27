@@ -71,6 +71,8 @@ pieces_reading :: proc "contextless" (s:^Source,q:^Quad,depth:int,low,high:[3]in
 // says so without reading a block. It is looked at once per change of the piece.
 @(private)
 piece_empty :: proc "contextless" (entry:^Data_Source,chunk:^Resident_Chunk,i:int,closed:bool) -> bool {
+    first:=entry.quad.first[entry.quad.depth]
+    if closed && i>=first && entry.edits[i]==0 {return !base.bits_test(entry.roots,i-first)}
     if version:=data_version(entry,i);chunk.surface!=version {
         low,high:=piece_pages_region(&entry.source,&entry.quad,i)
         chunk.surface,chunk.empty=version,volume_region_sign(&entry.source,low,high,closed)!=0

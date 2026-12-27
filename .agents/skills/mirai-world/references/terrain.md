@@ -111,8 +111,9 @@ whatever still comes, with a job or without.
 
 A streamed world keeps thousands of pieces waiting, so no call looks at them all again. A page or a
 piece of a streamed Volume that arrives does not choose the levels again (`levels_follow`), a piece
-without a free slot is passed over, and nothing under a root all air or all solid is looked at
-until the simulation is beside it. Only what changed is made or looked at again:
+without a free slot is passed over, and the directory indexes possible Volume surfaces by root.
+Uniform roots take no visual slots or chunk budget unless edited, joined or reached by the
+simulation or brush. Only what changed is made or looked at again:
 
 - A page of a Heightfield that ends wakes the chunks whose build reads it (`pages_wake`).
 - What stops reading pages names their region (`pages_let_go`), and `pages_leave` looks only there.
@@ -144,7 +145,9 @@ Counters and jobs:
 
 A quadtree, or an octree for volumes, within the number of chunks of `Terrain_Settings`. What covers
 an area stays until its replacement is ready. With `resident_distance` pages stream too. An unloaded
-section keeps its far nodes without collision.
+section keeps its far nodes without collision. Its unjoined Volume roots follow the camera
+frusta with a chunk of margin. A turn or a lens change updates that choice. All such sections
+share one background Volume build and leave cover slots for loaded terrain.
 
 ## Limits in open worlds
 

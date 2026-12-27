@@ -101,6 +101,7 @@ Data_Source :: struct {
     versions:[]u32, // of each chunk: the change it last took
     quad:Quad,
     nodes:[]u32,     // of each node of the quadtree above the chunks: the last change of a chunk it covers
+    roots:[]u64, // bits from the first Volume root: a possible surface or an edit
     edits:[]u64, // fingerprints of the changes affecting each piece, independent of page residency
     content:u64, // the same changes over the whole source
     dirty:[]bool,    // by chunk and node
@@ -270,6 +271,7 @@ Terrain_Resident :: struct {
     shown:[2]core.Seen, // Terrain and Material_Values after the owners last showed their chunks
     stats:Terrain_Resident_Stats,
     lod_views:[LOD_VIEWS][3]f32, // where the views were at the last evaluation of levels
+    lod_lenses:[LOD_VIEWS]mm.Mat4, // clip from camera-relative world space for far Volumes
     lod_view_count:int,
     looked:bool, // at least one view had a viewport over a terrain at the last evaluation
     entering:bool, // this call evaluated the first view, or one that jumped
@@ -456,7 +458,6 @@ Resident_Owner :: struct {
 // until all that replaces it is.
 Owner_Node :: struct {
     distance,reach:f32, // from its views and viewers, as Resident_Chunk
-    ground:f32,         // from the nearest simulation source, in chunk widths
     resident:bool,      // a chunk it needs as a chunk: near its viewers, or every one of a terrain that does not stream (resident_needed)
     want:bool,          // a node that would open: a chunk under it is resident
     preview:bool,       // part of the first visible cut while the chunks arrive
@@ -548,7 +549,7 @@ data_find :: proc(data:^Terrain_Data,id:base.Asset_Id) -> ^Data_Source {
 data_entry_free :: proc(entry:^Data_Source) {
     source_destroy(&entry.source)
     allocator:=entry.allocator if entry.allocator.procedure!=nil else context.allocator
-    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.edits,allocator);delete(entry.dirty,allocator);delete(entry.pending)
+    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.roots,allocator);delete(entry.edits,allocator);delete(entry.dirty,allocator);delete(entry.pending)
     entry^={}
 }
 terrain_data_free :: proc(data:^Terrain_Data) {
@@ -649,6 +650,15 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     for &version in entry.versions {version=entry.change}
     for &version in entry.nodes {version=entry.change}
     s:=&entry.source
+    if s.kind==.Volume {
+        first:=entry.quad.first[entry.quad.depth]
+        entry.roots,error=make([]u64,base.bits_words(total-first),allocator)
+        if error!=nil {return false}
+        for i in first..<total {
+            low,high:=piece_pages_region(s,&entry.quad,i)
+            if volume_region_sign(s,low,high,true)==0 {base.bits_set(entry.roots,i-first)}
+        }
+    }
     data_ground_mark(entry,{},{int(s.samples.x)-1,int(s.samples.y)-1,int(s.samples.z)-1})
     return entry.source.kind!=.Heightfield || coarse_ready(&entry.source) || source_coarse_build(&entry.source,js,worker)
 }
@@ -791,6 +801,7 @@ data_mark_nodes :: proc(entry:^Data_Source,index:int) {
     chunks:=q.first[1]
     for at:=quad_parent(q,index);at>=0;at=quad_parent(q,at) {
         entry.nodes[at-chunks]=entry.change
+        if at>=q.first[q.depth] {base.bits_set(entry.roots,at-q.first[q.depth])}
         if !entry.dirty[at] {entry.dirty[at]=true;append(&entry.pending,u32(at))}
     }
 }
@@ -1020,6 +1031,8 @@ source_pending :: #force_inline proc(source:^Resident_Source,index:int) {
 data_pending_spread :: proc(data:^Terrain_Data,resident:^Terrain_Resident) {
     for &entry in data.entries {
         if len(entry.pending)==0 {continue}
+        // A dig may be the first request for a root with no resident slots.
+        if entry.source.kind==.Volume {resident.marks+=1}
         for &source in resident.sources {
             if source.id!=entry.id || source.chunks.count!=len(entry.dirty) {continue}
             for index in entry.pending {

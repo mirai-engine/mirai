@@ -8,6 +8,7 @@ import "mirai:core"
 import camera "mirai:engine/camera"
 import scene "mirai:engine/scene"
 import phys "plugins:physics/runtime"
+import "mirai:std/base"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
 
@@ -67,9 +68,16 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     if once_more {for &source in resident.sources {if len(source.pending)>0 {pending=true;break}}}
     looked:=false
     resident.entering=false
+    horizon:=false
+    for &owner in resident.owners {if owner.far && owner.kind==.Volume {horizon=true;break}}
     still:=views.count==resident.lod_view_count && !views.cut
     for view,v in views.items[:views.count] {
         looked||=view.size.x>0 && view.size.y>0
+        if horizon {
+            lens:=horizon_lens(view)
+            still&&=lens==resident.lod_lenses[v]
+            resident.lod_lenses[v]=lens
+        }
         offset:=view.position-resident.lod_views[v]
         still&&=linalg.dot(offset,offset)<step*step
     }
@@ -96,14 +104,28 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     // What each terrain held a state of is looked at again, with what is above it.
     for &owner,o in resident.owners {
         place:=&resident.places[o]
-        clear(&owner.kept)
-        if place.s!=nil {for i in owner.visit {if node_held(&owner,place,int(i)) {append(&owner.kept,i)}}}
+        owner.kept,owner.visit=owner.visit,owner.kept
         clear(&owner.visit)
         if place.s==nil {continue}
-        for i in owner.kept {visit_add_up(&owner,place,int(i),pass,views.count,stream)}
-    }
-    for &owner,o in resident.owners {
-        if place:=&resident.places[o];place.s!=nil {owner_walk(resident,data,&owner,place,focus,pass,views.count,stream)}
+        owner_walk(&owner,place,focus,pass,views.count,stream)
+        for at in owner.kept {
+            i:=int(at)
+            node:=slot_at(&owner.nodes,i)
+            if node.visit==pass || !node_held(&owner,place,i) {continue}
+            // The whole branch leaves with its root, including any previous cut.
+            root:=i
+            for root<owner.quad.first[owner.quad.depth] {root=quad_parent(&place.source.quad,root)}
+            if slot_at(&owner.nodes,root).visit==pass {
+                visit_add_up(&owner,place,i,pass,views.count,stream)
+                continue
+            }
+            if node.visible {append(&owner.changed,at)}
+            node^={entity=node.entity,draw=node.draw,pass=node.pass}
+            chunk:=slot_at(&place.source.chunks,i)
+            if chunk.resident {piece_let_go(place.entry,i)}
+            chunk.resident,chunk.visible,chunk.urgent,chunk.covers=false,false,false,false
+            if chunk.shown || chunk.mesh!={} {chunk_evict(resident,place.source,i)}
+        }
     }
     resident_needed(resident,settings,focus)
     joins_resident(resident,data,pass,views.count,stream)
@@ -111,13 +133,13 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     for &owner,o in resident.owners {
         place:=&resident.places[o]
         if place.s==nil {continue}
-        q:=place.q
+        q:=&place.source.quad
         chunks:=q.first[1]
-        roots+=q.counts[q.depth].x*q.counts[q.depth].y*q.tall[q.depth]
         slice.sort(owner.visit[:])
         for at in owner.visit {
             i:=int(at)
             if i<chunks {continue}
+            if i>=q.first[q.depth] {roots+=1}
             node:=slot_at(&owner.nodes,i)
             node.want=false
             for child in quad_children(q,i) {
@@ -181,11 +203,9 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     // How each terrain builds what it wants: which chunks are deep, then each piece.
     for &owner,o in resident.owners {
         place:=&resident.places[o]
-        entry:=data_find(data,owner.source)
-        source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if place.s==nil || source==nil || source.chunks.count!=len(entry.dirty) || owner.nodes.count!=source.chunks.count {continue}
-        s:=&entry.source
-        q:=&source.quad
+        if place.s==nil {continue}
+        entry,source:=place.entry,place.source
+        s,q:=place.s,&place.source.quad
         chunks:=q.first[1]
         field:=s.kind==.Heightfield
         source.near=max(f32)
@@ -223,11 +243,9 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     resident.stats.visited=u32(visited)
     for &owner,o in resident.owners {
         place:=&resident.places[o]
-        entry:=data_find(data,owner.source)
-        source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if place.s==nil || source==nil || source.chunks.count!=len(entry.dirty) || owner.nodes.count!=source.chunks.count {continue}
-        s:=&entry.source
-        q:=&source.quad
+        if place.s==nil {continue}
+        entry,source:=place.entry,place.source
+        s,q:=place.s,&place.source.quad
         chunks:=q.first[1]
         border:Border_Levels
         if s.kind==.Heightfield {border=resident_border(resident,source)}
@@ -275,7 +293,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
 // cover the rest until their children show.
 @(private)
 opening_cut :: proc(owner:^Resident_Owner,place:^Lod_Place,count:int,bodies:[][3]f32,entering:bool) {
-    q:=place.q
+    q:=&place.source.quad
     root:=q.first[q.depth]
     for p in place.views[:count] {support_tiles(owner,place,p)}
     for p in place.near.points[:place.near.count] {support_tiles(owner,place,p)}
@@ -287,7 +305,7 @@ opening_cut :: proc(owner:^Resident_Owner,place:^Lod_Place,count:int,bodies:[][3
     for at in owner.visit {
         i:=int(at)
         if i<q.first[1] {continue}
-        node,chunk:=slot_at(&owner.nodes,i),slot_at(place.chunks,i)
+        node,chunk:=slot_at(&owner.nodes,i),slot_at(&place.source.chunks,i)
         // Keep a tile until the leaves show. Crossing back cannot undo its work.
         if !node.open || node.covered && !node.covering {chunk.wanted.tiles=0}
         if i<root && (node.preview || chunk.wanted.tiles!=0) {slot_at(&owner.nodes,quad_parent(q,i)).preview=true}
@@ -298,7 +316,7 @@ opening_cut :: proc(owner:^Resident_Owner,place:^Lod_Place,count:int,bodies:[][3
 // every side include the triangles across a tile, piece or chunk corner.
 @(private)
 support_tiles :: proc(owner:^Resident_Owner,place:^Lod_Place,p:[3]f32) {
-    q,s:=place.q,place.s
+    q,s:=&place.source.quad,place.s
     c:=(p.xz-source_origin(s).xz)/s.cell
     radius :: 2*COARSE
     nx,nz:=int(s.samples.x)-1,int(s.samples.z)-1
@@ -314,7 +332,7 @@ support_tiles :: proc(owner:^Resident_Owner,place:^Lod_Place,p:[3]f32) {
         first,last:=a-[2]int{x,z}*span,b-[2]int{x,z}*span
         for tz in max(first.y,0)/PAGE..=min(last.y,span-1)/PAGE {
             for tx in max(first.x,0)/PAGE..=min(last.x,span-1)/PAGE {
-                slot_at(place.chunks,i).wanted.tiles|=tile_bit(tx,tz)
+                slot_at(&place.source.chunks,i).wanted.tiles|=tile_bit(tx,tz)
             }
         }
     }}
@@ -326,7 +344,7 @@ support_tiles :: proc(owner:^Resident_Owner,place:^Lod_Place,p:[3]f32) {
 node_held :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i:int) -> bool {
     n:=slot_at(&owner.nodes,i)
     if n.want || n.open || n.cut || n.visible || n.can || n.resident {return true}
-    c:=slot_at(place.chunks,i)
+    c:=slot_at(&place.source.chunks,i)
     return c.resident || c.visible || c.shown || c.mesh!={} || c.working || c.urgent
 }
 
@@ -340,7 +358,7 @@ visit_add :: proc(owner:^Resident_Owner,place:^Lod_Place,i:int,pass:u32,count:in
         if !slots_hold(&owner.nodes,i) {place.failed=true;return}
         node=slot_at(&owner.nodes,i)
     }
-    if !slots_hold(place.chunks,i) {place.failed=true;return}
+    if !slots_hold(&place.source.chunks,i) {place.failed=true;return}
     if append(&owner.visit,u32(i))!=1 {place.failed=true;return}
     if node.visit+1!=pass {node.covered,node.covering=false,false}
     node.visit=pass
@@ -350,43 +368,96 @@ visit_add :: proc(owner:^Resident_Owner,place:^Lod_Place,i:int,pass:u32,count:in
 // Looks at node i and at every node above it.
 @(private)
 visit_add_up :: proc(owner:^Resident_Owner,place:^Lod_Place,i:int,pass:u32,count:int,stream:bool) {
-    for at:=i;at>=0;at=quad_parent(place.q,at) {
+    for at:=i;at>=0;at=quad_parent(&place.source.quad,at) {
         if node:=slot_at(&owner.nodes,at);node!=nil && node.visit==pass {break}
         visit_add(owner,place,at,pass,count,stream)
     }
 }
 
-// The walk of an owner from its roots: it goes down where a chunk under a
-// node may be near a viewer, where the brush of the editor is, everywhere
-// over a terrain that does not stream, and below what was open, until it
-// closes; not under a root of a Volume without a surface.
 @(private)
-owner_walk :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,place:^Lod_Place,focus:Terrain_Focus,pass:u32,count:int,stream:bool) {
-    entry:=data_find(data,owner.source)
-    if entry==nil {return}
-    s,q:=place.s,place.q
-    source:=resident_source_find(resident,owner.source,owner.entity)
-    stack:=&resident.stack
-    clear(stack)
-    for i in q.first[q.depth]..<quad_total(q) {append(stack,u32(i))}
-    for len(stack)>0 {
-        i:=int(pop(stack))
+focus_reaches :: proc "contextless" (focus:Terrain_Focus,low,high:[3]f32) -> bool {
+    d:=[2]f32{max(low.x-focus.center.x,0,focus.center.x-high.x),max(low.z-focus.center.z,0,focus.center.z-high.z)}
+    return d.x*d.x+d.y*d.y<=focus.radius*focus.radius
+}
+
+// Roots near a simulation source or under the brush may be needed even in
+// solid ground. A side shared with another Volume reads its samples too.
+@(private)
+roots_in :: proc(owner:^Resident_Owner,place:^Lod_Place,low,high:[3]f32,pass:u32,count:int,stream:bool,ground:=false,focus:=Terrain_Focus{}) {
+    s,q:=place.s,&place.source.quad
+    origin:=source_origin(s)
+    span:=s.cell*f32(int(s.chunk_cells)<<uint(q.depth))
+    last:=[3]int{q.counts[q.depth].x,q.tall[q.depth],q.counts[q.depth].y}-1
+    a,b:[3]int
+    for axis in 0..<3 {
+        if !(high[axis]>=origin[axis] && low[axis]<=-origin[axis]) {return}
+        a[axis]=int(clamp(math.ceil((low[axis]-origin[axis])/span)-1,0,f32(last[axis]+1)))
+        b[axis]=int(clamp(math.floor((high[axis]-origin[axis])/span),-1,f32(last[axis])))
+    }
+    for z in a.z..=b.z {for y in a.y..=b.y {for x in a.x..=b.x {
+        i:=quad_index3(q,q.depth,{x,y,z})
+        if ground || focus.radius>0 {
+            from,to:=node_box(s,q,nil,i)
+            if ground?scene.box_near(&place.ground,from,to)>GROUND_REACH:!focus_reaches(focus,from,to) {continue}
+        }
         visit_add(owner,place,i,pass,count,stream)
-        if place.failed {return}
+    }}}
+}
+
+// Only the directory's possible surfaces and the roots with local demand
+// start a Volume walk. A ground join can cross any of its roots.
+@(private)
+owner_walk :: proc(owner:^Resident_Owner,place:^Lod_Place,focus:Terrain_Focus,pass:u32,count:int,stream:bool) {
+    s,q:=place.s,&place.source.quad
+    first:=q.first[q.depth]
+    brush:=focus.radius>0 && focus.source==owner.source
+    if s.kind==.Volume && place.source.join.ground=={} {
+        it:=base.bits_iterator(place.entry.roots)
+        for bit in base.bits_iterate(&it) {
+            if owner.far && place.horizon_count==0 {break}
+            i:=first+bit
+            if owner.far {
+                low,high:=node_box(s,q,nil,i)
+                pad:=s.cell*f32(s.chunk_cells)
+                seen:=false
+                for frustum in place.horizon[:place.horizon_count] {
+                    if mm.frustum_overlaps_aabb(frustum,{low-pad,high+pad}) {seen=true;break}
+                }
+                if !seen {continue}
+            }
+            visit_add(owner,place,i,pass,count,stream)
+        }
+        for p,k in place.ground.points[:place.ground.count] {
+            r:=GROUND_REACH*place.ground.reaches[k]
+            roots_in(owner,place,p-r,p+r,pass,count,stream,true)
+        }
+        origin:=source_origin(s)
+        if brush {
+            a,b:=focus.center-focus.radius,focus.center+focus.radius
+            a.y,b.y=origin.y,-origin.y
+            roots_in(owner,place,a,b,pass,count,stream,focus=focus)
+        }
+        for neighbor,side in owner.sides {
+            if neighbor.owner<0 {continue}
+            a,b:=origin,-origin
+            axis:=side_axis(side)
+            if side&1==0 {b[axis]=a[axis]+VOLUME_HALO*s.cell} else {a[axis]=b[axis]-VOLUME_HALO*s.cell}
+            roots_in(owner,place,a,b,pass,count,stream)
+        }
+        if owner.far && !brush {return}
+    } else {
+        for i in first..<quad_total(q) {visit_add(owner,place,i,pass,count,stream)}
+    }
+    for k:=0;k<len(owner.visit);k+=1 {
+        i:=int(owner.visit[k])
         if i<q.first[1] {continue}
         node:=slot_at(&owner.nodes,i)
         down:=node.open || !stream || node.reach<=scene.RESIDENT_KEEP
-        // A root all air or all solid stands for all under it. Beside the simulation it opens, so a dig there shows on its chunks.
-        if down && !node.open && stream && s.kind==.Volume && i>=q.first[q.depth] && node.ground>GROUND_REACH && source.join.ground=={} {
-            low,high:=quad_region3(s,q,i)
-            down=!piece_empty(entry,slot_at(place.chunks,i),i,true) || edge_key(resident,data,owner,s,low,high)!=0
-        }
-        if !down && focus.radius>0 && focus.source==owner.source {
+        if !down && brush {
             low,high:=node_box(s,q,nil,i)
-            d:=[2]f32{max(low.x-focus.center.x,0,focus.center.x-high.x),max(low.z-focus.center.z,0,focus.center.z-high.z)}
-            down=d.x*d.x+d.y*d.y<=focus.radius*focus.radius
+            down=focus_reaches(focus,low,high)
         }
-        if down {for child in quad_children(q,i) {if child>=0 {append(stack,u32(child))}}}
+        if down {for child in quad_children(q,i) {if child>=0 {visit_add(owner,place,child,pass,count,stream)}}}
     }
 }
 
@@ -428,7 +499,7 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
             case: chunk.urgent=chunk.resident && i>=q.first[q.depth]
             }
             chunk.covers=!node.covered && !chunk.shown && chunk.resident && i>=q.first[1]
-            if owner.far {chunk.urgent=false}
+            if owner.far {chunk.urgent=false;if !field {chunk.covers=false}}
             if !chunk.visible && !chunk.resident && (chunk.shown || chunk.mesh!={}) {source_pending(source,i)}
         }
     }
@@ -458,6 +529,7 @@ lod_views_of :: proc(view:core.View,slots:core.Ref(camera.Camera_Views),app:^hos
         local:=core.VIEW_DEFAULT
         local.camera,local.position,local.rotation=seen.camera,seen.pose.position,seen.pose.rotation
         local.fov,local.height,local.size=seen.pose.fov,seen.pose.height,{f32(rect.z),f32(rect.w)}
+        local.near,local.far,local.shift=seen.pose.near,seen.pose.far,seen.pose.shift
         local.projection=seen.pose.projection==.Orthographic && seen.pose.height>0?.Orthographic:.Perspective
         views.items[views.count]=local
         views.cut||=seen.cut
@@ -466,13 +538,39 @@ lod_views_of :: proc(view:core.View,slots:core.Ref(camera.Camera_Views),app:^hos
     return
 }
 
+// The view of an unloaded section, relative to the eye. Keep an infinite
+// perspective infinite, so islands on the horizon still have a far form.
+@(private)
+horizon_lens :: proc(view:core.View) -> mm.Mat4 {
+    if !(view.size.x>0 && view.size.y>0) {return {}}
+    aspect:=view.size.x/view.size.y
+    near:=view.near>0?view.near:0.1
+    lens:mm.Mat4
+    switch view.projection {
+    case .Custom: lens=view.custom
+    case .Orthographic:
+        if !(view.height>0) {return {}}
+        lens=mm.orthographic(view.height*aspect,view.height,near,max(near+1,view.far))
+        if view.far<=0 {lens[2,2],lens[2,3]=0,0}
+    case .Perspective:
+        fov:=view.fov>0?view.fov:core.VIEW_DEFAULT.fov
+        lens=view.far>near?mm.perspective(fov,aspect,near,view.far):mm.perspective_infinite(fov,aspect,near)
+    }
+    if view.projection!=.Custom {
+        for col in 0..<4 {for axis in 0..<2 {lens[axis,col]+=view.shift[axis]*lens[3,col]}}
+    }
+    return lens*mm.view_matrix({},view.rotation)
+}
+
 // What an owner is seen from, in the space of its source; s nil for one
 // whose pieces are not made yet.
 @(private)
 Lod_Place :: struct {
+    entry:^Data_Source,
+    source:^Resident_Source,
+    horizon:[LOD_VIEWS]mm.Frustum,
+    horizon_count:int,
     s:^Source,
-    q:^Quad,
-    chunks:^Slots(Resident_Chunk),
     failed:bool,
     views:[LOD_VIEWS][3]f32,
     inverse:mm.Mat4,
@@ -496,9 +594,19 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
         placed:=mm.MAT4_IDENTITY
         if world,known:=core.get(worlds,owner.entity);known {placed=mm.transform_matrix(world.transform)}
         inverse:=linalg.inverse(placed)
-        place:=Lod_Place{inverse=inverse,s=&entry.source,q=&source.quad,chunks=&source.chunks}
+        place:=Lod_Place{entry=entry,source=source,inverse=inverse,s=&entry.source}
         place.scale=max(linalg.length(placed[0].xyz),linalg.length(placed[1].xyz),linalg.length(placed[2].xyz))
         for view,v in views.items[:views.count] {
+            if owner.far && owner.kind==.Volume && resident.lod_lenses[v]!={} {
+                relative:=placed
+                relative[3].xyz-=view.position
+                frustum:=mm.frustum_from_matrix(resident.lod_lenses[v]*relative)
+                low:=source_origin(place.s)-place.s.cell*f32(place.s.chunk_cells)
+                if mm.frustum_overlaps_aabb(frustum,{low,-low}) {
+                    place.horizon[place.horizon_count]=frustum
+                    place.horizon_count+=1
+                }
+            }
             place.views[v]=(inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz
         }
         // Without a resident distance no reach is read: every source is kept for its place.
@@ -514,14 +622,13 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
 @(private)
 node_measure :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i,count:int,stream:bool) {
     node:=slot_at(&owner.nodes,i)
-    s,q:=place.s,place.q
+    s,q:=place.s,&place.source.quad
     low,high:=node_box(s,q,s.coarse.ranges,i)
     nearest:=max(f32)
     for local in place.views[:count] {nearest=min(nearest,scene.box_distance(low,high,local))}
     node.distance=nearest*place.scale
     node.reach=stream?scene.box_near(&place.near,low,high):0
-    node.ground=scene.box_near(&place.ground,low,high)
-    chunk:=slot_at(place.chunks,i)
+    chunk:=slot_at(&place.source.chunks,i)
     chunk.distance,chunk.reach=node.distance,node.reach
 }
 
@@ -617,18 +724,17 @@ resident_needed :: proc(resident:^Terrain_Resident,settings:Terrain_Settings,foc
         place:=&resident.places[o]
         if place.s==nil {continue}
         s:=place.s
-        chunks:=place.q.first[1]
+        chunks:=owner.quad.first[1]
         origin:=source_origin(s)
         for at in owner.visit {
             i:=int(at)
             if i>=chunks {continue}
             node:=slot_at(&owner.nodes,i)
-            node.resident=!stream || scene.resident(node.reach,node.resident)
+            node.resident=(!owner.far || s.kind==.Heightfield) && (!stream || scene.resident(node.reach,node.resident))
             // The chunks under the brush of the editor.
             if focus.radius>0 && owner.source==focus.source {
                 low,high:=chunk_box(s,origin,i,{})
-                d:=[2]f32{max(low.x-focus.center.x,0,focus.center.x-high.x),max(low.z-focus.center.z,0,focus.center.z-high.z)}
-                if d.x*d.x+d.y*d.y<=focus.radius*focus.radius {node.resident=true}
+                if focus_reaches(focus,low,high) {node.resident=true}
             }
         }
     }

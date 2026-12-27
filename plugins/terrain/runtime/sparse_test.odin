@@ -10,7 +10,7 @@ import "mirai:host"
 import "mirai:std/base"
 
 @(test)
-distant_volumes_schedule_only_their_roots :: proc(t:^testing.T) {
+distant_empty_volumes_schedule_only_edited_roots :: proc(t:^testing.T) {
     w:Terrain_Test_World
     if !terrain_test_world_init(t,&w) {return}
     defer terrain_test_world_free(&w)
@@ -66,7 +66,7 @@ distant_volumes_schedule_only_their_roots :: proc(t:^testing.T) {
         changed:=0
         for &source in r.sources {
             changed+=len(source.changed)
-            if frame<8 {testing.expect(t,len(source.chunks.held)<=2 && len(source.grounds.held)==0)}
+            if frame<8 {testing.expect(t,len(source.chunks.held)<=(frame<4?0:1) && len(source.grounds.held)==0)}
         }
         if frame==0 {
             testing.expect(t,tracking.current_memory_allocated<512*1024)
@@ -75,13 +75,29 @@ distant_volumes_schedule_only_their_roots :: proc(t:^testing.T) {
         if frame>=8 {
             testing.expect(t,r.stats.visited<4096 && len(r.order)<=int(r.stats.visited))
             if frame==8 {testing.expect(t,r.stats.visited>168 && changed>0)}
-            if frame==23 {testing.expect_value(t,r.stats.visited,168)}
+            if frame==23 {testing.expect_value(t,r.stats.visited,1)}
             continue
         }
-        expected:=frame==0?3*7*8:frame==4?1:0
-        testing.expect_value(t,r.stats.visited,3*7*8)
+        expected:=frame==4?1:0
+        testing.expect_value(t,r.stats.visited,frame<4?0:1)
         testing.expect_value(t,len(r.order),expected)
         testing.expect_value(t,changed,expected)
+    }
+    // With the camera still, rewind to before the edit. The brush alone
+    // then opens a column through solid or air, up to its circular edge.
+    if !testing.expect(t,visual_follow(data,&w.data)) {return}
+    data_pending_spread(data,r)
+    view:=core.VIEW_DEFAULT
+    view.position,view.size=w.streaming.items[0].position,{1280,720}
+    entry:=&data.entries[1]
+    origin:=source_origin(&entry.source)
+    for radius in ([4]f32{0,5,6,0}) {
+        focus:=Terrain_Focus{source=entry.id,center=origin+{60,32,60},radius=radius}
+        resident_lod(r,data,core.read(&w.worlds),lod_views_of(view,{},nil),core.ref(&w.streaming),core.ref(&w.simulation),data.settings,&w.terrains,&c,&w.problems,false,focus)
+        resident_cut(r,data)
+        roots:=0
+        for i in r.owners[1].visit {if int(i)>=entry.quad.first[entry.quad.depth] {roots+=1}}
+        testing.expect_value(t,roots,radius==0?0:radius==5?3:4)
     }
     testing.expect(t,r.lod_pass>=4 && w.problems.count==0)
     testing.expect(t,bytes<512*1024)
@@ -140,4 +156,77 @@ test_rows :: proc(s:^Slots($T)) -> []^T {
         if row==nil {row=empty}
     }
     return rows
+}
+
+// Two of ten layers contain a surface. The directories alone exceed the
+// budget, while every surface and the detail around the viewer fit together.
+@(test)
+sparse_volume_roots_leave_room_for_the_viewer :: proc(t:^testing.T) {
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    data:=&w.data
+    data.settings={sources=20,chunks=16384,resident_distance=96,samples=32<<20}
+    info:=Source_Info{kind=.Volume,samples={769,641,449},cell=1,chunk_cells=32,layer_count=1,layers={0=LAYER_DEFAULT}}
+    for i in 0..<20 {
+        e:=core.create(&w.entities)
+        entry:=Data_Source{id={991,u64(i+1)},change=1}
+        if !testing.expect(t,source_allocate(&entry.source,info)) {return}
+        g:=&entry.source.field
+        for y in ([2]int{18,22}) {
+            testing.expect(t,grid_fill_box(g,{0,y,0},{g.counts.x-1,y,g.counts.z-1},-3,context.allocator))
+        }
+        if !testing.expect(t,data_chunks_allocate(&entry,context.allocator)) {return}
+        append(&data.entries,entry)
+        position:=[3]f32{0,0,1000*f32(i)}
+        if i==1 {position.z=-1000}
+        core.add(&w.worlds,e,core.World_Transform{transform={position=position,rotation=1,scale=1}})
+        core.add(&w.terrains,e,Terrain{source=entry.id})
+    }
+    test_world_settle(&w.w)
+    assets:=host.Assets{allocator=context.allocator}
+    r:=Terrain_Resident{assets=&assets}
+    defer terrain_resident_free(&r)
+    c:=Chunk_Tables{ids=core.read(&w.ids)}
+    owners_sync(&c,&r,data,&w.terrains,nil,&w.problems)
+    for &owner,i in r.owners {owner.far=i>0}
+    view:=core.VIEW_DEFAULT
+    view.size={1280,720}
+    view.far=1500
+    source_place(&w,view.position)
+    elapsed:time.Duration
+    RUNS :: 20
+    for frame in 0..=RUNS {
+        r.marks+=1
+        start:=time.tick_now()
+        resident_lod(&r,data,core.read(&w.worlds),lod_views_of(view,{},nil),core.ref(&w.streaming),core.ref(&w.simulation),data.settings,&w.terrains,&c,&w.problems,false)
+        resident_cut(&r,data)
+        // No free job slots: measure selection and scheduling with the same backlog.
+        terrain_schedule(data,&r,.Render,true,&w.problems,&w.terrains)
+        if frame>0 {elapsed+=time.tick_since(start)}
+    }
+    fmt.printfln("16800 roots: %.3f ms, %d visited, %d scheduled",time.duration_milliseconds(elapsed)/RUNS,r.stats.visited,len(r.order))
+    testing.expect_value(t,w.problems.count,0)
+    testing.expect(t,r.stats.visited<2000 && len(r.order)<2000)
+    for &owner,o in r.owners {
+        source:=&r.sources[o]
+        if o==0 {
+            i:=chunk_index(&data.entries[o].source,{12,10,7})
+            node:=slot_at(&owner.nodes,i)
+            testing.expect(t,node!=nil && node.cut)
+        } else if o==1 {
+            testing.expect_value(t,len(owner.visit),168)
+            for at in owner.visit {
+                piece:=slot_at(&source.chunks,at)
+                if !testing.expect(t,!piece.covers && !piece.urgent) {break}
+            }
+        } else if !testing.expect(t,len(owner.visit)==0 && len(source.pending)==0 && len(source.chunks.held)==0) {break}
+    }
+    // Even when every section loads, only the surface layers take slots.
+    owners_sync(&c,&r,data,&w.terrains,nil,&w.problems)
+    resident_lod(&r,data,core.read(&w.worlds),lod_views_of(view,{},nil),core.ref(&w.streaming),core.ref(&w.simulation),data.settings,&w.terrains,&c,&w.problems,false)
+    testing.expect_value(t,w.problems.count,0)
+    testing.expect(t,r.stats.visited<4096 && len(r.owners[19].visit)==168)
+    i:=chunk_index(&data.entries[0].source,{12,10,7})
+    testing.expect(t,slot_at(&r.owners[0].nodes,i).cut)
 }
