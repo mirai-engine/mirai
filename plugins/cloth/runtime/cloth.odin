@@ -21,7 +21,8 @@ import mm "mirai:std/math"
 // units, geodesic tethers, the air on each live triangle, gravity, fluid
 // drag/buoyancy, the motion of the entity in the world, teleport reset, the
 // drive toward the animated pose, its backstop, and GPU bone-attached sphere
-// and tapered capsule colliders. The particles are posed on the GPU with the
+// and tapered capsule colliders: those listed, or the bodies of its bones
+// (body_colliders.odin). The particles are posed on the GPU with the
 // influences of their own mesh and the joints of the skin (skin_joints): the
 // cloth reads no vertex of the pose it writes.
 
@@ -92,7 +93,7 @@ Cloth :: struct {
 	backstop_radius:    f32 `mirai:"min=0,unit=m"`,         // sphere behind the animated surface the cloth stays out of, where its map is whole; 0: none
 	backstop_distance:  f32 `mirai:"min=0,unit=m"`,         // from the animated surface to that sphere, along its normal inward
 	bind_distance:      f32 `mirai:"min=0,unit=m"`,         // with a proxy: a vertex of the mesh farther from it than this keeps its own pose; 0: every vertex follows
-	proxy:              base.Asset_Id,                      // optional simulation .mesh (cloth.proxy.generate); zero simulates the entity's own mesh
+	proxy:              base.Asset_Id,                      // optional simulation .mesh (cloth.proxy.generate), or the entity's own to simulate it whole; zero simulates the entity's own mesh and, past CLOTH_OWN_TRIANGLES, a proxy made of it when the cloth is
 }
 
 // A light woven fabric: 350 g/m^2, a membrane of 2 kN/m and a plate of 0.5 mN m.
@@ -117,7 +118,7 @@ CLOTH_DEFAULT :: Cloth{
 	collision_margin   = 0.01,
 }
 
-@(component, description = "Sphere and capsule colliders (static or bone-attached on GPU) for a Cloth entity.")
+@(component, description = "Sphere and capsule colliders (static or bone-attached on GPU) for a Cloth entity. Without this, a cloth on a rig with a Ragdoll meets the capsules and spheres of its bodies; empty, it meets none.")
 Cloth_Colliders :: struct {
 	items: [CLOTH_COLLIDERS_MAX]Cloth_Collider,
 	count: u32,
@@ -306,6 +307,7 @@ Cloth_Instance :: struct {
 	topology:         Cloth_Topology,
 	binds:            []Gpu_Cloth_Bind, // of the vertices of the pose, in the allocator of the state
 	joint_binds:      []mm.Mat4,        // erender.mesh_joint_binds of its mesh, in the allocator of the state
+	joint_nodes:      []u32,            // the rows of the bones of its skeleton its joints are, likewise
 	particle_first:   u32,
 	constraint_first: u32,
 	tri_first:        u32,
@@ -636,6 +638,7 @@ cloth_slot_drop :: proc(state: ^Cloth_Gpu, renderer: ^erender.Renderer, poses: ^
 		cloth_topology_destroy(&slot.topology)
 		erender.posed_release_deform(poses, renderer, slot.entity, slot.pose)
 		if slot.joint_binds != nil {delete(slot.joint_binds, state.allocator)}
+		if slot.joint_nodes != nil {delete(slot.joint_nodes, state.allocator)}
 		state.released += 1
 	}
 	slot^ = {}
@@ -714,6 +717,8 @@ cloth_slot_make :: proc(
 			return .Failed
 		}
 	}
+	// Weights given for the vertices of its mesh are of the whole of it.
+	derived := !use_proxy && len(ov_weights) != len(positions) && cloth_own_proxy(&positions, &colors, &indices, &skin)
 	maps: [][4]f32
 	if len(ov_weights) == len(positions) {
 		maps = make([][4]f32, len(positions), context.temp_allocator)
@@ -734,7 +739,7 @@ cloth_slot_make :: proc(
 
 	binds: []Gpu_Cloth_Bind
 	bound: bool
-	if use_proxy {
+	if use_proxy || derived {
 		render_pos := make([dynamic][3]f32, context.temp_allocator)
 		render_idx := make([dynamic]u32, context.temp_allocator)
 		if !erender.pose_topology(app.renderer, pose, &render_pos, nil, &render_idx) {
@@ -776,6 +781,7 @@ cloth_slot_make :: proc(
 		topology         = topo,
 		binds            = binds,
 		joint_binds      = erender.mesh_joint_binds(app.assets, static.mesh, state.allocator),
+		joint_nodes      = mesh_joint_nodes(app.assets, static.mesh, state.allocator),
 		particle_first   = p_first,
 		constraint_first = c_first,
 		tri_first        = t_first,
@@ -816,6 +822,7 @@ cloth_render :: proc(
 	id: core.World_Id,
 	poses: ^erender.Posed_Meshes,
 	problems: ^core.Problems,
+	bodies: ^Cloth_Bodies,
 ) {
 	if state == nil || app == nil || app.renderer == nil || app.assets == nil {return}
 	if state.allocator.procedure == nil {state.allocator = app.allocator if app.allocator.procedure != nil else context.allocator}
@@ -954,17 +961,12 @@ cloth_render :: proc(
 			slot.joint_first = j_first if has_bones else 0
 			slot.joint_count = new_count
 
-			slot.collider_count = 0
+			listed: Maybe(Cloth_Colliders)
 			if colliders_tbl != nil {
-				if cols, has_cols := core.get(colliders_tbl, e); has_cols {
-					for c in cols.items[:min(cols.count, CLOTH_COLLIDERS_MAX)] {
-						collider, sound := cloth_collider_row(c, slot.joint_binds)
-						if !sound {continue}
-						slot.colliders[slot.collider_count] = collider
-						slot.collider_count += 1
-					}
-				}
+				if cols, has_cols := core.get(colliders_tbl, e); has_cols {listed = cols}
 			}
+			of_bones := core.entity_map_get(&bodies.cloths, e) if bodies != nil else nil
+			slot.collider_count = cloth_colliders_rows(listed, of_bones, slot.joint_nodes, slot.joint_binds, &slot.colliders)
 
 			// Expand conservative object-space AABB so cluster/frustum culling & GI stay tight.
 			extent := linalg.length(slot.rest_max - slot.rest_min)

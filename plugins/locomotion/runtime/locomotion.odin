@@ -73,12 +73,23 @@ Walk :: struct {
     coyote_time:f32 `mirai:"min=0,unit=s"`, // after walking off a ledge, in which a jump still starts
     jump_buffer:f32 `mirai:"min=0,unit=s"`, // a jump pressed in the air this long before landing starts on landing
     crouch_speed:f32 `mirai:"min=0,unit=m/s"`,  // top speed while crouched
-    crouch_height:f32 `mirai:"min=0,unit=m"`,   // of its capsule crouched or sliding, from the feet to the top of the head; 0: it does not crouch
+    crouch_height:f32 `mirai:"unit=m"`,         // of its capsule crouched or sliding, from the feet to the top of the head; 0: CROUCH_SHARE of its height standing; negative: it does not crouch
     crouch_toggle:bool,                         // crouch turns crouching on and off; otherwise it crouches while crouch is held
     turn_speed:f32 `mirai:"angle,min=0,unit=deg/s"`, // its yaw toward the look its input.Move_Input asks, whoever drives it; 0: at once
 }
 
-WALK_DEFAULT :: Walk{max_speed=5,acceleration=30,braking=40,air_control=0.3,air_braking=12,jump_height=1.2,jump_cut=1,coyote_time=0.1,jump_buffer=0.1,crouch_speed=2.5,crouch_height=1.2,turn_speed=500*mm.RAD_PER_DEG}
+WALK_DEFAULT :: Walk{max_speed=5,acceleration=30,braking=40,air_control=0.3,air_braking=12,jump_height=1.2,jump_cut=1,coyote_time=0.1,jump_buffer=0.1,crouch_speed=2.5,turn_speed=500*mm.RAD_PER_DEG}
+
+CROUCH_SHARE :: f32(2.0/3) // of the height of a capsule, crouched: 1.2 m of a person of 1.8
+
+// How tall a walker crouches: what its Walk says or, at 0, CROUCH_SHARE of its capsule in the world, no
+// lower than its two ends and its step leave it. 0 when it does not crouch.
+crouch_height_of :: proc "contextless" (walk:Walk,body:phys.Character,capsule:phys.Collider,scale:[3]f32) -> f32 {
+    if walk.crouch_height!=0 {return max(walk.crouch_height,0)}
+    size:=linalg.abs(scale)
+    radius:=capsule.size.x*max(size.x,size.z)
+    return max(2*(radius+capsule.size.y*size.y)*CROUCH_SHARE,2*radius+body.step_height)
+}
 
 @(component,replicated,description="The character can fly (mode flying of its Character): toward the move in the axes of the look, without gravity.")
 Fly :: struct {
@@ -376,7 +387,7 @@ locomotion_prepare :: proc(
 
 @(step="fixed",stage="simulate",before="physics_prepare")
 locomotion_step :: proc(
-    characters:^core.Table(phys.Character,.Read),states:^core.Table(Locomotion_State),
+    characters:^core.Table(phys.Character,.Read),colliders:^core.Table(phys.Collider,.Read),states:^core.Table(Locomotion_State),
     moves:^core.Table(phys.Character_Move),inputs:^core.Table(input.Move_Input),
     walks:^core.Table(Walk,.Read),flights:^core.Table(Fly,.Read),swims:^core.Table(Swim,.Read),
     found:^core.Table(phys.Character_State,.Read),motions:^core.Table(core.Motion,.Read),
@@ -505,7 +516,11 @@ locomotion_step :: proc(
             }
             next.value.flags+={.Reach_Drive}
             next.value.gravity_scale=c.gravity
-            if walking,ok:=walk.?;ok && c.crouched {next.height=walking.crouch_height}
+            if walking,ok:=walk.?;ok && c.crouched {
+                collider,_:=core.get(colliders,e)
+                stands,_:=core.world_of(locals,parents,e)
+                next.height=crouch_height_of(walking,body,collider,stands.scale)
+            }
         }
         // What it heads to in the time of the world: velocities by its pace, accelerations by its square.
         c.desired*=pace
@@ -776,7 +791,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
         loco.desired,loco.acceleration,loco.braking=aim*speed,fly_accel,fly_accel
     } else {
         sprint_held:=move_input.buttons&input.action_bit(sprint)!=0
-        crouches:=walk.crouch_height>0
+        crouches:=walk.crouch_height>=0
         crouch_down:=crouches && move_input.buttons&input.action_bit(crouch)!=0
         crouch_pressed:=crouch_down && !loco.crouch_held
         loco.crouch_held=crouch_down

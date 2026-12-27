@@ -1,6 +1,7 @@
 package multiplayer
 
 import "base:runtime"
+import "core:math"
 import "core:math/linalg"
 import "mirai:core"
 import wire "mirai:net"
@@ -38,7 +39,7 @@ Rewind_Pose :: struct {
 Rewind_Frame :: struct {
     tick:u64, // 0: empty
     count:int,
-    poses:[]Rewind_Pose, // room for Net_Settings.rewind_entities
+    poses:[]Rewind_Pose, // as many as rewind_room
 }
 
 // Server: the poses of the entities with Rewind, a frame per tick in a ring as
@@ -57,16 +58,33 @@ rewind_history_free :: proc(history:^Rewind_History) {
     history^={}
 }
 
-// The ring of slots ticks, each with room for the poses of entities entities. Made when the session opens, as
-// a load: a stable tick does not allocate. False without memory.
+// The ring of slots ticks, each with room for the poses of entities entities; one that had as many ticks
+// keeps them. Made when the session opens, as a load: a stable tick does not allocate. False without
+// memory, with the history as it was.
 rewind_make :: proc(history:^Rewind_History,slots,entities:int,allocator:runtime.Allocator) -> bool {
-    rewind_history_free(history)
-    history.allocator=allocator
+    made:=Rewind_History{allocator=allocator}
     error:runtime.Allocator_Error
-    if history.frames,error=make([]Rewind_Frame,slots,allocator);error!=nil {return false}
-    if history.poses,error=make([]Rewind_Pose,slots*entities,allocator);error!=nil {rewind_history_free(history);return false}
-    for &frame,index in history.frames {frame.poses=history.poses[index*entities:][:entities]}
+    if made.frames,error=make([]Rewind_Frame,slots,allocator);error!=nil {return false}
+    if made.poses,error=make([]Rewind_Pose,slots*entities,allocator);error!=nil {rewind_history_free(&made);return false}
+    for &frame,index in made.frames {
+        frame.poses=made.poses[index*entities:][:entities]
+        if len(history.frames)!=slots {continue}
+        before:=&history.frames[index]
+        frame.tick,frame.count=before.tick,copy(frame.poses,before.poses[:before.count])
+    }
+    rewind_history_free(history)
+    history^=made
     return true
+}
+
+@(private) REWIND_ENTITIES_MIN :: 64
+
+// The room for the poses of a tick: Net_Settings.rewind_entities or, at 0, for the entities with Rewind
+// there are, in powers of two and never less than it has.
+@(private)
+rewind_room :: proc "contextless" (asked,marked,has:int) -> int {
+    if asked>0 {return asked}
+    return max(math.next_power_of_two(marked),REWIND_ENTITIES_MIN,has)
 }
 
 // Propagation consumes Jumps. Mark affected subtrees before it runs.
@@ -74,9 +92,12 @@ rewind_make :: proc(history:^Rewind_History,slots,entities:int,allocator:runtime
 rewind_mark :: proc(session:core.Ref(Net_Session),time:core.Time,jumps:core.Ref(core.Jumps),marked:^core.Table(Rewind,.Read),hierarchy:core.Ref(core.Hierarchy),history:^Rewind_History,allocator:runtime.Allocator,problems:^core.Problems) {
     if session.ptr==nil || !session.host_ready || session.mode!=.Server || time.resimulating {return}
     if core.count(marked)==0 && history.frames==nil {return}
-    if slots:=session_history(session)+1;len(history.frames)!=slots && !rewind_make(history,slots,session.desc.rewind_entities,allocator) {
+    slots:=session_history(session)+1
+    has:=len(history.frames[0].poses) if len(history.frames)>0 else 0
+    room:=rewind_room(session.desc.rewind_entities,core.count(marked),has)
+    if (len(history.frames)!=slots || has!=room) && !rewind_make(history,slots,room,allocator) {
         core.report(problems,core.NONE,"multiplayer.rewind","the poses of %d ticks for lag compensation were not made (out of memory); free memory, or lower Net_Settings.replication.history_seconds or rewind_entities",slots-1)
-        return
+        if len(history.frames)!=slots {return}
     }
     frame:=&history.frames[time.tick%u64(len(history.frames))]
     frame.tick,frame.count=time.tick,0

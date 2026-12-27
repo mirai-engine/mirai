@@ -19,7 +19,7 @@ CLEAR_IDS :: 64
 Stroke_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity"`,
     points:[STROKE_POINTS][3]f32 `mirai:"unit=m,label=World points in order: the brush stamps at the first and along each segment to the next"`,
-    radius:f32 `mirai:"optional,min=0.01,max=100,unit=m,label=Vertices closer than it to the stroke take paint; fully at the center and none at the edge"`,
+    radius:f32 `mirai:"optional,min=0,max=100,unit=m,label=Vertices closer than it to the stroke take paint; fully at the center and none at the edge. 0: by how far apart the vertices are where the stroke goes"`,
     strength:f32 `mirai:"optional,min=0,max=1,label=How far the stroke takes a color toward the one of the brush"`,
     color:[3]f32 `mirai:"optional,min=0,max=1"`,
 }
@@ -30,6 +30,7 @@ Stroke_Result :: struct {
     path:[128]u8 `mirai:"text,label=Of the .paint under the asset root"`,
     vertices:u32 `mirai:"label=Of the mesh"`,
     changed:u32 `mirai:"label=Vertices whose color the stroke changed"`,
+    radius:f32 `mirai:"unit=m,label=Of the brush it painted with"`,
 }
 
 Clear_Params :: struct {
@@ -41,7 +42,7 @@ Clear_Result :: struct {cleared:u32}
 @(private)
 api_register :: proc(s:^editor.Session) {
     editor.tool_entry(s,"paint","Paint",.Edit,{key=.B,set=true})
-    defaults:=Stroke_Params{radius=RADIUS_DEFAULT,strength=STRENGTH_DEFAULT,color=COLOR_DEFAULT}
+    defaults:=Stroke_Params{strength=STRENGTH_DEFAULT,color=COLOR_DEFAULT}
     editor.api_method_register(s,{params=type_info_of(Stroke_Params),result=type_info_of(Stroke_Result),name="paint.stroke",summary="Paints the vertex colors of an entity over the mesh it shows with the brush of the Paint tool along world points, at every level of detail; other entities of the mesh keep theirs. One step of undo; the colors are a .paint of the entity.",defaults=&defaults,run=api_stroke})
     editor.api_method_register(s,{params=type_info_of(Clear_Params),result=type_info_of(Clear_Result),name="paint.clear",summary="Gives painted entities back the vertex colors of their mesh. One step of undo.",run=api_clear})
 }
@@ -67,6 +68,7 @@ api_stroke :: proc(s:^editor.Session,call:^api.Call) {
         api.call_failf(call,api.INVALID_PARAMS,"the mesh of entity %s cannot be painted: it is not a mesh asset with vertices and valid indices",given)
         return
     }
+    if tool.radius==0 {tool.radius=radius_of(stroke.canvas.positions,p.points[:count])}
     touched:=stamp(stroke.canvas.positions,stroke.weights,p.points[0],tool.radius)
     for at in 1..<count {
         if stamp_segment(stroke.canvas.positions,stroke.weights,p.points[at-1],p.points[at],tool.radius) {touched=true}
@@ -80,7 +82,7 @@ api_stroke :: proc(s:^editor.Session,call:^api.Call) {
     if !written {api.call_fail(call,api.SERVER_ERROR,"The painted colors could not be written under the asset root")}
     if !editor.api_edit_end(s,call,written) {return}
     out:=api.call_result(call,Stroke_Result)
-    out.id,out.colors,out.vertices=editor.api_entity_id(w,e),stroke.id,u32(len(stroke.before))
+    out.id,out.colors,out.vertices,out.radius=editor.api_entity_id(w,e),stroke.id,u32(len(stroke.before)),tool.radius
     fmt.bprintf(out.path[:],"%s/%016x%s",FOLDER,stroke.id[0],paint.PAINT_EXTENSION)
     for color,at in stroke.canvas.colors {
         if color!=stroke.before[at] {out.changed+=1}

@@ -39,3 +39,32 @@ a_screen_is_as_wide_as_it_is_seen_where_it_is_nearest :: proc(t:^testing.T) {
     flat,seen:=box_in_view(view,size,pane,{-0.5,-0.5,-0.5},{0.5,0.5,0.5})
     testing.expect(t,seen && abs(flat-400)<0.5)
 }
+
+// The pace of a feed: what its screens say, the least of them; for those that say none, more often the
+// larger the widest is seen and while its camera moves, and never slower than one that says its own.
+@(test)
+a_screen_that_says_no_interval_is_drawn_as_often_as_it_is_seen :: proc(t:^testing.T) {
+    VIEW :: f32(1600)
+    cases:=[?]struct {name:string,screens:[3]i32,pixels:f32,moving:bool,interval:u32}{ // -1: no screen
+        {"filling the view",{0,-1,-1},1600,false,1},
+        {"a quarter of it",{0,-1,-1},400,false,1},
+        {"smaller",{0,-1,-1},399,false,2},
+        {"smaller, of a camera that moves",{0,-1,-1},399,true,1},
+        {"tiny",{0,-1,-1},60,false,3},
+        {"tiny, of a camera that moves",{0,-1,-1},60,true,2},
+        {"out of sight",{0,-1,-1},0,false,1},
+        {"tiny, every frame because it says so",{1,-1,-1},60,false,1},
+        {"filling the view, one of six because it says so",{6,-1,-1},1600,true,6},
+        {"the least of those that say one",{6,4,5},1600,false,4},
+        {"with one that says none, by how it is seen",{6,0,-1},1600,false,1},
+        {"with one that says none, no slower than it",{0,2,-1},60,false,2},
+        {"whichever comes first",{2,0,6},60,false,2},
+    }
+    for c in cases {
+        a:=Asked{interval=u32(c.screens[0]),adaptive=c.screens[0]==0,pixels=c.pixels}
+        screens:=c.screens
+        for interval in screens[1:] {if interval>=0 {asked_join(&a,u32(interval))}}
+        got:=interval_of(a,VIEW,c.moving)
+        testing.expectf(t,got==c.interval,"%s: %d, not %d",c.name,got,c.interval)
+    }
+}

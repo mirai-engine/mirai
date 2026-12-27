@@ -1232,9 +1232,9 @@ records_capture :: proc(s:^Net_Session,w:core.World_Ref,tick:u32) {
         islands+=1
     }
     configs,transforms:=core.world_table_of(w,Replicate),n.transforms
-    radius :: proc(configs:^core.Table(Replicate),e:core.Entity) -> f32 {
-        config,found:=core.get(configs,e)
-        return found?config.radius:REPLICATE_DEFAULT.radius
+    radius :: proc(n:Net_Tables,configs:^core.Table(Replicate),e:core.Entity) -> f32 {
+        config,_:=core.get(configs,e)
+        return replicate_radius(n,e,config)
     }
     for &r in c.replicas[:c.replica_high] {
         if r.object==0 || !core.alive(es,r.entity) {continue}
@@ -1255,7 +1255,7 @@ records_capture :: proc(s:^Net_Session,w:core.World_Ref,tick:u32) {
                 if !placed {continue}
                 along:=linalg.dot(local.position-from,swept)
                 closest:=from+swept*(along>0?min(along/max(linalg.dot(swept,swept),1e-12),1):0)
-                reach:=radius(configs,r.entity)+radius(configs,d.entity)+linalg.length(moving.linear)*seconds
+                reach:=radius(n,configs,r.entity)+radius(n,configs,d.entity)+linalg.length(moving.linear)*seconds
                 if linalg.length2(local.position-closest)<=reach*reach {
                     r.touched,r.touched_set=tick,true
                     break

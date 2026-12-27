@@ -8,6 +8,7 @@ import "mirai:editor/api"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
+import cloth "plugins:cloth/runtime"
 
 @(storage)
 Cloth_Api :: struct {
@@ -16,11 +17,9 @@ Cloth_Api :: struct {
 
 CLOTH_API_DEFAULT :: Cloth_Api{provider = {register = register}}
 
-PROXY_EDGE_DEFAULT :: f32(0.04) // metres
-
 Proxy_Generate_Params :: struct {
 	mesh:        [editor.API_PATH_BYTES]u8 `mirai:"text,label=The .mesh the entity with the Cloth draws, by its path under the assets folder or its id"`,
-	edge_length: f32 `mirai:"optional,min=0.002,max=10,unit=m,label=The side of the triangles of the proxy: the detail the cloth folds with"`,
+	edge_length: f32 `mirai:"optional,min=0,max=10,unit=m,label=The side of the triangles of the proxy: the detail the cloth folds with. 0: by the surface of the mesh, for as many triangles as a cloth has room for"`,
 	name:        [128]u8 `mirai:"text,optional,label=The name of the new .mesh, beside the mesh; that of the mesh and Cloth when empty"`,
 }
 
@@ -37,13 +36,11 @@ Proxy_Generate_Result :: struct {
 
 @(private)
 register :: proc(s: ^editor.Session) {
-	defaults := Proxy_Generate_Params{edge_length = PROXY_EDGE_DEFAULT}
 	editor.api_method_register(s, {
 		params = type_info_of(Proxy_Generate_Params),
 		result = type_info_of(Proxy_Generate_Result),
 		name = "cloth.proxy.generate",
 		summary = "Writes the simulation mesh of a cloth as a new .mesh beside the mesh an entity draws, for Cloth.proxy: its outer sheet alone when the mesh is a thin shell with two sides, in triangles of edge_length whose vertices keep the vertex colors and the skin of the mesh.",
-		defaults = &defaults,
 		run = proxy_generate,
 	})
 }
@@ -51,7 +48,7 @@ register :: proc(s: ^editor.Session) {
 // The finest level of a mesh file as proxy_build takes it, in the temporary allocator, with the
 // influences of its vertices when it is skinned.
 @(private)
-proxy_source_read :: proc(view: asset.Mesh_View) -> (source: Proxy_Source, ok: bool) {
+proxy_source_read :: proc(view: asset.Mesh_View) -> (source: cloth.Proxy_Source, ok: bool) {
 	if len(view.levels) == 0 {return}
 	vertices := make([dynamic]asset.Vertex, context.temp_allocator)
 	indices := make([dynamic]u32, context.temp_allocator)
@@ -79,8 +76,8 @@ proxy_generate :: proc(s: ^editor.Session, call: ^api.Call) {
 		return
 	}
 	assets := s.app.assets
-	if !(p.edge_length >= PROXY_EDGE_MIN && p.edge_length <= PROXY_EDGE_MAX) {
-		api.call_failf(call, api.INVALID_PARAMS, "edge_length: give the side of its triangles in metres, from %v to %v", PROXY_EDGE_MIN, PROXY_EDGE_MAX)
+	if p.edge_length != 0 && !(p.edge_length >= cloth.PROXY_EDGE_MIN && p.edge_length <= cloth.PROXY_EDGE_MAX) {
+		api.call_failf(call, api.INVALID_PARAMS, "edge_length: give the side of its triangles in metres, from %v to %v, or leave it out", cloth.PROXY_EDGE_MIN, cloth.PROXY_EDGE_MAX)
 		return
 	}
 	name := base.text_get(p.name[:])
@@ -100,13 +97,13 @@ proxy_generate :: proc(s: ^editor.Session, call: ^api.Call) {
 	}
 	defer asset.asset_close(&file)
 	view, failed := asset.mesh_view(&file, &assets.types)
-	source, read := Proxy_Source{}, false
+	source, read := cloth.Proxy_Source{}, false
 	if failed == .None && asset.mesh_check_indices(view) {source, read = proxy_source_read(view)}
 	if !read {
 		api.call_failf(call, api.SERVER_ERROR, "%s could not be read", source_path)
 		return
 	}
-	built, error := proxy_build(source, p.edge_length)
+	built, error := cloth.proxy_build(source, p.edge_length)
 	switch error {
 	case .None:
 	case .Invalid_Mesh, .Invalid_Length:

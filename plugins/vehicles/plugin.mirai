@@ -2,5 +2,5 @@
   "name": "vehicles",
   "version": "0.1.0",
   "dependencies": ["physics"],
-  "parts": ["Runtime"]
+  "parts": ["Runtime", "Editor"]
 }

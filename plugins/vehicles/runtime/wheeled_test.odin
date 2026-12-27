@@ -280,6 +280,51 @@ wheeled_vehicle_anti_roll_bar_and_roll_stabilizer :: proc(t:^testing.T) {
     testing.expectf(t,roll_on<roll_off*0.8,"ground-normal roll stabilizer (%v) should damp roll vs disabled (%v)",roll_on,roll_off)
 }
 
+// A bar that names no wheels links those of every axle from the car, and its axle from a wheel; one
+// that names one links the one across. Whichever way it is told, the pair moves its load as named; a
+// wheel with none across, or a bar on neither, links nothing, and the latter says so.
+@(test)
+an_anti_roll_bar_finds_the_wheels_of_its_axle :: proc(t:^testing.T) {
+    Place :: enum {Car,Wheel,Elsewhere}
+    loads :: proc(t:^testing.T,place:Place,left,right:int,third:=false) -> (loads:[4]f32,reported:bool) {
+        f:=new(Wheeled_Test)
+        defer free(f)
+        if !wheeled_test_init(t,f) {return}
+        defer wheeled_test_destroy(f)
+        wheeled_test_ground(f,{0,-0.5,0},{50,0.5,50})
+        chassis,wheels:=wheeled_test_car(f,{0,0.7,0})
+        test_world_settle(&f.w)
+        // The front left wheel alone, its axle half a metre ahead of that of the right one.
+        if third {core.edit(&f.transforms,wheels[0]).position.z-=0.5}
+        bar:=ANTI_ROLL_BAR_DEFAULT
+        if left>=0 {bar.left_wheel=wheels[left]}
+        if right>=0 {bar.right_wheel=wheels[right]}
+        on:=chassis if place==.Car else wheels[1] if place==.Wheel else core.create(&f.entities)
+        core.add(&f.anti_roll_bars,on,bar)
+        for _ in 0..<45 {wheeled_test_tick(f)}
+        phys.apply_torque(&f.requests,chassis,{0,0,20000})
+        for _ in 0..<4 {wheeled_test_tick(f)}
+        for wheel,i in wheels {loads[i]=f.scratch.anti_roll[core.row_of(core.read(&f.wheels),wheel)]}
+        return loads,core.problem_find(&f.host.problems,on,"vehicles.anti_roll_bar")!=nil
+    }
+    cases:=[?]struct {name:string,place:Place,left,right:int,third:bool,front,rear,reported:bool}{
+        {name="named",place=.Elsewhere,left=0,right=1,front=true},
+        {name="on the car",place=.Car,left=-1,right=-1,front=true,rear=true},
+        {name="on a wheel",place=.Wheel,left=-1,right=-1,front=true},
+        {name="naming the left",place=.Elsewhere,left=2,right=-1,rear=true},
+        {name="naming the right",place=.Elsewhere,left=-1,right=3,rear=true},
+        {name="on a car, naming the front",place=.Car,left=0,right=1,front=true},
+        {name="without a wheel across",place=.Wheel,left=-1,right=-1,third=true},
+        {name="on neither",place=.Elsewhere,left=-1,right=-1,reported=true},
+    }
+    for c in cases {
+        moved,reported:=loads(t,c.place,c.left,c.right,c.third)
+        testing.expectf(t,(abs(moved[0])>1)==c.front && (abs(moved[2])>1)==c.rear,"%s: %v",c.name,moved)
+        testing.expectf(t,moved[0]==-moved[1] && moved[2]==-moved[3],"%s: what a wheel gives, the other takes: %v",c.name,moved)
+        testing.expectf(t,reported==c.reported,"%s: reported %v",c.name,reported)
+    }
+}
+
 @(test)
 wheeled_vehicle_steady_ticks_do_not_allocate :: proc(t:^testing.T) {
     f:=new(Wheeled_Test)
@@ -288,6 +333,7 @@ wheeled_vehicle_steady_ticks_do_not_allocate :: proc(t:^testing.T) {
     defer wheeled_test_destroy(f)
     wheeled_test_ground(f,{0,-0.5,0},{50,0.5,50})
     chassis,_:=wheeled_test_car(f,{0,0.7,0},1,WHEELED_VEHICLE_DEFAULT,12000)
+    core.add(&f.anti_roll_bars,chassis,ANTI_ROLL_BAR_DEFAULT)
     test_world_settle(&f.w)
     core.edit(&f.inputs,chassis).move={0.3,0,-0.8}
     // Warm up rows & tire joints.

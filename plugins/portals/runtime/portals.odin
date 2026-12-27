@@ -29,8 +29,8 @@ Portal :: struct {
     mirror:bool,         // what is in front continues behind its own plane, reflected, and exit is not read
     ellipse:bool,        // the opening is the ellipse inside the square
     layers:u32,          // the layers of meshes seen through it; 0: every one
-    wall:core.Entity,    // the collider the opening is cut into while it leads somewhere; NONE: it stands free
-    exit_section:core.Entity, // the Scene_Reference whose section holds the exit, or the ground around it: the portal leads nowhere until that section is loaded and on; NONE: it waits only for its exit
+    wall:core.Entity,    // the collider the opening is cut into while it leads somewhere; NONE: the only static one whose face it lies on, or it stands free
+    exit_section:core.Entity, // the Scene_Reference whose section holds the exit, or the ground around it: the portal leads nowhere until that section is loaded and on; NONE: it waits for its exit, whose section preload keeps
     preload:f32 `mirai:"min=0,unit=m"`, // while a Traveler is this near, exit_section and what surrounds the exit stream in, as around a Streaming_Source; 0: nothing loads ahead
 }
 
@@ -123,6 +123,21 @@ portal_exit :: proc(portal:Portal,worlds:^core.Table(core.World_Transform,$A),se
     return core.get(worlds,portal.exit)
 }
 
+// The section a portal leads into: the one it names or, without one, the nearest its exit hangs from, on or
+// off, unless the portal is in it too. NONE for an exit of the root, or not loaded.
+exit_section_of :: proc "contextless" (entity:core.Entity,portal:Portal,sections:^core.Table(scene.Scene_Reference,.Read),hierarchy:core.Ref(core.Hierarchy)) -> core.Entity {
+    if portal.exit_section!=core.NONE || portal.mirror || sections==nil {return portal.exit_section}
+    rows:=core.raw(sections)
+    for section:=portal.exit;section!=core.NONE;section=core.parent_of(hierarchy,section) {
+        if core.raw_row(rows,section)<0 {continue}
+        for at:=entity;at!=core.NONE;at=core.parent_of(hierarchy,at) {
+            if at==section {return core.NONE}
+        }
+        return section
+    }
+    return core.NONE
+}
+
 // How far a point is from the square of an opening, squared.
 opening_distance2 :: proc "contextless" (portal:mm.Transform,p:[3]f32) -> f32 {
     local:=mm.quat_rotate(conj(portal.rotation),p-portal.position)
@@ -194,7 +209,7 @@ portal_preloads :: proc(portal:Portal,placed:mm.Transform,travelers:^core.Table(
 }
 
 // What is behind a portal is there before a traveler reaches it: a
-// Streaming_Source on its exit_section, which loads it, and on its exit once it
+// Streaming_Source on its section (exit_section_of), which loads it, and on its exit once it
 // is placed, which loads the terrain and the foliage around it. A
 // Streaming_Source of the game on either is left as it is. An exit inside a
 // section names none until the section loads (scene.Unresolved_References).
@@ -202,12 +217,13 @@ portal_preloads :: proc(portal:Portal,placed:mm.Transform,travelers:^core.Table(
 portals_preload :: proc(
     portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
     remotes:^core.Table(core.Remote,.Read),sources:^core.Table(scene.Streaming_Source),preloads:^core.Table(Portal_Preload),
+    sections:^core.Table(scene.Scene_Reference,.Read),hierarchy:core.Ref(core.Hierarchy),
 ) {
     for row in 0..<core.count(portals) {
         portal:=core.at(portals,row)
         placed:=core.get(worlds,core.entity_at(portals,row)) or_continue
         if !portal_preloads(portal,placed.transform,travelers,worlds,remotes,false) {continue}
-        for target in ([2]core.Entity{portal.exit_section,portal.exit}) {
+        for target in ([2]core.Entity{exit_section_of(core.entity_at(portals,row),portal,sections,hierarchy),portal.exit}) {
             if !core.has(worlds,target) || core.raw_row(core.raw(sources),target)>=0 {continue}
             core.add(sources,target,scene.Streaming_Source{})
             core.add(preloads,target,Portal_Preload{})
@@ -218,7 +234,7 @@ portals_preload :: proc(
         wanted:=false
         for row in 0..<core.count(portals) {
             portal:=core.at(portals,row)
-            if portal.exit!=target && portal.exit_section!=target {continue}
+            if portal.exit!=target && exit_section_of(core.entity_at(portals,row),portal,sections,hierarchy)!=target {continue}
             placed:=core.get(worlds,core.entity_at(portals,row)) or_continue
             if portal_preloads(portal,placed.transform,travelers,worlds,remotes,true) {wanted=true;break}
         }

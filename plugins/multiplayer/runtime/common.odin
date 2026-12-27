@@ -67,11 +67,20 @@ Net_Tables :: struct {
     moves:^core.Table(input.Move_Input),
     replicas:^core.Table(core.Pose_Target),
     hidden:^core.Table(render.Hidden),
+    bounds:^core.Table(Replicate_Bounds),
 }
 
 @(private)
 net_tables :: proc(w:core.World_Ref) -> Net_Tables {
-    return {core.world_table_of(w,core.Parent),core.world_table_of(w,core.Transform),core.world_table_of(w,core.Motion),core.world_table_of(w,input.Move_Input),core.world_table_of(w,core.Pose_Target),core.world_table_of(w,render.Hidden)}
+    return {core.world_table_of(w,core.Parent),core.world_table_of(w,core.Transform),core.world_table_of(w,core.Motion),core.world_table_of(w,input.Move_Input),core.world_table_of(w,core.Pose_Target),core.world_table_of(w,render.Hidden),core.world_table_of(w,Replicate_Bounds)}
+}
+
+// The radius of an entity on the network: what its Replicate says, or that of what it collides with.
+@(private)
+replicate_radius :: proc(n:Net_Tables,e:core.Entity,config:Replicate) -> f32 {
+    if config.radius!=0 || n.bounds==nil {return config.radius if config.radius!=0 else RADIUS_UNKNOWN}
+    bounds,known:=core.get(n.bounds,e)
+    return bounds.radius if known else RADIUS_UNKNOWN
 }
 
 // The velocities of what a simulation moves, as this end has them now.

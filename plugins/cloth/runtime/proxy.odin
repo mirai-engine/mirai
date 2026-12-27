@@ -1,8 +1,9 @@
-package cloth_editor
+package cloth
 
 import "core:math"
 import "core:math/linalg"
 import "mirai:asset"
+import "mirai:std/base"
 import "mirai:std/geom"
 import mm "mirai:std/math"
 
@@ -13,6 +14,8 @@ import mm "mirai:std/math"
 
 PROXY_EDGE_MIN :: f32(0.002)          // metres
 PROXY_EDGE_MAX :: f32(10)             // metres
+PROXY_TRIANGLES :: CLOTH_MAX_TRIS / CLOTH_CAPACITY // of a proxy whose edge length nobody gives: the share of a cloth in the pools of a world
+CLOTH_OWN_TRIANGLES :: 2 * PROXY_TRIANGLES // a mesh with more is simulated as a proxy of itself, unless its Cloth names one
 PROXY_WELD :: f32(5e-5)               // metres: vertices closer than this are one
 SHEET_MAX_THICKNESS :: f32(0.025)     // metres between the two sides of a thin shell
 SHEET_OPPOSING_DOT :: f32(-0.5)       // the normals of two sides are more than 120 degrees apart
@@ -39,7 +42,7 @@ Proxy_Mesh :: struct {
 Proxy_Error :: enum u8 {
 	None,
 	Invalid_Mesh,    // no triangle with area, an index outside the vertices or a vertex that is not a number
-	Invalid_Length,  // the edge length is outside PROXY_EDGE_MIN to PROXY_EDGE_MAX
+	Invalid_Length,  // the edge length is neither 0 nor from PROXY_EDGE_MIN to PROXY_EDGE_MAX
 	Out_Of_Memory,
 }
 
@@ -50,27 +53,6 @@ Sheet_Tri :: struct {
 	centroid:   [3]f32,
 	area:       f32,
 	bmin, bmax: [3]f32,
-}
-
-@(private)
-closest_point_on_triangle :: proc "contextless" (p, a, b, c: [3]f32) -> [3]f32 {
-	ab, ac, ap := b - a, c - a, p - a
-	d1, d2 := linalg.dot(ab, ap), linalg.dot(ac, ap)
-	if d1 <= 0 && d2 <= 0 {return a}
-	bp := p - b
-	d3, d4 := linalg.dot(ab, bp), linalg.dot(ac, bp)
-	if d3 >= 0 && d4 <= d3 {return b}
-	vc := d1 * d4 - d3 * d2
-	if vc <= 0 && d1 >= 0 && d3 <= 0 {return a + ab * (d1 / (d1 - d3))}
-	cp := p - c
-	d5, d6 := linalg.dot(ab, cp), linalg.dot(ac, cp)
-	if d6 >= 0 && d5 <= d6 {return c}
-	vb := d5 * d2 - d1 * d6
-	if vb <= 0 && d2 >= 0 && d6 <= 0 {return a + ac * (d2 / (d2 - d6))}
-	va := d3 * d6 - d5 * d4
-	if va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0 {return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)))}
-	denom := 1 / (va + vb + vc)
-	return a + ab * (vb * denom) + ac * (vc * denom)
 }
 
 // Sets of triangles with a side each: two triangles are joined on the same side or on opposite
@@ -165,7 +147,8 @@ outer_sheet :: proc(positions: [][3]f32, tris: []Sheet_Tri, keep: []bool) -> boo
 				seen[other] = u32(ti + 1)
 				o := tris[other]
 				if linalg.dot(t.normal, o.normal) >= SHEET_OPPOSING_DOT {continue}
-				delta := closest_point_on_triangle(t.centroid, positions[o.corners[0]], positions[o.corners[1]], positions[o.corners[2]]) - t.centroid
+				nearest, _, _ := closest_point_on_triangle(t.centroid, positions[o.corners[0]], positions[o.corners[1]], positions[o.corners[2]])
+				delta := nearest - t.centroid
 				d2 := linalg.dot(delta, delta)
 				if d2 > best {continue}
 				if d2 > 1e-10 {
@@ -294,11 +277,18 @@ outer_sheet :: proc(positions: [][3]f32, tris: []Sheet_Tri, keep: []bool) -> boo
 	return true
 }
 
-// The proxy of a mesh in triangles of about edge_length: see Proxy_Mesh.
+// The side of the triangles PROXY_TRIANGLES of which cover an area, within what a proxy takes.
+proxy_edge_of :: proc "contextless" (area: f32) -> f32 {
+	return clamp(math.sqrt(area / (math.SQRT_THREE / 4 * PROXY_TRIANGLES)), PROXY_EDGE_MIN, PROXY_EDGE_MAX)
+}
+
+// The proxy of a mesh in triangles of about edge_length, or at 0 of proxy_edge_of its surface: see
+// Proxy_Mesh.
 proxy_build :: proc(source: Proxy_Source, edge_length: f32) -> (mesh: Proxy_Mesh, error: Proxy_Error) {
 	scratch := context.temp_allocator
 	count := len(source.vertices)
-	if !(edge_length >= PROXY_EDGE_MIN && edge_length <= PROXY_EDGE_MAX) {return {}, .Invalid_Length}
+	edge_length := edge_length
+	if edge_length != 0 && !(edge_length >= PROXY_EDGE_MIN && edge_length <= PROXY_EDGE_MAX) {return {}, .Invalid_Length}
 	if count == 0 || len(source.indices) < 3 || len(source.indices) % 3 != 0 || (len(source.skin) != 0 && len(source.skin) != count) {return {}, .Invalid_Mesh}
 
 	// One vertex per place: the first there, with the least of each map of those it stands for,
@@ -347,6 +337,7 @@ proxy_build :: proc(source: Proxy_Source, edge_length: f32) -> (mesh: Proxy_Mesh
 		area += t.area
 	}
 
+	if edge_length == 0 {edge_length = proxy_edge_of(area)}
 	// As many triangles as its area holds with sides of edge_length, each of them a vertex of the
 	// mesh and none farther from its surface than half an edge.
 	target := max(int(math.ceil(area / (math.SQRT_THREE / 4 * edge_length * edge_length))), 1) * 3
@@ -392,4 +383,27 @@ proxy_build :: proc(source: Proxy_Source, edge_length: f32) -> (mesh: Proxy_Mesh
 	mesh.vertices, mesh.skin, mesh.indices = vertices[:], skin[:], indices[:]
 	mesh.edge_length = edges / f32(len(indices))
 	return mesh, .None
+}
+
+// Puts in place of a mesh with more than CLOTH_OWN_TRIANGLES what a cloth simulates of it: its proxy.
+// False, with the mesh as it was, for one with fewer, or that has no proxy.
+@(private)
+cloth_own_proxy :: proc(positions: ^[dynamic][3]f32, colors, indices: ^[dynamic]u32, skin: ^[]asset.Skin_Vertex) -> bool {
+	if len(indices) / 3 <= CLOTH_OWN_TRIANGLES || len(colors) != 0 && len(colors) != len(positions) {return false}
+	vertices, failed := make([]asset.Vertex, len(positions), context.temp_allocator)
+	if failed != nil {return false}
+	for &vertex, i in vertices {vertex.position, vertex.color = positions[i], colors[i] if len(colors) > 0 else 0xffffffff}
+	proxy, error := proxy_build({vertices = vertices, skin = skin^, indices = indices[:]}, 0)
+	if error != .None || len(proxy.indices) >= len(indices) {return false}
+	painted := len(colors) > 0
+	for vertex, i in proxy.vertices {
+		positions[i] = vertex.position
+		if painted {colors[i] = vertex.color}
+	}
+	base.truncate(positions, len(proxy.vertices))
+	if painted {base.truncate(colors, len(proxy.vertices))}
+	copy(indices[:], proxy.indices)
+	base.truncate(indices, len(proxy.indices))
+	skin^ = proxy.skin
+	return true
 }

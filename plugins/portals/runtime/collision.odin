@@ -20,6 +20,7 @@ RIM_DEPTH_MIN :: 0.1 // m of the frame of a wall that a ray finds no back to, as
 WALL_REACH :: 0.5 // m in front of and behind the opening a ray looks for the face of its wall
 WALL_DEPTH_MAX :: 2 // m: the hole of a thicker wall goes this deep
 CUT_FRONT :: 0.01 // m of the hole in front of the opening
+WALL_FLUSH :: 0.05 // m from an opening to the face of a wall it lies on
 
 @(component,description="The frame of an opening in its wall: boxes that line the hole the opening makes, from the face of the wall to its back.")
 Portal_Frame :: struct {
@@ -27,6 +28,7 @@ Portal_Frame :: struct {
     face:f32 `mirai:"unit=m"`,  // from the opening to the face of the wall behind it
     depth:f32 `mirai:"unit=m"`, // from the opening to the back of the wall; zero: no wall behind it
     key:u64, // of the opening and the wall the frame was made for
+    wall:core.Entity, // the one the opening was found to lie on; NONE: the one its Portal names
 }
 
 @(component,description="A box that lines the hole an opening makes in its wall.")
@@ -84,6 +86,7 @@ Opening :: struct {
     entity:core.Entity,
     entrance,exit:mm.Transform,
     depth:f32,
+    wall:core.Entity, // it is cut into; NONE: it stands free
 }
 
 // The twin and the cut of a traveler whose body is within the sphere of `center` and `radius`: those
@@ -133,6 +136,71 @@ wall_measure :: proc(physics:core.Ref(phys.Physics_State),wall:core.Entity,porta
     return face,face+thickness,true
 }
 
+// The middle and the corners of an opening, just inside it.
+@(private)
+opening_points :: proc "contextless" (portal:mm.Transform) -> (points:[5][3]f32) {
+    for &p,i in points {
+        at:=[3]f32{(i&1!=0?0.49:-0.49)*portal.scale.x,(i&2!=0?0.49:-0.49)*portal.scale.y,0} if i<4 else [3]f32{}
+        p=portal.position+mm.quat_rotate(portal.rotation,at)
+    }
+    return
+}
+
+@(private)
+face_flush :: proc "contextless" (hit:phys.Hit,normal:[3]f32) -> bool {
+    return linalg.dot(hit.normal,normal)>0.99
+}
+
+// Whether an opening lies whole on the face of a collider, whatever is cut into it already.
+@(private)
+opening_lies_on :: proc(physics:core.Ref(phys.Physics_State),wall:core.Entity,portal:mm.Transform) -> bool {
+    normal:=mm.quat_rotate(portal.rotation,[3]f32{0,0,1})
+    for point in opening_points(portal) {
+        hit:=phys.collider_raycast(physics,wall,point+normal*WALL_FLUSH,-normal,2*WALL_FLUSH) or_return
+        if !face_flush(hit,normal) {return false}
+    }
+    return true
+}
+
+// The wall of a portal that names none: the only collider of a static body at its opening, which lies
+// whole on its face. NONE when there is none or several, and it stands free. What goes by the opening
+// does not count.
+@(private)
+opening_wall :: proc(physics:core.Ref(phys.Physics_State),portal:mm.Transform,colliders:^core.Table(phys.Collider,.Read),collision:core.Ref(phys.Collision_Settings)) -> (wall:core.Entity) {
+    normal:=mm.quat_rotate(portal.rotation,[3]f32{0,0,1})
+    points:=opening_points(portal)
+    // Nothing blocks these rays, so each meets all there is; a sensor, which blocks nothing either, is no wall.
+    every:=phys.QUERY_FILTER_DEFAULT
+    every.filter.block,every.filter.overlap,every.include_sensors={},phys.COLLISION_LAYERS_ALL,true
+    #reverse for point in points {
+        hits:[16]phys.Hit
+        count:=phys.raycast_all(physics,point+normal*WALL_FLUSH,-normal,hits[:],2*WALL_FLUSH,filter=every)
+        found:=false
+        for hit in hits[:count] {
+            if body,_:=phys.body_info(physics,hit.body);body.type!=.Static {continue}
+            if collider,_:=core.get(colliders,hit.collider);phys.collision_of_collider(collision.ptr,collider).sensor {continue}
+            if !face_flush(hit,normal) || wall!=core.NONE && hit.collider!=wall {return core.NONE}
+            wall,found=hit.collider,true
+        }
+        if !found {return core.NONE}
+    }
+    return
+}
+
+// The wall an opening is cut into: the one its Portal names, or the one it lies on, which its frame
+// remembers while neither moves: a cut wall lets a ray through its hole.
+@(private)
+portal_wall :: proc(physics:core.Ref(phys.Physics_State),portal:Portal,placed:mm.Transform,frame:Portal_Frame,worlds:^core.Table(core.World_Transform,.Read),colliders:^core.Table(phys.Collider,.Read),collision:core.Ref(phys.Collision_Settings)) -> core.Entity {
+    if portal.wall!=core.NONE {return portal.wall}
+    if frame.wall!=core.NONE && phys.collider_ready(physics,frame.wall) {
+        if wall,has:=core.get(worlds,frame.wall);has {
+            collider,_:=core.get(colliders,frame.wall)
+            if frame.key==frame_key(placed,wall.transform,collider) || opening_lies_on(physics,frame.wall,placed) {return frame.wall}
+        }
+    }
+    return opening_wall(physics,placed,colliders,collision)
+}
+
 // The walls of the portals that lead somewhere, not mirrors, get their hole and their
 // frame, made again only when an opening or its wall moves; those of the
 // portals that do not lose them. With more portals than PORTAL_CAPACITY, those
@@ -143,7 +211,7 @@ portals_collision :: proc(
     commands:core.Commands,portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
     crossings:core.Ref(Portal_Crossings),physics:core.Ref(phys.Physics_State),colliders:^core.Table(phys.Collider),
     frames:^core.Table(Portal_Frame),cuts:^core.Table(phys.Collider_Cuts),twins:^core.Table(phys.Body_Twin),
-    sections:^core.Table(scene.Scene_Reference,.Read),
+    sections:^core.Table(scene.Scene_Reference,.Read),collision:core.Ref(phys.Collision_Settings),
 ) {
     es:=commands.entities
     openings:[PORTAL_CAPACITY]Opening
@@ -158,15 +226,16 @@ portals_collision :: proc(
         placed,_:=core.get(worlds,e)
         exit,_:=core.get(worlds,portal.exit)
         opening:=Opening{entity=e,entrance=placed.transform,exit=exit.transform}
-        wall,has_wall:=core.get(worlds,portal.wall)
         held,framed:=core.get(frames,e)
         frame:=held // the one the portal has when this ends
-        if portal.wall!=core.NONE && has_wall && phys.collider_ready(physics,portal.wall) {
-            collider,_:=core.get(colliders,portal.wall)
+        opening.wall=portal_wall(physics,portal,placed.transform,held,worlds,core.read(colliders),collision)
+        wall,has_wall:=core.get(worlds,opening.wall)
+        if opening.wall!=core.NONE && has_wall && phys.collider_ready(physics,opening.wall) {
+            collider,_:=core.get(colliders,opening.wall)
             key:=frame_key(placed.transform,wall.transform,collider)
             if !framed || frame.key!=key {
-                made:=Portal_Frame{key=key}
-                if face,depth,measured:=wall_measure(physics,portal.wall,placed.transform);measured {
+                made:=Portal_Frame{key=key,wall=opening.wall if portal.wall==core.NONE else core.NONE}
+                if face,depth,measured:=wall_measure(physics,opening.wall,placed.transform);measured {
                     made.face,made.depth=face,depth
                     made.rims=rims_make(commands,colliders,e,placed.transform,collider,face,depth)
                 }
@@ -179,9 +248,9 @@ portals_collision :: proc(
             opening.depth=frame.depth
             if frame.depth>0 {
                 at:=0
-                for at<wall_count && walls[at].entity!=portal.wall {at+=1}
+                for at<wall_count && walls[at].entity!=opening.wall {at+=1}
                 if at==wall_count {
-                    walls[at]={entity=portal.wall}
+                    walls[at]={entity=opening.wall}
                     wall_count+=1
                 }
                 if count:=&walls[at].cuts.count;count^<phys.COLLIDER_CUT_CAPACITY {
@@ -193,7 +262,7 @@ portals_collision :: proc(
                     count^+=1
                 }
             }
-        } else if framed && portal.wall!=core.NONE {
+        } else if framed && opening.wall!=core.NONE {
             opening.depth=frame.depth
         }
         openings[opening_count]=opening
@@ -202,10 +271,9 @@ portals_collision :: proc(
     // A portal that is not open, whose wall is gone or that is gone itself takes its frame away.
     for row:=core.count(frames)-1;row>=0;row-=1 {
         e:=core.entity_at(frames,row)
-        portal,_:=core.get(portals,e)
         open:=false
-        for opening in openings[:opening_count] {open||=opening.entity==e}
-        if open && portal.wall!=core.NONE {continue}
+        for opening in openings[:opening_count] {open||=opening.entity==e && opening.wall!=core.NONE}
+        if open {continue}
         frame_drop(es,frames,e,core.at(frames,row))
     }
     for wall in walls[:wall_count] {cuts_put(cuts,wall.entity,wall.cuts)}

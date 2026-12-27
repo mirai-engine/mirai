@@ -103,7 +103,8 @@ catalog unread, and the error names it.
 | `playtest` | Development: `play.observe`, the monitors of `play.qa.*` and the bot of `play.explore`, over the ticks the API runs ([runs](../../mirai-editor/references/extensions.md#runs-the-api-drives)). MCP does not list it; use `call`. |
 | `tracy` | Development: client of the Tracy GUI ([profiling](profiling.md)). |
 
-- **Automatic bridges**: `abilities_multiplayer` (lag compensation,
+- **Automatic bridges**: `cloth_ragdoll` ([colliders of a cloth](render-plugins.md#cloth)),
+  `physics_multiplayer` (`Replicate.radius` left at 0), `abilities_multiplayer` (lag compensation,
   [abilities](../../mirai-abilities/references/abilities.md#network)), `destruct_multiplayer`,
   `physics_cache_destruct`, `terrain_multiplayer`
   ([terrain](../../mirai-world/references/terrain.md#network)) and `spawn_physics`, among others:

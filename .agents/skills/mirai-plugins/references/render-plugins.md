@@ -31,8 +31,8 @@ of the view, so the surface is lit, shadowed and seen by GI with it
 ## Deform
 
 `Deform` moves a mesh on the GPU, so raster, shadows, reflections and motion vectors follow. It
-needs subdivided geometry: the primitives lack vertices. `reach` expands the bounds and colliders
-stay at rest.
+needs subdivided geometry: the primitives lack vertices. The bounds grow by what each shape of
+`kind` can move a vertex (`deform_reach`); `reach` says it for a custom one. Colliders stay at rest.
 
 A custom equation is `name.comp.slang` in a project's or plugin's `shaders/`, with
 `Deform.shape = "name"`:
@@ -55,8 +55,10 @@ float3 deform_shape(float3 p, Deform_Shape shape) {
 ## Cloth
 
 `Cloth` simulates the entity's mesh, static or skinned, with XPBD on the GPU, or an explicit coarser
-`Cloth.proxy`. The entity draws level 0 at any distance, because its coarser levels know nothing of
-folds. Constraints use physical units, so a sheet hangs the same with 200 vertices as with 2,000.
+`Cloth.proxy`. A mesh past `CLOTH_OWN_TRIANGLES` without one is simulated as a proxy of itself, made
+when the cloth is; name the mesh as its own `proxy` to simulate it whole. The entity draws level 0
+at any distance, because its coarser levels know nothing of folds. Constraints use physical units,
+so a sheet hangs the same with 200 vertices as with 2,000.
 
 - **Units.** `density` in kg/m², `stretch_compliance` in m/N, `bend_compliance` in 1/(N m).
   `tether_scale` is what keeps the length: one pass per substep stretches fine triangles.
@@ -71,9 +73,11 @@ folds. Constraints use physical units, so a sheet hangs the same with 200 vertic
   `backstop_distance`, blue `backstop_radius`, alpha `anim_drive`. A mesh nobody painted pins the
   band at the top of `pin_axis`.
 - **Colliders.** `Cloth_Colliders` attach spheres and capsules to bones, in the space of the bone
-  (`bone < 0`: the entity).
+  (`bone < 0`: the entity). Without that component, a cloth under a rig with a `Ragdoll` meets the
+  capsules and spheres of its bodies (`cloth_ragdoll`); an empty one meets nothing.
 - **Proxy.** `cloth.proxy.generate` writes one from the mesh an entity draws: the outer sheet,
-  simplified to triangles of `edge_length`. Vertices farther than `bind_distance` from it keep their
+  simplified to triangles of `edge_length`, or without it to the share of a cloth in the pools
+  (`PROXY_TRIANGLES`). Vertices farther than `bind_distance` from it keep their
   skin, so a body under a skirt stays as it is.
 - What cannot be simulated is a `cloth.*` [problem](../../mirai-core/references/core.md#problems)
   and stays as its mesh.
@@ -94,6 +98,8 @@ by a material `slot`.
 - Screens of the same camera and aspect share one view, at the highest size, cadence and quality
   asked. Off screen it drops to the smallest size and a slower cadence, still alive for reflections.
   A camera no screen names does not render.
+- `interval` 0 spaces the images by how large the widest screen is seen and whether the camera moves
+  (`interval_seen`); 1 is every frame.
 - To light the scene for real, add a `Rect_Light` with `Light_Emission` on the same slot ([local
   lights][lights]), and keep the cover glass thin so shadow rays pass.
 
@@ -119,9 +125,11 @@ travel, hole or lights.
   nothing seen, no travel) until that section is loaded and on. `preload` puts a `Streaming_Source`
   on the section and on the exit while a traveler of this end is that near, which brings a `Spatial`
   section in; one of another rule loads as the game asks. `exit` may be inside the section, and
-  names none until it loads ([references][sections]), or be an anchor outside it. Pass the table of
-  sections to `portal_way` when your own rays go through such portals.
-- **Half crossed.** An active `wall` gets a [hole][cuts] with a rim, and a traveler in it a twin
+  names none until it loads ([references][sections]), or be an anchor outside it. Without
+  `exit_section`, `preload` keeps the section the exit hangs from once it is there. Pass the table
+  of sections to `portal_way` when your own rays go through such portals.
+- **Half crossed.** The `wall` of an active portal gets a [hole][cuts] with a rim: the one it names,
+  or the only static collider whose face the opening lies whole on. A traveler in it gets a twin
   body and, on the exit side, a double of every mesh that hangs from it, posed and with its values.
 - **Limits.** No glass, particles, decals or overlays through a portal, nor a portal inside another.
   Walls are flat and the hole rectangular, also for `ellipse`. A covered portal still costs its

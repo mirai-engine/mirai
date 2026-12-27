@@ -75,11 +75,19 @@ Replicate :: struct {
     audience:Audience,
     priority:f32 `mirai:"min=0"`,
     update_hz:f32 `mirai:"min=0"`, // 0: publish every tick
-    radius:f32 `mirai:"min=0,unit=m"`, // of its bounds: added to the reach of the views that see it, and swept by a client to tell it is about to touch what it drives
+    radius:f32 `mirai:"min=0,unit=m"`, // of its bounds: added to the reach of the views that see it, and swept by a client to tell it is about to touch what it drives; 0: that of what it collides with (Replicate_Bounds), or RADIUS_UNKNOWN
     predict:bool, // clients simulate it ahead of the server always, not only while it is in reach of what they drive: a ball to intercept
 }
 
-REPLICATE_DEFAULT :: Replicate{priority=1,radius=1}
+REPLICATE_DEFAULT :: Replicate{priority=1}
+RADIUS_UNKNOWN :: f32(1) // m: of what says no radius and collides with nothing
+
+// How far from the place of an entity with Replicate what it collides with reaches, for those that say no
+// radius. The physics_multiplayer plugin writes it, on every end.
+@(component,life="runtime")
+Replicate_Bounds :: struct {
+    radius:f32 `mirai:"transient,readonly,unit=m"`,
+}
 
 // What the network knows of an entity it replicates: its object. Only this library writes it.
 @(component,life="runtime")
@@ -168,8 +176,8 @@ Net_Settings :: struct {
     max_resimulate:int,      // client: ticks it may simulate again in one frame; what does not fit is put where the server carries it. 0.3 s of ticks, at most the history (replication.history_seconds)
     resimulate_budget:int,   // client: ticks it may simulate again per second. The tick rate
     critical_ticks:int,      // client: ticks a replica stays critical after it last shared an island of the simulation with what the client drives. Half a second
-    predicted_capacity:int,  // client: replicas simulated ahead of the server at once. 256
-    rewind_entities:int,     // server: entities with Rewind whose pose each tick remembers. 64
+    predicted_capacity:int,  // client: replicas simulated ahead of the server at once. 256, or max_objects when they are fewer
+    rewind_entities:int,     // server: entities with Rewind whose pose each tick remembers. As many as there are
     view_radius:f32,         // server: meters around what a connection owns that count as near. 128
     position_tolerance:f32,  // client: meters a prediction may be off before it is corrected. 0.05
     velocity_tolerance:f32,  // m/s and rad/s. 0.5

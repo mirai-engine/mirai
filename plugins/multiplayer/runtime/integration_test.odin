@@ -39,6 +39,7 @@ Net_Test_Tables :: struct {
     lates:core.Table(Net_Test_Late),
     identities:core.Table(core.Id),
     objects:core.Table(Replicate),
+    bounds:core.Table(Replicate_Bounds),
     links:core.Table(Net_Link),
     remotes:core.Table(core.Remote),
     offsets:core.Table(render.Draw_Offset),

@@ -12,7 +12,7 @@ import phys "plugins:physics/runtime"
 // and hands the character back to its walk with set_mode. Without Slide rows it costs nothing.
 @(name_requires="Slide") MODE_SLIDING :: Locomotion_Mode(5)
 
-@(component,replicated,description="The character can slide (mode sliding of its Character): crouching while it runs at start_speed or faster, or landing at land_speed with crouch pressed within buffer before (or held), it slides along the ground at its speed, at least min_speed and at most max_speed, which gravity changes on a slope and friction takes, steering toward its move a little. It stops after time unless the ground falls away along its course, when something stops it, or with a jump. It needs a Walk with a crouch_height, the height it slides at.")
+@(component,replicated,description="The character can slide (mode sliding of its Character): crouching while it runs at start_speed or faster, or landing at land_speed with crouch pressed within buffer before (or held), it slides along the ground at its speed, at least min_speed and at most max_speed, which gravity changes on a slope and friction takes, steering toward its move a little. It stops after time unless the ground falls away along its course, when something stops it, or with a jump. It needs a Walk that crouches, at whose height it slides.")
 Slide :: struct {
     start_speed:f32 `mirai:"min=0,unit=m/s"`, // across its up, from which crouch starts a slide
     land_speed:f32 `mirai:"min=0,unit=m/s"`,  // the same for crouch held when it lands
@@ -50,6 +50,7 @@ slide_step :: proc(
     events:core.Ref(Locomotion_Events),
     walks:^core.Table(Walk,.Read),characters:^core.Table(phys.Character,.Read),colliders:^core.Table(phys.Collider,.Read),
     found:^core.Table(phys.Character_State,.Read),motions:^core.Table(core.Motion,.Read),inputs:^core.Table(input.Move_Input,.Read),
+    locals:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     requests:^Locomotion_Requests,physics:core.Ref(phys.Physics_State),
     paces:^core.Table(core.Own_Pace,.Read),walk_actions:input.Input_Of(Walk_Action),time:core.Time,clock:core.Clock,
 ) {
@@ -76,7 +77,7 @@ slide_step :: proc(
         capsule,made:=phys.character_capsule(physics,e)
         frame:=capsule.up_frame if made else mm.QUAT_IDENTITY
         up:=mm.quat_rotate(frame,{0,1,0})
-        crouches:=walk.crouch_height>0
+        crouches:=walk.crouch_height>=0
         crouch_down:=crouches && asked.buttons&input.action_bit(crouch)!=0
         crouch_pressed:=crouch_down && !loco.crouch_held
         if !ground.standing && crouch_pressed {s.buffer=slide.buffer} else {s.buffer=max(s.buffer-dt,0)}
@@ -140,7 +141,9 @@ slide_step :: proc(
         } else {next.value.yaw=asked.look_yaw}
         next.value.flags={.Reach_Drive}
         next.value.gravity_scale=loco.gravity
-        next.height=walk.crouch_height
+        collider,_:=core.get(colliders,e)
+        stands,_:=core.world_of(locals,parents,e)
+        next.height=crouch_height_of(walk,body,collider,stands.scale)
         claim_mode(requests,e,MODE_SLIDING,next)
     }
 }

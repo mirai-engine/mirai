@@ -94,10 +94,10 @@ WHEEL_DEFAULT :: Wheel{
     handbraked=true,
 }
 
-@(component,replicated,description="Links a left and right Wheel to transfer suspension force against body roll.")
+@(component,replicated,description="Links the left and right Wheel of an axle to transfer suspension force against body roll: on a Wheeled_Vehicle, those of every axle; on a Wheel, its own and the one across; or the two it names.")
 Anti_Roll_Bar :: struct {
-    left_wheel:core.Entity,
-    right_wheel:core.Entity,
+    left_wheel:core.Entity,  // NONE: the one across right_wheel or, without either, those of the entity of the bar
+    right_wheel:core.Entity, // NONE: likewise
     stiffness:f32 `mirai:"min=0,unit=N/m"`, // roll resistance force per meter of suspension length difference
 }
 
@@ -138,11 +138,13 @@ Chassis_Step :: struct {
     chassis_body:phys.Body_Handle,
     driven,braked,handbraked:i32,
     min_z,max_z:f32,
+    first_wheel:i32, // row of one of its Wheels, and Wheeled_Scratch.next_wheel the rest; -1: none
 }
 
 @(storage,life="transient")
 Wheeled_Scratch :: struct {
     cars:core.Entity_Map(Chassis_Step),
+    next_wheel:[dynamic]i32, // of the same chassis, by Wheel row; -1: the last
     anti_roll:[dynamic]f32, // N by Wheel row
 }
 
@@ -274,7 +276,7 @@ wheeled_vehicles_simulate :: proc(
     if g_len:=linalg.length(gravity);g_len>1e-4 {world_up=-gravity/g_len}
 
     // Pass 1: only owned, dynamic chassis take part in contact and control.
-    if resize(&view.scratch.anti_roll,core.count(wheels))!=nil {
+    if resize(&view.scratch.anti_roll,core.count(wheels))!=nil || resize(&view.scratch.next_wheel,core.count(wheels))!=nil {
         core.report(problems,core.NONE,"vehicles.memory",
             "out of memory for wheel forces; free memory")
         return
@@ -289,7 +291,7 @@ wheeled_vehicles_simulate :: proc(
         }
         state,_:=core.get(wheeled_states,e)
         if _,made:=core.entity_map_put(cars,e,Chassis_Step{
-            state=state,chassis_body=body_h,min_z=max(f32),max_z=-max(f32),
+            state=state,chassis_body=body_h,min_z=max(f32),max_z=-max(f32),first_wheel=-1,
         });!made {
             core.report(problems,e,"vehicles.memory","out of memory for chassis; free memory")
             return
@@ -312,6 +314,7 @@ wheeled_vehicles_simulate :: proc(
         local,_:=core.get(view.locals,we)
         vs.min_z=min(vs.min_z,local.position.z)
         vs.max_z=max(vs.max_z,local.position.z)
+        view.scratch.next_wheel[row],vs.first_wheel=vs.first_wheel,i32(row)
     }
     for &st,i in cars.values {
         e:=cars.entities[i]
@@ -441,18 +444,25 @@ wheeled_vehicles_simulate :: proc(
     for row in 0..<core.count(anti_roll_bars) {
         bar:=core.at(anti_roll_bars,row)
         if !(bar.stiffness>0) {continue}
-        l,r:=core.row_of(wheels,bar.left_wheel),core.row_of(wheels,bar.right_wheel)
-        if l<0 || r<0 {continue}
-        left,_:=core.peek(wheel_states,bar.left_wheel)
-        right,_:=core.peek(wheel_states,bar.right_wheel)
-        if !left.grounded || !right.grounded {continue}
-        left_parent,_:=core.get(view.parents,bar.left_wheel)
-        right_parent,_:=core.get(view.parents,bar.right_wheel)
-        if left_parent.entity!=right_parent.entity {continue}
-        diff:=left.suspension_length-right.suspension_length
-        force:=diff*bar.stiffness
-        view.scratch.anti_roll[l]-=force
-        view.scratch.anti_roll[r]+=force
+        if bar.left_wheel!=core.NONE && bar.right_wheel!=core.NONE {
+            anti_roll_link(view,wheels,wheel_states,core.row_of(wheels,bar.left_wheel),core.row_of(wheels,bar.right_wheel),bar.stiffness)
+            continue
+        }
+        e:=core.entity_at(anti_roll_bars,row)
+        named:=bar.left_wheel if bar.left_wheel!=core.NONE else bar.right_wheel
+        if named==core.NONE && core.has(wheels,e) {named=e}
+        if named!=core.NONE {
+            if one:=core.row_of(wheels,named);one>=0 {
+                anti_roll_link(view,wheels,wheel_states,one,wheel_across(view,wheels,one),bar.stiffness)
+            }
+        } else if car:=core.entity_map_get(cars,e);car!=nil {
+            for one:=car.first_wheel;one>=0;one=view.scratch.next_wheel[one] {
+                local,_:=core.get(view.locals,core.entity_at(wheels,int(one)))
+                if local.position.x<0 {anti_roll_link(view,wheels,wheel_states,int(one),wheel_across(view,wheels,int(one)),bar.stiffness)}
+            }
+        } else if !core.has(wheeled.table,e) {
+            core.report(problems,e,"vehicles.anti_roll_bar","its Anti_Roll_Bar links no wheels: put it on a Wheeled_Vehicle for all of its axles or on a Wheel for that of the wheel, or name left_wheel and right_wheel")
+        }
     }
 
     // Pass 4: split drive/brake forces and write controls into each grounded Tire_Joint.
@@ -523,6 +533,39 @@ wheeled_vehicles_simulate :: proc(
         if magnitude>vehicle.max_roll_torque {torque*=vehicle.max_roll_torque/magnitude}
         if magnitude>1e-4 {phys.apply_torque(requests,e,torque)}
     }
+}
+
+// Moves the load of an axle from the wheel whose suspension is longer to the other. Rows of Wheel; -1: none.
+@(private)
+anti_roll_link :: proc(view:Wheeled_View,wheels:^core.Table(Wheel,.Read),wheel_states:^core.Table(Wheel_State),a,b:int,stiffness:f32) {
+    if a<0 || b<0 {return}
+    one,other:=core.entity_at(wheels,a),core.entity_at(wheels,b)
+    from,_:=core.peek(wheel_states,one)
+    to,_:=core.peek(wheel_states,other)
+    if !from.grounded || !to.grounded {return}
+    one_parent,_:=core.get(view.parents,one)
+    other_parent,_:=core.get(view.parents,other)
+    if one_parent.entity!=other_parent.entity {return}
+    force:=(from.suspension_length-to.suspension_length)*stiffness
+    view.scratch.anti_roll[a]-=force
+    view.scratch.anti_roll[b]+=force
+}
+
+// The row of the wheel across the car from another, on its axle: of those on the other side, the nearest
+// to where the car mirrors it, less than half its radius away. -1: none.
+@(private)
+wheel_across :: proc(view:Wheeled_View,wheels:^core.Table(Wheel,.Read),row:int) -> int {
+    _,car:=wheel_chassis(view,core.entity_at(wheels,row))
+    if car==nil {return -1}
+    local,_:=core.get(view.locals,core.entity_at(wheels,row))
+    mirrored:=[3]f32{-local.position.x,local.position.y,local.position.z}
+    across,nearest:=-1,0.5*core.at(wheels,row).radius
+    for other:=car.first_wheel;other>=0;other=view.scratch.next_wheel[other] {
+        mount,_:=core.get(view.locals,core.entity_at(wheels,int(other)))
+        if !(mount.position.x*mirrored.x>0) {continue}
+        if away:=linalg.distance(mount.position,mirrored);away<nearest {across,nearest=int(other),away}
+    }
+    return across
 }
 
 @(private)

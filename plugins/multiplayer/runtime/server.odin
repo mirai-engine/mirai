@@ -655,7 +655,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
     for &info in w.info.tables {
         if info.replicated!=.Object || info.place!=.World {continue}
         for e in core.world_table_at(w,&info).entities {
-            if !core.staged_has(objects,e) {core.add(objects,e,Replicate{audience=.Always,priority=1,radius=1})}
+            if !core.staged_has(objects,e) {core.add(objects,e,Replicate{audience=.Always,priority=1})}
         }
     }
     for &slot in server.objects {
@@ -706,6 +706,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
     for row in 0..<len(objects.entities) {
         e:=objects.entities[row]
         config:=objects.values[row]
+        config.radius=replicate_radius(n,e,config)
         object:=wire.object_of_user(h,u64(e))
         disabled:=row>=core.count(objects)
         if disabled && (object==0 || !replicated(w,objects,e)) {continue}
@@ -823,7 +824,11 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
     if waiting>0 {
         for &slot in server.objects {
             if slot.object==0 || slot.ancestor==core.NONE {continue}
-            if config:=(^Replicate)(core.raw_find(core.raw(objects),type_info_of(Replicate),slot.entity));config!=nil {server_scope(s,&slot,config^,false)}
+            if config:=(^Replicate)(core.raw_find(core.raw(objects),type_info_of(Replicate),slot.entity));config!=nil {
+                resolved:=config^
+                resolved.radius=replicate_radius(n,slot.entity,resolved)
+                server_scope(s,&slot,resolved,false)
+            }
         }
     }
     server_visibility(s,w)

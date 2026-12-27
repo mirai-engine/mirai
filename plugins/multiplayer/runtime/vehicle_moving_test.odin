@@ -137,7 +137,7 @@ sub_fixed :: proc(world,shared,editor,application:rawptr) {
         core.read(&w.remotes),core.read(&w.walks),core.read(&w.flights),core.read(&w.swims),
         &w.wishes,w.time,&end.problems)
     core.settle(info,w,nil)
-    loco.locomotion_step(core.read(&w.characters),&w.states,&w.moves,&w.move_inputs,
+    loco.locomotion_step(core.read(&w.characters),core.read(&w.colliders),&w.states,&w.moves,&w.move_inputs,
         core.read(&w.walks),core.read(&w.flights),core.read(&w.swims),
         core.read(&w.character_states),core.read(&w.bodies),core.read(&w.transforms),
         core.read(&w.parents),core.read(&w.remotes),

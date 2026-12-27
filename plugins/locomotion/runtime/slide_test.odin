@@ -33,7 +33,7 @@ a_slide_keeps_the_run_for_its_time_and_ends_standing_or_crouched :: proc(t:^test
     loco_test_tick(f,{1,0,-1},60,CROUCH) // steering right turns the course at most steer_angle
     testing.expect_value(t,loco_state(f).mode,MODE_SLIDING)
     testing.expectf(t,abs(flat_speed(f)-5)<0.1,"slides at the run %v",flat_speed(f))
-    testing.expectf(t,abs(height_of(f)-WALK_DEFAULT.crouch_height)<1e-4,"slides crouched %v",height_of(f))
+    testing.expectf(t,abs(height_of(f)-STANDING*CROUCH_SHARE)<1e-4,"slides crouched %v",height_of(f))
     v:=loco_velocity(f)
     turned:=linalg.atan2(v.x,-v.z)
     testing.expectf(t,turned>0.1 && turned<=SLIDE_DEFAULT.steer_angle+0.01,"steered by %v rad",turned)

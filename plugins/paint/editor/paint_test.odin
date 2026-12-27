@@ -325,3 +325,27 @@ paint_follows_its_mesh_imported_again_with_its_vertices_in_another_order :: proc
     fitted,_:=paint.paint_view(&written,&a.types)
     testing.expect_value(t,fitted.mesh,record.content_hash)
 }
+
+// A brush without a radius is as wide as the vertices are apart where the stroke goes, whatever the size
+// of the mesh, and counts once the places that seams and levels of detail repeat.
+@(test)
+a_brush_without_a_radius_follows_the_spacing_of_the_vertices :: proc(t:^testing.T) {
+    SIDE :: 21
+    for spacing in ([?]f32{0.05,0.5,4}) {
+        grid:[dynamic][3]f32
+        defer delete(grid)
+        // Twice as far apart past the middle, and every place there twice.
+        for z in 0..<SIDE {for x in 0..<SIDE {
+            along:=f32(x) if x<=SIDE/2 else f32(SIDE/2+2*(x-SIDE/2))
+            for _ in 0..<2 {append(&grid,[3]f32{along*spacing,0,f32(z)*spacing*(1 if x<=SIDE/2 else 2)})}
+        }}
+        fine,coarse:=[3]f32{3.2,0,5.1}*spacing,[3]f32{24.2,0,20.3}*spacing
+        // Four neighbors at a spacing and two across the corner.
+        mean:=(4+2*math.SQRT_TWO)/f32(6)*spacing
+        testing.expectf(t,abs(spacing_at(grid[:],fine)-mean)<0.01*spacing,"%v apart: %v",spacing,spacing_at(grid[:],fine))
+        testing.expect(t,abs(radius_of(grid[:],{fine})-BRUSH_SPACINGS*mean)<0.02*spacing)
+        testing.expect(t,abs(radius_of(grid[:],{fine,coarse})-2*BRUSH_SPACINGS*mean)<0.04*spacing,"the widest of the stroke")
+    }
+    testing.expect_value(t,spacing_at({{1,1,1},{1,1,1}},{}),0)
+    testing.expect_value(t,radius_of(nil,{{}}),RADIUS_MIN)
+}

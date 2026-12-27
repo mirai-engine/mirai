@@ -164,7 +164,7 @@ loco_test_move :: proc(f:^Loco_Test,dt:f32,clock:core.Clock,resimulating:=false)
     time:=core.Time{playing=true,dt=dt,resimulating=resimulating}
     actions:=input.Input_Of(Walk_Action){base=TEST_WALK_BASE}
     slide_step(core.read(&f.slides),&f.slide_states,core.read(&f.loco_states),core.ref(&f.loco_events),core.read(&f.walks),core.read(&f.characters),core.read(&f.colliders),
-        core.read(&f.character_states),core.read(&f.bodies),core.read(&f.inputs),&f.loco_requests,core.ref(&f.state),core.read(&f.paces),actions,time,clock)
+        core.read(&f.character_states),core.read(&f.bodies),core.read(&f.inputs),core.read(&f.transforms),core.read(&f.parents),&f.loco_requests,core.ref(&f.state),core.read(&f.paces),actions,time,clock)
     mantle_step(core.read(&f.mantles),&f.mantle_states,core.read(&f.loco_states),core.read(&f.walks),core.read(&f.characters),core.read(&f.colliders),
         core.read(&f.character_states),core.read(&f.inputs),core.read(&f.transforms),core.read(&f.parents),&f.loco_requests,core.ref(&f.state),core.read(&f.paces),actions,time,clock)
     test_world_settle(&f.w)
@@ -172,7 +172,7 @@ loco_test_move :: proc(f:^Loco_Test,dt:f32,clock:core.Clock,resimulating:=false)
         core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),&f.loco_requests,time,&f.problems)
     test_world_settle(&f.w)
     locomotion_step(
-        core.read(&f.characters),&f.loco_states,&f.moves,&f.inputs,core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),
+        core.read(&f.characters),core.read(&f.colliders),&f.loco_states,&f.moves,&f.inputs,core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),
         core.read(&f.character_states),core.read(&f.bodies),core.read(&f.transforms),
         core.read(&f.parents),core.read(&f.remotes),core.ref(&f.state),core.ref(&f.places),core.read(&f.paces),actions,time,clock,&f.problems,
     )

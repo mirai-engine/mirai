@@ -53,11 +53,12 @@ For a name over a body, take that of its seat: `core.get(players,inp.seat_of(sea
 
 ## Who sees what
 
-`Replicate.audience`: `Near` (connections whose view reaches it; `radius` widens it), `Always` or
-`Owner` (the connection of the seat that drives it). Teams, fog of war and what only some players
-see are data, like collision layers: `multiplayer.Visibility` on the entity says with `mask` whose
-it is, and on the seat of a player says with `sees` what that player sees. A connection gets the
-entity when they share a bit; an entity without `Visibility`, or with `mask` 0, asks for none.
+`Replicate.audience`: `Near` (connections whose view reaches it; `radius` widens it, and at 0 what
+it collides with does), `Always` or `Owner` (the connection of the seat that drives it). Teams, fog
+of war and what only some players see are data, like collision layers: `multiplayer.Visibility` on
+the entity says with `mask` whose it is, and on the seat of a player says with `sees` what that
+player sees. A connection gets the entity when they share a bit; an entity without `Visibility`, or
+with `mask` 0, asks for none.
 
 ```odin
 core.add(visibility,flag,multiplayer.Visibility{mask=TEAM_RED})           // only the red team

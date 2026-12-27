@@ -122,6 +122,44 @@ canvas_take :: proc(c:^Canvas,g:asset.Mesh_Geometry) -> bool {
     return true
 }
 
+SPACING_NEIGHBORS :: 6
+BRUSH_SPACINGS :: f32(2) // of a brush without a radius: a vertex and those around it
+
+// How far apart the vertices are where a point is, metres: the mean from the nearest one to the places of
+// the SPACING_NEIGHBORS nearest to it. The vertices of a seam or of another level of detail share a place.
+// 0 without two places.
+@(private)
+spacing_at :: proc "contextless" (positions:[][3]f32,point:[3]f32) -> f32 {
+    from,best:=point,max(f32)
+    for p in positions {
+        if d:=linalg.length2(p-point);d<best {from,best=p,d}
+    }
+    near:[SPACING_NEIGHBORS][3]f32
+    count:=0
+    search: for p in positions {
+        d:=linalg.length2(p-from)
+        if !(d>1e-10) || count==len(near) && d>=linalg.length2(near[count-1]-from) {continue}
+        for q in near[:count] {if linalg.length2(p-q)<=1e-10 {continue search}}
+        at:=count if count<len(near) else count-1
+        count=max(count,at+1)
+        for ;at>0 && linalg.length2(near[at-1]-from)>d;at-=1 {near[at]=near[at-1]}
+        near[at]=p
+    }
+    if count==0 {return 0}
+    total:f32
+    for p in near[:count] {total+=linalg.distance(p,from)}
+    return total/f32(count)
+}
+
+// The radius of a brush for a stroke through points: where its vertices are farthest apart, it still
+// reaches those around each.
+@(private)
+radius_of :: proc "contextless" (positions,points:[][3]f32) -> f32 {
+    widest:f32
+    for point in points {widest=max(widest,spacing_at(positions,point))}
+    return clamp(BRUSH_SPACINGS*widest,RADIUS_MIN,RADIUS_MAX)
+}
+
 // How much of the brush a point takes at a distance from its center, as a fraction of its radius: all of it at the center, none at the edge.
 falloff :: proc "contextless" (t:f32) -> f32 {
     if t>=1 {return 0}

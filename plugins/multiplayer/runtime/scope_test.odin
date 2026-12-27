@@ -230,13 +230,17 @@ a_server_step_of_the_game_changes_replicate_while_it_replicates :: proc(t:^testi
     // The view of the connection is at the origin, and the entity past it.
     e:=net_test_body(world,&info,1,{200,0,0})
     game_step :: proc(objects:^core.Table(Replicate),e:core.Entity,to:Replicate) {core.edit(objects,e)^=to}
-    Case :: struct {name:string,to:Replicate,arrives:bool}
+    // The radius of what says none is that of what it collides with.
+    Case :: struct {name:string,to:Replicate,arrives:bool,bounds:f32}
     cases:=[]Case{
-        {"to every connection",net_test_replicate(audience=.Always),true},
-        {"to its owner, which it has not",net_test_replicate(audience=.Owner),false},
-        {"near, out of the view",net_test_replicate(audience=.Near),false},
-        {"near, with a radius that reaches it",net_test_replicate(audience=.Near,radius=150),true},
-        {"first and ten times a second",net_test_replicate(audience=.Always,priority=8,update_hz=10),true},
+        {"to every connection",net_test_replicate(audience=.Always),true,0},
+        {"to its owner, which it has not",net_test_replicate(audience=.Owner),false,0},
+        {"near, out of the view",net_test_replicate(audience=.Near),false,0},
+        {"near, with a radius that reaches it",net_test_replicate(audience=.Near,radius=150),true,0},
+        {"near, as small as what collides with nothing",net_test_replicate(audience=.Near,radius=0),false,0},
+        {"near, with a body that reaches it",net_test_replicate(audience=.Near,radius=0),true,150},
+        {"near, with a body that would, and a radius that does not",net_test_replicate(audience=.Near,radius=20),false,150},
+        {"first and ten times a second",net_test_replicate(audience=.Always,priority=8,update_hz=10),true,0},
     }
     outbox:Net_Outbox;defer core.value_free(&outbox,type_info_of(Net_Outbox))
     connected:Connection
@@ -255,7 +259,10 @@ a_server_step_of_the_game_changes_replicate_while_it_replicates :: proc(t:^testi
             if !testing.expect(t,connected!=0) {return}
             wire.connection_set_view(&sessions[0].host,connected,{},100)
             core.add(&world.objects,e,cases[0].to)
-        } else if tick>20 && since==0 {game_step(&world.objects,e,cases[at].to)}
+        } else if tick>20 && since==0 {
+            game_step(&world.objects,e,cases[at].to)
+            if cases[at].bounds>0 {core.add(&world.bounds,e,Replicate_Bounds{cases[at].bounds})}
+        }
         core.settle(&info,world,nil)
         server_publish(&sessions[0],core.world_ref(world,&info),&outbox,u32(tick))
         wire.host_update(&sessions[0].host,now)
@@ -263,7 +270,9 @@ a_server_step_of_the_game_changes_replicate_while_it_replicates :: proc(t:^testi
         object:=wire.object_of_user(&sessions[0].host,u64(e))
         testing.expectf(t,wire.object_valid(&sessions[1].host,object)==cases[at].arrives,"%s: it is there %v",cases[at].name,!cases[at].arrives)
         slot:=sessions[0].server.objects[object_index(object)]
-        testing.expectf(t,slot.radius==cases[at].to.radius && slot.priority==cases[at].to.priority && wire.object_poll_interval(&sessions[0].host,object)==max(publish_interval(&sessions[0],cases[at].to.update_hz),1),"%s: %v",cases[at].name,slot)
+        radius:=cases[at].to.radius
+        if radius==0 {radius=cases[at].bounds if cases[at].bounds>0 else RADIUS_UNKNOWN}
+        testing.expectf(t,slot.radius==radius && slot.priority==cases[at].to.priority && wire.object_poll_interval(&sessions[0].host,object)==max(publish_interval(&sessions[0],cases[at].to.update_hz),1),"%s: %v",cases[at].name,slot)
     }
     testing.expect_value(t,problems.count,0)
 }

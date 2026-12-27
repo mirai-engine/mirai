@@ -14,6 +14,7 @@ import "mirai:host"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:std/serial"
+import cloth "plugins:cloth/runtime"
 
 // A grid of cells over the unit square of XY at height z, facing +Z, or -Z when flipped. Its top
 // row, y = 0.5, is pinned in the red of its colors, and its upper half follows joint 1.
@@ -45,7 +46,7 @@ grid :: proc(source: ^[dynamic]asset.Vertex, skin: ^[dynamic]asset.Skin_Vertex, 
 // A closed slab of the unit square, `thickness` thick: two sheets and the rim between them, the
 // rim with vertices of its own as the hard edge of a model has them.
 @(private = "file")
-slab :: proc(cells: int, thickness: f32) -> (source: Proxy_Source) {
+slab :: proc(cells: int, thickness: f32) -> (source: cloth.Proxy_Source) {
 	vertices := make([dynamic]asset.Vertex, context.temp_allocator)
 	skin := make([dynamic]asset.Skin_Vertex, context.temp_allocator)
 	indices := make([dynamic]u32, context.temp_allocator)
@@ -82,7 +83,7 @@ Surface :: struct {
 }
 
 @(private = "file")
-surface :: proc(mesh: Proxy_Mesh) -> (s: Surface) {
+surface :: proc(mesh: cloth.Proxy_Mesh) -> (s: Surface) {
 	edges := make(map[[2]u32]int, len(mesh.indices), context.temp_allocator)
 	s.bounds = {{max(f32), max(f32), max(f32)}, {-max(f32), -max(f32), -max(f32)}}
 	for t := 0; t + 2 < len(mesh.indices); t += 3 {
@@ -114,8 +115,8 @@ proxy_of_a_closed_double_sided_slab_is_its_outer_sheet_at_the_edge_length_asked 
 	source := slab(32, 0.004)
 	testing.expect_value(t, len(source.indices) / 3, 2 * 2048 + 4 * 64)
 	for edge in ([2]f32{0.1, 0.05}) {
-		mesh, error := proxy_build(source, edge)
-		if !testing.expect_value(t, error, Proxy_Error.None) {return}
+		mesh, error := cloth.proxy_build(source, edge)
+		if !testing.expect_value(t, error, cloth.Proxy_Error.None) {return}
 		testing.expect(t, mesh.sheet, "a slab 4 mm thick is no thin shell")
 		s := surface(mesh)
 		wanted := 1 / (math.SQRT_THREE / 4 * edge * edge)
@@ -187,8 +188,8 @@ proxy_of_a_beveled_thin_shell_still_extracts_its_outer_sheet :: proc(t: ^testing
 		append(&idx, front[c], mid[c], mid[c + 1], front[c], mid[c + 1], front[c + 1])
 		append(&idx, mid[c], back[c], back[c + 1], mid[c], back[c + 1], mid[c + 1])
 	}
-	mesh, error := proxy_build({vertices = verts[:], indices = idx[:]}, 0.1)
-	if !testing.expect_value(t, error, Proxy_Error.None) {return}
+	mesh, error := cloth.proxy_build({vertices = verts[:], indices = idx[:]}, 0.1)
+	if !testing.expect_value(t, error, cloth.Proxy_Error.None) {return}
 	testing.expect(t, mesh.sheet, "beveled thin shell must still extract its outer sheet")
 	s := surface(mesh)
 	testing.expectf(t, abs(s.area - 1) < 0.05 && s.facing.z > 0.99, "area=%.3f facing=%v", s.area, s.facing)
@@ -203,18 +204,18 @@ proxy_of_a_mesh_that_is_no_thin_shell_is_the_whole_of_it :: proc(t: ^testing.T) 
 	skin := make([dynamic]asset.Skin_Vertex, context.temp_allocator)
 	indices := make([dynamic]u32, context.temp_allocator)
 	grid(&vertices, &skin, &indices, 16, 0, false)
-	mesh, error := proxy_build({vertices = vertices[:], indices = indices[:]}, 0.2)
-	if !testing.expect_value(t, error, Proxy_Error.None) {return}
+	mesh, error := cloth.proxy_build({vertices = vertices[:], indices = indices[:]}, 0.2)
+	if !testing.expect_value(t, error, cloth.Proxy_Error.None) {return}
 	s := surface(mesh)
 	testing.expect(t, !mesh.sheet && abs(s.area - 1) < 0.02 && s.crowded == 0 && len(mesh.skin) == 0)
 	testing.expectf(t, len(mesh.indices) / 3 < 80, "a sheet of 512 triangles at an edge of 0.2 m keeps %d", len(mesh.indices) / 3)
 
 	// Already coarser than asked: as it is.
-	mesh, error = proxy_build({vertices = vertices[:], indices = indices[:]}, 0.01)
+	mesh, error = cloth.proxy_build({vertices = vertices[:], indices = indices[:]}, 0.01)
 	testing.expect(t, error == .None && len(mesh.indices) == len(indices) && len(mesh.vertices) == len(vertices))
 
 	apart := slab(8, 0.2)
-	mesh, error = proxy_build(apart, 0.125)
+	mesh, error = cloth.proxy_build(apart, 0.125)
 	testing.expect(t, error == .None && !mesh.sheet, "two sheets 20 cm apart are a thin shell")
 	testing.expect(t, abs(surface(mesh).area - 2.8) < 0.1)
 
@@ -234,7 +235,7 @@ proxy_of_a_mesh_that_is_no_thin_shell_is_the_whole_of_it :: proc(t: ^testing.T) 
 			append(&indices, a, a + RING, b, b, a + RING, b + RING)
 		}
 	}
-	mesh, error = proxy_build({vertices = vertices[:], indices = indices[:]}, 0.002)
+	mesh, error = cloth.proxy_build({vertices = vertices[:], indices = indices[:]}, 0.002)
 	testing.expect(t, error == .None && !mesh.sheet && len(mesh.indices) == len(indices), "a tube was taken for a thin shell")
 }
 
@@ -248,9 +249,9 @@ proxy_refuses_a_mesh_or_an_edge_no_proxy_can_be_made_of :: proc(t: ^testing.T) {
 	line := triangle
 	line[2].position = {2, 0, 0}
 	one: [1]asset.Skin_Vertex
-	Case :: struct {source: Proxy_Source, edge: f32, want: Proxy_Error}
+	Case :: struct {source: cloth.Proxy_Source, edge: f32, want: cloth.Proxy_Error}
 	for c in ([]Case{
-		{{vertices = triangle[:], indices = {0, 1, 2}}, 0, .Invalid_Length},
+		{{vertices = triangle[:], indices = {0, 1, 2}}, 0.001, .Invalid_Length},
 		{{vertices = triangle[:], indices = {0, 1, 2}}, nan, .Invalid_Length},
 		{{vertices = triangle[:], indices = {0, 1, 2}}, 1e6, .Invalid_Length},
 		{{vertices = triangle[:], indices = {0, 1}}, 0.1, .Invalid_Mesh},
@@ -260,10 +261,10 @@ proxy_refuses_a_mesh_or_an_edge_no_proxy_can_be_made_of :: proc(t: ^testing.T) {
 		{{vertices = line[:], indices = {0, 1, 2}}, 0.1, .Invalid_Mesh},
 		{{indices = {0, 1, 2}}, 0.1, .Invalid_Mesh},
 	}) {
-		_, error := proxy_build(c.source, c.edge)
+		_, error := cloth.proxy_build(c.source, c.edge)
 		testing.expect_value(t, error, c.want)
 	}
-	mesh, error := proxy_build({vertices = triangle[:], indices = {0, 1, 2}}, 0.1)
+	mesh, error := cloth.proxy_build({vertices = triangle[:], indices = {0, 1, 2}}, 0.1)
 	testing.expect(t, error == .None && len(mesh.indices) == 3 && len(mesh.vertices) == 3 && !mesh.sheet)
 }
 
@@ -326,7 +327,6 @@ cloth_proxy_generate_writes_the_outer_sheet_of_a_slab_as_a_mesh_beside_it :: pro
 	serial.writer_init(&f.out, 1 << 20)
 	defer serial.writer_destroy(&f.out)
 	defaults := new(Proxy_Generate_Params, context.temp_allocator)
-	defaults^ = {edge_length = PROXY_EDGE_DEFAULT}
 	testing.expect_value(t, api.method_register(&f.server, {name = "cloth.proxy.generate", params = type_info_of(Proxy_Generate_Params), result = type_info_of(Proxy_Generate_Result), defaults = defaults, user = &f.session, handler = proc(call: ^api.Call) {proxy_generate((^editor.Session)(call.user), call)}}), api.Register_Error.None)
 
 	source := slab(32, 0.004)
@@ -379,7 +379,19 @@ cloth_proxy_generate_writes_the_outer_sheet_of_a_slab_as_a_mesh_beside_it :: pro
 	// Again, with a name: another file, and the first stays.
 	result, text = proxy_test_call(f, `{"mesh":"cape.mesh","edge_length":0.25,"name":"cape Cloth"}`)
 	testing.expectf(t, result.code == 0 && strings.contains(text, `"path":"capeCloth2.mesh"`), "%s %s", result.message, text)
-	for hostile in ([]string{`{"mesh":"cape.mesh","edge_length":0}`, `{"mesh":"nothing.mesh"}`, `{"mesh":"cape.mesh","name":"a/b"}`, `{"edge_length":0.1}`}) {
+	// Without an edge length, the triangles a cloth has room for cover the sheet.
+	result, text = proxy_test_call(f, `{"mesh":"cape.mesh","name":"budget"}`)
+	if !testing.expectf(t, result.code == 0 && host.assets_scan(&f.assets), "%s %s", result.message, text) {return}
+	budget, made := asset.registry_find_path(&f.assets.registry, "budget.mesh")
+	testing.expect(t, made && budget.kind == asset.KIND_MESH)
+	at := strings.index(text, `"triangles":`)
+	count := 0
+	for char in text[at + len(`"triangles":`):] {
+		if char < '0' || char > '9' {break}
+		count = count * 10 + int(char - '0')
+	}
+	testing.expectf(t, count > cloth.PROXY_TRIANGLES * 6 / 10 && count <= cloth.PROXY_TRIANGLES, "%d triangles without an edge length", count)
+	for hostile in ([]string{`{"mesh":"cape.mesh","edge_length":0.001}`, `{"mesh":"nothing.mesh"}`, `{"mesh":"cape.mesh","name":"a/b"}`, `{"edge_length":0.1}`}) {
 		result, text = proxy_test_call(f, hostile)
 		testing.expectf(t, result.code != 0, "%s was taken: %s", hostile, text)
 	}

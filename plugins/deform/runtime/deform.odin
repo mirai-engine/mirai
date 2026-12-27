@@ -1,5 +1,6 @@
 package deform
 
+import "core:math"
 import "core:math/linalg"
 import "mirai:core"
 import erender "mirai:engine/render"
@@ -36,7 +37,7 @@ Deform :: struct {
     offset:f32,       // cycles: tells apart two that would move as one
     pin:f32 `mirai:"min=0,max=1"`, // the share of the mesh, from where the axis starts, that eases in from still; Ripple: the share of its rim where the rings die
     values:[4]f32,    // what the equation of `shape` reads besides
-    reach:f32 `mirai:"min=0,unit=m"`, // how far the equation of `shape` takes a vertex from where it rests, at most; 0: 1.3 times the amplitude
+    reach:f32 `mirai:"min=0,unit=m"`, // how far the equation of `shape` takes a vertex from where it rests, at most; 0: 1.3 times the amplitude. The shapes of `kind` know theirs (deform_reach)
 }
 
 DEFORM_DEFAULT :: Deform{kind=.Wave,axis={1,0,0},direction={0,1,0},amplitude=0.1,wavelength=1,speed=0.5,pin=0.2}
@@ -86,6 +87,31 @@ Deform_Gpu :: struct {
 unit :: proc "contextless" (v,fallback:[3]f32) -> [3]f32 {
     length:=linalg.length(v)
     return length>1e-6?v/length:fallback
+}
+
+// How far a shape of Deform_Kind takes a vertex of a mesh of that box from where it rests, at most, in
+// metres: what its equation in deform.comp.slang gives, whatever its phase and its pin.
+@(private)
+deform_reach :: proc "contextless" (kind:Deform_Kind,axis:[3]f32,amplitude:f32,low,high:[3]f32) -> f32 {
+    size:=linalg.max(high-low,1e-5)
+    amplitude:=abs(amplitude)
+    switch kind {
+    case .Wave: return 1.3*amplitude // its wave and the shorter one over it
+    case .Ripple: return amplitude
+    case .Sway:
+        // It leans as far as the amplitude and comes down by what keeps its length.
+        extent:=max(linalg.dot(linalg.abs(axis),size),1e-5)
+        return linalg.length([2]f32{amplitude,amplitude*amplitude/(2*extent)})
+    case .Twist:
+        // The chord of the turn of its corner farthest from the axis: past half a turn, across.
+        radius:f32
+        for corner in 0..<4 {
+            from:=0.5*size*[3]f32{1,corner&1==0?1:-1,corner&2==0?1:-1}
+            radius=max(radius,linalg.length(from-axis*linalg.dot(from,axis)))
+        }
+        return 2*radius*math.sin(0.5*min(amplitude,math.PI))
+    }
+    return 0
 }
 
 // The meshes with Deform into the frame: each one drawn through its copy, the
@@ -142,11 +168,13 @@ deform_render :: proc(
             }
             shaped.pipeline=pipeline
             if fresh || deform.speed!=0 || params!=shaped.params || made!=shaped.made || erender.pose_dirty(app.renderer,shaped.pose) {
-                reach:=own!="" && deform.reach>0?deform.reach:deform.amplitude*1.3
+                reach:=deform.reach if deform.reach>0 else deform.amplitude*1.3
+                if own=="" {reach=deform_reach(deform.kind,params.axis,deform.amplitude,shaped.rest_min,shaped.rest_max)}
                 bounds_min,bounds_max:=shaped.rest_min-reach,shaped.rest_max+reach
                 if own=="" && deform.kind==.Twist {
+                    // Nor does a turn leave the ball around the mesh.
                     center,radius:=0.5*(shaped.rest_min+shaped.rest_max),0.5*linalg.length(shaped.rest_max-shaped.rest_min)
-                    bounds_min,bounds_max=center-radius,center+radius
+                    bounds_min,bounds_max=linalg.max(bounds_min,center-radius),linalg.min(bounds_max,center+radius)
                 }
                 if erender.deformable_update(app.renderer,shaped.pose,bounds_min,bounds_max,reach) {
                     shaped.params=params

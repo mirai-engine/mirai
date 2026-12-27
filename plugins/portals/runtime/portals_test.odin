@@ -694,7 +694,7 @@ the_walls_nearest_to_the_travelers_open_without_any_view :: proc(t:^testing.T) {
     lab_settle(lab)
     tick :: proc(lab:^Lab) {
         portals_collision(core.commands_of(test_world_ref(&lab.w)),core.read(&lab.portals),core.read(&lab.travelers),core.read(&lab.worlds),
-            core.ref(&lab.crossings),core.ref(&lab.state),&lab.colliders,&lab.frames,&lab.cuts,&lab.twins,core.read(&lab.sections))
+            core.ref(&lab.crossings),core.ref(&lab.state),&lab.colliders,&lab.frames,&lab.cuts,&lab.twins,core.read(&lab.sections),{})
         test_world_settle(&lab.w)
     }
     for c in ([]struct{at:int,first,last:int}{{23,8,23},{0,0,15},{12,4,19}}) {
@@ -738,7 +738,7 @@ a_portal_loads_the_section_of_its_exit_and_leads_nowhere_until_it_is_on :: proc(
     core.add(&lab.bodies,cube,core.Motion{awake=true})
     lab_settle(lab)
     preload :: proc(lab:^Lab) {
-        portals_preload(core.read(&lab.portals),core.read(&lab.travelers),core.read(&lab.worlds),core.read(&lab.remotes),&lab.sources,&lab.preloads)
+        portals_preload(core.read(&lab.portals),core.read(&lab.travelers),core.read(&lab.worlds),core.read(&lab.remotes),&lab.sources,&lab.preloads,core.read(&lab.sections),core.ref(&lab.hierarchy))
         test_world_settle(&lab.w)
     }
     walk :: proc(lab:^Lab,cube:core.Entity,z:f32) {
@@ -789,4 +789,130 @@ a_portal_loads_the_section_of_its_exit_and_leads_nowhere_until_it_is_on :: proc(
     walk(lab,cube,1);preload(lab);walk(lab,cube,90);preload(lab)
     own,kept:=core.get(&lab.sources,exit)
     testing.expect(t,kept && own.distance==7)
+}
+
+// A portal that names no section leads into that of its exit, on or off; one that names one, into that;
+// one whose exit is beside it or in no section, into none.
+@(test)
+a_portal_finds_the_section_its_exit_hangs_from :: proc(t:^testing.T) {
+    w:=new(Lab_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    zone,inner,other:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    for section in ([3]core.Entity{zone,inner,other}) {core.add(&w.sections,section,scene.Scene_Reference{})}
+    room,exit,deep,beside,outside:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    for link in ([?][2]core.Entity{{room,zone},{exit,room},{inner,zone},{deep,inner},{beside,zone}}) {core.add(&w.parents,link[0],core.Parent{entity=link[1]})}
+    test_world_settle(w)
+    core.hierarchy_settle(&w.hierarchy,&w.parents,&w.entities)
+    for off in ([2]bool{false,true}) {
+        if off {core.disable(&w.sections,zone);test_world_settle(w)}
+        cases:=[?]struct {name:string,entity:core.Entity,portal:Portal,section:core.Entity}{
+            {"of the exit",outside,{exit=exit},zone},
+            {"the nearest",outside,{exit=deep},inner},
+            {"from beside, that it does not share",beside,{exit=deep},inner},
+            {"the same as the portal",beside,{exit=exit},core.NONE},
+            {"named",outside,{exit=exit,exit_section=other},other},
+            {"of the root",beside,{exit=outside},core.NONE},
+            {"not loaded",outside,{},core.NONE},
+            {"a mirror",outside,{exit=exit,mirror=true},core.NONE},
+        }
+        for c in cases {
+            got:=exit_section_of(c.entity,c.portal,core.read(&w.sections),core.ref(&w.hierarchy))
+            testing.expectf(t,got==c.section,"%s, with the zone off %v: %v, not %v",c.name,off,got,c.section)
+        }
+    }
+    // While a traveler is near, the section stays, and goes with it.
+    door:=lab_portal(w,{{0,0,0},1,{2,2,1}},{exit=exit,preload=20})
+    core.enable(&w.sections,zone)
+    walker:=core.create(&w.entities)
+    core.add(&w.travelers,walker,Traveler{})
+    for e in ([3]core.Entity{zone,exit,walker}) {core.add(&w.worlds,e,core.World_Transform{transform={{0,0,5},1,{1,1,1}}})}
+    test_world_settle(w)
+    for near in ([3]bool{true,false,true}) {
+        core.edit(&w.worlds,walker).position.z=5 if near else 90
+        portals_preload(core.read(&w.portals),core.read(&w.travelers),core.read(&w.worlds),core.read(&w.remotes),&w.sources,&w.preloads,core.read(&w.sections),core.ref(&w.hierarchy))
+        test_world_settle(w)
+        testing.expect(t,core.has(&w.portals,door) && core.has(&w.sources,zone)==near && core.has(&w.sources,exit)==near)
+    }
+}
+
+// An opening that names no wall is cut into the only static collider whose face it lies whole on, and
+// keeps it while the wall is cut and when it slides along it; off it, across two, askew or on what moves
+// it stands free. A wall that is named is the one cut.
+@(test)
+an_opening_finds_the_wall_it_lies_on :: proc(t:^testing.T) {
+    Wall :: struct {type:phys.Body_Type,position,half:[3]f32}
+    plain:=Wall{.Static,{0,0,-0.15},{2,2,0.15}}
+    crate:=Wall{.Dynamic,{0,0,0},{0.3,0.3,0.3}}
+    tilted:=mm.quat_axis_angle({0,1,0},0.3)
+    cases:=[?]struct {
+        name:string,
+        walls:[2]Wall, // without a half, none
+        at:mm.Transform,
+        named,cut:int, // of walls; -1: none
+    }{
+        {"on a wall",{plain,{}},{{0,0,0},1,{1.2,1.2,1}},-1,0},
+        {"a little in front of it",{plain,{}},{{0,0,0.03},1,{1.2,1.2,1}},-1,0},
+        {"with something in front of it",{plain,crate},{{0,0,0},1,{1.2,1.2,1}},-1,0},
+        {"on a sensor over it",{plain,{.Static,{0,0,-0.15},{3,3,0.15}}},{{0,0,0},1,{1.2,1.2,1}},-1,0},
+        {"on a floor",{{.Static,{0,-0.5,0},{5,0.5,5}},{}},{{0,0,0},mm.quat_axis_angle({1,0,0},-math.PI/2),{1.2,1.2,1}},-1,0},
+        {"standing in a room",{plain,{}},{{0,0,1},1,{1.2,1.2,1}},-1,-1},
+        {"past the edge of it",{plain,{}},{{1.6,0,0},1,{1.2,1.2,1}},-1,-1},
+        {"across two",{{.Static,{-1,0,-0.15},{1,2,0.15}},{.Static,{1,0,-0.15},{1,2,0.15}}},{{0.2,0,0},1,{1.2,1.2,1}},-1,-1},
+        {"askew",{plain,{}},{{0,0,0},tilted,{0.2,0.2,1}},-1,-1},
+        {"on what moves",{{.Kinematic,{0,0,-0.15},{2,2,0.15}},{}},{{0,0,0},1,{1.2,1.2,1}},-1,-1},
+        {"on what moves, named",{{.Kinematic,{0,0,-0.15},{2,2,0.15}},{}},{{0,0,0},1,{1.2,1.2,1}},0,0},
+        {"on one, naming the other",{plain,{.Static,{0,0,-0.3},{3,3,0.1}}},{{0,0,0},1,{1.2,1.2,1}},1,1},
+    }
+    for c in cases {
+        lab:=new(Lab)
+        defer free(lab)
+        if !lab_init(t,lab) {return}
+        defer lab_destroy(lab)
+        walls:[2]core.Entity
+        for wall,i in c.walls {
+            if wall.half=={} {continue}
+            walls[i]=lab_box(lab,wall.type,wall.position,wall.half)
+            if c.name=="on a sensor over it" && i==1 {
+                zone:=phys.collider_box(wall.half)
+                phys.collision_custom(&zone,1,phys.COLLISION_LAYERS_ALL,sensor=true)
+                core.add(&lab.colliders,walls[i],zone)
+            }
+            core.add(&lab.worlds,walls[i],core.World_Transform{transform={wall.position,1,{1,1,1}}})
+        }
+        exit:=core.create(&lab.entities)
+        core.add(&lab.worlds,exit,core.World_Transform{transform={{50,0,0},1,{1,1,1}}})
+        door:=lab_portal(&lab.w,c.at,{exit=exit,wall=walls[c.named] if c.named>=0 else core.NONE})
+        lab_settle(lab)
+        tick :: proc(lab:^Lab) {
+            portals_collision(core.commands_of(test_world_ref(&lab.w)),core.read(&lab.portals),core.read(&lab.travelers),core.read(&lab.worlds),
+                core.ref(&lab.crossings),core.ref(&lab.state),&lab.colliders,&lab.frames,&lab.cuts,&lab.twins,core.read(&lab.sections),{})
+            lab_settle(lab)
+        }
+        check :: proc(t:^testing.T,lab:^Lab,walls:[2]core.Entity,cut:int,name,when_:string) {
+            for wall,i in walls {
+                testing.expectf(t,wall==core.NONE || core.has(&lab.cuts,wall)==(i==cut),"%s, %s: the wall %d is cut: %v",name,when_,i,core.has(&lab.cuts,wall))
+            }
+        }
+        tick(lab)
+        check(t,lab,walls,c.cut,c.name,"at first")
+        frame,_:=core.get(&lab.frames,door)
+        for _ in 0..<3 {tick(lab)}
+        check(t,lab,walls,c.cut,c.name,"with the wall cut")
+        kept,_:=core.get(&lab.frames,door)
+        testing.expectf(t,kept==frame,"%s: its frame is made once",c.name)
+        if c.cut!=0 || c.named>=0 {continue}
+        // Half its width along the wall, over the hole it left.
+        moved:=c.at
+        moved.position+=mm.quat_rotate(c.at.rotation,[3]f32{0.6,0,0})
+        core.edit(&lab.worlds,door).transform=moved
+        tick(lab)
+        check(t,lab,walls,0,c.name,"moved along it")
+        moved.position+=mm.quat_rotate(c.at.rotation,[3]f32{0,0,1})
+        core.edit(&lab.worlds,door).transform=moved
+        tick(lab)
+        check(t,lab,walls,-1,c.name,"moved off it")
+        testing.expect_value(t,core.count(&lab.frames),0)
+    }
 }

@@ -1,5 +1,6 @@
 package abilities
 
+import "core:math"
 import "mirai:core"
 import audio "mirai:engine/audio"
 import inp "mirai:engine/input"
@@ -441,14 +442,25 @@ request_offer :: proc(requests:^Ability_Requests,request:Ability_Request) {
 
 @(storage,life="setting")
 Ability_Settings :: struct {
-    requests:u32 `mirai:"advanced"`, // uses, cancels, effects and kits a tick can ask for; past it they are dropped and reported
+    requests:u32 `mirai:"advanced"`, // uses, cancels, effects and kits a tick can ask for; past it they are dropped and reported. 0: as many as the users of the world can ask for (requests_room)
 }
-ABILITY_SETTINGS_DEFAULT :: Ability_Settings{requests=1024}
+
+@(private) REQUESTS_MIN :: 1024 // what a game asks for on its own: a blast over a crowd
+@(private) REQUESTS_USER :: 4   // of a user in a tick, besides its hits: a use, a cancel, a wield and a kit
+
+// The room for the requests of a tick of that many users. A user runs one ability, whose open windows hit
+// USER_HITS entities between them, and the shots of all are SHOTS: each may ask for an effect. In powers
+// of two, so a tick in which nobody is born to double them finds the room it had.
+@(private)
+requests_room :: proc "contextless" (settings:Ability_Settings,users:int) -> int {
+    if settings.requests>0 {return int(settings.requests)}
+    return max(math.next_power_of_two(SHOTS+users*(USER_HITS+REQUESTS_USER)),REQUESTS_MIN)
+}
 
 // The room of the requests of a tick, and what did not fit in it.
 @(step="input fixed",loops="game",stage="begin")
-ability_requests_serve :: proc(requests:^Ability_Requests,settings:Ability_Settings,problems:^core.Problems) {
-    core.queue_serve(&requests.queue,int(settings.requests),problems,"abilities.requests","ability requests","Ability_Settings.requests","name an entity, and an ability to use")
+ability_requests_serve :: proc(requests:^Ability_Requests,users:^core.Table(Ability_User,.Read),settings:Ability_Settings,problems:^core.Problems) {
+    core.queue_serve(&requests.queue,requests_room(settings,core.count(users)),problems,"abilities.requests","ability requests","Ability_Settings.requests","name an entity, and an ability to use")
 }
 
 // Until preparation creates the local row, only the authored base exists.

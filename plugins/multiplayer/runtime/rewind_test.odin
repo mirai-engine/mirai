@@ -57,6 +57,47 @@ rewind_pose_interpolates_between_ticks_and_not_across_a_teleport :: proc(t:^test
     testing.expect(t,ok && position=={7,0,0})
 }
 
+// Without a setting there is room for every entity with Rewind, and making more keeps what the ticks
+// before remember; with one there is that room, and one more is a problem.
+@(test)
+the_history_has_room_for_every_entity_with_rewind :: proc(t:^testing.T) {
+    for c in ([?]struct {asked,first,then,room:int,refused:bool}{{0,3,100,128,false},{0,100,3,128,false},{0,64,64,64,false},{70,3,100,70,true}}) {
+        marked:core.Table(Rewind)
+        core.table_init(&marked,"Rewind")
+        defer core.table_destroy(&marked)
+        session:=Net_Session{mode=.Server,host_ready=true}
+        session.host.history,session.desc.rewind_entities=3,c.asked
+        history:Rewind_History
+        defer rewind_history_free(&history)
+        problems:core.Problems
+        tick :: proc(session:^Net_Session,marked:^core.Table(Rewind),history:^Rewind_History,problems:^core.Problems,tick:u64) {
+            jumps:core.Jumps
+            rewind_mark(core.ref(session),{tick=tick,dt=1.0/60},core.ref(&jumps),core.read(marked),{},history,context.allocator,problems)
+            // The place each has in the tick is its own.
+            frame:=&history.frames[tick%u64(len(history.frames))]
+            for &pose in frame.poses[:frame.count] {pose.position,pose.rotation={f32(pose.entity),f32(tick),0},1}
+        }
+        for i in 0..<c.first {core.table_append(&marked,core.Entity(i+1),Rewind{})}
+        tick(&session,&marked,&history,&problems,1)
+        for i in c.first..<c.then {core.table_append(&marked,core.Entity(i+1),Rewind{})}
+        tick(&session,&marked,&history,&problems,2)
+        position,_,ok:=rewind_pose(&history,core.Entity(2),1)
+        testing.expectf(t,ok && position=={2,1,0},"%v: the tick before is %v",c,position)
+        _,_,last:=rewind_pose(&history,core.Entity(max(c.first,c.then)),2)
+        testing.expectf(t,last!=c.refused && (problems.count>0)==c.refused,"%v: the last one is there %v",c,last)
+        testing.expect_value(t,len(history.frames[0].poses),c.room)
+    }
+}
+
+// What the settings leave at zero: no more replicas predicted than there can be.
+@(test)
+a_client_predicts_no_more_than_it_can_hold :: proc(t:^testing.T) {
+    for c in ([?]struct {objects,predicted,expected:int}{{0,0,256},{100,0,100},{4096,0,256},{100,8,8},{100,400,400}}) {
+        d:=settings_resolve({max_objects=c.objects,predicted_capacity=c.predicted},1.0/60)
+        testing.expectf(t,d.predicted_capacity==c.expected,"%v: %d",c,d.predicted_capacity)
+    }
+}
+
 @(test)
 rewind_tick_is_what_the_client_showed_within_the_limit :: proc(t:^testing.T) {
     connection:=Connection(u64(3)<<32|2)

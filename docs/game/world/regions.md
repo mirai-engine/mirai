@@ -50,7 +50,8 @@ $P scene.write '{"entities":[
   `force` (N) moves a light body more than a heavy one, `acceleration` (m/s^2) moves any the same;
   both add up. Without a `Volume` it pushes everywhere.
 - `destruct.Strain_Field`: strains the destructibles there each tick. A `Box` or a `Sphere`;
-  without one, the problem `destruct.strain_field`.
+  without one, the problem `destruct.strain_field`. The editor and the API add a box around what the
+  entity shows with it.
 - `nav.Nav_Bounds`, `nav.Nav_Area`, `nav.Nav_Obstacle`: where navmeshes are made, an area with a
   cost, a blocker ([ai](../ai.md)). Any shape with an end; without one, the problem
   `navigation.volume`.

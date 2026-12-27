@@ -219,7 +219,7 @@ fixture_step :: proc(f: ^Fixture, t: ^testing.T, frames := 1) -> bool {
 			core.read(&w.worlds), core.read(&w.parents), core.read(&w.hidden),
 			core.read(&w.winds), core.read(&w.gravities), core.read(&w.volumes),
 			core.read(&w.sections), core.read(&w.splines),
-			{}, {}, &f.app, time, core.Frame_Time{dt = 1.0 / 60.0}, f.id, &f.poses, f.problems,
+			{}, {}, &f.app, time, core.Frame_Time{dt = 1.0 / 60.0}, f.id, &f.poses, f.problems, nil,
 		)
 		if !f.drawn {
 			f.drawn = true

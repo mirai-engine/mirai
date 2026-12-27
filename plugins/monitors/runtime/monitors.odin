@@ -27,13 +27,17 @@ UNSEEN_INTERVAL :: 4
 // A level is taken for a smaller one when the smaller one has this many texels to a pixel.
 SHRINK_MARGIN :: 1.25
 LEVEL_MIN_SIZE :: 16
+// The shares of the width of the view a screen of its own pace is drawn every frame from, and every
+// other from; one seen smaller waits one frame more.
+WIDE_SHARE :: f32(0.25)
+NARROW_SHARE :: f32(0.08)
 
 @(component,description="Shows what a camera sees on a material slot of the mesh of this entity, as light it emits, drawn at the size it is seen with.")
 Screen :: struct {
     camera:core.Entity,                  // the entity with the Camera it shows
     width:u32 `mirai:"min=16,max=4096"`, // of the image at its largest
     height:u32 `mirai:"min=16,max=4096"`,
-    interval:u32,                        // frames from an image to the next; 0: every frame
+    interval:u32,                        // frames from an image to the next, 1 every frame; 0: by how large it is seen and whether its camera moves
     light:bool,                          // without screen GI, traced reflections or soft shadows
     slot:u32,                            // the material slot of the mesh that shows the image
     brightness:f32 `mirai:"min=0"`,    // the luminance of its white, nits
@@ -47,7 +51,9 @@ SCREEN_DEFAULT :: Screen{width=1280,height=720,light=true,brightness=200}
 @(private)
 Asked :: struct {
     camera:core.Entity,
-    width,height,interval:u32,
+    width,height:u32,
+    interval:u32, // the least of those that say one; 0: none does
+    adaptive:bool, // a screen says none: interval_seen
     light:bool,
     pixels:f32, // the widest a screen in sight shows it; 0: none in sight
     place:int,  // in Monitors.fed; -1: none
@@ -114,6 +120,31 @@ box_in_view :: proc(view:core.View,size:[2]f32,world:mm.Transform,bounds_min,bou
     return
 }
 
+// The frames from an image to the next of a feed whose screens leave it to how it is seen: pixels, as
+// wide as the widest of them is, in a view that wide. What a moving camera sees changes whole from an
+// image to the next, and a skipped one shows sooner. 1 with none in sight, which UNSEEN_INTERVAL spaces.
+@(private)
+interval_seen :: proc "contextless" (pixels,view:f32,moving:bool) -> u32 {
+    if !(pixels>0) || !(view>0) || pixels>=WIDE_SHARE*view {return 1}
+    interval:u32=2 if pixels>=NARROW_SHARE*view else 3
+    return interval-1 if moving else interval
+}
+
+// The frames from an image to the next of a feed: as often as the screen that asks for most.
+@(private)
+interval_of :: proc "contextless" (a:Asked,view:f32,moving:bool) -> u32 {
+    if !a.adaptive {return max(a.interval,1)}
+    seen:=interval_seen(a.pixels,view,moving)
+    return min(seen,a.interval) if a.interval>0 else seen
+}
+
+// Another screen of a feed, with its interval.
+@(private)
+asked_join :: proc "contextless" (a:^Asked,interval:u32) {
+    if interval==0 {a.adaptive=true;return}
+    a.interval=min(a.interval,interval) if a.interval>0 else interval
+}
+
 // The feed of the screens of a frame that a screen shares; -1: none yet.
 @(private)
 asked_of :: proc "contextless" (asked:[]Asked,screen:Screen) -> int {
@@ -160,11 +191,12 @@ monitors_render :: proc(
             if count>=len(asked) {continue}
             at=count
             count+=1
-            asked[at]={camera=screen.camera,width=screen.width,height=screen.height,interval=screen.interval,light=screen.light,place=-1}
+            asked[at]={camera=screen.camera,width=screen.width,height=screen.height,interval=screen.interval,adaptive=screen.interval==0,light=screen.light,place=-1}
         } else {
             a:=&asked[at]
             a.width,a.height=max(a.width,screen.width),max(a.height,screen.height)
-            a.interval,a.light=min(a.interval,screen.interval),a.light && screen.light
+            asked_join(a,screen.interval)
+            a.light&&=screen.light
         }
         // A screen out of sight asks for no size, but its feed stays alive.
         if pixels,inside:=box_in_view(view,size,world.transform,bounds_min,bounds_max);inside {asked[at].pixels=max(asked[at].pixels,pixels)}
@@ -207,7 +239,8 @@ monitors_render :: proc(
         if fed.shown<0 || exact<fed.shown {wanted=exact} else if spare>fed.shown {wanted=spare}
         if fed.shown<0 {fed.shown=wanted}
         if wanted==fed.shown {fed.next=-1} else if wanted!=fed.next {fed.next,fed.warmed=wanted,0}
-        interval:=u64(max(a.interval,1))
+        eye,_:=core.get(worlds,a.camera)
+        interval:=u64(interval_of(a,size.x,eye.previous!=eye.transform))
         if a.pixels==0 {interval*=UNSEEN_INTERVAL}
         if fed.drawn[fed.shown]!=0 && (state.frame+u64(index))%interval!=0 {continue}
         for level in ([2]int{fed.shown,fed.next}) {

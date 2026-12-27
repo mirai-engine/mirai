@@ -642,7 +642,7 @@ invalid_sheets_and_requests_are_problems_and_never_run :: proc(t:^testing.T) {
     testing.expect_value(t,len(f.requests.queue.waiting),0)
     for _ in 0..=cap(f.requests.queue.items) {ability_cancel(&f.requests,f.dummy)}
     testing.expect_value(t,f.requests.queue.dropped,1)
-    ability_requests_serve(&f.requests,ABILITY_SETTINGS_DEFAULT,&f.problems)
+    ability_requests_serve(&f.requests,core.read(&f.users),{},&f.problems)
     testing.expect_value(t,f.requests.queue.dropped,0)
     testing.expect(t,core.problem_find(&f.problems,core.NONE,"abilities.requests")!=nil)
     step(f)
@@ -651,6 +651,26 @@ invalid_sheets_and_requests_are_problems_and_never_run :: proc(t:^testing.T) {
     step(f)
     f.time.dt=0
     step(f)
+}
+
+// The room of the requests grows with the users, in steps none of whose ticks allocate, over what a
+// game asks for on its own; a setting that names a number is that number.
+@(test)
+the_room_of_the_requests_follows_the_users :: proc(t:^testing.T) {
+    cases:=[?]struct {asked:u32,users,room:int}{{0,0,1024},{0,38,1024},{0,39,2048},{0,89,2048},{0,1000,32768},{64,1000,64},{5000,0,5000}}
+    for c in cases {testing.expectf(t,requests_room({requests=c.asked},c.users)==c.room,"%d users, asked %d: %d, not %d",c.users,c.asked,requests_room({requests=c.asked},c.users),c.room)}
+    // All of them in one tick: each hits all it can, and asks all it can.
+    for users in ([?]int{1,64,1000}) {testing.expect(t,requests_room({},users)>=SHOTS+users*(USER_HITS+REQUESTS_USER))}
+    w:Abilities_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    requests:Ability_Requests
+    defer core.value_free(&requests,type_info_of(Ability_Requests))
+    problems:core.Problems
+    for _ in 0..<60 {core.add(&w.users,core.create(&w.entities),Ability_User{})}
+    test_world_settle(&w)
+    ability_requests_serve(&requests,core.read(&w.users),{},&problems)
+    testing.expect(t,cap(requests.queue.items)>=2048 && problems.count==0)
 }
 
 // After the first ticks reserve the queues, a tick of a running combo allocates nothing.
@@ -665,7 +685,7 @@ a_stable_tick_allocates_nothing :: proc(t:^testing.T) {
     reserve(&f.log,4096)
     reserve(&f.moves.queue.items,64)
     reserve(&f.animations.plays.items,64)
-    reserve(&f.requests.queue.items,int(ABILITY_SETTINGS_DEFAULT.requests))
+    reserve(&f.requests.queue.items,requests_room({},core.count(&f.users)))
     f.down[0]=true
     step(f,2)
     resize(&f.events.items,8*EVENT_CAPACITY)

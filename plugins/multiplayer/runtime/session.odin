@@ -218,7 +218,7 @@ settings_resolve :: proc(settings:Net_Settings,tick_dt:f32) -> (d:Net_Settings) 
     if d.port<=0 {d.port=DEFAULT_PORT}
     if d.max_clients<=0 {d.max_clients=32}
     if d.max_objects<=0 {d.max_objects=1024}
-    if d.predicted_capacity<=0 {d.predicted_capacity=256}
+    if d.predicted_capacity<=0 {d.predicted_capacity=min(256,d.max_objects)}
     if d.view_radius<=0 {d.view_radius=128}
     if d.position_tolerance<=0 {d.position_tolerance=0.05}
     if d.velocity_tolerance<=0 {d.velocity_tolerance=0.5}
@@ -228,7 +228,6 @@ settings_resolve :: proc(settings:Net_Settings,tick_dt:f32) -> (d:Net_Settings) 
     if d.critical_ticks<=0 {d.critical_ticks=int(0.5/tick_dt+0.5)}
     if d.max_resimulate<=0 {d.max_resimulate=int(0.3/tick_dt+0.5)}
     if d.rewind_tolerance==0 {d.rewind_tolerance=0.2}
-    if d.rewind_entities<=0 {d.rewind_entities=64}
     d.sync_test=max(d.sync_test,0)
     return
 }
