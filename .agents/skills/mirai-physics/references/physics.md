@@ -72,9 +72,9 @@ the characters, events, sleep, breakables.
 - **Soft step:** each substep solves with bias, integrates and relaxes without it. Restitution goes
   once at the end, so a deep overlap does not bounce.
 - **Colors:** contacts and joints share one graph, so each color is one dispatch.
-- **Lanes:** contacts and common joints are prepared, solved and stored eight at a time, from
-  structs laid out as rows of eight floats (their `#assert`s keep the layout). `avx2.odin` has the
-  tasks once more for processors with AVX2 (`Step.avx2`); both give the same bits, so what they
+- **Lanes:** contacts are prepared, solved and stored eight at a time, and common joints solved,
+  from structs laid out as rows of eight floats (their `#assert`s keep the layout). `avx2.odin` has
+  the tasks once more for processors with AVX2 (`Step.avx2`); both give the same bits, so what they
   call with lanes has to be inlined and nothing may fuse a product and a sum.
 - **Narrow phase** (`narrow.odin`): a pair keeps its manifolds until a point of B moves
   `CARRY_DISTANCE` in the frame of A (less for round shapes), and shapes known to be a `gap` apart
