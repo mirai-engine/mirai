@@ -296,3 +296,77 @@ far_sight_keeps_the_same_subjects_as_a_full_scan :: proc(t:^testing.T) {
         }
     }
 }
+
+// Near the players, whatever the rays of a tick, what each remembers and whose turn is next are those of a scan of
+// every Perceivable in table order, for narrow cones, those past a half turn and those with `aware`.
+@(test)
+near_sight_keeps_the_turns_and_the_subjects_of_a_full_scan :: proc(t:^testing.T) {
+    N :: 150 // more than a word of marks
+    Case :: struct {rays:i32,area:f32}
+    for c in ([]Case{{7,30},{200,30},{100000,30},{200,120},{100000,120}}) {
+        w:=new(Crowd_World)
+        defer free(w)
+        if !test_world_init(t,w) {return}
+        defer test_world_destroy(w)
+        rng:=mm.rng_make(11)
+        angles:=[?]f32{0.2,1,2.5,mm.PI}
+        for i in 0..<N {
+            e:=core.create(&w.entities)
+            at:=mm.Vec3{mm.random_range(&rng,-c.area,c.area),0,mm.random_range(&rng,-c.area,c.area)}
+            turned:=mm.quat_axis_angle({0,1,0},mm.random_range(&rng,-3,3))
+            core.add(&w.worlds,e,core.World_Transform{transform={position=at,rotation=turned,scale=1}})
+            // Eyes and points at one height, two teams.
+            core.add(&w.observers,e,Perceiver{sight=20,angle=angles[i%4],eyes=1,aware=5 if i%3==0 else 0,notices=Teams(1<<uint(i%2)),forget=0.1})
+            core.add(&w.targets,e,Perceivable{point=1,team=Team(i/7%2)})
+            core.add(&w.memories,e,Perception{})
+        }
+        test_world_settle(w)
+        problems:core.Problems
+        sight:Sight
+        defer sight_free(&sight)
+        physics:phys.Physics_State
+        settings:=BEHAVIOR_SETTINGS_DEFAULT
+        settings.rays=c.rays
+        expected:=make([]Perception,N)
+        defer delete(expected)
+        turn:=0
+        for tick in u64(1)..=40 {
+            for &world,i in w.worlds.values {
+                world.rotation=mm.quat_axis_angle({0,1,0},f32(i%5)*0.03)*world.rotation
+                world.position.x+=f32(i%3-1)*0.1
+            }
+            now:=core.Time{tick=tick,dt=1.0/60,playing=true}
+            perception_update(core.read(&w.observers),&w.memories,core.read(&w.targets),core.read(&w.worlds),core.ref(&settings),
+                &w.turns,&sight,&w.noises,&w.events,core.ref(&physics),core.read(&w.fars),core.ref(&w.entities),now,&problems,{})
+            test_world_settle(w)
+            left:=int(c.rays)
+            for k in 0..<N {
+                if left<=0 {break}
+                row:=(turn+k)%N
+                mine,p:=&expected[row],w.observers.values[row]
+                pose:=w.worlds.values[row]
+                from:=mine.next
+                mine.next=0
+                for target in int(from)..<N {
+                    if target==row || u32(p.notices)&(1<<u32(w.targets.values[target].team))==0 {continue}
+                    subject,at:=u64(w.targets.entities[target]),w.worlds.values[target].position
+                    keep:=f32(1)
+                    if o:=ai.memory_find(&mine.memory,subject);o!=nil && .Sight in o.senses {keep=SIGHT_KEEP}
+                    eye,point:=pose.position+{0,1,0},at+{0,1,0}
+                    if !ai.sight_in_cone(eye,mm.quat_forward(pose.rotation),point,p.sight*keep,p.angle*keep) &&
+                       !(p.aware>0 && ai.sight_in_cone(eye,{0,0,-1},point,p.aware,mm.PI)) {continue}
+                    if left==0 {mine.next=u32(target);break}
+                    left-=1
+                    ai.memory_perceive(&mine.memory,subject,at,.Sight,1,tick)
+                }
+                if left<=0 {turn=row if mine.next!=0 else (row+1)%N if k+1<N else turn}
+                ai.memory_forget(&mine.memory,tick,now.dt,p.forget,nil)
+            }
+            for p,i in w.memories.values {
+                if !testing.expectf(t,p.memory==expected[i].memory && p.next==expected[i].next,"%v, tick %d, observer %d",c,tick,i) {return}
+            }
+            testing.expect_value(t,int(w.turns.next),turn)
+        }
+        testing.expect_value(t,problems.count,0)
+    }
+}

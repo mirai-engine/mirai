@@ -63,6 +63,21 @@ sight_takes_points_in_its_cone_and_range :: proc(t:^testing.T) {
     testing.expect(t,!sight_in_cone(eye,forward,{0,1.6,-11},10,0.5))
     testing.expect(t,!sight_in_cone(eye,forward,{5,1.6,-1},10,0.5))
     testing.expect(t,sight_in_cone(eye,forward,{0,1.6,5},10,math.PI))
+    // Every half angle, from the definition, with forward of any length and points at the eye.
+    rng:=math.rng_make(9)
+    axis :: proc(rng:^math.Rng) -> math.Vec3 {return {math.random_range(rng,-1,1),math.random_range(rng,-1,1),math.random_range(rng,-1,1)}}
+    for i in 0..<4096 {
+        ahead,to:=axis(&rng)*3,axis(&rng)*12
+        angle:=math.random_range(&rng,0,3.5)
+        if i%64==0 {to={}}
+        if i%128==1 {ahead={}}
+        want:=linalg.length2(to)<=100
+        if angle<math.PI && to!={} {
+            _,limit:=math.sincos_det(angle)
+            want=want && ahead!={} && linalg.dot(to,ahead)/(linalg.length(ahead)*linalg.length(to))>=limit
+        }
+        testing.expectf(t,sight_in_cone({},ahead,to,10,angle)==want,"%v from %v within %v",to,ahead,angle)
+    }
 }
 
 @(test)

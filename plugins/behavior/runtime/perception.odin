@@ -1,7 +1,9 @@
 package behavior
 
+import "base:intrinsics"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:slice"
 import "mirai:core"
 import "mirai:std/ai"
@@ -192,6 +194,7 @@ Perceiving :: struct {
 }
 
 SIGHT_CELL :: f32(16) // m across a cell of the grid the Perceivables are looked for in
+SENSE_SCAN :: f32(0.2) // of the box of the points, from which a query reads them all
 SIGHT_KEEP :: f32(1.1) // times its sight and angle within which a perceiver keeps what it saw last
 
 // Sight points, broadcast positions and addressed queues, rebuilt from this tick's inputs.
@@ -201,15 +204,21 @@ Sight :: struct {
     audible:Sense_Index,
     loudest:f32,
     broadcasts:int,
+    near:int, // entries of visible near the players: those far from them come after
     first,next:[dynamic]u32, // addressed noises by perceiver row, queue index plus one
 }
 
+// Points by entry, in table order. sense_around marks the entries of a query and
+// sense_next gives them in that order, so no query sorts and one cut short by the
+// rays reads no more than it needs.
 @(private)
 Sense_Index :: struct {
-    grid:spatial.Grid,
-    rows:[]u32,
+    grid:spatial.Grid, // an item is its entry
+    rows:[]u32,        // ascending
+    points:[]mm.Vec3,
+    marks:[]u64,       // a bit per entry
+    word,words:int,    // of marks, those still to give
     bounds:mm.Aabb,
-    whole:bool, // rows still holds the complete gather in table order
 }
 
 sight_free :: proc(s:^Sight) {
@@ -223,6 +232,8 @@ sight_free :: proc(s:^Sight) {
 @(private)
 sense_free :: proc(s:^Sense_Index) {
     delete(s.rows,s.grid.allocator)
+    delete(s.points,s.grid.allocator)
+    delete(s.marks,s.grid.allocator)
     spatial.grid_destroy(&s.grid)
     s^={}
 }
@@ -230,15 +241,17 @@ sense_free :: proc(s:^Sense_Index) {
 @(private)
 sense_prepare :: proc(s:^Sense_Index,capacity:int) -> bool {
     if capacity<=len(s.rows) {return true}
-    new_grid:spatial.Grid
-    if !spatial.grid_init(&new_grid,{cell_size=SIGHT_CELL,buckets=capacity*2,item_capacity=capacity}) {
+    made:Sense_Index
+    if !spatial.grid_init(&made.grid,{cell_size=SIGHT_CELL,buckets=capacity*2,item_capacity=capacity}) {
         return false
     }
-    rows,err:=make([]u32,capacity,new_grid.allocator)
-    if err!=nil {spatial.grid_destroy(&new_grid);return false}
+    errors:[3]mem.Allocator_Error
+    made.rows,errors[0]=make([]u32,capacity,made.grid.allocator)
+    made.points,errors[1]=make([]mm.Vec3,capacity,made.grid.allocator)
+    made.marks,errors[2]=make([]u64,(capacity+63)/64,made.grid.allocator)
+    if errors!={} {sense_free(&made);return false}
     sense_free(s)
-    s.grid=new_grid
-    s.rows=rows
+    s^=made
     return true
 }
 
@@ -329,45 +342,41 @@ perception_update :: proc(
         } else {continue}
         remembered:=mine.memory.count>0
         eye:=pose.position+mm.Vec3{0,sight_height(p.eyes,SIGHT_EYES,bodies,e,pose.scale.y),0}
-        around:[]u32
-        known:[ai.PERCEPTION_CAPACITY]u32
+        view:Sight_View
         if looking && (far || rays>0) && p.notices!=0 {
-            limit:=targets if far else core.count(perceivables)
-            if far && sight.grid.item_count>len(known) && sight_full(&mine.memory) {
+            view=sight_view(p,eye,mm.quat_forward(pose.rotation))
+            entries:=int(sight.grid.item_count)
+            if far && entries>ai.PERCEPTION_CAPACITY && sight_full(&mine.memory) {
                 // With no replaceable slot, only a known subject can change memory.
                 // Refreshes are independent and emit no events.
-                n:=0
+                sense_start(&sight.visible)
                 for o in mine.memory.items {
-                    subject:=core.Entity(o.subject)
-                    r:=behavior_row(perceivables,subject,true)
-                    if r<0 || perceivables.off[r] || r>=core.count(perceivables) && !far_of(fars,subject) {continue}
-                    known[n]=u32(r)
-                    n+=1
+                    r:=behavior_row(perceivables,core.Entity(o.subject),true)
+                    if r<0 {continue}
+                    if entry,found:=slice.binary_search(sight.rows[:entries],u32(r));found {sense_mark(&sight.visible,entry)}
                 }
-                around=known[:n]
             } else {
-                around=sense_around(&sight.visible,eye,p.sight*SIGHT_KEEP,limit)
+                from:=0
+                if !far {
+                    entries=sight.near
+                    if mine.next>0 {from,_=slice.binary_search(sight.rows[:entries],mine.next)}
+                }
+                sense_around(&sight.visible,eye,p.sight*SIGHT_KEEP,from,entries,&view)
             }
-        }
+        } else {sense_start(&sight.visible)}
         // A blocked ray or a rejected team alone changes nothing in the observer.
         written:=i<0
         next:=mine.next
         if far || rays>0 {
             filter:=sight_filter(p.sight_layers)
-            forward:=mm.quat_forward(pose.rotation)
-            start:=0
-            if !far {for start<len(around) && around[start]<mine.next {start+=1}}
             next=0
             fresh:=0
-            for target in around[start:] {
+            for entry in sense_next(&sight.visible) {
+                target:=sight.rows[entry]
                 subject:=perceivables.entities[target]
-                if subject==e {continue}
-                seen:=perceivables.values[target]
-                if !noticed(p,seen.team) {continue}
-                at,ok:=core.get(worlds,subject)
-                if !ok {continue}
-                point:=at.position+mm.Vec3{0,sight_height(seen.point,SIGHT_TORSO,bodies,subject,at.scale.y),0}
-                if !sees(&mine.memory,subject,p,eye,forward,point) {continue}
+                if subject==e || !noticed(p,perceivables.values[target].team) {continue}
+                point:=sight.points[entry]
+                if !sees(&view,&mine.memory,subject,point) {continue}
                 if !far && rays<=0 {next=target;break}
                 if !far {
                     rays-=1
@@ -377,6 +386,7 @@ perception_update :: proc(
                         if hit,blocked:=phys.raycast(physics,eye,to/distance,distance,e,filter);blocked && hit.entity!=subject {continue}
                     }
                 }
+                at,_:=core.get(worlds,subject)
                 if !written {
                     perception_write(perceptions,e,i)
                     written=true
@@ -449,7 +459,7 @@ remembering_count :: #force_inline proc "contextless" (turns:^Perceiving,before,
 @(private)
 sight_gather :: proc(s:^Sight,perceivables:^core.Table(Perceivable,$A),worlds:^core.Table(core.World_Transform,$B),fars:^core.Table(nav.Nav_Far,$C),rows:int,teams:Teams,bodies:Sight_Bodies) {
     spatial.grid_clear(&s.grid)
-    s.bounds,s.whole=mm.AABB_EMPTY,true
+    s.bounds,s.near=mm.AABB_EMPTY,0
     for row in 0..<rows {
         subject:=perceivables.values[row]
         if u32(teams)&(1<<u32(subject.team))==0 {continue}
@@ -458,39 +468,75 @@ sight_gather :: proc(s:^Sight,perceivables:^core.Table(Perceivable,$A),worlds:^c
         at,ok:=core.get(worlds,e)
         if !ok {continue}
         point:=at.position+mm.Vec3{0,sight_height(subject.point,SIGHT_TORSO,bodies,e,at.scale.y),0}
-        if _,ok:=spatial.grid_insert(&s.grid,{point,point},u64(row));ok {
-            s.rows[s.grid.item_count-1]=u32(row)
+        if entry,ok:=spatial.grid_insert(&s.grid,{point,point},u64(row));ok {
+            s.rows[entry],s.points[entry]=u32(row),point
             s.bounds=mm.aabb_add_point(s.bounds,point)
+            if row<core.count(perceivables) {s.near=int(entry)+1}
         }
     }
 }
 
-// Table order decides both the turns of the rays and what a full memory keeps.
+// Forgets what a query before did not give.
 @(private)
-sense_around :: proc(s:^Sense_Index,eye:mm.Vec3,reach:f32,limit:int) -> []u32 {
-    box:=mm.Aabb{eye-abs(reach),eye+abs(reach)}
-    n:=s.grid.item_count
-    if s.whole && n>0 && int(s.rows[n-1])<limit && mm.aabb_contains(box,s.bounds) {
-        return s.rows[:n]
+sense_start :: proc "contextless" (s:^Sense_Index) {
+    for word in s.word..<s.words {s.marks[word]=0}
+    s.word,s.words=len(s.marks),0
+}
+
+@(private)
+sense_mark :: #force_inline proc "contextless" (s:^Sense_Index,entry:int) {
+    word:=entry>>6
+    s.marks[word]|=1<<uint(entry&63)
+    s.word,s.words=min(s.word,word),max(s.words,word+1)
+}
+
+// The next entry marked. Table order decides both the turns of the rays and
+// what a full memory keeps.
+@(private)
+sense_next :: #force_inline proc "contextless" (s:^Sense_Index) -> (entry:int,ok:bool) {
+    for s.word<s.words {
+        if bits:=s.marks[s.word];bits!=0 {
+            s.marks[s.word]=bits&(bits-1)
+            return s.word<<6+int(intrinsics.count_trailing_zeros(bits)),true
+        }
+        s.word+=1
     }
-    s.whole=false
-    count:=0
+    return
+}
+
+// Marks the entries from..<limit within reach of eye, more or less, or with a view those it sees at most.
+@(private)
+sense_around :: proc(s:^Sense_Index,eye:mm.Vec3,reach:f32,from,limit:int,view:^Sight_View=nil) {
+    sense_start(s)
+    if from>=limit {return}
+    // The rounding of the box hides no point at the edge.
+    reach:=abs(reach)*(1+2*math.F32_EPSILON)
+    // Over much of where the points are, reading all is less than following the lists of the cells.
+    box:mm.Aabb
+    share:=f32(1)
+    for axis in 0..<3 {
+        most:=reach+abs(eye[axis])*math.F32_EPSILON
+        box.min[axis],box.max[axis]=max(eye[axis]-most,s.bounds.min[axis]),min(eye[axis]+most,s.bounds.max[axis])
+        if extent:=s.bounds.max[axis]-s.bounds.min[axis];extent>0 {share*=(box.max[axis]-box.min[axis])/extent}
+    }
+    if !(share<SENSE_SCAN) {
+        if view==nil {
+            for i in from..<limit {sense_mark(s,i)}
+            return
+        }
+        for point,i in s.points[from:limit] {
+            if sight_view_has(view,.Kept,point) {sense_mark(s,from+i)}
+        }
+        return
+    }
     query:=spatial.grid_query(&s.grid,box)
     for {
-        _,row,ok:=spatial.grid_query_next(&query)
+        item,_,ok:=spatial.grid_query_next(&query)
         if !ok {break}
-        if int(row)>=limit {continue}
-        s.rows[count]=u32(row)
-        count+=1
+        entry:=int(item)
+        if entry<from || entry>=limit {continue}
+        if view==nil || sight_view_has(view,.Kept,s.points[entry]) {sense_mark(s,entry)}
     }
-    // The grid lists the rows of a cell last in first: those of one cell come reversed, of several mixed.
-    rows:=s.rows[:count]
-    switch {
-    case count<2 || slice.is_sorted(rows):
-    case slice.is_sorted_by(rows,proc(a,b:u32) -> bool {return a>b}): slice.reverse(rows)
-    case: slice.sort(rows)
-    }
-    return rows
 }
 
 far_of :: proc "contextless" (fars:^core.Table(nav.Nav_Far,$A),e:core.Entity) -> bool {
@@ -500,12 +546,45 @@ far_of :: proc "contextless" (fars:^core.Table(nav.Nav_Far,$A),e:core.Entity) ->
 @(private)
 noticed :: #force_inline proc "contextless" (p:Perceiver,team:Team) -> bool {return u32(p.notices)&(1<<u32(team))!=0}
 
+// How far and wide a perceiver sees what it did not see last (First), and what it did (Kept).
+@(private)
+Sight_Hold :: enum u8 {First,Kept}
+
+// The sight of a perceiver from where it stands: its cones, and the square of
+// how far it sees all around, below 0 without `aware`.
+@(private)
+Sight_View :: struct {
+    cones:[Sight_Hold]ai.Sight_Cone,
+    aware:[Sight_Hold]f32,
+}
+
+@(private)
+sight_view :: proc "contextless" (p:Perceiver,eye,forward:mm.Vec3) -> (view:Sight_View) {
+    for keep,hold in ([Sight_Hold]f32{.First=1,.Kept=SIGHT_KEEP}) {
+        view.cones[hold]=ai.sight_cone(eye,forward,p.sight*keep,p.angle*keep)
+        aware:=min(p.aware,p.sight*keep)
+        view.aware[hold]=aware*aware if p.aware>0 else -1
+    }
+    return
+}
+
+@(private)
+sight_view_has :: #force_inline proc "contextless" (view:^Sight_View,hold:Sight_Hold,point:mm.Vec3) -> bool {
+    return ai.sight_cone_has(&view.cones[hold],point) || view.aware[hold]>=0 && linalg.length2(point-view.cones[hold].eye)<=view.aware[hold]
+}
+
+@(private)
+sight_hold :: proc "contextless" (memory:^ai.Perception_Memory,subject:core.Entity) -> Sight_Hold {
+    o:=ai.memory_find(memory,u64(subject))
+    return .Kept if o!=nil && .Sight in o.senses else .First
+}
+
 // Whether a point is in the cone of a perceiver, wider and farther for a
 // subject it saw last, or within its `aware` all around.
 @(private)
-sees :: #force_inline proc(memory:^ai.Perception_Memory,subject:core.Entity,p:Perceiver,eye,forward,point:mm.Vec3) -> bool {
-    reach:=sight_reach(memory,subject,p,eye,forward,point)
-    return reach==.Seen || reach==.Aware
+sees :: #force_inline proc "contextless" (view:^Sight_View,memory:^ai.Perception_Memory,subject:core.Entity,point:mm.Vec3) -> bool {
+    // Kept covers First: the memory decides only at the edge.
+    return sight_view_has(view,.First,point) || sight_view_has(view,.Kept,point) && sight_hold(memory,subject)==.Kept
 }
 
 // Why a perceiver sees a subject or not, as its turn decides it.
@@ -522,12 +601,12 @@ Sight_Reason :: enum u8 {
 
 // Where a point stands for the sight of a perceiver, before any ray.
 @(private)
-sight_reach :: proc(memory:^ai.Perception_Memory,subject:core.Entity,p:Perceiver,eye,forward,point:mm.Vec3) -> Sight_Reason {
-    keep:=f32(1)
-    if o:=ai.memory_find(memory,u64(subject));o!=nil && .Sight in o.senses {keep=SIGHT_KEEP}
-    if ai.sight_in_cone(eye,forward,point,p.sight*keep,p.angle*keep) {return .Seen}
-    if p.aware>0 && ai.sight_in_cone(eye,forward,point,min(p.aware,p.sight*keep),mm.PI) {return .Aware}
-    return .Out_Of_Cone if ai.sight_in_cone(eye,forward,point,p.sight*keep,mm.PI) else .Out_Of_Range
+sight_reach :: proc "contextless" (memory:^ai.Perception_Memory,subject:core.Entity,p:Perceiver,eye,forward,point:mm.Vec3) -> Sight_Reason {
+    view,hold:=sight_view(p,eye,forward),sight_hold(memory,subject)
+    if ai.sight_cone_has(&view.cones[hold],point) {return .Seen}
+    d2:=linalg.length2(point-eye)
+    if d2<=view.aware[hold] {return .Aware}
+    return .Out_Of_Cone if d2<=view.cones[hold].range2 else .Out_Of_Range
 }
 
 Sight_Why :: struct {
@@ -591,12 +670,12 @@ hearing_gather :: proc(
     open:=&s.audible
     if !sense_prepare(open,capacity) {return false}
     spatial.grid_clear(&open.grid)
-    open.bounds,open.whole=mm.AABB_EMPTY,true
+    open.bounds=mm.AABB_EMPTY
     s.broadcasts=0
     for n,i in heard {
         if n.listener!=core.NONE || !(n.loudness>0) {continue}
         point:=mm.Vec3(n.position)
-        open.rows[s.broadcasts]=u32(i)
+        open.rows[s.broadcasts],open.points[s.broadcasts]=u32(i),point
         s.broadcasts+=1
         spatial.grid_insert(&open.grid,{point,point},u64(i))
         open.bounds=mm.aabb_add_point(open.bounds,point)
@@ -609,26 +688,26 @@ hearing_gather :: proc(
 @(private)
 hear :: proc(s:^Sight,row:int,memory:^ai.Perception_Memory,e:core.Entity,p:Perceiver,
              position:mm.Vec3,heard:[]Noise,events:^Perception_Events,time:core.Time) {
-    open:[]u32
+    entry,open:=0,false
     if s.loudest>0 {
-        // At extreme coordinates grid padding may exhaust the links. The original
-        // ordered gather is still intact when no listener can use the index.
+        // At extreme coordinates grid padding may exhaust the links: then all are looked at.
         if int(s.audible.grid.item_count)!=s.broadcasts {
-            open=s.audible.rows[:s.broadcasts]
+            sense_start(&s.audible)
+            for i in 0..<s.broadcasts {sense_mark(&s.audible,i)}
         } else {
-            reach:=abs(s.loudest*p.hearing)*(1+2*math.F32_EPSILON)
-            open=sense_around(&s.audible,position,min(reach,max(f32)),len(heard))
+            sense_around(&s.audible,position,s.loudest*p.hearing,0,s.broadcasts)
         }
+        entry,open=sense_next(&s.audible)
     }
     direct:=s.first[row]
-    for direct!=0 || len(open)>0 {
+    for direct!=0 || open {
         n:Noise
-        if direct!=0 && (len(open)==0 || direct-1<open[0]) {
+        if direct!=0 && (!open || direct-1<s.audible.rows[entry]) {
             n=heard[direct-1]
             direct=s.next[direct-1]
         } else {
-            n=heard[open[0]]
-            open=open[1:]
+            n=heard[s.audible.rows[entry]]
+            entry,open=sense_next(&s.audible)
             if linalg.length(mm.Vec3(n.position)-position)>n.loudness*p.hearing {continue}
         }
         if team,sided:=n.team.?;sided && !noticed(p,team) {continue}

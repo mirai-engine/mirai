@@ -114,16 +114,37 @@ memory_best :: proc "contextless" (m:^Perception_Memory,from:math.Vec3) -> (best
     return
 }
 
+// A cone of sight, ready to test many points against.
+Sight_Cone :: struct {
+    eye,forward:math.Vec3,
+    range2,length:f32, // the range squared, and the length of forward
+    limit:f32,         // cosine of the half angle
+    around:bool,       // the half angle is π or more
+}
+
+sight_cone :: proc "contextless" (eye,forward:math.Vec3,range,half_angle:f32) -> (cone:Sight_Cone) {
+    cone={eye=eye,forward=forward,range2=range*range,length=linalg.length(forward),around=half_angle>=math.PI}
+    if !cone.around {_,cone.limit=math.sincos_det(half_angle)}
+    return
+}
+
 // Whether a point lies in a cone of sight: within range of the eye and less
-// than `half_angle` from where it looks (radians; π or more: all around).
+// than the half angle from where it looks. By components: dev builds do not
+// inline the products of linalg, and a crowd asks this of every pair.
+sight_cone_has :: #force_inline proc "contextless" (cone:^Sight_Cone,point:math.Vec3) -> bool {
+    x,y,z:=point.x-cone.eye.x,point.y-cone.eye.y,point.z-cone.eye.z
+    d2:=x*x+y*y+z*z
+    if !(d2<=cone.range2) {return false}
+    if cone.around {return true}
+    if !(cone.length>0) || d2==0 {return d2==0}
+    along:=x*cone.forward.x+y*cone.forward.y+z*cone.forward.z
+    // Behind the eye of a cone under a half turn: no square root.
+    if along<=0 && cone.limit>0 {return false}
+    return along/(cone.length*linalg.sqrt(d2))>=cone.limit
+}
+
+// sight_cone_has of one point (half_angle in radians; π or more: all around).
 sight_in_cone :: proc "contextless" (eye,forward,point:math.Vec3,range,half_angle:f32) -> bool {
-    to:=point-eye
-    d2:=linalg.length2(to)
-    if !(d2<=range*range) {return false}
-    if half_angle>=math.PI {return true}
-    length:=linalg.length(forward)
-    if !(length>0) || d2==0 {return d2==0}
-    cosine:=linalg.dot(to,forward)/(length*linalg.sqrt(d2))
-    _,limit:=math.sincos_det(half_angle)
-    return cosine>=limit
+    cone:=sight_cone(eye,forward,range,half_angle)
+    return sight_cone_has(&cone,point)
 }
