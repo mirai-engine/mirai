@@ -11,27 +11,21 @@ import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:store"
 
-// The Kai state of one machine, in its store: its device key and how its
-// person and the machine are named (kai/machine.odin), the teams it is in with
-// the server each lives on, what each server said last of the team and of its
-// repositories (kai/told.odin), and the team repository each local repository
-// is a workspace of. The server is the authority: what is kept here of it is
-// a copy that lets the views, a pull of what an earlier one brought and a publish's
-// checks work while the server is away, and every change of a team is asked
-// of its server and read back. Each procedure that fails says in t.why what
-// failed and how to fix it.
-
-LINK_PREFIX :: "repo-" // + a local repository's hex: names the team (16 bytes) and repository (16 bytes) it is a workspace of
-TEAM_PREFIX :: "org-"   // + a team's hex: its server and its document, as last read
-REFS_PREFIX :: "refs-" // + a team's hex, '-', a repository's hex: its refs document, as last read
-INVITE_MARK :: "kai8"  // what an invite's text begins with
+// The active account and local links are private machine notes. Cached
+// documents are Told records so the store keeps the referenced history.
+LINK_PREFIX :: "repo-"
+TEAM_PREFIX :: "team-"
+REFS_PREFIX :: "refs-"
+LOGIN :: "login"
 TOKEN_MARK :: "kait"   // and a token's
 INVITE_SECONDS :: 72*3600
 
 Machine :: struct {
     store:^store.Store,
     identity:kai.Identity,
-    name:string,       // of the person, "" until set
+    server,handle:string,
+    user_id:kai.Principal_Id,
+    name:string,
     device:string,     // of this machine
     why:string,        // what the last failure was and how to fix it, in the temp allocator
     generation:u64,    // atomic: moves whenever what a server said changes here
@@ -39,8 +33,8 @@ Machine :: struct {
     allocator:runtime.Allocator,
 }
 
-// A repository of a team a local repository is a workspace of.
-Link :: struct {local:kai.Repo_Id,team:kai.Team_Id,repo:kai.Repo_Id}
+// A remote repository a local repository is a workspace of.
+Link :: struct {local,repo:kai.Repo_Id,server:string}
 
 // Opens the Kai state of the machine whose store is s, making its key the
 // first time.
@@ -50,18 +44,37 @@ machine_open :: proc(t:^Machine,s:^store.Store,allocator:=context.allocator) -> 
     if e!=.None {return machine_fail(t,e,"the device key at the root of the store does not read: give this user access to the store's folder")}
     t.identity=identity
     texts:=make([dynamic]string,context.temp_allocator)
+    if le:=kai.note_get(s,LOGIN,&texts);le==.None {
+        if len(texts)!=5 || !kai.hex_parse(texts[1],t.user_id[:]) {return .Corrupt}
+        return machine_names(t,texts[3],texts[4],texts[0],texts[2])
+    } else if le!=.Missing {return le}
+    clear(&texts)
     if kai.note_get(s,kai.PROFILE_NAME,&texts)==.None && len(texts)==2 {return machine_names(t,texts[0],texts[1])}
     return .None
 }
 
 @(private)
-machine_names :: proc(t:^Machine,name,device:string) -> kai.Error {
+machine_names :: proc(t:^Machine,name,device:string,server:="",handle:="") -> kai.Error {
     n,ne:=strings.clone(name,t.allocator)
     d,de:=strings.clone(device,t.allocator)
     if ne!=nil || de!=nil {
         delete(n,t.allocator)
         delete(d,t.allocator)
         return .Out_Of_Memory
+    }
+    if server!="" {
+        next,se:=strings.clone(server,t.allocator)
+        h,he:=strings.clone(handle,t.allocator)
+        if se!=nil || he!=nil {
+            delete(next,t.allocator)
+            delete(h,t.allocator)
+            delete(n,t.allocator)
+            delete(d,t.allocator)
+            return .Out_Of_Memory
+        }
+        delete(t.server,t.allocator)
+        delete(t.handle,t.allocator)
+        t.server,t.handle=next,h
     }
     delete(t.name,t.allocator)
     delete(t.device,t.allocator)
@@ -70,6 +83,8 @@ machine_names :: proc(t:^Machine,name,device:string) -> kai.Error {
 }
 
 machine_close :: proc(t:^Machine) {
+    delete(t.server,t.allocator)
+    delete(t.handle,t.allocator)
     delete(t.name,t.allocator)
     delete(t.device,t.allocator)
     crypto.zero_explicit(&t.identity,size_of(kai.Identity))
@@ -95,12 +110,6 @@ machine_profile_set :: proc(t:^Machine,name,device:string) -> kai.Error {
     return machine_names(t,name,device)
 }
 
-@(private)
-machine_named :: proc(t:^Machine) -> kai.Error {
-    if t.name=="" || t.device=="" {return machine_fail(t,.Invalid_Argument,"name yourself and this machine first: "+kai.PROGRAM+" team me <your name> <this machine>")}
-    return .None
-}
-
 // --- Teams ---
 
 @(private)
@@ -110,23 +119,29 @@ team_name :: proc(team:kai.Team_Id) -> string {
 }
 
 @(private)
-refs_name :: proc(team:kai.Team_Id,repo:kai.Repo_Id) -> string {
-    a,b:[32]u8
-    r:=repo
-    return strings.concatenate({REFS_PREFIX,kai.team_ref_name(team,&a),"-",kai.hex_text(r[:],b[:])},context.temp_allocator)
+refs_name :: proc(repo:kai.Repo_Id) -> string {return cached_name(REFS_PREFIX,repo)}
+
+@(private)
+cached_name :: proc(prefix:string,id:$T) -> string {
+    r:=id
+    b:[32]u8
+    return strings.concatenate({prefix,kai.hex_text(r[:],b[:])},context.temp_allocator)
 }
 
-// The teams this machine is in, in the temp allocator.
-machine_team_ids :: proc(t:^Machine) -> []kai.Team_Id {
-    out:=make([dynamic]kai.Team_Id,context.temp_allocator)
+@(private)
+cached_ids :: proc(t:^Machine,prefix:string,$T:typeid) -> []T {
+    out:=make([dynamic]T,context.temp_allocator)
     refs,_:=store.ref_list(t.store,kai.SERVER_NAMESPACE,context.temp_allocator)
     for ref in refs {
-        if !strings.has_prefix(ref.name,TEAM_PREFIX) {continue}
-        id:kai.Team_Id
-        if kai.hex_parse(ref.name[len(TEAM_PREFIX):],id[:]) {append(&out,id)}
+        if !strings.has_prefix(ref.name,prefix) {continue}
+        id:T
+        if kai.hex_parse(ref.name[len(prefix):],id[:]) {append(&out,id)}
     }
     return out[:]
 }
+
+machine_team_ids :: proc(t:^Machine) -> []kai.Team_Id {return cached_ids(t,TEAM_PREFIX,kai.Team_Id)}
+machine_repo_ids :: proc(t:^Machine) -> []kai.Repo_Id {return cached_ids(t,"repo-",kai.Repo_Id)}
 
 // A team as its server said it last, and that server (host:port#key), in
 // allocator: Missing when this machine is in no such team.
@@ -140,7 +155,7 @@ machine_team :: proc(t:^Machine,id:kai.Team_Id,allocator:=context.temp_allocator
     if usage!=nil {usage^=held}
     if r.short {return {},"",.Corrupt}
     ae:authority.Error
-    if o,ae=authority.team_of_bytes(doc[r.at:],allocator);ae!=.None {return {},"",.Corrupt}
+    if o,ae=authority.team_of_bytes(doc[r.at:],allocator);ae!=.None || o.id!=id {return {},"",.Corrupt}
     return o,server,.None
 }
 
@@ -154,38 +169,17 @@ machine_server :: proc(t:^Machine,id:kai.Team_Id) -> (server:string,error:kai.Er
     return server,r.short?.Corrupt:.None
 }
 
-// Asks again for the teams, and the refs of their repositories, whose copy here
-// does not read: another version of Kai kept it.
-machine_renew :: proc(t:^Machine) {
-    told,_:=store.ref_list(t.store,kai.SERVER_NAMESPACE,context.temp_allocator)
-    for id in machine_team_ids(t) {
-        _,_,oe:=machine_team(t,id)
-        repos:=make([dynamic]kai.Repo_Id,context.temp_allocator)
-        hex:[32]u8
-        prefix:=strings.concatenate({REFS_PREFIX,kai.team_ref_name(id,&hex),"-"},context.temp_allocator)
-        for ref in told {
-            repo:kai.Repo_Id
-            if !strings.has_prefix(ref.name,prefix) || !kai.hex_parse(ref.name[len(prefix):],repo[:]) {continue}
-            _,doc,_:=kai.told_get(t.store,ref.name)
-            if _,re:=authority.refs_of_bytes(doc);re!=.None {append(&repos,repo)}
-        }
-        if oe!=.Corrupt && len(repos)==0 {continue}
-        l:Session
-        server,e:=machine_server(t,id)
-        if e!=.None || machine_dial(t,server,&l,within=5*time.Second)!=.None {continue}
-        if oe==.Corrupt {machine_team_refresh(t,&l,id,server)}
-        for repo in repos {machine_refs_sync(t,&l,id,repo)}
-        session_close(&l)
-    }
-}
-
-// The role of this device in a team, or in the repository repo of it when
-// it names one, as its server said it last.
-machine_role :: proc(t:^Machine,id:kai.Team_Id,repo:=kai.Repo_Id{}) -> (role:kai.Role,member:bool) {
-    o,_,e:=machine_team(t,id)
+machine_role :: proc(t:^Machine,id:kai.Repo_Id) -> (role:kai.Role,member:bool) {
+    x,e:=machine_repo(t,id)
     if e!=.None {return}
-    role,member=authority.team_role(&o,t.identity.key)
-    if repo!={} {role=authority.team_repo_role(&o,repo,t.identity.key)}
+    inherited:kai.Role
+    if x.owner.kind==.Team {
+        o,_,_:=machine_team(t,kai.Team_Id(x.owner.id))
+        inherited=authority.team_role(&o,t.user_id)
+    }
+    role=authority.repo_grant(&x,t.user_id,inherited)
+    member=role!=.None
+    if !member && x.visibility==.Public {role=.Reader}
     return
 }
 
@@ -202,30 +196,8 @@ machine_team_keep :: proc(t:^Machine,id:kai.Team_Id,server:string,doc:[]u8,
     return .None
 }
 
-// Forgets a team on this machine: its server, what it said and the links of
-// the workspaces that were of its repositories. The team and its repositories
-// stay on the server.
-machine_team_forget :: proc(t:^Machine,id:kai.Team_Id) -> kai.Error {
-    refs,_:=store.ref_list(t.store,kai.SERVER_NAMESPACE,context.temp_allocator)
-    hex:[32]u8
-    prefix:=strings.concatenate({REFS_PREFIX,kai.team_ref_name(id,&hex),"-"},context.temp_allocator)
-    for ref in refs {
-        if strings.has_prefix(ref.name,prefix) {kai.told_remove(t.store,ref.name)}
-    }
-    for l in machine_links(t) {
-        if l.team==id {machine_unlink(t,l.local)}
-    }
-    kai.told_remove(t.store,team_name(id)) or_return
-    sync.atomic_add(&t.generation,1)
-    return kai.store_error(store.commit(t.store))
-}
-
-// Opens a session to the server of a team this machine is in. within, when
-// not zero, is how long a server that does not answer is waited for.
-machine_connect :: proc(t:^Machine,team:kai.Team_Id,l:^Session,cancel:^bool=nil,within:time.Duration=0) -> kai.Error {
-    server,e:=machine_server(t,team)
-    if e!=.None {return machine_fail(t,e,"this machine is in no such team: "+kai.PROGRAM+" team lists its teams")}
-    return machine_dial(t,server,l,cancel,within)
+machine_connect :: proc(t:^Machine,l:^Session,cancel:^bool=nil,within:time.Duration=0) -> kai.Error {
+    return machine_dial(t,t.server,l,cancel,within)
 }
 
 machine_dial :: proc(t:^Machine,server:string,l:^Session,cancel:^bool=nil,within:time.Duration=0) -> kai.Error {
@@ -250,8 +222,9 @@ machine_team_refresh :: proc(t:^Machine,l:^Session,team:kai.Team_Id,server:strin
     o,doc,error=team_read(l,team)
     if error!=.None {return {},machine_said(t,l,error)}
     usage:kai.Team_Usage
-    if _,member:=authority.team_role(&o,t.identity.key);member {usage,_=team_usage(l,team)}
+    if authority.team_role(&o,t.user_id)!=.None {usage,_=team_usage(l,team)}
     machine_team_keep(t,team,server,doc,usage) or_return
+    machine_directory_refresh(t,l,{.Team,([16]u8)(team)}) or_return
     return o,.None
 }
 
@@ -264,23 +237,9 @@ quota_warning :: proc(used,limit:i64) -> string {
     return ""
 }
 
-// Makes a team on server (host:port#key) with this device its first admin.
-// operator: the secret of who runs the server; zero on a server open to anyone.
-machine_team_create :: proc(t:^Machine,server,name:string,operator:[32]u8) -> (id:kai.Team_Id,error:kai.Error) {
-    machine_named(t) or_return
-    if !kai.name_valid(name) {return {},machine_fail(t,.Invalid_Argument,"a team's name has 1 to 64 bytes of UTF-8 without control characters")}
-    l:Session
-    machine_dial(t,server,&l) or_return
-    defer session_close(&l)
-    id=kai.random_id(kai.Team_Id)
-    if e:=team_create(&l,id,name,t.name,t.device,operator);e!=.None {return {},machine_said(t,&l,e)}
-    _,error=machine_team_refresh(t,&l,id,server)
-    return id,error
-}
-
-// The text of an invite: its server, its team and its secret, all a machine
+// The text of a token: its server, its team and its secret, all a machine
 // needs to join.
-invite_text :: proc(server:string,team:kai.Team_Id,secret:[32]u8,mark:=INVITE_MARK) -> string {
+token_text :: proc(server:string,team:kai.Team_Id,secret:[32]u8,mark:=TOKEN_MARK) -> string {
     o,x:=team,secret
     bytes:=make([dynamic]u8,context.temp_allocator)
     append(&bytes,..o[:])
@@ -289,8 +248,8 @@ invite_text :: proc(server:string,team:kai.Team_Id,secret:[32]u8,mark:=INVITE_MA
     return strings.concatenate({mark,kai.base32_encode(bytes[:])},context.temp_allocator)
 }
 
-// What invite_text wrote; ok false for a text that is none.
-invite_parse :: proc(text:string,mark:=INVITE_MARK) -> (server:string,team:kai.Team_Id,secret:[32]u8,ok:bool) {
+// What token_text wrote; ok false for a text that is none.
+token_parse :: proc(text:string,mark:=TOKEN_MARK) -> (server:string,team:kai.Team_Id,secret:[32]u8,ok:bool) {
     trimmed:=strings.trim_space(text)
     if !strings.has_prefix(trimmed,mark) {return}
     bytes,decoded:=kai.base32_decode(trimmed[len(mark):])
@@ -302,83 +261,12 @@ invite_parse :: proc(text:string,mark:=INVITE_MARK) -> (server:string,team:kai.T
     return server,team,secret,true
 }
 
-// Makes an invite of role to team for person, good for seconds: its text,
-// which admits one device, once. An admin's.
-machine_invite :: proc(t:^Machine,team:kai.Team_Id,role:kai.Role,person:string,seconds:u32=INVITE_SECONDS) -> (text:string,error:kai.Error) {
-    server,e:=machine_server(t,team)
-    if e!=.None {return "",machine_fail(t,e,"this machine is in no such team: "+kai.PROGRAM+" team lists its teams")}
-    l:Session
-    machine_dial(t,server,&l) or_return
-    defer session_close(&l)
-    secret,ie:=invite_make(&l,team,role,person,seconds)
-    if ie!=.None {return "",machine_said(t,&l,ie)}
-    machine_team_refresh(t,&l,team,server)
-    return invite_text(server,team,secret),.None
-}
-
-// Joins the team of an invite's text: this device becomes the member the
-// invite names, on the invite's server.
-machine_join :: proc(t:^Machine,text:string) -> (team:kai.Team_Id,error:kai.Error) {
-    machine_named(t) or_return
-    server,id,secret,ok:=invite_parse(text)
-    if !ok {return {},machine_fail(t,.Invalid_Argument,"that is no Kai invite: copy all of it, it begins with " + INVITE_MARK)}
-    l:Session
-    machine_dial(t,server,&l) or_return
-    defer session_close(&l)
-    if _,e:=invite_redeem(&l,id,secret,t.name,t.device);e!=.None {
-        if e==.Missing || e==.Expired {return {},machine_fail(t,.Expired,"the invite is used or past its time: ask an admin of the team for a new one")}
-        return {},machine_said(t,&l,e)
-    }
-    _,error=machine_team_refresh(t,&l,id,server)
-    return id,error
-}
-
-// Asks the server of a team one change of it and keeps what the team is after.
-@(private)
-machine_change :: proc(t:^Machine,team:kai.Team_Id,data:rawptr,change:proc(l:^Session,team:kai.Team_Id,data:rawptr) -> kai.Error) -> kai.Error {
-    server,e:=machine_server(t,team)
-    if e!=.None {return machine_fail(t,e,"this machine is in no such team: "+kai.PROGRAM+" team lists its teams")}
-    l:Session
-    machine_dial(t,server,&l) or_return
-    defer session_close(&l)
-    if ce:=change(&l,team,data);ce!=.None {return machine_said(t,&l,ce)}
-    _,error:=machine_team_refresh(t,&l,team,server)
-    return error
-}
-
-// Adds a member to a team or changes its role and names: an admin's.
-machine_member_set :: proc(t:^Machine,team:kai.Team_Id,member:authority.Member) -> kai.Error {
-    m:=member
-    return machine_change(t,team,&m,proc(l:^Session,team:kai.Team_Id,data:rawptr) -> kai.Error {return member_set(l,team,(^authority.Member)(data)^)})
-}
-
-// Removes a member from a team: an admin's, or the member's own.
-machine_member_remove :: proc(t:^Machine,team:kai.Team_Id,key:kai.Key) -> kai.Error {
-    k:=key
-    return machine_change(t,team,&k,proc(l:^Session,team:kai.Team_Id,data:rawptr) -> kai.Error {return member_remove(l,team,(^kai.Key)(data)^)})
-}
-
-// Adds a repository to a team, or renames it or changes who reads it: a writer's.
-machine_repo_set :: proc(t:^Machine,team:kai.Team_Id,repo:authority.Repo) -> kai.Error {
-    r:=repo
-    return machine_change(t,team,&r,proc(l:^Session,team:kai.Team_Id,data:rawptr) -> kai.Error {return repo_set(l,team,(^authority.Repo)(data)^)})
-}
-
-// Takes a repository out of a team: an admin's.
-machine_repo_remove :: proc(t:^Machine,team:kai.Team_Id,repo:kai.Repo_Id) -> kai.Error {
-    r:=repo
-    return machine_change(t,team,&r,proc(l:^Session,team:kai.Team_Id,data:rawptr) -> kai.Error {
-        return repo_remove(l,team,(^kai.Repo_Id)(data)^)
-    })
-}
-
 // --- Refs ---
 
 // The branches and device heads of a repository as its server said them
-// last, in allocator: Missing when this machine never read them, or keeps them
-// as another version of Kai did (machine_renew).
-machine_refs :: proc(t:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:authority.Refs,error:kai.Error) {
-    _,doc,e:=kai.told_get(t.store,refs_name(team,repo),allocator)
+// last, in allocator. Missing when this machine never read them.
+machine_refs :: proc(t:^Machine,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:authority.Refs,error:kai.Error) {
+    _,doc,e:=kai.told_get(t.store,refs_name(repo),allocator)
     if e!=.None {return {},e}
     ae:authority.Error
     if refs,ae=authority.refs_of_bytes(doc,allocator);ae!=.None {return {},.Missing}
@@ -386,8 +274,8 @@ machine_refs :: proc(t:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=con
 }
 
 // Where the branch name of a repository is, as its server said last.
-machine_branch :: proc(t:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,name:string) -> (target:kai.Revision,ok:bool) {
-    refs,e:=machine_refs(t,team,repo)
+machine_branch :: proc(t:^Machine,repo:kai.Repo_Id,name:string) -> (target:kai.Revision,ok:bool) {
+    refs,e:=machine_refs(t,repo)
     if e!=.None {return}
     target=authority.refs_branch(&refs,name)
     return target,target!={}
@@ -396,12 +284,12 @@ machine_branch :: proc(t:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,name:string)
 // Reads the refs of a repository from its server, brings the history of what
 // they name (every commit and folder, no file) and keeps what it said: after
 // it a log, a status against main and a pull's merge need no server.
-machine_refs_sync :: proc(t:^Machine,l:^Session,team:kai.Team_Id,repo:kai.Repo_Id) -> (refs:authority.Refs,error:kai.Error) {
+machine_refs_sync :: proc(t:^Machine,l:^Session,repo:kai.Repo_Id) -> (refs:authority.Refs,error:kai.Error) {
     doc:[]u8
-    refs,doc,error=refs_read(l,team,repo)
+    refs,doc,error=refs_read(l,repo)
     if error!=.None {return {},machine_said(t,l,error)}
     have:=make([dynamic]kai.Revision,context.temp_allocator)
-    if held,_,e:=kai.told_get(t.store,refs_name(team,repo));e==.None {
+    if held,_,e:=kai.told_get(t.store,refs_name(repo));e==.None {
         for r in held {
             if store.chunk_has(t.store,r) {append(&have,r)}
         }
@@ -414,11 +302,11 @@ machine_refs_sync :: proc(t:^Machine,l:^Session,team:kai.Team_Id,repo:kai.Repo_I
         kai.span_skip(t.store,&span,have[:])
         kai.span_history(t.store,&span,{target})
         if len(span.missing)>0 {
-            if e:=pull_graph(l,t.store,team,repo,target,have[:]);e!=.None {return {},machine_said(t,l,e)}
+            if e:=pull_graph(l,t.store,repo,target,have[:]);e!=.None {return {},machine_said(t,l,e)}
         }
         append(&have,target)
     }
-    kai.told_set(t.store,refs_name(team,repo),targets[:],doc) or_return
+    kai.told_set(t.store,refs_name(repo),targets[:],doc) or_return
     sync.atomic_add(&t.generation,1)
     return refs,.None
 }
@@ -427,10 +315,10 @@ machine_refs_sync :: proc(t:^Machine,l:^Session,team:kai.Team_Id,repo:kai.Repo_I
 // the server said last: before it is asked to end them, since its answer and
 // the reading after it may be lost. Only machine_refs_sync brings back one it
 // still keeps.
-machine_refs_end :: proc(t:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,ended:[]kai.Revision,branch:="") -> kai.Error {
-    named,_,e:=kai.told_get(t.store,refs_name(team,repo))
+machine_refs_end :: proc(t:^Machine,repo:kai.Repo_Id,ended:[]kai.Revision,branch:="") -> kai.Error {
+    named,_,e:=kai.told_get(t.store,refs_name(repo))
     if e!=.None {return e==.Missing?.None:e}
-    refs:=machine_refs(t,team,repo) or_return
+    refs:=machine_refs(t,repo) or_return
     #reverse for h,i in refs.heads {
         if h.key==t.identity.key && slice.contains(ended,h.target) {ordered_remove(&refs.heads,i)}
     }
@@ -439,25 +327,23 @@ machine_refs_end :: proc(t:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,ended:[]ka
     }
     doc,ae:=authority.refs_bytes(&refs)
     if ae!=.None {return .Out_Of_Memory}
-    kai.told_set(t.store,refs_name(team,repo),named,doc) or_return
+    kai.told_set(t.store,refs_name(repo),named,doc) or_return
     sync.atomic_add(&t.generation,1)
     return .None
 }
 
 // --- Links ---
 
-// Makes the local repository a workspace of a repository of team.
+// Makes the local repository a workspace of a remote repository.
 machine_link :: proc(t:^Machine,l:Link) -> kai.Error {
     name:[len(LINK_PREFIX)+32]u8
-    value:store.Hash
-    team,repo:=l.team,l.repo
-    copy(value[:16],team[:])
-    copy(value[16:],repo[:])
-    if e:=store.ref_set(t.store,kai.MACHINE_NAMESPACE,link_name(l.local,&name),value);e!=.None {return machine_fail(t,kai.store_error(e),"the store refused the link: give this user access to the store")}
-    return kai.store_error(store.commit(t.store))
+    if l.local=={} || l.repo=={} {return .Invalid_Argument}
+    server:=l.server!=""?l.server:t.server
+    if _,_,ok:=kai.server_parse(server);!ok {return .Invalid_Argument}
+    return kai.note_set(t.store,link_name(l.local,&name),{cached_name("",l.repo),server})
 }
 
-// Ends the link of the local repository to a repository of a team, as its
+// Ends the link of the local repository to a remote repository, as its
 // last workspace leaves this machine; nothing when it had none.
 machine_unlink :: proc(t:^Machine,local:kai.Repo_Id) -> kai.Error {
     name:[len(LINK_PREFIX)+32]u8
@@ -465,14 +351,12 @@ machine_unlink :: proc(t:^Machine,local:kai.Repo_Id) -> kai.Error {
     return kai.store_error(store.commit(t.store))
 }
 
-// The repository of a team the local repository is a workspace of.
+// The remote repository the local repository is a workspace of.
 machine_link_of :: proc(t:^Machine,local:kai.Repo_Id) -> (l:Link,ok:bool) {
     name:[len(LINK_PREFIX)+32]u8
-    value,e:=store.ref_get(t.store,kai.MACHINE_NAMESPACE,link_name(local,&name))
-    if e!=.None {return}
-    l.local=local
-    copy(l.team[:],value[:16])
-    copy(l.repo[:],value[16:])
+    texts:=make([dynamic]string,context.temp_allocator)
+    if kai.note_get(t.store,link_name(local,&name),&texts)!=.None || len(texts)!=2 || !kai.hex_parse(texts[0],l.repo[:]) {return}
+    l.local,l.server=local,texts[1]
     return l,true
 }
 
@@ -484,10 +368,7 @@ machine_links :: proc(t:^Machine) -> []Link {
         if !strings.has_prefix(ref.name,LINK_PREFIX) {continue}
         l:Link
         if !kai.hex_parse(ref.name[len(LINK_PREFIX):],l.local[:]) {continue}
-        value:=ref.hash
-        copy(l.team[:],value[:16])
-        copy(l.repo[:],value[16:])
-        append(&out,l)
+        if x,ok:=machine_link_of(t,l.local);ok {append(&out,x)}
     }
     return out[:]
 }
@@ -498,4 +379,200 @@ link_name :: proc(local:kai.Repo_Id,buffer:^[len(LINK_PREFIX)+32]u8) -> string {
     r:=local
     kai.hex_text(r[:],buffer[len(LINK_PREFIX):])
     return string(buffer[:])
+}
+
+// Login registers an unbound device or resumes the account bound to this key.
+machine_login :: proc(t:^Machine,server,handle,name,device:string,operator:=[32]u8{}) -> kai.Error {
+    l:Session
+    machine_dial(t,server,&l) or_return
+    defer session_close(&l)
+    _,e:=user_read(&l)
+    if e==.Unauthorized || e==.Missing {
+        if _,re:=user_register(&l,handle,name,device,operator);re!=.None {return machine_said(t,&l,re)}
+    } else if e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_refresh :: proc(t:^Machine,l:^Session) -> kai.Error {
+    a,e:=user_read(l)
+    if e!=.None {return machine_said(t,l,e)}
+    u:=a.user
+    device:string
+    for d in u.devices {if d.key==t.identity.key && !d.revoked {device=d.name}}
+    if device=="" {return .Unauthorized}
+    doc,de:=authority.user_bytes(&u)
+    if de!=.None {return .Corrupt}
+    // A refresh replaces the active account's membership cache. Local
+    // workspaces and their server-qualified links survive an account change.
+    switching:=t.server!=l.server || t.user_id!=u.id
+    for team in machine_team_ids(t) {
+        if switching || !slice.contains(a.teams,team) {
+            kai.told_remove(t.store,team_name(team)) or_return
+            kai.told_remove(t.store,directory_name({.Team,([16]u8)(team)})) or_return
+        }
+    }
+    for repo in machine_repo_ids(t) {
+        if switching || !slice.contains(a.repos,repo) {
+            kai.told_remove(t.store,cached_name("repo-",repo)) or_return
+            kai.told_remove(t.store,refs_name(repo)) or_return
+            kai.told_remove(t.store,directory_name({.Repo,([16]u8)(repo)})) or_return
+        }
+    }
+    if switching && t.user_id!={} {kai.told_remove(t.store,cached_name("user-",t.user_id)) or_return}
+    kai.told_set(t.store,cached_name("user-",u.id),nil,doc) or_return
+    kai.note_set(t.store,LOGIN,{l.server,cached_name("",u.id),u.handle,u.name,device}) or_return
+    machine_names(t,u.name,device,l.server,u.handle) or_return
+    t.user_id=u.id
+    sync.atomic_add(&t.generation,1)
+    for team in a.teams {_=machine_team_refresh(t,l,team,l.server) or_return}
+    for repo in a.repos {_=machine_repo_refresh(t,l,repo) or_return}
+    return .None
+}
+
+machine_user :: proc(t:^Machine,allocator:=context.temp_allocator) -> (u:authority.User,error:kai.Error) {
+    _,doc:=kai.told_get(t.store,cached_name("user-",t.user_id),allocator) or_return
+    x,e:=authority.user_of_bytes(doc,allocator)
+    return x,e==.None && x.id==t.user_id?.None:.Corrupt
+}
+
+machine_repo :: proc(t:^Machine,id:kai.Repo_Id,allocator:=context.temp_allocator) -> (o:authority.Repo,error:kai.Error) {
+    _,doc:=kai.told_get(t.store,cached_name("repo-",id),allocator) or_return
+    x,e:=authority.repo_of_bytes(doc,allocator)
+    return x,e==.None && x.id==id?.None:.Corrupt
+}
+
+machine_repo_refresh :: proc(t:^Machine,l:^Session,id:kai.Repo_Id) -> (o:authority.Repo,error:kai.Error) {
+    x,doc,e:=repo_read(l,id)
+    if e!=.None {return {},machine_said(t,l,e)}
+    kai.told_set(t.store,cached_name("repo-",id),nil,doc) or_return
+    machine_directory_refresh(t,l,{.Repo,([16]u8)(id)}) or_return
+    sync.atomic_add(&t.generation,1)
+    return x,.None
+}
+
+machine_pair_make :: proc(t:^Machine) -> (code:string,error:kai.Error) {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    code,error=pair_make(&l)
+    return code,machine_said(t,&l,error)
+}
+
+machine_pair_redeem :: proc(t:^Machine,server,code,device:string) -> kai.Error {
+    l:Session
+    machine_dial(t,server,&l) or_return
+    defer session_close(&l)
+    if _,e:=pair_redeem(&l,code,device);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_team_create :: proc(t:^Machine,handle,name:string) -> (id:kai.Team_Id,error:kai.Error) {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    id=kai.random_id(kai.Team_Id)
+    if e:=team_create(&l,id,handle,name);e!=.None {return {},machine_said(t,&l,e)}
+    _,error=machine_team_refresh(t,&l,id,t.server)
+    return
+}
+
+machine_repo_create :: proc(t:^Machine,name:string,owner:=authority.Owner{},visibility:=authority.Visibility.Private,access:=authority.Team_Access.Inherit) -> (id:kai.Repo_Id,error:kai.Error) {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    id=kai.random_id(kai.Repo_Id)
+    x:=authority.Repo{id=id,owner=owner=={}?authority.user_owner(t.user_id):owner,name=name,visibility=visibility,team_access=access}
+    if e:=repo_create(&l,x);e!=.None {return {},machine_said(t,&l,e)}
+    _,error=machine_repo_refresh(t,&l,id)
+    return
+}
+
+machine_invite_make :: proc(t:^Machine,scope:authority.Invite_Scope,role:kai.Role,seconds:u32=INVITE_SECONDS,max_uses:u16=1,label:="") -> (code:string,error:kai.Error) {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    code,error=invite_make(&l,scope,role,seconds,max_uses,label)
+    if error!=.None {return "",machine_said(t,&l,error)}
+    return code,machine_refresh(t,&l)
+}
+
+machine_invite_redeem :: proc(t:^Machine,server,code:string,handle:="",name:="",device:="") -> (x:Redemption,error:kai.Error) {
+    l:Session
+    machine_dial(t,server,&l) or_return
+    defer session_close(&l)
+    x,error=invite_redeem(&l,code,handle,name,device)
+    if error!=.None {return {},machine_said(t,&l,error)}
+    return x,machine_refresh(t,&l)
+}
+
+machine_invite_drop :: proc(t:^Machine,scope:authority.Invite_Scope,id:[16]u8) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=invite_drop(&l,scope,id);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_repo_transfer :: proc(t:^Machine,id:kai.Repo_Id,owner:authority.Owner) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=repo_transfer(&l,id,owner);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_repo_update :: proc(t:^Machine,x:authority.Repo) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=repo_update(&l,x);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_repo_delete :: proc(t:^Machine,id:kai.Repo_Id) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=repo_delete(&l,id);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_user_device_revoke :: proc(t:^Machine,key:kai.Key) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=user_device_revoke(&l,key);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_repo_member_set :: proc(t:^Machine,id:kai.Repo_Id,m:authority.Repo_Member) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=repo_member_set(&l,id,m);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_repo_member_remove :: proc(t:^Machine,id:kai.Repo_Id,user:kai.Principal_Id) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=repo_member_remove(&l,id,user);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_team_member_set :: proc(t:^Machine,id:kai.Team_Id,m:authority.Team_Member) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=team_member_set(&l,id,m);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
+}
+
+machine_team_member_remove :: proc(t:^Machine,id:kai.Team_Id,user:kai.Principal_Id) -> kai.Error {
+    l:Session
+    machine_connect(t,&l) or_return
+    defer session_close(&l)
+    if e:=team_member_remove(&l,id,user);e!=.None {return machine_said(t,&l,e)}
+    return machine_refresh(t,&l)
 }

@@ -1,6 +1,6 @@
 ---
 name: mirai-kai
-description: Kai, Mirai's version control and team server. Use to commit, publish, pull, undo,
+description: Kai, Mirai's version control and team server. Use to commit, push, pull, undo,
   resolve conflicts, lock files, invite devices, set roles, share derived data (DDC), release or
   install games, run or back up `mirai kai serve`, build the standalone `kai`, accounts and
   friends, or when an operation is refused or slow.
@@ -11,7 +11,7 @@ description: Kai, Mirai's version control and team server. Use to commit, publis
 Kai is Mirai's native version control and team sharing system: commits and operations live in the
 machine's [store](../mirai-store/SKILL.md), and a team server (`mirai kai serve`) is the sole
 authority for membership, shared branches, and file locks. Local commits, undo, merges and cached
-pulls need no server; backups, publishes, new pulls and team changes do. Optional per project
+pulls need no server; backups, pushes, new pulls and team changes do. Optional per project
 (`.kai`); used via `mirai kai`, `kai.*` RPC methods, and the
 [editor Kai tab](../mirai-editor/references/kai.md#working-copy).
 
@@ -19,8 +19,8 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
 | `transport` | 0 | The [UDP transport](../../../transport/README.md) of the engine, which carries every connection of Kai (`core:`). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/25`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
-| `kai/authority` | 5 | Server documents (team, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/29`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
+| `kai/authority` | 5 | Server documents (user, team, repo, catalog, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources) and `Machine` (what this machine was told of its teams). |
 | `kai/cache` | 7 | Team build-cache client (`kai_cache`). |
 | `kai/client` | 7 | Workspace verbs, reports, locks, backups, sandboxes and `.kaiignore` defaults of any folder; a `Host` adds what a program knows of its projects. |
@@ -46,10 +46,10 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
   [branches & heads](references/team.md#shared-branches-and-device-heads),
   [journal](references/team.md#the-journal),
   [obliterate](references/team.md#removed-for-good),
-  [commit & publish](references/team.md#commit-and-publish),
+  [commit & push](references/team.md#commit-and-push),
   [invites](references/team.md#invites-and-joins) and [tokens](references/team.md#tokens).
 - **Transport, sync & cache:** [connection](references/sync.md#the-connection),
-  [requests](references/sync.md#requests-and-refusals), [push/publish](references/sync.md#publish),
+  [requests](references/sync.md#requests-and-refusals), [push](references/sync.md#push),
   [pull](references/sync.md#pull), [peer sources](references/sync.md#members-as-sources),
   [locks](references/sync.md#locks), [live sessions](references/sync.md#live-sessions),
   [cache](references/sync.md#the-cache) and [offline](references/sync.md#with-the-server-away).
@@ -74,10 +74,10 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
    / Enable Kai in the editor), and so does any other folder: Kai needs no `project.mirai`.
 2. Work directly in your changes, `@` (no staging): `status [--ignored]`, `diff`, `commit`,
    `undo`/`redo`, `resolve`, `branch`, `switch`, `restore`. For agent experiments use
-   `mirai session start --sandbox` (or `mirai kai branch <name> --in <folder>`), and never `publish`
+   `mirai session start --sandbox` (or `mirai kai branch <name> --in <folder>`), and never `push`
    unless the owner asks.
-3. For team setup, invites, joining, cloning, publishing and server deployment see
-   [team.md](references/team.md#commit-and-publish), [sync.md](references/sync.md#pull) and
+3. For team setup, invites, joining, cloning, pushing and server deployment see
+   [team.md](references/team.md#commit-and-push), [sync.md](references/sync.md#pull) and
    [server.md](references/server.md#deployment).
 
 ### Publish a game and manage devices
@@ -123,9 +123,8 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
    version since v1.0** ([how](../../../docs/KAI_FORMAT.md#change-a-format)). Never edit a vector of
    `kai/format_v1_test.odin`. Update `walk_children` (`kai/reach.odin`) if the record references
    other objects, and add hostile-input tests.
-2. A server document's change bumps `DOC_VERSIONS` (`kai/authority/authority.odin`), and no reader
-   takes an older one. When a server folder must survive a commit, its one step is
-   `kai/hub/migrate.odin`, which only `kai serve --migrate` runs: replace it, do not chain it.
+2. Document layouts are defined by [Authority v2](../../../docs/KAI_FORMAT.md).
+   Treat prior server folders as incompatible. Preserve backups before switching revisions.
 3. Wire message changes bump `PROTOCOL` (`kai/link.odin`) and update `kai/wire.odin`,
    `kai/hub/server.odin` and `kai/remote/session.odin`.
 4. Shared CLI/editor logic goes into `kai/remote` (no workspace) or `kai/client` (workspace), and

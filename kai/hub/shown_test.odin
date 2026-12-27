@@ -17,10 +17,10 @@ taken :: proc(t:^testing.T,m:^Machine,folder,name:string,team:kai.Team_Id,repo:k
     if !testing.expect_value(t,e,store.Error.None,loc) {return -1,-1}
     defer store.close(&into)
     none:=make([dynamic]store.Hash,context.temp_allocator)
-    testing.expect_value(t,remote.get(&m.l,&into,team,repo,chunks,&none),kai.Error.None,loc)
+    testing.expect_value(t,remote.get(&m.l,&into,repo,chunks,&none),kai.Error.None,loc)
     for c in chunks {came+=int(store.chunk_here(&into,c))}
     testing.expect_value(t,came+len(none),len(chunks),loc)
-    lacking,me:=remote.missing(&m.l,team,repo,chunks)
+    lacking,me:=remote.missing(&m.l,repo,chunks)
     testing.expect_value(t,me,kai.Error.None,loc)
     return came,len(lacking)
 }
@@ -41,15 +41,15 @@ who_only_reads_is_shown_what_was_published :: proc(t:^testing.T) {
     }
     defer for m in ([]^Machine{&a,&w,&r,&s}) {machine_close(m)}
     team,repo,_:=rig_team(t,&a)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game",access=.Public}),kai.Error.None)
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=w.identity.key,role=.Writer,name="wes",device="pc"}),kai.Error.None)
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=r.identity.key,role=.Reader,name="ro",device="pc"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_update(&a.l,{owner=test_owner(team),id=repo,name="game",visibility=.Public}),kai.Error.None)
+    testing.expect_value(t,test_grant(&a.l,team,&w.l,.Writer),kai.Error.None)
+    testing.expect_value(t,test_grant(&a.l,team,&r.l,.Reader),kai.Error.None)
     kept:=rig_noise(700<<10)
     first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"},{"kept.bin",kept}})
     second:=rig_commit(t,&a.s,&a.identity,{{"a.txt","two"},{"d/new.bin",rig_noise(700<<10)},{"kept.bin",kept}},{first})
-    _,pe:=remote.publish(&a.l,&a.s,team,repo,"main",{},first,nil)
+    _,pe:=remote.publish(&a.l,&a.s,repo,"main",{},first,nil)
     testing.expect_value(t,pe,kai.Error.None)
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,second,{first}),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,second,{first}),kai.Error.None)
     published,all:=rig_chunks(t,&a.s,first),rig_chunks(t,&a.s,second)
     backup:=make([dynamic]store.Hash,context.temp_allocator)
     for c in all {
@@ -65,29 +65,29 @@ who_only_reads_is_shown_what_was_published :: proc(t:^testing.T) {
         shows(t,x.m,folder,fmt.tprintf("%s-nowhere",x.name),team,repo,nowhere[:],false)
         // From the leaves up: a chunk asked before what names it.
         shows(t,x.m,folder,fmt.tprintf("%s-published",x.name),team,repo,published,true)
-        refs,_,re:=remote.refs_read(&x.m.l,team,repo)
+        refs,_,re:=remote.refs_read(&x.m.l,repo)
         testing.expectf(t,re==.None && len(refs.heads)==int(x.writes) && authority.refs_branch(&refs,"main")==first,"%s: %d heads",x.name,len(refs.heads))
-        ge:=remote.pull_graph(&x.m.l,&x.m.s,team,repo,second,nil)
+        ge:=remote.pull_graph(&x.m.l,&x.m.s,repo,second,nil)
         testing.expectf(t,ge==(x.writes?kai.Error.None:kai.Error.Missing),"%s takes the history of a backup: %v",x.name,ge)
     }
 
     // A session its host opened shows its commit to the members who read, while it lasts.
     testing.expect_value(t,remote.watch(&a.l,team),kai.Error.None)
-    testing.expect_value(t,remote.live_open(&a.l,team,repo,second,{0=3}),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&a.l,repo,second,{0=3}),kai.Error.None)
     shows(t,&r,folder,"reader-live",team,repo,backup[:],true)
-    testing.expect_value(t,remote.pull_graph(&r.l,&r.s,team,repo,second,nil),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&r.l,&r.s,repo,second,nil),kai.Error.None)
     shows(t,&s,folder,"stranger-live",team,repo,backup[:],false)
-    testing.expect_value(t,remote.live_close(&a.l,team),kai.Error.None)
+    testing.expect_value(t,remote.live_close(&a.l,repo),kai.Error.None)
     shows(t,&r,folder,"reader-closed",team,repo,backup[:],false)
 
     // What a branch reaches is shown as it moves there, and no more once the branch went.
-    _,me:=remote.branch_move(&a.l,team,repo,"side",{},second)
+    _,me:=remote.branch_move(&a.l,repo,"side",{},second)
     testing.expect_value(t,me,kai.Error.None)
     shows(t,&s,folder,"stranger-side",team,repo,backup[:],true)
-    _,me=remote.branch_move(&a.l,team,repo,"side",second,{},force=true)
+    _,me=remote.branch_move(&a.l,repo,"side",second,{},force=true)
     testing.expect_value(t,me,kai.Error.None)
     shows(t,&s,folder,"stranger-none",team,repo,backup[:],false)
-    _,me=remote.branch_move(&a.l,team,repo,"main",first,second)
+    _,me=remote.branch_move(&a.l,repo,"main",first,second)
     testing.expect_value(t,me,kai.Error.None)
     shows(t,&s,folder,"stranger-main",team,repo,all,true)
 }
@@ -114,17 +114,17 @@ a_history_with_secrets_is_not_made_public :: proc(t:^testing.T) {
         {"under a folder named so",{{"a.txt","one"},{"id_rsa/x","TOKEN=1"}},{{"a.txt","two"}},"id_rsa/x"},
     }) {
         repo:=authority.Repo{id=kai.random_id(kai.Repo_Id),name=fmt.tprintf("r%d",i)}
-        testing.expect_value(t,remote.repo_set(&a.l,team,repo),kai.Error.None)
+        testing.expect_value(t,test_repo(&a.l,team,repo),kai.Error.None)
         first:=rig_commit(t,&a.s,&a.identity,c.first)
         second:=rig_commit(t,&a.s,&a.identity,c.second,{first})
-        _,pe:=remote.publish(&a.l,&a.s,team,repo.id,"main",{},second,nil)
+        _,pe:=remote.publish(&a.l,&a.s,repo.id,"main",{},second,nil)
         testing.expect_value(t,pe,kai.Error.None)
         // A backup is shown to nobody who reads, so its names stop nothing.
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo.id,rig_commit(t,&a.s,&a.identity,{{"b.pem","key"}},{second}),{second}),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,repo.id,rig_commit(t,&a.s,&a.identity,{{"b.pem","key"}},{second}),{second}),kai.Error.None)
         public:=repo
-        public.access=.Public
-        e:=remote.repo_set(&a.l,team,public)
-        _,_,re:=remote.refs_read(&s.l,team,repo.id)
+        public.visibility=.Public
+        e:=remote.repo_update(&a.l,public)
+        _,_,re:=remote.refs_read(&s.l,repo.id)
         if c.secret=="" {
             testing.expectf(t,e==.None && re==.None,"%s: %v %v",c.name,e,re)
             continue
@@ -135,9 +135,9 @@ a_history_with_secrets_is_not_made_public :: proc(t:^testing.T) {
             commit,_:=kai.commit_get(&a.s,revision,context.temp_allocator)
             if entry,_:=kai.tree_entry(&a.s,commit.tree,c.secret);entry.address!={} {address=entry.address}
         }
-        _,oe:=remote.obliterate(&a.l,team,repo.id,{address})
+        _,oe:=remote.obliterate(&a.l,repo.id,{address})
         testing.expect_value(t,oe,kai.Error.None)
-        e=remote.repo_set(&a.l,team,public)
+        e=remote.repo_update(&a.l,public)
         testing.expectf(t,e==.None,"%s, removed for good: %v %s",c.name,e,a.l.why)
     }
 }

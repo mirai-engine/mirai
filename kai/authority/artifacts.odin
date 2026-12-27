@@ -99,15 +99,15 @@ artifacts_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (a:A
 }
 
 // The records of a repository as they stand, whether or not the team lists it.
-artifacts_kept :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (a:Artifacts,error:Error) {
-    a,_=artifacts_load(b,team,repo,allocator) or_return
+artifacts_kept :: proc(b:Backing,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (a:Artifacts,error:Error) {
+    a,_=artifacts_load(b,repo,allocator) or_return
     return
 }
 
 @(private)
-artifacts_load :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,allocator:runtime.Allocator) -> (a:Artifacts,version:Version,error:Error) {
+artifacts_load :: proc(b:Backing,repo:kai.Repo_Id,allocator:runtime.Allocator) -> (a:Artifacts,version:Version,error:Error) {
     name:[DOC_NAME]u8
-    body,held,e:=load(b,repo_doc("artifacts",team,repo,name[:]),.Artifacts,allocator)
+    body,held,e:=load(b,repo_doc("artifacts",repo,name[:]),.Artifacts,allocator)
     if e==.Missing {return {records=make([dynamic]Artifact_Record,allocator)},{},.None}
     if e!=.None {return {},{},e}
     a=artifacts_decode(body,allocator) or_return
@@ -116,11 +116,11 @@ artifacts_load :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,allocator:run
 
 // The last record to go takes the document with it.
 @(private)
-artifacts_save :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,a:^Artifacts,expect:Version,allocator:runtime.Allocator) -> Error {
+artifacts_save :: proc(b:Backing,repo:kai.Repo_Id,a:^Artifacts,expect:Version,allocator:runtime.Allocator) -> Error {
     name:[DOC_NAME]u8
     w:=artifacts_encode(a,allocator)
     if len(a.records)==0 {clear(&w.data)}
-    return save(b,repo_doc("artifacts",team,repo,name[:]),&w,expect)
+    return save(b,repo_doc("artifacts",repo,name[:]),&w,expect)
 }
 
 // Takes out the records past what they say they are kept.
@@ -145,14 +145,12 @@ artifacts_end :: proc(a:^Artifacts,now:i64,allocator:runtime.Allocator) -> (ende
 // Who may change the records of a repository, or read them: a writer or a
 // member of it, or the bearer of a token the caller vouches for (scoped).
 @(private)
-artifacts_role :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,write,scoped:bool,allocator:runtime.Allocator) -> Error {
-    o,_:=team_load(b,team,allocator) or_return
-    if scoped {
-        _,listed:=team_repo(&o,repo)
-        return listed?.None:.Missing
-    }
-    role:=repo_seen(&o,repo,who) or_return
-    return !team_repo_peer(&o,repo,who) || write && role<.Writer?.Unauthorized:.None
+artifacts_role :: proc(b:Backing,repo:kai.Repo_Id,who:kai.Key,write,scoped:bool,allocator:runtime.Allocator) -> Error {
+    doc:=repo_read(b,repo,allocator) or_return
+    if scoped {return .None}
+    user:=user_of(b,who)
+    if !repo_is_member(b,&doc,user) || write && repo_role(b,&doc,user)<.Writer {return .Unauthorized}
+    return .None
 }
 
 // --- What a server calls, in allocator, which the caller frees at once.
@@ -160,13 +158,13 @@ artifacts_role :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,w
 // Records a build as actor's at now. One of the same commit, platform and
 // label takes the place of the one before it. Too_Large when the repository
 // has ARTIFACTS_MAX that are all to be kept.
-artifact_set :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,actor:kai.Key,record:Artifact_Record,now:i64,scoped:=false,allocator:=context.temp_allocator) -> Error {
+artifact_set :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,record:Artifact_Record,now:i64,scoped:=false,allocator:=context.temp_allocator) -> Error {
     x:=record
     x.by,x.created_at=actor,now
     if !artifact_valid(&x) {return .Invalid_Argument}
-    artifacts_role(b,team,repo,actor,true,scoped,allocator) or_return
+    artifacts_role(b,repo,actor,true,scoped,allocator) or_return
     for _ in 0..<UPDATE_TRIES {
-        a,version:=artifacts_load(b,team,repo,allocator) or_return
+        a,version:=artifacts_load(b,repo,allocator) or_return
         for &old,i in a.records {
             if old.commit==x.commit && old.platform==x.platform && old.label==x.label {
                 ordered_remove(&a.records,i)
@@ -176,15 +174,15 @@ artifact_set :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,actor:kai.Key,r
         if _,e:=append(&a.records,x);e!=nil {return .Out_Of_Memory}
         _=artifacts_end(&a,now,allocator) or_return
         if len(a.records)>ARTIFACTS_MAX {return .Too_Large}
-        if e:=artifacts_save(b,team,repo,&a,version,allocator);e!=.Conflict {return e}
+        if e:=artifacts_save(b,repo,&a,version,allocator);e!=.Conflict {return e}
     }
     return .Busy
 }
 
 // The records artifact_is says are asked for, oldest first.
-artifact_list :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,commit:kai.Revision,platform,label:string,now:i64,scoped:=false,allocator:=context.temp_allocator) -> (a:Artifacts,error:Error) {
-    artifacts_role(b,team,repo,who,false,scoped,allocator) or_return
-    a=artifacts_kept(b,team,repo,allocator) or_return
+artifact_list :: proc(b:Backing,repo:kai.Repo_Id,who:kai.Key,commit:kai.Revision,platform,label:string,now:i64,scoped:=false,allocator:=context.temp_allocator) -> (a:Artifacts,error:Error) {
+    artifacts_role(b,repo,who,false,scoped,allocator) or_return
+    a=artifacts_kept(b,repo,allocator) or_return
     _=artifacts_end(&a,now,allocator) or_return
     #reverse for &x,i in a.records {
         if !artifact_is(&x,commit,platform,label) {ordered_remove(&a.records,i)}
@@ -193,11 +191,11 @@ artifact_list :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,co
 }
 
 // Takes out the records of a commit, all or those of a platform and a label.
-artifact_drop :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,actor:kai.Key,commit:kai.Revision,platform,label:string,scoped:=false,allocator:=context.temp_allocator) -> (dropped:int,error:Error) {
+artifact_drop :: proc(b:Backing,repo:kai.Repo_Id,actor:kai.Key,commit:kai.Revision,platform,label:string,scoped:=false,allocator:=context.temp_allocator) -> (dropped:int,error:Error) {
     if commit=={} {return 0,.Invalid_Argument}
-    artifacts_role(b,team,repo,actor,true,scoped,allocator) or_return
+    artifacts_role(b,repo,actor,true,scoped,allocator) or_return
     for _ in 0..<UPDATE_TRIES {
-        a,version:=artifacts_load(b,team,repo,allocator) or_return
+        a,version:=artifacts_load(b,repo,allocator) or_return
         dropped=0
         #reverse for &x,i in a.records {
             if !artifact_is(&x,commit,platform,label) {continue}
@@ -205,18 +203,18 @@ artifact_drop :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,actor:kai.Key,
             dropped+=1
         }
         if dropped==0 {return}
-        if e:=artifacts_save(b,team,repo,&a,version,allocator);e!=.Conflict {return e==.None?dropped:0,e}
+        if e:=artifacts_save(b,repo,&a,version,allocator);e!=.Conflict {return e==.None?dropped:0,e}
     }
     return 0,.Busy
 }
 
 // Ends what is past its time at now, as a sweep does.
-artifacts_expire :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,now:i64,allocator:=context.temp_allocator) -> (ended:int,error:Error) {
+artifacts_expire :: proc(b:Backing,repo:kai.Repo_Id,now:i64,allocator:=context.temp_allocator) -> (ended:int,error:Error) {
     for _ in 0..<UPDATE_TRIES {
-        a,version:=artifacts_load(b,team,repo,allocator) or_return
+        a,version:=artifacts_load(b,repo,allocator) or_return
         ended=artifacts_end(&a,now,allocator) or_return
         if ended==0 {return}
-        if e:=artifacts_save(b,team,repo,&a,version,allocator);e!=.Conflict {return e==.None?ended:0,e}
+        if e:=artifacts_save(b,repo,&a,version,allocator);e!=.Conflict {return e==.None?ended:0,e}
     }
     return 0,.Busy
 }

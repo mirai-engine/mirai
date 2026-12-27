@@ -135,7 +135,7 @@ project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,
 // last workspace of a repository is refused, as is a workspace in a sandbox,
 // one that another process holds and a folder that holds another workspace or
 // checkout. kept: the commit its edits stay in, zero when it had none; left:
-// what stays in the folder (folder_left). What the team's server keeps of it
+// what stays in the folder (folder_left). What the server keeps of it
 // stays there.
 project_workspace_remove :: proc(root:string,s:^store.Store,why:^string=nil,host:=Host{}) -> (kept:vcs.Revision,left:[]string,error:vcs.Error) {
     if sandbox_active(root) {return {},nil,refuse(why,.Invalid_Argument,"the project is in a sandbox: "+SANDBOX_END+" ends it first")}
@@ -193,4 +193,21 @@ workspace_take :: proc(p:^Project,root:string,s:^store.Store,why:^string,host:Ho
 refuse :: proc(why:^string,e:vcs.Error,text:string) -> vcs.Error {
     if why!=nil {why^=fmt.tprint(text)}
     return e
+}
+
+cow_workspace_path :: proc(s:^store.Store,root:string,repo:vcs.Repo_Id,branch:string,host:=Host{}) -> string {
+    slug :: proc(text:string) -> string {
+        b:=strings.builder_make(context.temp_allocator)
+        for c in text {
+            switch c {
+            case 'a'..='z','A'..='Z','0'..='9','-','_': strings.write_rune(&b,c)
+            case: strings.write_byte(&b,'-')
+            }
+        }
+        name:=strings.trim(strings.to_string(b),"-")
+        return name==""?"workspace":name
+    }
+    id:=repo
+    folder:=fmt.tprintf("workspaces/%s-%s/%s",slug(project_title(root,host)),hex(id[:4]),slug(branch))
+    return path_join(os.dir(s.root),folder)
 }

@@ -42,7 +42,7 @@ Http_Job :: struct {
 
 @(private)
 http_start :: proc(sv:^Service) -> bool {
-    h:=&sv.http
+    h:=&sv.play_http
     if sv.config.web_root!="" && !os.is_dir(sv.config.web_root) {return false}
     ep,ok:=net.parse_endpoint(sv.config.http_addr)
     if !ok || ep.port<0 {return false}
@@ -60,7 +60,7 @@ http_start :: proc(sv:^Service) -> bool {
 // After sv.stopping is set.
 @(private)
 http_stop :: proc(sv:^Service) {
-    h:=&sv.http
+    h:=&sv.play_http
     if h.accept!=nil {
         // A connection to it wakes accept: at the address it is bound to, or the loopback of its family.
         wake:=net.Endpoint{net.IP4_Loopback,h.port}
@@ -81,7 +81,7 @@ http_stop :: proc(sv:^Service) {
 @(private)
 http_accept :: proc(sv:^Service) {
     defer kai.thread_end()
-    h:=&sv.http
+    h:=&sv.play_http
     for {
         socket,ep,e:=net.accept_tcp(h.listener)
         if sync.atomic_load(&sv.stopping) {
@@ -207,7 +207,7 @@ http_run :: proc(j:^Http_Job) {
     status:=400
     if ok {
         j.ip=http_client(j.ip,j.sv.config.trusted_proxy,q.forwarded)
-        h:=&j.sv.http
+        h:=&j.sv.play_http
         sync.mutex_lock(&h.lock)
         allowed:=hub.rate_take(&h.reads,hub.rate_ip(j.ip),time.to_unix_seconds(time.now()),60,120)
         sync.mutex_unlock(&h.lock)
@@ -441,7 +441,7 @@ http_download :: proc(j:^Http_Job,game:online.Game_Id,suffix,byte_range:string) 
         }
         actual,err:=object_head(j.sv,key)
         if err!=.None || actual!=size {return 404}
-        h:=&j.sv.http
+        h:=&j.sv.play_http
         sync.mutex_lock(&h.lock)
         defer sync.mutex_unlock(&h.lock)
         bucket:=hub.rate_ip(j.ip)

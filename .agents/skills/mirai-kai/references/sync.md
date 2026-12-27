@@ -1,4 +1,4 @@
-# Sync: the connection, backup, publish and pull
+# Sync: the connection, backup, push and pull
 
 Code: `kai/{link,wire,chunks}.odin`, `kai/remote/`, `kai/cache/`, `kai/hub/server.odin` and
 `kai/client/`. The public HTTP API and native Play are [Mirai's
@@ -6,7 +6,7 @@ services](server.md#extensions), with endpoints of their own.
 
 ## The connection
 
-- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/25`
+- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/29`
   (`PROTOCOL`): a mismatch fails at once with `Error.Version` ("update Mirai").
 - A `Link` is one socket with its thread, and each `Conn` a stream of it. The connections between
   two machines share one handshake and one rate, none waits for another's losses, and they go on
@@ -28,7 +28,7 @@ extension; a connection may have several under way and takes their answers as th
 repository (`kai.CACHE`) is the team's cache. Refusals become `kai.Error`; the ones that need
 explaining:
 
-- `Moved` and `Diverged` give `Stale`: pull and publish again.
+- `Moved` and `Diverged` give `Stale`: pull and push again.
 - `Locked` names the holder and the path; `Stale` on a lock says main has another version.
 - `Busy` gives `Unreachable`, `Full` gives `No_Space`, and `Gone` (obliterated) gives `Missing`.
 
@@ -49,9 +49,9 @@ The server supplies the token to the addressed friend through `friends.invites`,
 invitations of a match, telling those friends, when it closes or its lease expires. The CLI takes
 `mirai friends invite USER_ID --match MATCH_ID`.
 
-## Push
+## Uploads
 
-The upload behind backups and publishes:
+Device backups and branch pushes share the same upload steps.
 
 - It asks the server what it lacks and what room the quota leaves, so an oversized push sends
   nothing (`No_Space`); it resumes where it was cut.
@@ -60,7 +60,7 @@ The upload behind backups and publishes:
   whole closure is on the server and every new commit has a valid signature.
 - Objects first, refs last: an upload needs no trust and only the last step needs the authority.
 
-## Publish
+## Push
 
 - Without a name it publishes the branch the workspace is on, and refuses on
   [no branch](model.md#branches).
@@ -105,8 +105,8 @@ The upload behind backups and publishes:
 
 ## Watch and notes
 
-- An open editor keeps one connection watching each team. A removed member stops receiving events at
-  once. Presence lives in server memory.
+- The editor watches the active team or repository. Team watches receive notes.
+  Presence lives in server memory.
 - `kai watch` does the same from a terminal and takes no workspace lock, so it runs beside an
   editor. It names the branch or backup that moved, and after an outage says `reconnected` and what
   moved meanwhile (`kai/client/watch.odin`).

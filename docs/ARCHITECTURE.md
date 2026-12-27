@@ -439,8 +439,8 @@ Numbered layers; a package only imports lower layers.
   `place`, the only way to teleport) and world queries (`World_Queries`).
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
-  what a machine was told of its teams, and the wire to a team's server (`kai/25`: each connection
-  is a stream of `transport`, and chunk transfers). Its formats and what later versions owe to them
+  local project links and the wire to the server (`kai/29`, where each connection
+  is a stream of `transport`). Its formats and what later versions owe to them
   are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready for a repository of its own: `store`,
   `std/diff`, `transport`, `kai`, `kai/*` and `tools/kai` import only each other, `std/base`,
   `std/blake3`, `std/jobs`, `std/subprocess`, `std/compressor/data`, `third_party/sqlite` and
@@ -448,24 +448,23 @@ Numbered layers; a package only imports lower layers.
   enters by three tables of procedures: `client.Host`, `hub.Extension` and `cli.Setup`. Only
   `online`, `cook/*`, `editor` and the tools import Kai. Game code never reaches it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
-  while nobody else wrote them (teams, members, roles, invites and tokens as hashes, branches moved
+  while nobody else wrote them (users, teams, repositories, catalog, grants, invites, branches moved
   by compare and swap, device heads, file locks and the builds of commits), over a `Backing` with a
   device-to-principal lookup. It
   has no I/O, clock or randomness of its own and imports `kai` and `core:` alone.
-- **6** `kai/remote`: the client of a team's server: a session of requests and answers, push,
+- **6** `kai/remote`: the client of a Kai server: a session of requests and answers, push,
   pull and fetch of history and files (with members that hold them as more sources, introduced
   by the server), branch moves, locks, watch and notes, and the teams and links a machine
   keeps. It imports `kai`, `kai/authority`, `store`, `std/*` and `core:`.
 - **7** `kai/client`: what a machine does with a workspace, whatever is in it: open, commit, branch,
-  merge, resolve, publish, pull, lock, back up, sandboxes, reports and the keeping of the
+  merge, resolve, push, pull, lock, back up, sandboxes, reports and the keeping of the
   machine's store. A `Host` adds what the program knows of its projects (their title and manifest,
   drivers, fields in conflict, what keeps one from being published); with none it is any folder.
-- **7** `kai/hub`: the Kai server, the one authority of its teams: `kai/authority` over a folder of
-  documents, each team's repositories and cache in stores of its own, the introductions and the
-  sweep.
+- **7** `kai/hub`: the Kai server, the authority for users and teams: `kai/authority` over a folder
+  of documents, one store per repository and one per team cache, the introductions and the sweep.
   [Sealed MPAK files](../kai/hub/packs.odin) on Cloudflare R2, via S3 SigV4, serve large downloads
-  and support trailer-only index recovery on a blank node. It has no service of the game platform:
-  a `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
+  and support trailer-only index recovery on a blank node. It has no service of the game platform: a
+  `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
 - **8** `kai/cli`: the command line of Kai over `kai/client` and `kai/hub`, for `tools/kai` and
   `mirai kai`.
 - **7** `online`: Mirai's game platform as a client of a Kai server: accounts, friends, releases and

@@ -39,7 +39,7 @@ release_local_game :: proc(t:^testing.T) {
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
     catalog,configured_service:=os.lookup_env("MIRAI_CATALOG_SERVICE",a)
-    address:=fmt.tprintf("127.0.0.1:%d",v.http.port)
+    address:=fmt.tprintf("127.0.0.1:%d",v.play_http.port)
     if !testing.expect(t,os.set_env("MIRAI_CATALOG_SERVICE",address)==nil) {return}
     defer {
         if configured_service {os.set_env("MIRAI_CATALOG_SERVICE",catalog)}

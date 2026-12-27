@@ -29,7 +29,7 @@ verify_linked :: proc(v:^hub.Verify) {
     for team in teams {
         o,_:=authority.team_read(v.sv.backing,team)
         for m in o.members {
-            if m.user=={} {continue}
+            if _,e:=authority.user_read(v.sv.backing,m.user);e==.None {continue}
             hub.problem(v,"accounts.db missing for account-linked team %s",hub.id_text(team))
             return
         }

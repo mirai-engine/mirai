@@ -126,7 +126,7 @@ projects_remove_ask :: proc(s:^Session,folder:string) {
             notify(s,why)
             return
         }
-        removal.kai,removal.unpublished=true,aside.unpublished
+        removal.kai,removal.unpushed=true,aside.unpushed
     }
     base.text_set(removal.folder[:],absolute)
     p.removing=removal
@@ -266,9 +266,9 @@ projects_remove_build :: proc(s:^Session) {
         move :: "The project folder will move to the Trash."
         what:=removal.kai?move+" Kai saved a local copy of your changes.":move
         ui.text(ctx,what,prose)
-        if removal.unpublished {
+        if removal.unpushed {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={8,6,8,6},fill=ui.tone(ctx,"danger_surface"),stroke=ui.tone(ctx,"danger_stroke"),stroke_width=1,radius=6}) {
-                ui.text(ctx,"Some changes are only on this device. Publish them first to share "+
+                ui.text(ctx,"Some changes are only on this device. Push them first to share "+
                         "them with your team.",ui.prose(ctx,ui.metric(ctx,"font_small"),
                         ui.tone(ctx,"text_body")))
             }

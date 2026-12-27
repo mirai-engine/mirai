@@ -22,12 +22,12 @@ import "mirai:transport"
 @(private)
 play_request :: proc(t:^testing.T,sv:^Rig,path:string,body:="",want:=200,headers:="",
                      loc:=#caller_location) -> string {
-    socket,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.http.port})
+    socket,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.play_http.port})
     if !testing.expect(t,e==nil,loc=loc) {return ""}
     defer net.close(socket)
     net.set_option(socket,.Receive_Timeout,5*time.Second)
     request:=fmt.tprintf("%s %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%sContent-Length: %d\r\n\r\n%s",
-        body==""?"GET":"POST",path,sv.http.port,headers,len(body),body)
+        body==""?"GET":"POST",path,sv.play_http.port,headers,len(body),body)
     if !testing.expect(t,hub.http_send(socket,transmute([]u8)request),loc=loc) {return ""}
     buf:=make([]u8,2*online.RELEASE_CHUNK,context.temp_allocator)
     n:=0
@@ -372,7 +372,7 @@ stalled_downloads :: proc(t:^testing.T,sv:^Rig,game:online.Game_Id,release:onlin
     defer sync.mutex_unlock(&sv.release_lock)
     path:=fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/linux_x86_64",
                       hub.id_text(game),hub.id_text(release))
-    sockets:[len(sv.http.downloads)]net.TCP_Socket
+    sockets:[len(sv.play_http.downloads)]net.TCP_Socket
     n:=0
     defer {for s in sockets[:n] {net.close(s)}}
     testing.expect_value(t,len(sockets),16)
@@ -380,7 +380,7 @@ stalled_downloads :: proc(t:^testing.T,sv:^Rig,game:online.Game_Id,release:onlin
         if i==2 {play_request(t,sv,path,"",503,"X-Forwarded-For: 2001:db8::99\r\n")}
         req:=fmt.tprintf("GET %s HTTP/1.1\r\nHost: example.org\r\n"+
             "X-Forwarded-For: 2001:db8:%d::%d\r\n\r\n",path,i/2,i+1)
-        s,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.http.port})
+        s,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.play_http.port})
         if !testing.expect(t,e==nil) {return}
         socket=s
         n+=1

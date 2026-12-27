@@ -8,9 +8,9 @@ import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
 
-// What is published only moves forward: a shared branch goes to a commit
+// What is pushed only moves forward: a shared branch goes to a commit
 // that comes from where it is, and the server keeps the journal of its last
-// moves. Going back is one more commit forward (restore, revert) and its publish.
+// moves. Going back is one more commit forward (restore, revert) and its push.
 
 Move_View :: struct {
     branch:string,
@@ -38,10 +38,10 @@ move_commit :: proc(s:^store.Store,revision:vcs.Revision,allocator:=context.temp
 // first, as it said last.
 moves :: proc(p:^Project,t:^remote.Machine,name:string,out:^[dynamic]Move_View,allocator:=context.temp_allocator) -> vcs.Error {
     l:=project_of(p,t) or_return
-    refs,e:=remote.machine_refs(t,l.team,l.repo)
+    refs,e:=remote.machine_refs(t,l.repo)
     if e==.Missing {return .None}
     if e!=.None {return e}
-    o,_,_:=remote.machine_team(t,l.team)
+    o:=repo_directory(t,l.repo)
     s:=p.workspace.repo.s
     #reverse for m in refs.moves {
         if name!="" && m.name!=name && !(name==vcs.BRANCH_DEFAULT && m.why==.Merge) {continue}
@@ -66,18 +66,18 @@ Audit_View :: struct {
 // admin's.
 audit :: proc(t:^remote.Machine,team:vcs.Team_Id,limit:int,out:^[dynamic]Audit_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> vcs.Error {
     se:remote.Session
-    remote.machine_connect(t,team,&se,cancel) or_return
+    remote.machine_connect(t,&se,cancel) or_return
     defer remote.session_close(&se)
-    entries,e:=remote.audit_read(&se,team,limit)
+    entries,e:=remote.audit_read(&se,authority.team_owner(team),limit)
     if e!=.None {return remote.machine_said(t,&se,e)}
-    o,_,_:=remote.machine_team(t,team)
+    o:=remote.machine_directory(t,team_scope(team))
     for x in entries {
         view:=Audit_View{at=x.at}
         view.by=clone(member_text(&o,x.by),allocator) or_return
         view.what=clone(x.what,allocator) or_return
         if x.repo!={} {
             repo:=x.repo
-            if listed,found:=authority.team_repo(&o,x.repo);found {
+            if listed,re:=remote.machine_repo(t,x.repo);re==.None {
                 view.repository=clone(listed.name,allocator) or_return
             } else {
                 view.repository=hex(repo[:4],allocator)

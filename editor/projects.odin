@@ -68,9 +68,9 @@ Projects_Row :: struct {
     team_name:[vcs.NAME_MAX+1]u8,
     sync:ka.Workspace_Sync, // its Kai workspace against branch
     branch:[64]u8,      // of its team: the one it is on, main on none
-    can_publish:bool,   // this machine has write permission in its linked team, and it is on a branch
+    can_push:bool,   // this machine has write permission in its linked team, and it is on a branch
     main_here:bool,     // when behind: every object of that branch is in the store, so Pull can start
-    conflicts:u32,      // files in conflict in its working copy: no Publish until they are resolved
+    conflicts:u32,      // files in conflict in its working copy: no Push until they are resolved
     detail:[128]u8,     // last opened and a short location for namesakes
     bytes:i64,          // project content bytes (excluding .mirai and .git)
     has_size:bool,      // bytes is ready (immediately for Kai projects, off-thread otherwise)
@@ -110,7 +110,7 @@ ACCOUNT_VIEWS :: bit_set[Projects_View]{.Account,.Friends}
 Projects_Removal :: struct {
     folder:[project.RECENT_PATH]u8,
     kai:bool,         // it is a Kai workspace, snapshotted before the question
-    unpublished:bool, // no team has all it holds
+    unpushed:bool, // no team has all it holds
 }
 
 @(storage)
@@ -372,15 +372,15 @@ projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,n
         machine:^remote.Machine
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {machine=&s.kai.team.machine}
         state:=ka.project_sync_state(&s.store,machine,folder)
-        row.link=state.link
-        if machine!=nil && row.link.team!={} {
-            for &team in s.kai.team.view.teams {
-                if team.id==row.link.team {base.text_set(row.team_name[:],team.name);break}
+        row.link.repo,row.link.local=state.link.repo,state.link.local
+        if machine!=nil && row.link.repo!={} {
+            for &r in s.kai.team.view.repositories {
+                if r.repo.id==row.link.repo {base.text_set(row.team_name[:],r.owner);break}
             }
         }
         base.text_set(row.kai[:],state.kai)
         base.text_set(row.branch[:],state.branch)
-        row.sync,row.can_publish,row.main_here,row.conflicts=state.sync,state.can_publish,state.main_here,state.conflicts
+        row.sync,row.can_push,row.main_here,row.conflicts=state.sync,state.can_push,state.main_here,state.conflicts
         if bytes,sized:=state.size.?;sized {
             row.bytes,row.has_size=bytes,true
             base.text_set(row.size[:],base.bytes_text(row.bytes))
@@ -1545,15 +1545,15 @@ projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:
         id=ui.id(ctx,"project_pull",index)
         action=row.sync==.Diverged?"Pull and merge":"Pull changes"
         arrow,tone=ui.icon_user(u8(User_Icon.Down)),ui.tone(ctx,"focus")
-    case .Unpublished,.Ahead:
+    case .Unpushed,.Ahead:
         if row.conflicts>0 {
-            action,tone="Open the project and resolve conflicts before publishing",ui.tone(ctx,"danger")
-        } else if row.can_publish {
-            id=ui.id(ctx,"project_publish",index)
-            action="Publish"
+            action,tone="Open the project and resolve conflicts before pushing",ui.tone(ctx,"danger")
+        } else if row.can_push {
+            id=ui.id(ctx,"project_push",index)
+            action="Push"
             arrow,tone=ui.icon_user(u8(User_Icon.Up)),ui.tone(ctx,"focus")
         } else {
-            action,tone=base.text_get(row.kai[:])==base.text_get(row.branch[:])?"Only team members with write access can publish":"On no branch: open the project and make one to publish it",ui.tone(ctx,"focus")
+            action,tone=base.text_get(row.kai[:])==base.text_get(row.branch[:])?"Only team members with write access can push":"On no branch: open the project and make one to push it",ui.tone(ctx,"focus")
         }
     }
     team:=base.text_get(row.team_name[:])
@@ -1568,7 +1568,7 @@ projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:
     if it.clicked {
         if arrow==.None {projects_menu_open(s,folder)}
         else if row.sync==.Behind || row.sync==.Diverged {projects_pull(s,folder)}
-        else {kai_launcher_publish(s,folder)}
+        else {kai_launcher_push(s,folder)}
     }
 }
 

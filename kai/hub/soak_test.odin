@@ -61,13 +61,13 @@ soaker_run :: proc(x:^Soaker) {
             return
         }
         // Missing too: a sweep took what the push had sent before its head named it.
-        if e:=remote.push_head(&x.m.l,&x.m.s,x.team,x.repo,revision,known,known);e!=.None {
+        if e:=remote.push_head(&x.m.l,&x.m.s,x.repo,revision,known,known);e!=.None {
             x.failed=fmt.bprintf(x.said[:],"a push failed: %v %s",e,x.m.l.why)
             return
         }
         x.pushed+=1
         if x.publishes {
-            m,me:=remote.branch_move(&x.m.l,x.team,x.repo,"main",last,revision)
+            m,me:=remote.branch_move(&x.m.l,x.repo,"main",last,revision)
             if me!=.None || m.held!=revision {
                 x.failed=fmt.bprintf(x.said[:],"main did not move to the head the server took: %v, %d objects lacking",me,m.lacking)
                 return
@@ -97,8 +97,8 @@ a_server_swept_while_it_is_written_keeps_what_its_refs_reach :: proc(t:^testing.
     repo:kai.Repo_Id
     if opened {
         team,repo,opened=rig_team(t,&soakers[0].m)
-        secret,_:=remote.invite_make(&soakers[0].m.l,team,.Writer,"bo",3600)
-        _,re:=remote.invite_redeem(&soakers[1].m.l,team,secret,"bo","laptop")
+        secret,_:=remote.invite_make(&soakers[0].m.l,test_scope(team),.Writer,3600,1,"bo")
+        _,re:=remote.invite_redeem(&soakers[1].m.l,secret,test_handle(&soakers[1].m.l),"bo","laptop")
         opened&&=testing.expect_value(t,re,kai.Error.None)
     }
     if opened {

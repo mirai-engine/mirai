@@ -40,13 +40,12 @@ Service :: struct {
     config:Options, // borrowed
     accounts:Accounts,
     matches:Match_Service,
-    http:Play_Http,
+    play_http:Play_Http,
     play:Play_Network,
     release_lock:sync.Mutex, // staging files and release_used
     sealing:map[Object_Key]bool,
     staged:map[kai.Key]Stage_Usage,
     release_used:i64, // -1 until measured
-    migration:Migration,
 }
 
 USAGE :: "[--play-port N] [--http-addr <host:port>] [--web-root <dir>] "+
@@ -60,7 +59,7 @@ extension :: proc(v:^Service) -> hub.Extension {
         data=v,usage=USAGE,flag=service_flag,open=service_open,start=service_begin,said=service_said,
         stop=service_end,close=service_close,request=service_request,leave=service_leave,
         sweep=service_sweep,verify=service_verify,
-        migrate_begin=migrate_begin,migrate_end=migrate_end,checkpoint=service_checkpoint,
+        checkpoint=service_checkpoint,
     }
 }
 
@@ -130,7 +129,7 @@ service_begin :: proc(data:rawptr,sv:^hub.Server,address:net.Address) -> (why:st
 service_said :: proc(data:rawptr,sv:^hub.Server) {
     v:=(^Service)(data)
     if v.play.port!=0 {fmt.printfln("Play on UDP %d",v.play.port)}
-    if v.http.accept!=nil {fmt.printfln("Play HTTP on TCP %d",v.http.port)}
+    if v.play_http.accept!=nil {fmt.printfln("Play HTTP on TCP %d",v.play_http.port)}
 }
 
 @(private)

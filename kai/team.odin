@@ -12,9 +12,7 @@ NAME_MAX :: 64 // bytes of the name of a team, a repository, a person or a devic
 
 Team_Id :: distinct [16]u8
 
-// None reads nothing: a member the team lists and gives no repository, until
-// a repository names it. Reader reads; Writer pushes, publishes branches and
-// adds repositories; Admin also changes the members.
+// None denotes the absence of a grant. Members have Reader, Writer or Admin.
 Role :: enum u8 {None,Reader,Writer,Admin}
 
 // Whether name is a name of a team, member, device or repository: 1 to
@@ -56,6 +54,5 @@ team_ref_name :: proc(id:Team_Id,buffer:^[32]u8) -> string {
     return hex_text(v[:],buffer[:])
 }
 
-// Who a device belongs to, as the program that runs a server knows it
-// (authority.Accounts): zero for a device alone.
+// Identity of a user, shared by all their devices and any host account.
 Principal_Id :: distinct [16]u8

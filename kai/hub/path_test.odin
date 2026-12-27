@@ -161,7 +161,7 @@ a_repository_and_its_cache_go_from_machine_to_machine :: proc(t:^testing.T) {
 sync_both :: proc(t:^testing.T,sv:^Server,a,b:^Machine) {
     team,repo,ok:=rig_team(t,a)
     if !ok {return}
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=b.identity.key,role=.Writer,name="Ben",device="b"}),kai.Error.None)
+    testing.expect_value(t,test_grant(&a.l,team,&b.l,.Writer),kai.Error.None)
     _,_,te:=remote.team_read(&b.l,team)
     testing.expect_value(t,te,kai.Error.None)
     files:=make([][2]string,601,context.temp_allocator)
@@ -178,13 +178,13 @@ sync_both :: proc(t:^testing.T,sv:^Server,a,b:^Machine) {
             time.sleep(200*time.Microsecond)
         }
     })
-    moved,me:=remote.publish(&a.l,&a.s,team,repo,"main",{},revision,nil)
+    moved,me:=remote.publish(&a.l,&a.s,repo,"main",{},revision,nil)
     sync.atomic_store(&w.stop,true)
     thread.destroy(watcher)
     testing.expectf(t,me==.None && moved.held==revision,"it is published: %v %v",me,moved)
     testing.expectf(t,w.links==2 && w.connections>=2+2,"%d connections share %d links",w.connections,w.links)
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,revision,nil),kai.Error.None)
-    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,team,repo,revision),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,revision,nil),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,repo,revision),kai.Error.None)
     lacking,le:=remote.files_lacking(&b.s,revision)
     testing.expectf(t,le==.None && len(lacking)==0,"another machine reads all of it: %v, %d lacking",le,len(lacking))
 
@@ -194,13 +194,13 @@ sync_both :: proc(t:^testing.T,sv:^Server,a,b:^Machine) {
     testing.expect(t,pe==.None && store.commit(&b.s)==.None)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     testing.expect_value(t,kai.object_chunks(&b.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
-    testing.expect_value(t,remote.put(&b.l,&b.s,team,kai.CACHE,chunks[:]),kai.Error.None)
+    testing.expect_value(t,remote.put(&b.l,&b.s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
     _,ce:=remote.cache_put(&b.l,team,key,output)
     testing.expect_value(t,ce,kai.Error.None)
     got:[2]store.Hash
     testing.expect_value(t,remote.cache_get(&a.l,team,{key,output},got[:]),kai.Error.None)
     testing.expect(t,got[0]==output && got[1]=={},"a hit and a miss")
-    testing.expect_value(t,remote.fetch_objects(&a.l,&a.s,team,kai.CACHE,got[:1]),kai.Error.None)
+    testing.expect_value(t,remote.fetch_objects(&a.l,&a.s,kai.CACHE,got[:1],cache=team),kai.Error.None)
     for c in chunks {
         if !testing.expect(t,store.chunk_has(&a.s,c),"the output came whole") {break}
     }
@@ -232,7 +232,7 @@ a_session_outlives_what_its_path_does :: proc(t:^testing.T) {
         if !machine_open(t,&a,path_name(p,&sv),folder,"a") || !machine_open(t,&b,rig_name(&sv),folder,"b") {return}
         team,repo,ok:=rig_team(t,&a)
         if !ok {return}
-        testing.expect_value(t,remote.member_set(&a.l,team,{key=b.identity.key,role=.Writer,name="Ben",device="b"}),kai.Error.None)
+        testing.expect_value(t,test_grant(&a.l,team,&b.l,.Writer),kai.Error.None)
         // A connection beside it watches, and the push is told of on it.
         watcher:remote.Session
         if !testing.expect_value(t,remote.session_beside(&watcher,&a.l),kai.Error.None) {return}
@@ -245,7 +245,7 @@ a_session_outlives_what_its_path_does :: proc(t:^testing.T) {
         began:=time.tick_now()
         run:=thread.create_and_start_with_poly_data(&x,proc(x:^Push) {
             defer kai.thread_end()
-            x.moved,x.error=remote.publish(&x.a.l,&x.a.s,x.team,x.repo,"main",{},x.next,nil)
+            x.moved,x.error=remote.publish(&x.a.l,&x.a.s,x.repo,"main",{},x.next,nil)
             sync.atomic_store(&x.done,true)
         })
         for k in 0..<c.moves {
@@ -274,8 +274,8 @@ a_session_outlives_what_its_path_does :: proc(t:^testing.T) {
             if event.kind==.Refs {told=true;break}
         }
         testing.expectf(t,told,"%s: the watcher is told of the push",c.name)
-        testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,revision,nil),kai.Error.None)
-        testing.expect_value(t,remote.fetch_files(&b.l,&b.s,team,repo,revision),kai.Error.None)
+        testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,revision,nil),kai.Error.None)
+        testing.expect_value(t,remote.fetch_files(&b.l,&b.s,repo,revision),kai.Error.None)
         lacking,le:=remote.files_lacking(&b.s,revision)
         testing.expectf(t,le==.None && len(lacking)==0,"%s: and it is whole",c.name)
         links,_:=carried(&sv)
@@ -332,7 +332,7 @@ what_is_short_does_not_wait_for_what_is_long :: proc(t:^testing.T) {
     if !machine_open(t,&a,path_name(p,&sv),folder,"a") || !machine_open(t,&b,rig_name(&sv),folder,"b") {return}
     team,repo,ok:=rig_team(t,&a)
     if !ok {return}
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=b.identity.key,role=.Writer,name="Ben",device="b"}),kai.Error.None)
+    testing.expect_value(t,test_grant(&a.l,team,&b.l,.Writer),kai.Error.None)
     testing.expect_value(t,remote.watch(&b.l,team),kai.Error.None)
 
     Push :: struct {l:^remote.Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,next:kai.Revision,error:kai.Error,progress:remote.Progress,done:bool}
@@ -345,7 +345,7 @@ what_is_short_does_not_wait_for_what_is_long :: proc(t:^testing.T) {
     p.loss,p.delay,p.jitter=20,5000,2000
     run:=thread.create_and_start_with_poly_data(&push,proc(x:^Push) {
         defer kai.thread_end()
-        x.error=remote.push_head(x.l,x.s,x.team,x.repo,x.next,nil)
+        x.error=remote.push_head(x.l,x.s,x.repo,x.next,nil)
         sync.atomic_store(&x.done,true)
     })
     // The other machine: when each number arrived.

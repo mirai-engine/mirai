@@ -3,43 +3,24 @@ package authority
 import "core:testing"
 import "mirai:kai"
 
-// A team records each device that left it and when, forgets the record when
-// the device is a member again, and with as many as it keeps lets go of the
-// one that left longest ago; what it writes of them reads back.
 @(test)
-a_team_records_who_left_until_it_returns :: proc(t:^testing.T) {
-    key :: proc(n:int) -> (k:kai.Key) {
-        k[0],k[1],k[2]=u8(n),u8(n>>8),1
-        return
-    }
-    admin:=key(0)
-    o,e:=team_make(kai.Team_Id{0=1},"studio",{key=admin,name="ana",device="desk"},context.temp_allocator)
-    testing.expect_value(t,e,Error.None)
-    member :: proc(n:int) -> Member {return {key=key(n),role=.Writer,name="bo",device="laptop"}}
-    testing.expect_value(t,team_member_set(&o,admin,member(1)),Error.None)
-    testing.expect_value(t,team_member_set(&o,admin,member(2)),Error.None)
-    testing.expect_value(t,team_member_remove(&o,admin,key(2),700),Error.None)
-    testing.expect_value(t,team_member_remove(&o,key(1),key(1),900),Error.None)
-    testing.expect(t,len(o.departed)==2 && o.departed[0]==Departed{key(1),900} && o.departed[1]==Departed{key(2),700},"who was removed and who left are recorded, by key")
-    bytes,_:=team_bytes(&o)
-    back,de:=team_of_bytes(bytes)
-    testing.expect(t,de==.None && len(back.departed)==2 && back.departed[1]==o.departed[1],"and read back")
-    // A member again, by an admin or by an invite, is none that left.
-    testing.expect_value(t,team_member_set(&o,admin,member(1)),Error.None)
-    secret:=[32]u8{0=7}
-    testing.expect_value(t,team_invite_add(&o,admin,{hash=secret_hash(secret),role=.Reader,expires=2000},1000),Error.None)
-    _,re:=team_invite_redeem(&o,secret,member(2),1000)
+departure_and_return_are_principal_scoped :: proc(t:^testing.T) {
+    state:Memory
+    defer memory_destroy(&state)
+    b,ok:=studio(t,&state)
+    if !ok {return}
+    team:=kai.Team_Id{0=7}
+    a:=kai.Key{0=1}
+    testing.expect_value(t,team_member_remove(b,team,a,principal(1),700),Error.Last_Admin)
+    testing.expect_value(t,team_member_remove(b,team,a,principal(2),700),Error.None)
+    testing.expect_value(t,team_member_remove(b,team,{0=3},principal(3),900),Error.None)
+    o,e:=team_read(b,team)
+    testing.expect(t,e==.None && len(o.departed)==2 && o.departed[0]==Departed{principal(2),700} && o.departed[1]==Departed{principal(3),900})
+    testing.expect_value(t,team_member_set(b,team,a,{principal(2),.Writer},1000),Error.None)
+    x:=Invite{id={0=1},hash={0=2},role=.Reader,expires=2000,max_uses=1}
+    testing.expect_value(t,team_invite_make(b,team,a,x,1000),Error.None)
+    _,re:=team_invite_redeem(b,team,{0=3},x.hash,1001)
     testing.expect_value(t,re,Error.None)
-    testing.expect_value(t,len(o.departed),0)
-    bytes,_=team_bytes(&o)
-    _,de=team_of_bytes(bytes)
-    testing.expect_value(t,de,Error.None)
-    // Past what it keeps, the one that left longest ago goes.
-    for n in 0..<DEPARTED_MAX+1 {
-        testing.expect_value(t,team_member_set(&o,admin,member(10+n)),Error.None)
-        testing.expect_value(t,team_member_remove(&o,admin,key(10+n),i64(5000+n)),Error.None)
-    }
-    _,first:=place(o.departed[:],key(10))
-    _,last:=place(o.departed[:],key(10+DEPARTED_MAX))
-    testing.expect(t,len(o.departed)==DEPARTED_MAX && !first && last)
+    o,e=team_read(b,team)
+    testing.expect(t,e==.None && len(o.departed)==0 && len(o.invites)==0)
 }

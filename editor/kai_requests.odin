@@ -11,6 +11,7 @@ import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:kai/client"
 import "mirai:kai/remote"
 import "mirai:store"
 
@@ -26,7 +27,7 @@ import "mirai:store"
 Kai_Request_Kind :: enum u8 {
     None,
     Team_New,       // a team on a server, this device its first admin
-    Team_Add,       // the open project into a team, as a repository of it
+    Login,          // register or refresh the current user
     Repo_Remove,
     Branch_Remove, // a branch from the team
     Branch_Protect, // a branch of the team stays when main takes it in and nobody removes it, an admin's; or no longer
@@ -56,7 +57,9 @@ Kai_Request_Params :: struct {
     kind:Kai_Request_Kind,
     team:vcs.Team_Id,
     repo:vcs.Repo_Id,        // Repo_Remove, Branch_Remove, Branch_Protect, Repo_Access
-    access:ka.Access_Change, // Repo_Access; Team_Add: who the repository is for
+    user:vcs.Principal_Id,
+    invite:[16]u8,
+    access:authority.Visibility, // Repo_Access: who the repository is for
     key:vcs.Key,             // Member_Set, Member_Remove, Note: the member
     role:vcs.Role,           // Member_Set, Invite; Protect: the least role that changes the path
     keys:[]vcs.Key,          // Protect: the members that commit the path
@@ -75,13 +78,13 @@ Kai_Request_Params :: struct {
 }
 
 Kai_Request :: struct {
+    repo:vcs.Repo_Id,
     asked:Kai_Request_Params,
     state:Kai_Request_State, // atomic while its thread runs, which alone writes Ended
     thread:^thread.Thread,
     s:^store.Store,
-    local_repo:vcs.Repo_Id,  // Team_Add, Lock, Unlock: snapshotted on the main thread so the worker never reads or mutates the open workspace
+    local_repo:vcs.Repo_Id,  // Lock, Unlock: snapshotted on the main thread so the worker never reads or mutates the open workspace
     working:vcs.Revision,    // Lock: snapshotted on the main thread
-    root:string,             // Team_Add: snapshotted in arena on the main thread
     ticket:u64,              // of the call that waits for it (Call.kept); 0: the editor's own
     cancel:bool,             // atomic: every wait of its thread ends, as Kai closes
     arena:vmem.Arena,        // its texts and the locks it read
@@ -122,15 +125,13 @@ kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> st
     if kai_request_busy(s) {return "Kai asks the team's server something already: wait for its answer"}
     local_repo:vcs.Repo_Id
     working:vcs.Revision
-    root:string
     #partial switch params.kind {
     case .None: return "No request"
-    case .Team_Add,.Lock,.Unlock:
+    case .Lock,.Unlock:
         w:=kai_workspace(s)
         if w==nil {return kai_missing(s)}
         local_repo=w.repo.id
         working=vcs.repo_working(&w.repo)
-        root=w.root
     }
     q:=&t.request
     kai_request_end(q)
@@ -140,7 +141,6 @@ kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> st
     a:=vmem.arena_allocator(&q.arena)
     x:=&q.asked
     e:runtime.Allocator_Error
-    if !failed {q.root,e=strings.clone(root,a);failed=e!=nil}
     if !failed {x.server,e=strings.clone(params.server,a);failed=e!=nil}
     if !failed {x.text,e=strings.clone(params.text,a);failed=e!=nil}
     if !failed {x.note,e=slice.clone(params.note,a);failed=e!=nil}
@@ -191,44 +191,53 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
     a:=&q.asked
     switch a.kind {
     case .None:
-    case .Team_New: q.team=remote.machine_team_create(t,a.server,a.text,a.operator) or_return
-    case .Team_Add:
-        _,e:=ka.project_join_repo(q.local_repo,q.root,t,a.team,a.access.access.? or_else .Team)
-        return e
-    case .Repo_Access: return ka.repo_access_set(t,a.team,a.repo,a.access,&q.cancel)
-    case .Repo_Remove: return remote.machine_repo_remove(t,a.team,a.repo)
-    case .Branch_Remove:
-        said:=ka.team_branch_remove(q.s,t,{team=a.team,repo=a.repo},a.text,a.flag,&q.cancel) or_return
-        q.said,_=strings.clone(said,vmem.arena_allocator(&q.arena))
-    case .Branch_Protect: return ka.team_branch_protect(t,{team=a.team,repo=a.repo},a.text,a.flag,&q.cancel)
-    case .Protect: return ka.path_protect(t,a.team,a.repo,a.text,a.role,a.keys,a.flag,&q.cancel)
-    case .Member_Set:
-        o,_:=remote.machine_team(t,a.team) or_return
-        for m in o.members {
-            if m.key!=a.key {continue}
-            member:=m
-            member.role=a.role
-            return remote.machine_member_set(t,a.team,member)
+    case .Team_New:
+        if t.name=="" {t.why="name yourself and this device first";return .Invalid_Argument}
+        if e:=client.login(t,a.server,kai_handle(t),t.name,t.device,a.operator);e!=.None {
+            if e==.Unauthorized {t.why="Login refused. Check the server and operator secret."}
+            return e
         }
-        return .Missing
-    case .Member_Remove: return remote.machine_member_remove(t,a.team,a.key)
+        q.team=remote.machine_team_create(t,a.text,a.text) or_return
+    case .Login:
+        return client.login(t,a.server,a.text,t.name,t.device,a.operator)
+    case .Repo_Access:
+        if a.text!="" {
+            if a.flag {return client.repo_member_remove(t,a.repo,a.text)}
+            return client.repo_member_set(t,a.repo,a.text,a.role)
+        }
+        if a.user=={} {return client.repo_visibility_set(t,a.repo,a.access)}
+        if a.flag {return remote.machine_repo_member_remove(t,a.repo,a.user)}
+        return remote.machine_repo_member_set(t,a.repo,{a.user,a.role})
+    case .Repo_Remove: return remote.machine_repo_delete(t,a.repo)
+    case .Branch_Remove:
+        said:=ka.team_branch_remove(q.s,t,{server=t.server,repo=a.repo},a.text,a.flag,&q.cancel) or_return
+        q.said,_=strings.clone(said,vmem.arena_allocator(&q.arena))
+    case .Branch_Protect: return ka.team_branch_protect(t,{server=t.server,repo=a.repo},a.text,a.flag,&q.cancel)
+    case .Protect: return ka.path_protect(t,a.repo,a.text,a.role,a.keys,a.flag,&q.cancel)
+    case .Member_Set: return remote.machine_team_member_set(t,a.team,{a.user,a.role})
+    case .Member_Remove: return remote.machine_team_member_remove(t,a.team,a.user)
     case .Invite:
-        text:=remote.machine_invite(t,a.team,a.role,a.text,a.seconds) or_return
+        text:=remote.machine_invite_make(t,client.team_scope(a.team),a.role,a.seconds,label=a.text) or_return
         q.secret_length=copy(q.secret[:],text)
-    case .Join: q.team=remote.machine_join(t,a.text) or_return
+    case .Join:
+        server:=a.server!=""?a.server:t.server!=""?t.server:vcs.default_server()
+        h,n,d:=client.account_defaults(t,kai_handle(t),t.name,t.device)
+        result:=remote.machine_invite_redeem(t,server,a.text,h,n,d) or_return
+        if result.scope.kind==.Team {q.team=vcs.Team_Id(result.scope.id)}
+        else {q.repo=vcs.Repo_Id(result.scope.id)}
     case .Invite_Drop,.Token,.Token_Drop:
         server:=remote.machine_server(t,a.team) or_return
         se:remote.Session
-        remote.machine_connect(t,a.team,&se) or_return
+        remote.machine_connect(t,&se) or_return
         defer remote.session_close(&se)
         e:vcs.Error
         #partial switch a.kind {
-        case .Invite_Drop: e=remote.invite_drop(&se,a.team,a.hash)
+        case .Invite_Drop: e=remote.invite_drop(&se,client.team_scope(a.team),a.invite)
         case .Token_Drop: e=remote.token_drop(&se,a.team,a.hash)
         case .Token:
             secret:[32]u8
             if secret,e=remote.token_make(&se,a.team,a.scopes,a.text,a.seconds);e==.None {
-                q.secret_length=copy(q.secret[:],remote.invite_text(server,a.team,secret,remote.TOKEN_MARK))
+                q.secret_length=copy(q.secret[:],remote.token_text(server,a.team,secret,remote.TOKEN_MARK))
             }
         }
         if e!=.None {return remote.machine_said(t,&se,e)}
@@ -257,7 +266,7 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
         return e
     case .Note:
         se:remote.Session
-        remote.machine_connect(t,a.team,&se) or_return
+        remote.machine_connect(t,&se) or_return
         defer remote.session_close(&se)
         delivered,e:=remote.note(&se,a.team,a.key,a.note)
         if e!=.None {return remote.machine_said(t,&se,e)}
@@ -292,7 +301,8 @@ kai_request_poll :: proc(s:^Session) {
         case .Join:
             if q.ticket==0 {
                 t.fields.invite_length=0
-                kai_team_screen_set(s,Kai_Team_Entry{team=q.team})
+                if q.team!={} {kai_team_screen_set(s,Kai_Team_Entry{team=q.team})}
+                else {kai_team_screen_set(s,Kai_Team_Cards{})}
             }
         case .Note:
             if a.offer!=0 {collab_invite_sent(s,a.key,a.offer)}
@@ -309,4 +319,10 @@ kai_request_poll :: proc(s:^Session) {
     for path in q.refused {taken=kai_lock_refused(s,path) || taken}
     if q.error==.Locked && taken {return}
     if q.error!=.None {notify(s,fmt.tprintf("Kai: %s",string(q.why[:q.why_length])))}
+}
+
+kai_handle :: proc(t:^remote.Machine) -> string {
+    if t.handle!="" {return t.handle}
+    if authority.handle_valid(t.name) {return t.name}
+    return ""
 }

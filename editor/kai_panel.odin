@@ -5,13 +5,14 @@ import "core:mem"
 import "core:strings"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
+import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:ui"
 
 // The Kai tab of the left panel, in two views. Changes: how the team's server
 // and the working copy stand against main, the working commit with its
 // description, the actions in the order of the flow (Commit on this machine,
-// which the editor then backs up on the server by itself, Publish,
+// which the editor then backs up on the server by itself, Push,
 // Pull), the job with the server, what the commit changed with each file's check of
 // whether Commit takes it and its lock in the team, a file in conflict
 // unfolded into its fields with the side each takes, the branches (the
@@ -102,7 +103,7 @@ kai_panel_build :: proc(s:^Session) {
         }
         if len(v.files)==0 {kai_line(ctx,"No file changed since the last commit.","text_faint")}
         kai_locks_build(s)
-        shared:=t!=nil && t.view.team>=0
+        shared:=t!=nil && t.view.link.repo!={}
         mark_count:=len(v.branches)+(shared?len(t.view.shared):0)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(KAI_HEAD),gap=6,align_y=.Center,padding={0,0,KAI_ROW_PAD,0}}) {
             ui.label(ctx,"BRANCHES",ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"))
@@ -216,15 +217,16 @@ kai_status_build :: proc(s:^Session) {
     t:=s.kai.team
     v:=&s.kai.state.view
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=8,align_y=.Center,padding={KAI_ROW_PAD,0,0,0}}) {
-        if t!=nil && t.view.team>=0 {
-            kai_server_chip(ctx,&t.view,t.view.team,ui.id(ctx,"kai_server"))
+        if t!=nil && t.view.link.repo!={} {
+            if t.view.team>=0 {kai_server_chip(ctx,&t.view,t.view.team,ui.id(ctx,"kai_server"))}
+            else {kai_chip(ctx,ui.id(ctx,"kai_server"),remote.server_host(t.machine.server),"text_faint",grow=true,bare=true)}
         } else {
-            kai_chip(ctx,ui.id(ctx,"kai_server"),"Local only: in no team yet","text_faint",tip="Commits stay on this machine until a publish puts the project in a team",grow=true,bare=true)
+            kai_chip(ctx,ui.id(ctx,"kai_server"),"Local only: in no team yet","text_faint",tip="Commits stay on this machine until a push puts the project in a team",grow=true,bare=true)
         }
         if v.sync_text!="" {kai_chip(ctx,ui.id(ctx,"kai_sync"),v.sync_text,v.sync_tone,tip=v.sync_tip)}
         if v.waiting!="" {kai_chip(ctx,ui.id(ctx,"kai_waiting"),"Files not written","danger",tip=v.waiting)}
         if v.skipped!="" {kai_chip(ctx,ui.id(ctx,"kai_skipped"),"Not all versioned","text_faint",tip=v.skipped)}
-        if t!=nil && t.view.team>=0 {
+        if t!=nil && t.view.link.repo!={} {
             #partial switch state,bytes,why:=kai_watch_backup(&t.watch);state {
             case .Running: kai_chip(ctx,ui.id(ctx,"kai_backup"),"Backing up","accent",tip=fmt.tprintf("The newest commit goes up to the team's server: %s so far",base.bytes_text(bytes)))
             case .Waiting: kai_chip(ctx,ui.id(ctx,"kai_backup"),"Not backed up","danger",tip=fmt.tprintf("The newest commit is on this machine alone: %s",why))
@@ -233,10 +235,10 @@ kai_status_build :: proc(s:^Session) {
     }
 }
 
-// The actions in the order of the flow: Commit, then Publish to the branch and
-// Pull; each disabled one says why on hover. A publish refused because
-// the branch moved meanwhile offers to pull and publish again. A project in no team
-// yet publishes into one of this machine's teams, Public or Private.
+// The actions in the order of the flow: Commit, then Push to the branch and
+// Pull; each disabled one says why on hover. A push refused because
+// the branch moved meanwhile offers to pull and push again. A project in no team
+// yet pushes into one of this machine's teams, Public or Private.
 @(private)
 kai_actions_build :: proc(s:^Session,typed:string) {
     ctx:=s.gui.ctx
@@ -251,26 +253,26 @@ kai_actions_build :: proc(s:^Session,typed:string) {
     }
     commit_why:=""
     if !changed && typed=="" && v.description=="" {commit_why="Nothing to commit: no file changed and nothing describes the commit"}
-    if t==nil || t.view.team<0 {
+    if t==nil || t.view.link.repo=={} {
         if kai_action(ctx,"kai_commit","Commit","accent",commit_why,"Commits your changes on this machine; it needs no server") {kai_commit_click(s,typed)}
-        kai_publish_first_build(s,typed)
+        kai_push_first_build(s,typed)
         return
     }
     j:=&t.job
     busy:=kai_job_busy(j)
-    server_why:=busy?"A job with the team's server runs: wait for it, or cancel it":t.view.lines[t.view.team].offline
+    server_why:=busy?"A job with the team's server runs: wait for it, or cancel it":t.view.team>=0?t.view.lines[t.view.team].offline:""
     target:vcs.Revision
     for b in t.view.shared {
         if b.by=={} && b.name==v.shared {target=b.target;break}
     }
     up_to_date:=!changed && typed=="" && v.description=="" && v.parent_revision!={} && target==v.parent_revision
-    publish_why:=server_why
+    push_why:=server_why
     role:=kai_role(t)
     switch {
-    case v.branch=="": publish_why="The workspace is on no branch: New branch makes one here"
-    case up_to_date: publish_why="The team's branch is this copy already"
-    case role<.Writer: publish_why="Only a writer of the repository publishes; your changes stay on this machine: an admin of the team can make you one"
-    case conflicts: publish_why="Resolve the files in conflict first"
+    case v.branch=="": push_why="The workspace is on no branch: New branch makes one here"
+    case up_to_date: push_why="The team's branch is this copy already"
+    case role<.Writer: push_why="Only a writer of the repository pushes; your changes stay on this machine: an admin of the team can make you one"
+    case conflicts: push_why="Resolve the files in conflict first"
     }
     pull_why:=server_why
     if !busy && ka.sync_behind(v.sync) && v.main_here {pull_why=""}
@@ -278,19 +280,19 @@ kai_actions_build :: proc(s:^Session,typed:string) {
         if kai_action(ctx,"kai_commit","Commit","accent",commit_why,"Commits your changes on this machine and backs them up on the team's server when it answers; what the team shares does not move") {kai_commit_click(s,typed)}
     }
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-        if kai_action(ctx,"kai_publish",up_to_date?"Up to date":v.publish,"accent",publish_why,"Commits and moves the branch for the whole team") {
-            kai_ask(s,"kai.publish",`{{"description":%s}}`,kai_quote(typed))
+        if kai_action(ctx,"kai_push",up_to_date?"Up to date":v.push,"accent",push_why,"Commits and moves the branch for the whole team") {
+            kai_ask(s,"kai.push",`{{"description":%s}}`,kai_quote(typed))
         }
-        if kai_action(ctx,"kai_pull","Pull","field",pull_why,"Takes the team's branch into this copy, main while it is not published: local edits and commits stay") {kai_ask(s,"kai.pull","{{}}")}
+        if kai_action(ctx,"kai_pull","Pull","field",pull_why,"Takes the team's branch into this copy, main while it is not pushed: local edits and commits stay") {kai_ask(s,"kai.pull","{{}}")}
     }
-    if j.state==.Failed && j.reason==.Stale && j.kind==.Publish {kai_stale_build(s,typed)}
+    if j.state==.Failed && j.reason==.Stale && j.kind==.Push {kai_stale_build(s,typed)}
 }
 
 // One step of undo or redo, as the buttons ask it.
 @(private)
 kai_undo_click :: proc(s:^Session,redo:bool) {
     done,message:=kai_undo(s,1,"",redo)
-    if message=="" && done.published {message="A commit this took back is published: the team's server still holds it, and Pull brings it again"}
+    if message=="" && done.pushed {message="A commit this took back is pushed: the team's server still holds it, and Pull brings it again"}
     if message!="" {notify(s,message)}
 }
 
@@ -301,48 +303,43 @@ kai_commit_click :: proc(s:^Session,typed:string) {
     if ok {s.kai.state.description_length=0}
 }
 
-// A publish refused because someone published the branch meanwhile: Pull and
-// publish again does both in one job, Pull takes it alone.
+// A push refused because someone pushed the branch meanwhile: Pull and
+// push again does both in one job, Pull takes it alone.
 @(private)
 kai_stale_build :: proc(s:^Session,typed:string) {
     ctx:=s.gui.ctx
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,padding={10,6,6,10},fill=ui.tone(ctx,"accent_soft"),stroke=ui.tone(ctx,"accent"),stroke_width=1,radius=ui.metric(ctx,"radius_control")}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),gap=6,align_y=.Center}) {
-            ui.label(ctx,"Someone published meanwhile",ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
+            ui.label(ctx,"Someone pushed meanwhile",ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
             if ui.icon_button(ctx,ui.id(ctx,"kai_stale_dismiss"),.Cross,22,"ghost","Dismiss").clicked {kai_ask(s,"kai.cancel","{{}}")}
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={0,0,4,0}}) {
             ui.text(ctx,"The branch moved on the server since this copy saw it. A pull takes it in; what you changed stays.",ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted")),ui.GROW)
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,padding={0,0,4,0}}) {
-            if kai_action(ctx,"kai_publish_retry","Pull and publish again","accent","") {kai_ask(s,"kai.publish",`{{"description":%s,"retry":true}}`,kai_quote(typed))}
-            if ui.button(ctx,ui.id(ctx,"kai_stale_pull"),{label="Pull",variant="field",height=ui.metric(ctx,"control"),tip="Takes it into this copy without publishing"}).clicked {kai_ask(s,"kai.pull","{{}}")}
+            if kai_action(ctx,"kai_push_retry","Pull and push again","accent","") {kai_ask(s,"kai.push",`{{"description":%s,"retry":true}}`,kai_quote(typed))}
+            if ui.button(ctx,ui.id(ctx,"kai_stale_pull"),{label="Pull",variant="field",height=ui.metric(ctx,"control"),tip="Takes it into this copy without pushing"}).clicked {kai_ask(s,"kai.pull","{{}}")}
         }
     }
 }
 
-// The first publish of a project in no team: the team it goes into, Private or
-// Public, and Publish. With no team, where one is made.
+// The first push of a project in no team: the team it goes into, Private or
+// Public, and Push. With no team, where one is made.
 @(private)
-kai_publish_first_build :: proc(s:^Session,typed:string) {
+kai_push_first_build :: proc(s:^Session,typed:string) {
     ctx:=s.gui.ctx
     t:=s.kai.team
     if t==nil {
-        if ui.button(ctx,ui.id(ctx,"kai_share_open"),{label="Share with a team",variant="ghost",width=-1,center=true}).clicked {kai_team_open(s)}
+        if ui.button(ctx,ui.id(ctx,"kai_share_open"),{label="Share project",variant="ghost",width=-1,center=true}).clicked {kai_team_open(s)}
         return
     }
     v:=&t.view
-    if len(v.teams)==0 {
-        kai_line(ctx,"Make or join a team in Projects -> Teams to publish this project to your other machines and your team.","text_faint")
-        return
-    }
     f:=&t.fields
-    t.publish_team=clamp(t.publish_team,0,len(v.teams)-1)
-    target:=&v.teams[t.publish_team]
+    t.push_team=clamp(t.push_team,0,len(v.teams))
     ui.spacer(ctx,0,2)
-    kai_head(ctx,"PUBLISH TO A TEAM",-1)
+    kai_head(ctx,"PUSH TO",-1)
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-        ui.dropdown(ctx,ui.id(ctx,"kai_publish_team"),{list=v.team_names},&t.publish_team,{width=-1,height=ui.metric(ctx,"control")})
+        ui.dropdown(ctx,ui.id(ctx,"kai_push_team"),{list=v.team_names},&t.push_team,{width=-1,height=ui.metric(ctx,"control")})
     }
     kai_head(ctx,"SOURCE CODE ACCESS",-1)
     if pick:=kai_buttons(s,"kai_visibility",{"Private","Public"},active=f.public?1:0);pick>=0 {f.public=pick==1}
@@ -350,8 +347,8 @@ kai_publish_first_build :: proc(s:^Session,typed:string) {
     if kai_job_busy(&t.job) {why="A job with the team's server runs: wait for it, or cancel it"}
     st:=s.kai.state
     if st.view.branch=="" {why="The workspace is on no branch: New branch makes one here"}
-    if kai_action(ctx,"kai_publish",st.view.publish,"accent",why,f.public?"Anyone can read the project source and history":"Only team members with access can read the source") {
-        kai_ask(s,"kai.publish",`{{"description":%s,"team":%s,"access":%s}}`,kai_quote(typed),kai_quote(team_hex(target.id)),kai_quote(f.public?"public":"team"))
+    if kai_action(ctx,"kai_push",st.view.push,"accent",why,f.public?"Anyone can read the project source and history":"Only people with access can read the source") {
+        kai_ask(s,"kai.push",`{{"description":%s,"team":%s,"access":%s}}`,kai_quote(typed),kai_quote(t.push_team==0?"":team_hex(v.teams[t.push_team-1].id)),kai_quote(f.public?"public":"private"))
     }
 }
 
@@ -455,7 +452,7 @@ kai_lock_button :: proc(s:^Session,file:^Kai_File,on:bool) {
         if ui.icon_button(ctx,id,lock,KAI_LOCK_SIDE,"ghost","Locked by you: release it",ui.tone(ctx,"accent")).clicked {kai_ask(s,"kai.lock",`{{"files":[%s],"release":true}}`,kai_quote(file.path))}
     case file.locked_by!="":
         if ui.box(ctx,{width=ui.fixed(KAI_LOCK_SIDE),height=ui.fixed(KAI_LOCK_SIDE),align_x=.Center,align_y=.Center}) {ui.icon(ctx,lock,ui.tone(ctx,"danger"),12)}
-    case on && t!=nil && t.view.team>=0 && file.mark!='D':
+    case on && t!=nil && t.view.link.repo!={} && file.mark!='D':
         if ui.icon_button(ctx,id,lock,KAI_LOCK_SIDE,"ghost","Lock it: the team sees you edit this file",ui.tone(ctx,"text_faint")).clicked {kai_ask(s,"kai.lock",`{{"files":[%s]}}`,kai_quote(file.path))}
     case: ui.spacer(ctx,KAI_LOCK_SIDE,KAI_LOCK_SIDE)
     }

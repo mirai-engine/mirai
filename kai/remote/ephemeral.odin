@@ -12,22 +12,21 @@ Ephemeral_Ref :: struct {
 }
 
 // Push the objects first with push. Only the author may renew or move a draft.
-ephemeral_set :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string,
+ephemeral_set :: proc(l:^Session,repo:kai.Repo_Id,name:string,
                       revision:kai.Revision,seconds:u32) -> kai.Error {
     if revision=={} || seconds==0 || seconds>kai.EPHEMERAL_SECONDS_MAX {return .Invalid_Argument}
-    return ephemeral_write(l,team,repo,name,revision,seconds)
+    return ephemeral_write(l,repo,name,revision,seconds)
 }
 
-ephemeral_drop :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string) -> kai.Error {
-    return ephemeral_write(l,team,repo,name,{},0)
+ephemeral_drop :: proc(l:^Session,repo:kai.Repo_Id,name:string) -> kai.Error {
+    return ephemeral_write(l,repo,name,{},0)
 }
 
 @(private)
-ephemeral_write :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string,
+ephemeral_write :: proc(l:^Session,repo:kai.Repo_Id,name:string,
                         revision:kai.Revision,seconds:u32) -> kai.Error {
-    if team=={} || repo=={} || !kai.branch_name_valid(name) {return .Invalid_Argument}
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+    if repo=={} || !kai.branch_name_valid(name) {return .Invalid_Argument}
+    w:=body_make(repo)
     if seconds>0 {
         kai.write_value(&w,revision)
         kai.write_value(&w,u32le(seconds))
@@ -39,14 +38,13 @@ ephemeral_write :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string
 }
 
 // Results and their names live in the temporary allocator.
-ephemeral_list :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:="") -> (
+ephemeral_list :: proc(l:^Session,repo:kai.Repo_Id,name:="") -> (
     list:[]Ephemeral_Ref,error:kai.Error,
 ) {
-    if team=={} || repo=={} || name!="" && !kai.branch_name_valid(name) {
+    if repo=={} || name!="" && !kai.branch_name_valid(name) {
         return nil,.Invalid_Argument
     }
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+    w:=body_make(repo)
     kai.write_sized(&w,name)
     answer:=send(l,.Ephemeral_List,&w) or_return
     r:=kai.Reader{data=answer}
@@ -69,11 +67,11 @@ ephemeral_list :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:="") ->
     return out,.None
 }
 
-ephemeral_get :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string) -> (
+ephemeral_get :: proc(l:^Session,repo:kai.Repo_Id,name:string) -> (
     ref:Ephemeral_Ref,error:kai.Error,
 ) {
     if name=="" {return {},.Invalid_Argument}
-    list:=ephemeral_list(l,team,repo,name) or_return
+    list:=ephemeral_list(l,repo,name) or_return
     if len(list)==0 {return {},.Missing}
     return list[0],.None
 }

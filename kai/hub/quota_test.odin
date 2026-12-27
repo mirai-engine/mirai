@@ -28,8 +28,7 @@ quotas_stop_writes_and_keep_what_is_published :: proc(t:^testing.T) {
     defer machine_close(&b)
     _,outside:=remote.team_usage(&b.l,team)
     testing.expect_value(t,outside,kai.Error.Unauthorized)
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=b.identity.key,role=.Reader,
-        name="Ben",device="desk"}),kai.Error.None)
+    testing.expect_value(t,test_grant(&a.l,team,&b.l,.Reader),kai.Error.None)
     key:=store.Hash{0=1}
     testing.expect_value(t,remote.watch(&a.l,team),kai.Error.None)
     testing.expect_value(t,remote.cache_holds(&a.l,team,key),kai.Error.None)
@@ -42,7 +41,7 @@ quotas_stop_writes_and_keep_what_is_published :: proc(t:^testing.T) {
     kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
     for quota in ([3]i64{0,1<<20,0}) {
         sv.options.cache_quota=quota
-        put:=remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:])
+        put:=remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team)
         _,set:=remote.cache_put(&a.l,team,key,output)
         usage,e:=remote.team_usage(&b.l,team)
         testing.expect(t,e==.None && usage.repo_limit==QUOTA && i64(usage.cache_limit)==quota)
@@ -53,7 +52,7 @@ quotas_stop_writes_and_keep_what_is_published :: proc(t:^testing.T) {
         }
         testing.expect(t,put==.None && set==.None && usage.cache_bytes>0)
         sv.options.cache_quota=1
-        testing.expect_value(t,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]),kai.Error.No_Space)
+        testing.expect_value(t,remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team),kai.Error.No_Space)
         for part in ([]string{"build cache","team cache","--cache-quota"}) {
             testing.expectf(t,strings.contains(a.l.why,part),"%s names %s",a.l.why,part)
         }
@@ -66,20 +65,20 @@ quotas_stop_writes_and_keep_what_is_published :: proc(t:^testing.T) {
     testing.expect(t,se==.None && stats.entries==0)
 
     rev:=rig_commit(t,&a.s,&a.identity,{{"readme","preserved"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,rev,nil),kai.Error.None)
-    _,move:=remote.branch_move(&a.l,team,repo,"main",{},rev)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,rev,nil),kai.Error.None)
+    _,move:=remote.branch_move(&a.l,repo,"main",{},rev)
     testing.expect_value(t,move,kai.Error.None)
     sv.options.quota=128
-    _,he:=remote.head_set(&a.l,team,repo,rev)
+    _,he:=remote.head_set(&a.l,repo,rev)
     testing.expect_value(t,he,kai.Error.No_Space)
-    _,me:=remote.branch_move(&a.l,team,repo,"other",{},rev)
+    _,me:=remote.branch_move(&a.l,repo,"other",{},rev)
     testing.expect_value(t,me,kai.Error.No_Space)
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,chunks[:]),kai.Error.No_Space)
+    testing.expect_value(t,remote.put(&a.l,&a.s,repo,chunks[:]),kai.Error.No_Space)
     dest:=fmt.tprintf("%s/export",folder)
     os.make_directory(dest)
     exported:kai.Tree_Export
     defer kai.export_free(&exported)
-    testing.expect_value(t,remote.export_revision(&b.l,&b.s,team,repo,rev,dest,nil,&exported),
+    testing.expect_value(t,remote.export_revision(&b.l,&b.s,repo,rev,dest,nil,&exported),
                          kai.Error.None)
     file,read:=os.read_entire_file(fmt.tprintf("%s/readme",dest),context.temp_allocator)
     testing.expect(t,read==nil && string(file)=="preserved")
@@ -111,13 +110,13 @@ a_disk_at_its_reserve_stops_what_fills_it_alone :: proc(t:^testing.T) {
     defer machine_close(&a)
     team,repo,_:=rig_team(t,&a)
     one:=rig_commit(t,&a.s,&a.identity,{{"readme","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,one,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,one,nil),kai.Error.None)
     output,_:=store.put(&a.s,{1,2,3})
     store.commit(&a.s)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
     held,later:=store.Hash{0=1},store.Hash{0=2}
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
     _,ce:=remote.cache_put(&a.l,team,held,output)
     testing.expect_value(t,ce,kai.Error.None)
     two:=rig_commit(t,&a.s,&a.identity,{{"readme","two"}},{one})
@@ -129,9 +128,9 @@ a_disk_at_its_reserve_stops_what_fills_it_alone :: proc(t:^testing.T) {
         testing.expectf(t,e==.No_Space && l.refusal==.Full && strings.contains(l.why,"disk"),
                         "%v %v %s",e,l.refusal,l.why,loc=loc)
     }
-    refused(t,&a.l,remote.push(&a.l,&a.s,team,repo,two,{one}))
-    refused(t,&a.l,remote.put(&a.l,&a.s,team,repo,rig_chunks(t,&a.s,two)))
-    refused(t,&a.l,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]))
+    refused(t,&a.l,remote.push(&a.l,&a.s,repo,two,{one}))
+    refused(t,&a.l,remote.put(&a.l,&a.s,repo,rig_chunks(t,&a.s,two)))
+    refused(t,&a.l,remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team))
     _,ce=remote.cache_put(&a.l,team,later,output)
     refused(t,&a.l,ce)
     sync.mutex_lock(&said.lock)
@@ -140,23 +139,46 @@ a_disk_at_its_reserve_stops_what_fills_it_alone :: proc(t:^testing.T) {
 
     outputs:[1]store.Hash
     testing.expect(t,remote.cache_get(&a.l,team,{held},outputs[:])==.None && outputs[0]==output)
-    _,me:=remote.branch_move(&a.l,team,repo,"main",{},one)
+    _,me:=remote.branch_move(&a.l,repo,"main",{},one)
     testing.expect_value(t,me,kai.Error.None)
     dest:=fmt.tprintf("%s/export",folder)
     os.make_directory(dest)
     exported:kai.Tree_Export
     defer kai.export_free(&exported)
-    testing.expect_value(t,remote.export_revision(&a.l,&a.s,team,repo,one,dest,nil,&exported),kai.Error.None)
-    testing.expect_value(t,remote.lock_set(&a.l,team,repo,"new.png",{}),kai.Error.None)
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=kai.identity_make().key,role=.Reader,name="Ben",
-                                                       device="desk"}),kai.Error.None)
+    testing.expect_value(t,remote.export_revision(&a.l,&a.s,repo,one,dest,nil,&exported),kai.Error.None)
+    testing.expect_value(t,remote.lock_set(&a.l,repo,"new.png",{}),kai.Error.None)
+    testing.expect_value(t,remote.team_member_set(&a.l,team,{kai.random_id(kai.Principal_Id),.Reader}),kai.Error.None)
     spare:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=spare,name="spare"}),kai.Error.None)
-    testing.expect_value(t,remote.repo_remove(&a.l,team,spare),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=spare,name="spare"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_delete(&a.l,spare),kai.Error.None)
     removed,pe:=remote.cache_purge(&a.l,team,0)
     testing.expect(t,pe==.None && removed==1)
     testing.expect_value(t,server_sweep(&sv).incomplete,0)
 
     sv.options.disk_reserve=1
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,two,{one}),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,two,{one}),kai.Error.None)
+}
+
+@(test)
+host_plan_limits_follow_the_owner :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-plan")
+    sv:Server
+    team:=kai.random_id(kai.Team_Id)
+    plan:=Extension{data=&team,quota=proc(data:rawptr,id:[16]u8) -> (i64,i64) {
+        if id==([16]u8)((^kai.Team_Id)(data)^) {return 512,2048}
+        return 0,-1
+    }}
+    if !rig_start(t,&sv,folder,{extension=plan}) {return}
+    defer server_stop(&sv)
+    a:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"admin") {return}
+    defer machine_close(&a)
+    testing.expect_value(t,test_team(&a.l,team,"studio","Ana","PC",{}),kai.Error.None)
+    usage,ue:=remote.team_usage(&a.l,team)
+    testing.expect(t,ue==.None && usage.repo_limit==512 && usage.cache_limit==2048)
+    user:=test_user(&a.l)
+    _,denied:=team_room(&sv,kai.Team_Id(user),.Repos)
+    testing.expect_value(t,denied,kai.Refusal.Full)
+    room,accepted:=team_room(&sv,team,.Repos)
+    testing.expect(t,accepted==.None && room==512)
 }

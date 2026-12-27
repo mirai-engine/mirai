@@ -37,31 +37,28 @@ Announcement :: struct {
 }
 
 // Hosts a session of repo at revision, on the endpoint node, as l says, which
-// watches team: it lives as long as l.
-live_open :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision,node:transport.Key) -> kai.Error {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+// watches the repo or its team. The session lives as long as l.
+live_open :: proc(l:^Session,repo:kai.Repo_Id,revision:kai.Revision,node:transport.Key) -> kai.Error {
+    w:=body_make(repo)
     kai.write_value(&w,revision)
     kai.write_value(&w,node)
     answer:=send(l,.Session_Open,&w) or_return
     if len(answer)!=0 {return session_fail(l,.Corrupt)}
-    if h:=l.held;h!=nil && h.team==team {h.live={repo=repo,revision=revision,node=node}}
+    if h:=l.held;h!=nil {h.live={repo=repo,revision=revision,node=node}}
     return .None
 }
 
-live_close :: proc(l:^Session,team:kai.Team_Id) -> kai.Error {
-    w:=body_make(team)
+live_close :: proc(l:^Session,repo:kai.Repo_Id) -> kai.Error {
+    w:=body_make(repo)
     answer:=send(l,.Session_Close,&w) or_return
     if len(answer)!=0 {return session_fail(l,.Corrupt)}
-    if h:=l.held;h!=nil && h.team==team {h.live={}}
+    if h:=l.held;h!=nil {h.live={}}
     return .None
 }
 
-// The sessions open in repo (zero: in every repository of team this device has
-// a role of its own in), in allocator.
-live_list :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (list:[]Live_Session,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+// The sessions open in repo, in allocator.
+live_list :: proc(l:^Session,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (list:[]Live_Session,error:kai.Error) {
+    w:=body_make(repo)
     answer:=send(l,.Session_List,&w) or_return
     if len(answer)<1 || len(answer)!=1+int(answer[0])*size_of(Live_Session) {return nil,session_fail(l,.Corrupt)}
     out,me:=make([]Live_Session,int(answer[0]),allocator)
@@ -80,9 +77,8 @@ Presence :: struct #packed {
 // connections of each watch team now, in allocator: Unauthorized when this
 // device has no role of its own there. A watching session is told when one
 // goes online or offline (Event Presence) and reads this again.
-presence :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (list:[]Presence,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+presence :: proc(l:^Session,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (list:[]Presence,error:kai.Error) {
+    w:=body_make(repo)
     answer:=send(l,.Presence,&w) or_return
     if len(answer)<2 {return nil,session_fail(l,.Corrupt)}
     count:=int(answer[0])|int(answer[1])<<8
@@ -96,9 +92,8 @@ presence :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=context
 // Joins the session host keeps in repo from the endpoint node: the server
 // tells the host of this machine (Session_Meet), this machine of the host, and
 // introduces the two endpoints.
-live_join :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,host:kai.Key,node:transport.Key) -> (p:Live_Peer,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+live_join :: proc(l:^Session,repo:kai.Repo_Id,host:kai.Key,node:transport.Key) -> (p:Live_Peer,error:kai.Error) {
+    w:=body_make(repo)
     kai.write_value(&w,host)
     kai.write_value(&w,node)
     answer:=send(l,.Session_Join,&w) or_return
@@ -108,7 +103,7 @@ live_join :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,host:kai.Key,node
     p.node=kai.read_value(&r,transport.Key)
     if r.short || r.at!=len(answer) || role>u8(max(kai.Role)) || p.node=={} {return {},session_fail(l,.Corrupt)}
     p.repo,p.role=repo,kai.Role(role)
-    if h:=l.held;h!=nil && h.team==team && (h.live.repo=={} || h.live.host!={}) {
+    if h:=l.held;h!=nil && (h.live.repo=={} || h.live.host!={}) {
         h.live={repo=repo,host=host,node=node,peer=p.node}
     }
     return p,.None

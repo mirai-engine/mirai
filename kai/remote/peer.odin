@@ -40,10 +40,9 @@ PEER_CHUNKS_MAX :: 1<<20     // chunks of a checkout a machine serves to members
 // Tells the server, on the connection that watches team, that this machine
 // holds the files of revision of repo whole and lets in the members it is told
 // of; revision zero: it serves none.
-holds :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision) -> kai.Error {
+holds :: proc(l:^Session,repo:kai.Repo_Id,revision:kai.Revision) -> kai.Error {
     if l.c==nil {return .Unreachable}
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+    w:=body_make(repo)
     kai.write_value(&w,revision)
     _,e:=send(l,.Holds,&w)
     return e
@@ -51,10 +50,9 @@ holds :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision
 
 // The members online that lock the files of revision of repo, into out: the
 // server told each to let the link of l in.
-sources :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision,out:^[kai.SOURCES_MAX]kai.Source) -> (n:int,error:kai.Error) {
+sources :: proc(l:^Session,repo:kai.Repo_Id,revision:kai.Revision,out:^[kai.SOURCES_MAX]kai.Source) -> (n:int,error:kai.Error) {
     if l.c==nil {return 0,.Unreachable}
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+    w:=body_make(repo)
     kai.write_value(&w,revision)
     answer:=send(l,.Sources,&w) or_return
     if len(answer)<1 || int(answer[0])>kai.SOURCES_MAX || len(answer)!=1+int(answer[0])*size_of(kai.Source) {return 0,session_fail(l,.Corrupt)}
@@ -81,7 +79,6 @@ source_open :: proc(x:^Session,l:^Session,source:kai.Source,cancel:^bool=nil) ->
 Share :: struct {
     l:^Session,
     s:^store.Store,
-    team:kai.Team_Id,
     repo:kai.Repo_Id,
     addresses:[]store.Hash,
     stop:bool,                // atomic: the download ended, every source lets go
@@ -103,11 +100,11 @@ Share_Job :: struct {
 // Brings the chunks at addresses, as get does, a large count of them from
 // several sources at once.
 @(private)
-get_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash,from:kai.Revision) -> kai.Error {
+get_shared :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash,from:kai.Revision,cache:=kai.Team_Id{}) -> kai.Error {
     addresses:=addresses
-    if len(addresses)<SHARE_MIN || l.server=="" {return get(l,s,team,repo,addresses,lacking)}
+    if repo==kai.CACHE || len(addresses)<SHARE_MIN || l.server=="" {return get(l,s,repo,addresses,lacking,cache)}
     if repo!=kai.CACHE && !l.unpacked {
-        packed_get(l,s,team,repo,addresses) or_return
+        packed_get(l,s,repo,addresses) or_return
         left:=make([dynamic]store.Hash,context.temp_allocator)
         for a in addresses {
             if !store.chunk_here(s,a) {append(&left,a)}
@@ -115,7 +112,7 @@ get_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,a
         if len(left)==0 {return .None}
         addresses=left[:]
     }
-    sh:=Share{l=l,s=s,team=team,repo=repo,addresses=addresses}
+    sh:=Share{l=l,s=s,repo=repo,addresses=addresses}
     sh.back=make([dynamic]store.Hash,l.allocator)
     defer delete(sh.back)
     jobs:[STREAMS-1+kai.SOURCES_MAX]Share_Job
@@ -124,7 +121,7 @@ get_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,a
     if repo!=kai.CACHE && from!={} {
         found:[kai.SOURCES_MAX]kai.Source
         // A server that names nobody, or refuses to, leaves the download to itself.
-        n,_:=sources(l,team,repo,from,&found)
+        n,_:=sources(l,repo,from,&found)
         if l.c==nil {return .Unreachable}
         for k in 0..<n {
             jobs[count]={share=&sh,peer=true,source=found[k]}
@@ -140,7 +137,7 @@ get_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,a
     error:=kai.Error.None
     // The download's own connection keeps GET_WINDOW batches in flight too,
     // and waits for another source's only with none of its own out.
-    g:=Gets{l=l,s=s,team=team,repo=repo}
+    g:=Gets{l=l,s=s,repo=repo}
     defer gets_end(&g)
     own: for {
         for g.count<GET_WINDOW {
@@ -221,7 +218,7 @@ share_run :: proc(job:^Share_Job) {
     defer session_close(&x)
     // Up to GET_WINDOW batches out at once; what one that failed had out goes
     // back to the download, and its connection with it.
-    g:=Gets{l=&x,s=sh.s,team=sh.team,repo=sh.repo}
+    g:=Gets{l=&x,s=sh.s,repo=sh.repo}
     defer gets_end(&g)
     defer for g.count>0 {share_return(sh,gets_pop(&g),nil,.Unreachable)}
     for !sync.atomic_load(&sh.stop) {
@@ -254,10 +251,10 @@ share_open :: proc(x:^Session,sh:^Share) -> bool {
 // goes. What one that failed had taken goes again on l, whose refusal is the
 // caller's.
 @(private)
-put_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,addresses:[]store.Hash) -> kai.Error {
+put_shared :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.Hash) -> kai.Error {
     if len(addresses)==0 {return .None}
-    if len(addresses)<SHARE_MIN || l.server=="" {return put(l,s,team,repo,addresses)}
-    sh:=Share{l=l,s=s,team=team,repo=repo,addresses=addresses}
+    if len(addresses)<SHARE_MIN || l.server=="" {return put(l,s,repo,addresses)}
+    sh:=Share{l=l,s=s,repo=repo,addresses=addresses}
     sh.back=make([dynamic]store.Hash,l.allocator)
     defer delete(sh.back)
     progress_start(l,len(addresses))
@@ -284,14 +281,14 @@ put_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,a
     if error!=.None {sync.atomic_store(&sh.stop,true)}
     sync.wait_group_wait(&sh.done)
     if error!=.None || len(sh.back)==0 {return error}
-    return put(l,s,team,repo,sh.back[:])
+    return put(l,s,repo,sh.back[:])
 }
 
 // Sends batches of a share on one connection until none is left, each noted
 // in took before it goes, and waits until the server kept them.
 @(private)
 put_share :: proc(l:^Session,sh:^Share,took:^[dynamic]store.Hash=nil) -> kai.Error {
-    p:=put_begin(l,sh.team,sh.repo) or_return
+    p:=put_begin(l,sh.repo) or_return
     defer kai.chunk_out_destroy(&p.out,l.allocator)
     for {
         batch,any:=share_take(sh,.Upload)
@@ -368,13 +365,13 @@ peers_let_go :: proc(h:^Peers_Held,allocator:runtime.Allocator) {
 // Tells the server, on the session that watches team, that this machine holds
 // the files of revision of repo, which a member meets it to take; revision
 // zero, or a checkout past PEER_CHUNKS_MAX chunks: it serves none.
-peers_hold :: proc(p:^Peers,l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision) -> kai.Error {
+peers_hold :: proc(p:^Peers,l:^Session,repo:kai.Repo_Id,revision:kai.Revision) -> kai.Error {
     if p.held==nil || p.held.revision!=revision {
         peers_let_go(p.held,p.allocator)
         p.held=nil
         if revision!={} {p.held=peers_read(p,revision)}
     }
-    return holds(l,team,repo,p.held!=nil?revision:{})
+    return holds(l,repo,p.held!=nil?revision:{})
 }
 
 // The chunks of the checkout of revision: nil when there are more than
@@ -476,10 +473,9 @@ peer_run :: proc(job:^Peer_Job) {
         if !ok || kind!=.Get || len(body)<4 {return}
         id:=u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24
         r:=kai.Reader{data=body[4:]}
-        asked:=kai.read_value(&r,kai.Team_Id)
         repo:=kai.read_value(&r,kai.Repo_Id)
         addresses:=kai.addresses_read(&r)
-        if r.short || r.at!=len(r.data) || asked!=team || repo!=meeting.repo {return}
+        if r.short || r.at!=len(r.data) || repo!=meeting.repo {return}
         before:=out.chunks
         // All the member may have of this store: the chunks of the checkout it was introduced for.
         served:=kai.chunks_serve(&out,id,p.s,addresses,&held.chunks)
@@ -580,6 +576,7 @@ ddc_serve :: proc(p:^Peers,c:^kai.Conn,team:kai.Team_Id,toolchain:store.Hash,
         if !ok || len(body)<4 {return}
         r:=kai.Reader{data=body}
         id:=u32(kai.read_value(&r,u32le))
+        if !first && kai.read_value(&r,kai.Repo_Id)!=kai.CACHE {return}
         if kai.read_value(&r,kai.Team_Id)!=team {return}
         if first {
             if kind!=.Cache_Get {return}
@@ -601,7 +598,7 @@ ddc_serve :: proc(p:^Peers,c:^kai.Conn,team:kai.Team_Id,toolchain:store.Hash,
             if !kai.conn_send(c,.Ok,body[:4],slice.to_bytes(outputs)) {return}
             continue
         }
-        if kind!=.Get || kai.read_value(&r,kai.Repo_Id)!=kai.CACHE {return}
+        if kind!=.Get {return}
         addresses:=kai.addresses_read(&r)
         if r.short || r.at!=len(body) {return}
         for a in addresses {

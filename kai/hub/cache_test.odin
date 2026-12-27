@@ -60,7 +60,7 @@ box_give :: proc(t:^testing.T,b:^Box,team:kai.Team_Id,key:store.Hash,size:int,se
     store.commit(&b.s)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     testing.expect_value(t,kai.object_chunks(&b.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None,loc)
-    if error=remote.put(&b.l,&b.s,team,kai.CACHE,chunks[:]);error!=.None {return}
+    if error=remote.put(&b.l,&b.s,kai.CACHE,chunks[:],cache=team);error!=.None {return}
     stands,error=remote.cache_put(&b.l,team,key,output)
     return
 }
@@ -80,7 +80,7 @@ an_admin_steers_the_cache :: proc(t:^testing.T) {
     defer box_close(&a)
     defer box_close(&ci)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
     secret,te:=remote.token_make(&a.l,team,{.Cache_Read,.Cache_Write},"build",3600)
     testing.expect_value(t,te,kai.Error.None)
     _,ue:=remote.token_use(&ci.l,team,secret)
@@ -157,9 +157,9 @@ only_who_is_trusted_shares_a_shader :: proc(t:^testing.T) {
     for b,i in boxes {if !box_open(t,b,&sv,folder,names[i]) {return}}
     defer for b in boxes {box_close(b)}
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&admin.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
-    testing.expect_value(t,remote.member_set(&admin.l,team,{key=writer.identity.key,role=.Writer,name="bo",device="b"}),kai.Error.None)
-    testing.expect_value(t,remote.member_set(&admin.l,team,{key=reader.identity.key,role=.Reader,name="cy",device="c"}),kai.Error.None)
+    testing.expect_value(t,test_team(&admin.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,test_grant(&admin.l,team,&writer.l,.Writer),kai.Error.None)
+    testing.expect_value(t,test_grant(&admin.l,team,&reader.l,.Reader),kai.Error.None)
     for x in ([]struct {b:^Box,scopes:authority.Scopes}{{&ci,{.Cache_Write}},{&look,{.Cache_Read}}}) {
         secret,te:=remote.token_make(&admin.l,team,x.scopes,"t",3600)
         testing.expect_value(t,te,kai.Error.None)
@@ -191,7 +191,7 @@ only_who_is_trusted_shares_a_shader :: proc(t:^testing.T) {
     store.commit(&admin.s)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     kai.object_chunks(&admin.s,output,kai.scratch_make(),nil,&chunks)
-    testing.expect_value(t,remote.put(&admin.l,&admin.s,team,kai.CACHE,chunks[:]),kai.Error.None)
+    testing.expect_value(t,remote.put(&admin.l,&admin.s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
     _,pe:=remote.cache_put(&admin.l,team,lone,output,shader=true)
     testing.expect_value(t,pe,kai.Error.None)
     got:=[1]store.Hash{output}
@@ -224,7 +224,7 @@ cache_eviction_survives_restart :: proc(t:^testing.T) {
         return
     }
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
     keys:[4]store.Hash
     outputs:[4]store.Hash
     for &key,i in keys {

@@ -13,8 +13,8 @@ import "mirai:store"
 // The locks of the paths of a project in its team, which its server keeps and
 // enforces: a lock is one member's, so two people do not edit apart what
 // cannot merge, and a protected path is changed by whom an admin says. A
-// publish that changes a path another locked is refused, whatever this
-// machine shows; a lock stands until its holder publishes that path to
+// push that changes a path another locked is refused, whatever this
+// machine shows; a lock stands until its holder pushes that path to
 // main or releases it, or an admin drops it, and a path is protected until an
 // admin ends it. A lock is taken on the version of the file main has (Stale otherwise), and a
 // file no driver merges is locked as soon as the editor sees it edited. With
@@ -32,29 +32,23 @@ Lock_View :: struct {
 
 // How the team names the device of key, in the temp allocator: person@device,
 // or the start of its key once the team no longer lists it.
-member_text :: proc(o:^authority.Team,key:vcs.Key) -> string {
+member_text :: proc(o:^remote.Directory,key:vcs.Key) -> string {
     for m in o.members {
-        if m.key==key {return fmt.tprintf("%s@%s",m.name,m.device)}
+        for d in m.user.devices {if d.key==key {return fmt.tprintf("%s@%s",m.user.name,d.name)}}
     }
     key:=key
     return hex(key[:4])
 }
 
-// The team as this machine keeps it, read again from its server when it does
-// not list every key of holders: a member that joined since.
 @(private)
-team_naming :: proc(t:^remote.Machine,se:^remote.Session,team:vcs.Team_Id,holders:[]vcs.Key) -> authority.Team {
-    o,server,_:=remote.machine_team(t,team)
-    for key in holders {
-        if _,listed:=authority.team_role(&o,key);listed {continue}
-        if fresh,e:=remote.machine_team_refresh(t,se,team,server);e==.None {return fresh}
-        break
-    }
+repo_naming :: proc(t:^remote.Machine,se:^remote.Session,repo:vcs.Repo_Id,holders:[]vcs.Key) -> remote.Directory {
+    o,e:=remote.machine_directory_refresh(t,se,repo_scope(repo))
+    if e!=.None {return repo_directory(t,repo)}
     return o
 }
 
 // Who may change a protected path, in the temp allocator.
-protected_text :: proc(o:^authority.Team,h:^authority.Lock) -> string {
+protected_text :: proc(o:^remote.Directory,h:^authority.Lock) -> string {
     who:=make([dynamic]string,context.temp_allocator)
     if h.min_role!=.None {append(&who,fmt.tprintf("%ss and up",role_text(h.min_role)))}
     for k in h.holders {append(&who,member_text(o,k))}
@@ -66,13 +60,13 @@ protected_text :: proc(o:^authority.Team,h:^authority.Lock) -> string {
 locks_repo :: proc(repo:vcs.Repo_Id,t:^remote.Machine,out:^[dynamic]Lock_View,allocator:=context.temp_allocator,cancel:^bool=nil,root:="",host:=Host{}) -> vcs.Error {
     l:=repo_link_of(repo,t,root,host) or_return
     se:remote.Session
-    team_connect(t,l.team,&se,cancel) or_return
+    repo_connect(t,l,&se,cancel) or_return
     defer remote.session_close(&se)
-    refs,_,e:=remote.refs_read(&se,l.team,l.repo)
+    refs,_,e:=remote.refs_read(&se,l.repo)
     if e!=.None {return remote.machine_said(t,&se,e)}
     holders:=make([dynamic]vcs.Key,context.temp_allocator)
     for x in refs.locks {append(&holders,..x.holders)}
-    o:=team_naming(t,&se,l.team,holders[:])
+    o:=repo_naming(t,&se,l.repo,holders[:])
     for &x in refs.locks {
         view:=Lock_View{mine=x.kind==.Taken && x.holders[0]==t.identity.key,protected=x.kind==.Protected}
         view.path=clone(x.path,allocator) or_return
@@ -91,11 +85,11 @@ locks :: proc(p:^Project,t:^remote.Machine,out:^[dynamic]Lock_View,allocator:=co
 // names who stands behind it.
 @(private)
 locked_why :: proc(t:^remote.Machine,se:^remote.Session,l:remote.Link) {
-    o:=team_naming(t,se,l.team,{se.holder})
+    o:=repo_naming(t,se,l.repo,{se.holder})
     who:=member_text(&o,se.holder)
     path:=strings.clone(se.holder_path,context.temp_allocator)
     protected:=false
-    if refs,_,e:=remote.refs_read(se,l.team,l.repo);e==.None {
+    if refs,_,e:=remote.refs_read(se,l.repo);e==.None {
         at,found:=slice.binary_search_by(refs.locks[:],path,proc(h:authority.Lock,p:string) -> slice.Ordering {return slice.cmp(h.path,p)})
         if found && refs.locks[at].kind==.Protected {
             protected=true
@@ -105,7 +99,7 @@ locked_why :: proc(t:^remote.Machine,se:^remote.Session,l:remote.Link) {
     if protected {
         t.why=fmt.tprintf("%s is a protected path, for %s to change: an admin of the team says who ("+vcs.PROGRAM+" team repo <team> protect)",path,who)
     } else {
-        t.why=fmt.tprintf("%s holds %s: ask them to publish or release it, or an admin of the team drops it with "+vcs.PROGRAM+" lock --release --force",who,path)
+        t.why=fmt.tprintf("%s holds %s: ask them to push or release it, or an admin of the team drops it with "+vcs.PROGRAM+" lock --release --force",who,path)
     }
 }
 
@@ -135,7 +129,7 @@ lock_base :: proc(s:^store.Store,g:^vcs.Graph_Index,working,main:vcs.Revision,pa
 lock_at :: proc(s:^store.Store,repo:vcs.Repo_Id,working:vcs.Revision,t:^remote.Machine,path:string,force:=false,cancel:^bool=nil,root:="",host:=Host{}) -> (holder:string,error:vcs.Error) {
     l:=repo_link_of(repo,t,root,host) or_return
     se:remote.Session
-    remote.machine_connect(t,l.team,&se,cancel) or_return
+    remote.machine_dial(t,l.server,&se,cancel) or_return
     defer remote.session_close(&se)
     // The history main reaches comes first: where the working copy meets it is read here.
     refs:=refs_sync(t,&se,l) or_return
@@ -143,10 +137,10 @@ lock_at :: proc(s:^store.Store,repo:vcs.Repo_Id,working:vcs.Revision,t:^remote.M
     g:vcs.Graph_Index
     vcs.graph_init(&g,context.temp_allocator)
     base:=lock_base(s,&g,working,main,path)
-    e:=remote.lock_set(&se,l.team,l.repo,path,base,force)
+    e:=remote.lock_set(&se,l.repo,path,base,force)
     if e==.Locked {
         locked_why(t,&se,l)
-        o:=team_naming(t,&se,l.team,{se.holder})
+        o:=repo_naming(t,&se,l.repo,{se.holder})
         return member_text(&o,se.holder),.Locked
     }
     if e!=.None {return "",remote.machine_said(t,&se,e)}
@@ -167,11 +161,11 @@ lock :: proc(p:^Project,t:^remote.Machine,path:string,force:=false,cancel:^bool=
 unlock_repo :: proc(repo:vcs.Repo_Id,t:^remote.Machine,paths:[]string,force:=false,cancel:^bool=nil,root:="",host:=Host{}) -> (released:int,error:vcs.Error) {
     l:=repo_link_of(repo,t,root,host) or_return
     se:remote.Session
-    remote.machine_connect(t,l.team,&se,cancel) or_return
+    remote.machine_dial(t,l.server,&se,cancel) or_return
     defer remote.session_close(&se)
     paths:=paths
     if len(paths)==0 {
-        refs,_,e:=remote.refs_read(&se,l.team,l.repo)
+        refs,_,e:=remote.refs_read(&se,l.repo)
         if e!=.None {return 0,remote.machine_said(t,&se,e)}
         own:=make([dynamic]string,context.temp_allocator)
         for x in refs.locks {
@@ -180,7 +174,7 @@ unlock_repo :: proc(repo:vcs.Repo_Id,t:^remote.Machine,paths:[]string,force:=fal
         if len(own)==0 {return 0,.None}
         paths=own[:]
     }
-    n,e:=remote.lock_drop(&se,l.team,l.repo,paths,force)
+    n,e:=remote.lock_drop(&se,l.repo,paths,force)
     if e!=.None {return 0,remote.machine_said(t,&se,e)}
     return n,.None
 }
@@ -192,16 +186,16 @@ unlock :: proc(p:^Project,t:^remote.Machine,paths:[]string,force:=false,cancel:^
 }
 
 // Protects path in the repository repo of team: members change it, and who has
-// the role least (None: nobody by role); drop ends it. An admin's; no publish
+// the role least (None: nobody by role); drop ends it. An admin's; no push
 // ends it.
-path_protect :: proc(t:^remote.Machine,team:vcs.Team_Id,repo:vcs.Repo_Id,path:string,least:vcs.Role,members:[]vcs.Key,drop:=false,cancel:^bool=nil) -> vcs.Error {
+path_protect :: proc(t:^remote.Machine,repo:vcs.Repo_Id,path:string,least:vcs.Role,members:[]vcs.Key,drop:=false,cancel:^bool=nil) -> vcs.Error {
     se:remote.Session
-    remote.machine_connect(t,team,&se,cancel) or_return
+    remote.machine_connect(t,&se,cancel) or_return
     defer remote.session_close(&se)
     e:vcs.Error
     if drop {
         dropped:int
-        if dropped,e=remote.lock_drop(&se,team,repo,{path});e==.None && dropped==0 {
+        if dropped,e=remote.lock_drop(&se,repo,{path});e==.None && dropped==0 {
             t.why=fmt.tprintf("%s is no protected path of the repository",path)
             return .Missing
         }
@@ -211,10 +205,10 @@ path_protect :: proc(t:^remote.Machine,team:vcs.Team_Id,repo:vcs.Repo_Id,path:st
             a,b:=a,b
             return bytes.compare(a[:],b[:])<0
         })
-        e=remote.path_protect(&se,team,repo,path,least,slice.unique(sorted))
+        e=remote.path_protect(&se,repo,path,least,slice.unique(sorted))
     }
     if e==.Locked {
-        locked_why(t,&se,{team=team,repo=repo})
+        locked_why(t,&se,{repo=repo})
         return e
     }
     if e!=.None {return remote.machine_said(t,&se,e)}

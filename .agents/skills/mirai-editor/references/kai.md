@@ -16,11 +16,12 @@ the editor's part: the Kai tab, the launcher's repositories and the `kai.*` meth
 - **Operations** flush the editor and snapshot first, then reload the open files that changed. Kai's
   undo and redo are of the repository, not of the document.
 - **BRANCHES** marks the [branch](../../mirai-kai/references/model.md#branches) the project is on
-  (its tab says `main @ <commit>`). A click on another switches to it (`kai.switch`); `kai.branch`
-  with `new`, `remove`, `close`, `protect` or `unprotect` acts on one, one per call; `folder` goes
-  with `new`, and `<name>@team` with `remove` (and `force`), `protect` and `unprotect` is the
-  team's. The publish button names the branch and is off on no branch. `kai.status` reports `branch`
-  and `shared`, the team's side of it.
+  (its tab says `main @ <commit>`). A click switches branches with `kai.switch`. When local and
+  server branches share a name, `<name>@remote` selects the server tip. Use a bare branch name
+  with `kai.branch` and one action per call. Use `folder` with `new`, or `close` to end a workspace.
+  Set `remote` to true with `remove`, `protect` or `unprotect` to act on the server. Only remote
+  removal accepts `force`. The push button names the current branch and is off on no branch.
+  `kai.status` reports `branch` and `shared`, the server side of it.
 - **Permissions.** An AI chat asks before `kai.branch`, as before every method that takes something
   away (`AI_DELETING_TOOLS`, `editor/ai_permissions.odin`), whatever the arguments.
 - A picked commit of the log offers Switch, Merge (`kai.merge`), Revert (`kai.revert`)
@@ -33,21 +34,24 @@ the editor's part: the Kai tab, the launcher's repositories and the `kai.*` meth
 
 ## Team
 
-- **Threads.** A watch thread keeps one connection to the project's team, backs up commits, serves
-  held checkouts to members ([sources](../../mirai-kai/references/sync.md#members-as-sources)) and
-  receives invitations. Transfers run one at a time on a worker that holds the workspace. Requests
-  to the server run off-frame; an API handler waits for them as in [handlers that
+- **Threads.** A watch thread keeps one connection to the active team or repository, backs up
+  commits, serves held checkouts to members
+  ([sources](../../mirai-kai/references/sync.md#members-as-sources)) and receives invitations.
+  Transfers run one at a time on a worker that holds the workspace. Requests to the server run
+  off-frame; an API handler waits for them as in [handlers that
   wait](../../mirai-agent-api/references/api.md#fields-and-waits) and fails inside a batch.
-- A publish that lost the race offers Pull and publish again, Pull or Dismiss.
+- A stale push offers Pull and push again, Pull or Dismiss.
+- **Sharing.** `kai.login` signs in. `kai.push` creates a private personal project by default.
+  The launcher lists personal, invited and team projects.
 - **Where things are.** The launcher's Teams shows every team of the machine; the project's Team,
   only the linked one. Account registers, approves and recovers devices. Friends joins matches by
   code and always shows the network privacy warning first. One-time secrets show once with a copy
   button.
-- **Projects** can pull, publish, download, clean caches (keeping `.kai`) or move a project to
+- **Projects** can pull, push, download, clean caches (keeping `.kai`) or move a project to
   the Trash after a snapshot; it refuses unsafe, open and engine paths.
 - **Automatic locks.** An edited file that no driver merges is locked once by itself. When the
   server refuses because another holds it, the editor takes the edit back and names the holder: it
-  could not be published. The edit is recorded first, so Undo brings it back. Only an edit seen as
+  could not be pushed. The edit is recorded first, so Undo brings it back. Only an edit seen as
   it was made goes; many files at once, or one written again within `KAI_UNDONE_QUIET`, is a tool's
   work and stays with a warning.
 - Builds and imports use the team's shared cache when the project is linked.

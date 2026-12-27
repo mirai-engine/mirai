@@ -39,7 +39,7 @@ a_slow_read_holds_up_no_other_answer :: proc(t:^testing.T) {
     defer machine_close(&a)
     team,repo,_:=rig_team(t,&a)
     revision:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,revision,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,revision,nil),kai.Error.None)
     pause_arm(&pauses,.Read_Serve)
     send :: proc(l:^remote.Session,kind:kai.Msg,id:u32,parts:..[]u8) -> bool {
         head:=transmute([4]u8)u32le(id)
@@ -60,7 +60,7 @@ a_slow_read_holds_up_no_other_answer :: proc(t:^testing.T) {
     kai.addresses_write(&w,{store.Hash(revision),store.address_of_bytes({9})})
     COUNT :: READS_MAX+8
     for k in 0..<COUNT {
-        testing.expect(t,send(&a.l,.Get,u32(1000+k),team_bytes[:],repo_bytes[:],w.data[:]))
+        testing.expect(t,send(&a.l,.Get,u32(1000+k),repo_bytes[:],w.data[:]))
         if k>0 {continue}
         testing.expect(t,pause_reached(&pauses,.Read_Serve),"the first Get is being read")
         testing.expect(t,send(&a.l,.Team_Read,7,team_bytes[:]))
@@ -93,7 +93,7 @@ a_large_push_goes_over_several_connections :: proc(t:^testing.T) {
     if !machine_open(t,&b,rig_name(&sv),folder,"b") {return}
     defer machine_close(&b)
     team,repo,_:=rig_team(t,&a)
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=b.identity.key,role=.Reader,name="Ben",device="b"}),kai.Error.None)
+    testing.expect_value(t,test_grant(&a.l,team,&b.l,.Reader),kai.Error.None)
     // Its own connection, three more, and with seats for none of those itself alone.
     expect:kai.Revision
     for connections,round in ([]int{4,1}) {
@@ -119,7 +119,7 @@ a_large_push_goes_over_several_connections :: proc(t:^testing.T) {
         pause_arm(&pauses,.Put_End)
         worker:=thread.create_and_start_with_poly_data(&x,proc(x:^Push) {
             defer kai.thread_end()
-            x.moved,x.error=remote.publish(&x.a.l,&x.a.s,x.team,x.repo,"main",x.expect,x.next,x.expect=={}?nil:[]kai.Revision{x.expect})
+            x.moved,x.error=remote.publish(&x.a.l,&x.a.s,x.repo,"main",x.expect,x.next,x.expect=={}?nil:[]kai.Revision{x.expect})
         })
         testing.expect_value(t,paused(&pauses,.Put_End,connections),connections)
         pause_release(&pauses,.Put_End)
@@ -129,8 +129,8 @@ a_large_push_goes_over_several_connections :: proc(t:^testing.T) {
         testing.expectf(t,progress.chunks>=600 && progress.chunks<=progress.total,"it counts what it sent: %v",progress)
         expect=revision
     }
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,expect,nil),kai.Error.None)
-    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,team,repo,expect),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,expect,nil),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,repo,expect),kai.Error.None)
     lacking,e:=remote.files_lacking(&b.s,expect)
     testing.expect(t,e==.None && len(lacking)==0,"another machine reads all of it")
     server_stop(&sv)
@@ -158,7 +158,7 @@ a_token_that_reads_clones_and_pulls_and_no_more :: proc(t:^testing.T) {
     first:=rig_commit(t,&a.s,&a.identity,files)
     files[0][1]="changed"
     second:=rig_commit(t,&a.s,&a.identity,files,{first})
-    _,pe:=remote.publish(&a.l,&a.s,team,repo,"main",{},first,nil)
+    _,pe:=remote.publish(&a.l,&a.s,repo,"main",{},first,nil)
     testing.expect_value(t,pe,kai.Error.None)
     secret,te:=remote.token_make(&a.l,team,{.Read},"deploy",3600)
     testing.expect_value(t,te,kai.Error.None)
@@ -170,17 +170,17 @@ a_token_that_reads_clones_and_pulls_and_no_more :: proc(t:^testing.T) {
     held:kai.Revision
     for want in ([]kai.Revision{first,second}) {
         if want==second {
-            m,e:=remote.publish(&a.l,&a.s,team,repo,"main",first,second,{first})
+            m,e:=remote.publish(&a.l,&a.s,repo,"main",first,second,{first})
             testing.expect(t,e==.None && m.held==second)
         }
-        o,_,oe:=remote.team_read(&b.l,team)
-        testing.expect(t,oe==.None && len(o.repos)==1 && o.repos[0].id==repo && len(o.repos[0].roles)==0,"it finds the repository")
-        testing.expect(t,len(o.members)==0 && len(o.tokens)==0 && len(o.invites)==0,"and nobody of the team")
-        refs,_,re:=remote.refs_read(&b.l,team,repo)
+        o,_,oe:=remote.repo_read(&b.l,repo)
+        testing.expect(t,oe==.None && o.id==repo,"it finds the repository")
+        testing.expect(t,len(o.members)==0 && len(o.invites)==0,"and nobody of the team")
+        refs,_,re:=remote.refs_read(&b.l,repo)
         at:=authority.refs_branch(&refs,"main")
         testing.expect(t,re==.None && at==want,"it reads the branch")
-        testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,at,held=={}?nil:[]kai.Revision{held}),kai.Error.None)
-        testing.expect_value(t,remote.fetch_files(&b.l,&b.s,team,repo,at),kai.Error.None)
+        testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,at,held=={}?nil:[]kai.Revision{held}),kai.Error.None)
+        testing.expect_value(t,remote.fetch_files(&b.l,&b.s,repo,at),kai.Error.None)
         lacking,le:=remote.files_lacking(&b.s,at)
         testing.expect(t,le==.None && len(lacking)==0,"and all of its files")
         held=want
@@ -188,37 +188,37 @@ a_token_that_reads_clones_and_pulls_and_no_more :: proc(t:^testing.T) {
 
     x:=Bearer{&b,&a,team,repo,rig_commit(t,&b.s,&b.identity,{{"b.txt","work"}},{second}),second}
     for c in ([]struct {name:string,call:proc(x:^Bearer) -> kai.Error}{
-        {"a push",proc(x:^Bearer) -> kai.Error {return remote.push(&x.b.l,&x.b.s,x.team,x.repo,x.work,{x.main})}},
-        {"a Put",proc(x:^Bearer) -> kai.Error {return remote.put(&x.b.l,&x.b.s,x.team,x.repo,{store.Hash(x.work)})}},
+        {"a push",proc(x:^Bearer) -> kai.Error {return remote.push(&x.b.l,&x.b.s,x.repo,x.work,{x.main})}},
+        {"a Put",proc(x:^Bearer) -> kai.Error {return remote.put(&x.b.l,&x.b.s,x.repo,{store.Hash(x.work)})}},
         {"an output of the cache",proc(x:^Bearer) -> kai.Error {_,e:=remote.cache_put(&x.b.l,x.team,{0=1},store.Hash(x.work));return e}},
-        {"a publish",proc(x:^Bearer) -> kai.Error {_,e:=remote.branch_move(&x.b.l,x.team,x.repo,"main",x.main,x.work);return e}},
-        {"a new branch",proc(x:^Bearer) -> kai.Error {_,e:=remote.branch_move(&x.b.l,x.team,x.repo,"mine",{},x.main);return e}},
-        {"the end of a branch",proc(x:^Bearer) -> kai.Error {_,e:=remote.branch_move(&x.b.l,x.team,x.repo,"main",x.main,{},true);return e}},
-        {"a protection",proc(x:^Bearer) -> kai.Error {return remote.branch_protect(&x.b.l,x.team,x.repo,"main")}},
-        {"a head",proc(x:^Bearer) -> kai.Error {_,e:=remote.head_set(&x.b.l,x.team,x.repo,x.main);return e}},
-        {"the end of a head",proc(x:^Bearer) -> kai.Error {_,e:=remote.head_retire(&x.b.l,x.team,x.repo,{x.main});return e}},
-        {"a lock",proc(x:^Bearer) -> kai.Error {return remote.lock_set(&x.b.l,x.team,x.repo,"b.txt",{})}},
-        {"the end of a lock",proc(x:^Bearer) -> kai.Error {_,e:=remote.lock_drop(&x.b.l,x.team,x.repo,{"b.txt"});return e}},
-        {"a member",proc(x:^Bearer) -> kai.Error {return remote.member_set(&x.b.l,x.team,{key=x.b.identity.key,role=.Admin,name="b",device="b"})}},
-        {"the end of a member",proc(x:^Bearer) -> kai.Error {return remote.member_remove(&x.b.l,x.team,x.a.identity.key)}},
-        {"a repository",proc(x:^Bearer) -> kai.Error {return remote.repo_set(&x.b.l,x.team,{id=kai.random_id(kai.Repo_Id),name="mine"})}},
-        {"the end of a repository",proc(x:^Bearer) -> kai.Error {return remote.repo_remove(&x.b.l,x.team,x.repo)}},
-        {"an invite",proc(x:^Bearer) -> kai.Error {_,e:=remote.invite_make(&x.b.l,x.team,.Reader,"c",60);return e}},
+        {"a publish",proc(x:^Bearer) -> kai.Error {_,e:=remote.branch_move(&x.b.l,x.repo,"main",x.main,x.work);return e}},
+        {"a new branch",proc(x:^Bearer) -> kai.Error {_,e:=remote.branch_move(&x.b.l,x.repo,"mine",{},x.main);return e}},
+        {"the end of a branch",proc(x:^Bearer) -> kai.Error {_,e:=remote.branch_move(&x.b.l,x.repo,"main",x.main,{},true);return e}},
+        {"a protection",proc(x:^Bearer) -> kai.Error {return remote.branch_protect(&x.b.l,x.repo,"main")}},
+        {"a head",proc(x:^Bearer) -> kai.Error {_,e:=remote.head_set(&x.b.l,x.repo,x.main);return e}},
+        {"the end of a head",proc(x:^Bearer) -> kai.Error {_,e:=remote.head_retire(&x.b.l,x.repo,{x.main});return e}},
+        {"a lock",proc(x:^Bearer) -> kai.Error {return remote.lock_set(&x.b.l,x.repo,"b.txt",{})}},
+        {"the end of a lock",proc(x:^Bearer) -> kai.Error {_,e:=remote.lock_drop(&x.b.l,x.repo,{"b.txt"});return e}},
+        {"a member",proc(x:^Bearer) -> kai.Error {return remote.team_member_set(&x.b.l,x.team,{kai.random_id(kai.Principal_Id),.Admin})}},
+        {"the end of a member",proc(x:^Bearer) -> kai.Error {return remote.team_member_remove(&x.b.l,x.team,test_user(&x.a.l))}},
+        {"a repository",proc(x:^Bearer) -> kai.Error {return remote.repo_create(&x.b.l,{owner=test_owner(x.team),id=kai.random_id(kai.Repo_Id),name="mine"})}},
+        {"the end of a repository",proc(x:^Bearer) -> kai.Error {return remote.repo_delete(&x.b.l,x.repo)}},
+        {"an invite",proc(x:^Bearer) -> kai.Error {_,e:=remote.invite_make(&x.b.l,test_scope(x.team),.Reader,60,1,"c");return e}},
         {"a token",proc(x:^Bearer) -> kai.Error {_,e:=remote.token_make(&x.b.l,x.team,{.Read},"more",60);return e}},
-        {"a build",proc(x:^Bearer) -> kai.Error {return remote.artifact_set(&x.b.l,x.team,x.repo,{commit=x.main,platform="mac",digest={0=1}})}},
-        {"the end of a build",proc(x:^Bearer) -> kai.Error {_,e:=remote.artifact_drop(&x.b.l,x.team,x.repo,x.main);return e}},
+        {"a build",proc(x:^Bearer) -> kai.Error {return remote.artifact_set(&x.b.l,x.repo,{commit=x.main,platform="mac",digest={0=1}})}},
+        {"the end of a build",proc(x:^Bearer) -> kai.Error {_,e:=remote.artifact_drop(&x.b.l,x.repo,x.main);return e}},
         {"the sweeps",proc(x:^Bearer) -> kai.Error {_,e:=remote.sweep_stats(&x.b.l,x.team);return e}},
-        {"an obliteration",proc(x:^Bearer) -> kai.Error {_,e:=remote.obliterate(&x.b.l,x.team,x.repo,{store.Hash(x.main)});return e}},
+        {"an obliteration",proc(x:^Bearer) -> kai.Error {_,e:=remote.obliterate(&x.b.l,x.repo,{store.Hash(x.main)});return e}},
         {"the usage",proc(x:^Bearer) -> kai.Error {_,e:=remote.team_usage(&x.b.l,x.team);return e}},
         {"a watch",proc(x:^Bearer) -> kai.Error {return remote.watch(&x.b.l,x.team)}},
     }) {
         e:=c.call(&x)
         testing.expectf(t,e==.Unauthorized,"%s: %v %s",c.name,e,b.l.why)
     }
-    refs,_,re:=remote.refs_read(&a.l,team,repo)
+    refs,_,re:=remote.refs_read(&a.l,repo)
     testing.expect(t,re==.None && len(refs.branches)==1 && authority.refs_branch(&refs,"main")==second && len(refs.heads)==0,"nothing moved")
     o,_,oe:=remote.team_read(&a.l,team)
-    testing.expect(t,oe==.None && len(o.members)==1 && len(o.repos)==1 && len(o.tokens)==1 && len(o.invites)==0)
+    testing.expect(t,oe==.None && len(o.members)==1 && len(o.tokens)==1 && len(o.invites)==0)
 }
 
 @(private="file")

@@ -12,6 +12,7 @@ import "mirai:cook/workspace"
 import "mirai:host"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:std/base"
@@ -330,16 +331,17 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     defer remote.machine_close(&member)
     testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
     testing.expect_value(t,remote.machine_profile_set(&member,"Ben","Desk"),vcs.Error.None)
-    team,oe:=remote.machine_team_create(&admin,server,"studio",{})
+    if !testing.expect_value(t,remote.machine_login(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
+    team,oe:=remote.machine_team_create(&admin,"studio","studio")
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:=vcs.random_id(vcs.Repo_Id)
     hse_net:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&admin,team,&hse_net),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&admin,&hse_net),vcs.Error.None) {return}
     defer remote.session_close(&hse_net)
-    if !testing.expect_value(t,remote.repo_set(&hse_net,team,{id=repo,name="game",access=.Team}),vcs.Error.None) {return}
-    secret,ie:=remote.invite_make(&hse_net,team,.Writer,"Ben",3600)
+    if !testing.expect_value(t,remote.repo_create(&hse_net,{owner=authority.team_owner(team),id=repo,name="game"}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&hse_net,{.Team,([16]u8)(team)},.Writer,3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
-    _,je:=remote.machine_join(&member,remote.invite_text(server,team,secret))
+    _,je:=remote.machine_invite_redeem(&member,server,secret,"ben","Ben","desk")
     if !testing.expect_value(t,je,vcs.Error.None) {return}
 
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -381,10 +383,10 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
         {"assets/scenes/level.scene",scene_bytes},
         {"assets/raw/note.bin",raw_note},
     })
-    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,team,repo,rev1,nil),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,repo,rev1,nil),vcs.Error.None) {return}
 
     gse_net:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&member,team,&gse_net),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&member,&gse_net),vcs.Error.None) {return}
     defer remote.session_close(&gse_net)
 
     lock:workspace.Lock
@@ -395,8 +397,8 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     record:vcs.Tree_Export
     defer vcs.export_free(&record)
     exclude:=[1]string{ASSETS_FOLDER}
-    if !testing.expect_value(t,remote.export_revision(&gse_net,&guest_store,team,repo,rev1,guest_root,nil,&record,exclude=exclude[:]),vcs.Error.None) {return}
-    if !testing.expect_value(t,live_assets_fetch(&gse_net,&guest_store,team,repo,rev1,ASSETS_FOLDER),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.export_revision(&gse_net,&guest_store,repo,rev1,guest_root,nil,&record,exclude=exclude[:]),vcs.Error.None) {return}
+    if !testing.expect_value(t,live_assets_fetch(&gse_net,&guest_store,repo,rev1,ASSETS_FOLDER),vcs.Error.None) {return}
 
     // Non-asset files exported; zero physical files or folder under assets/.
     testing.expect(t,os.is_file(project.path(guest_root,project.PROJECT_FILE,allocator=a)))
@@ -442,8 +444,8 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
         {"assets/scenes/level.scene",scene_bytes},
         {"assets/raw/note.bin",raw_note},
     })
-    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,team,repo,rev2,{rev1}),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.pull_graph(&gse_net,&guest_store,team,repo,rev2,{rev1}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,repo,rev2,{rev1}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.pull_graph(&gse_net,&guest_store,repo,rev2,{rev1}),vcs.Error.None) {return}
 
     diffs,allowed:=live_source_changes(&guest_store,rev1,rev2,"assets/scenes/level.scene")
     if !testing.expect(t,allowed && len(diffs)==4) {return}
@@ -451,7 +453,7 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     // Fetch missing objects for the incremental update and verify virtual refresh.
     missing:=make([dynamic]store.Hash,a)
     for d in diffs {if d.after.size>0 {append(&missing,d.after.address)}}
-    if !testing.expect_value(t,remote.fetch_objects(&gse_net,&guest_store,team,repo,missing[:],rev2),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.fetch_objects(&gse_net,&guest_store,repo,missing[:],rev2),vcs.Error.None) {return}
 
     // Verify live_assets_refresh updates stone.mat + adds moss.mat while keeping an in-memory edit on kept sessions.
     app_mgr:host.App

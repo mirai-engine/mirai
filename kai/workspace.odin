@@ -257,7 +257,7 @@ only_holds :: proc(only:[]string,path:string,exclude:[]string=nil,folder:=false)
     for p in exclude {
         if path_under(path,p) {return false}
     }
-    if len(only)==0 || path==IGNORE_FILE {return true}
+    if len(only)==0 || path==IGNORE_FILE || path==PRIVATE_FILE {return true}
     for p in only {
         if path_under(path,p) || folder && path_under(p,path) {return true}
     }
@@ -822,7 +822,7 @@ workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,err
     files:=make([dynamic]File,0,len(found)+len(held),context.temp_allocator)
     for h in held {
         // An absent file that is on disk again was put there since: it is found.
-        if found_at(found[:],h.path)>=0 {continue}
+        if private_match(&ig.private_lists[0],h.path) || found_at(found[:],h.path)>=0 {continue}
         kind:Entry_Kind=h.row.flags&STAT_EXECUTABLE!=0?.Executable:.File
         if _,e:=append(&files,File{path=h.path,kind=kind,address=h.row.address,size=h.row.size});e!=nil {return report,.Out_Of_Memory}
         if _,e:=append(&rows,Index_Update{path=h.path,row=h.row});e!=nil {return report,.Out_Of_Memory}
@@ -842,7 +842,9 @@ workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,err
     index_merge(&next,rows[:]) or_return
     st:=w.state
     st.conflicts=make([dynamic]Materialized,0,len(w.state.conflicts),context.temp_allocator)
-    append(&st.conflicts,..w.state.conflicts[:])
+    for m in w.state.conflicts {
+        if !private_match(&ig.private_lists[0],m.path) {append(&st.conflicts,m)}
+    }
     conflicts_apply(&w.repo.merger,&st,&files) or_return
     snapshot_identify(w,&working,files[:]) or_return
     root:=tree_build(w.repo.s,files[:]) or_return
@@ -1038,8 +1040,13 @@ ignore_load :: proc(w:^Workspace) -> (ig:Ignore,relisted:bool,error:Error) {
     ig={rules=make([dynamic]Ignore_Rule,context.temp_allocator),checkouts=w.options.checkouts}
     file,_,why:=ignore_read(&ig,w.root)
     if why!="" {return ig,true,.Ignore}
+    rules,valid:=private_load(w.root)
+    if !valid {return ig,true,rules.error}
+    ig.private_lists=make([dynamic]Private_Rules,context.temp_allocator)
+    if _,e:=append(&ig.private_lists,rules);e!=nil {return ig,true,.Out_Of_Memory}
     row,known:=stat_find(&w.index,IGNORE_FILE)
-    relisted=known!=(file.name!="") || (known && (row.flags&STAT_RACY!=0 || row.size!=file.size || row.mtime_ns!=file.modified || row.inode!=file.inode))
+    _,had_private:=stat_find(&w.index,PRIVATE_FILE)
+    relisted=had_private || rules.source!="" || known!=(file.name!="") || (known && (row.flags&STAT_RACY!=0 || row.size!=file.size || row.mtime_ns!=file.modified || row.inode!=file.inode))
     return
 }
 
@@ -1089,6 +1096,7 @@ folder_scan :: proc(w:^Workspace,ig:^Ignore,folder:string,depth:int,out:^[dynami
 // Lists the entry at path, of the temp allocator, as one no commit can hold, with why.
 @(private)
 skipped_add :: proc(w:^Workspace,skipped:^[dynamic]Ignored,path:string,kind:base.Folder_Entry_Kind) -> Error {
+    if skipped==nil {return .None}
     x:=Ignored{path,"an empty folder",0}
     switch {
     case !path_valid(path): x.rule=NAME_REFUSED
@@ -1490,14 +1498,14 @@ Write_Buffer :: struct {
 // anything, even on a case-insensitive volume. path's folder is there. durable:
 // the file outlives a power cut from the moment it has its name.
 @(private)
-file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,f:File,path:string,buffer:^Write_Buffer,d:=Diff{},durable:=false) -> Error {
+file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,f:File,path:string,buffer:^Write_Buffer,d:=Diff{},durable:=false,private_file:=false) -> Error {
     synced :: proc(file:^os.File,durable:bool) -> bool {return durable ? os.sync(file)==nil : file_sync(file)}
     address,executable:=f.address,f.kind==.Executable
     temp:=path
     if sibling!=nil {
         temp=temp_path(path)
         if info,e:=os.lstat(path,context.temp_allocator);e==nil && info.type==.Directory && !folder_clear(path) {return .Blocked}
-        if sibling_clone(w,sibling,f.path,address,executable,temp) {
+        if !private_file && sibling_clone(w,sibling,f.path,address,executable,temp) {
             clone,e:=os.open(temp,{.Write})
             whole:=e==nil && synced(clone,durable)
             if e==nil {os.close(clone)}
@@ -1519,7 +1527,9 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,f:File,path:string,bu
     }
     defer if address!=empty_address() {store.object_close(&o)}
     if total!=f.size {return .Corrupt}
-    file,e:=os.open(temp,{.Write,.Create,.Excl},file_permissions(executable))
+    permissions:=file_permissions(executable)
+    if private_file {permissions&={.Read_User,.Write_User,.Execute_User}}
+    file,e:=os.open(temp,{.Write,.Create,.Excl},permissions)
     if e!=nil {return .Io}
     failed:Error
     for at:=u64(0);at<total; {
@@ -1958,9 +1968,13 @@ checkout_plan :: proc(w:^Workspace,target:store.Hash,forced:[]Diff=nil) -> (plan
         slice.stable_sort_by(plan.changes[:],proc(a,b:Diff) -> bool {return a.path<b.path})
     }
     for &l,k in plan.lists {
-        l={rules=make([dynamic]Ignore_Rule,context.temp_allocator),checkouts=w.options.checkouts}
+        l={rules=make([dynamic]Ignore_Rule,context.temp_allocator),checkouts=w.options.checkouts,
+           private_lists=make([dynamic]Private_Rules,context.temp_allocator)}
         ignore_of_tree(&l,w.repo.s,k==0?w.state.tree:target) or_return
     }
+    disk,valid:=private_load(w.root)
+    if !valid {return plan,disk.error}
+    if _,e:=append(&plan.lists[0].private_lists,disk);e!=nil {return plan,.Out_Of_Memory}
     made:runtime.Allocator_Error
     if plan.left,made=make([]bool,len(plan.changes),context.temp_allocator);made!=nil {return plan,.Out_Of_Memory}
     if plan.absent,made=make([]bool,len(plan.changes),context.temp_allocator);made!=nil {return plan,.Out_Of_Memory}
@@ -2147,7 +2161,7 @@ checkout :: proc(w:^Workspace,target:store.Hash,forced:[]Diff=nil,rows:[]Index_U
         path:=path_join(w.root,d.path)
         conflict_stage(&staged,d.path) or_return // what this path held is replaced
         address:=d.after.address
-        relisted||=d.path==IGNORE_FILE
+        relisted||=d.path==IGNORE_FILE || d.path==PRIVATE_FILE
         // A file removed for good is no file to write: it goes as a removal does.
         if address!={} && d.after.kind!=.Conflict && hash_listed(w.obliterated,address) {
             address={}

@@ -214,7 +214,7 @@ Collab_State :: struct {
     port:int,
     pair:transport.Key_Pair, // this end's key of the session
     link:^Collab_Link,   // the thread that speaks with the team's server (collab_project.odin)
-    team:vcs.Team_Id,
+    server_key:vcs.Key,
     repo:vcs.Repo_Id,
     revision:vcs.Revision, // what the host hosts at, the guest stands on
     host_key:vcs.Key,    // the host's Kai device, pinned for this session
@@ -433,7 +433,8 @@ collab_start :: proc(s:^Session,role:Collab_Role,port:int,name:string,link:remot
     collab_name_set(s,name)
     st=new(Collab_State)
     st.role=role
-    st.team,st.repo=link.team,link.repo
+    _,st.server_key,_=vcs.server_parse(link.server)
+    st.repo=link.repo
     st.layout,st.world=collab_layout_hash(s.info),core.world_layout_hash(s.info)
     when !crypto.HAS_RAND_BYTES {
         free(st)
@@ -538,7 +539,7 @@ collab_join_link :: proc(
     local_root:="",clone_folder:="",same_project:=false,
     at:=transport.Address{},network:=transport.Transport{},
 ) -> Collab_Error {
-    if link.team=={} || link.repo=={} || len(host)>len(Collab_Link{}.who) {return .No_Team}
+    if link.repo=={} || len(host)>len(Collab_Link{}.who) {return .No_Team}
     if collab_active(s) || live_guest(s) {return .Busy}
     if collab_state(s)!=nil {collab_destroy(s)}
     return live_prepare(s,link,host,name,at,network,local_root=local_root,clone_folder=clone_folder,same_project=same_project)

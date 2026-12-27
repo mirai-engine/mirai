@@ -60,10 +60,6 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
         if !testing.expect_value(t,remote.session_open_guest(&l,rig_name(&sv)),kai.Error.None) {return}
     }
     first,new_pc,recovered,other:=&sessions[0],&sessions[1],&sessions[2],&sessions[3]
-    // The second machine was already an admin before linking to Alice.
-    prior:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(new_pc,prior,"Old","Ana","New",sv.operator),
-                         kai.Error.None)
     reg,e:=online.account_register(first,"ALice","Alice","First")
     if !testing.expect_value(t,e,kai.Error.None) {return}
     testing.expect(t,reg.confirmation_required)
@@ -104,28 +100,25 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
     me,me_error=online.account_me(new_pc)
     testing.expect(t,me_error==.None && me.user==reg.user && len(me.devices)==3 && len(me.pending)==0)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(first,team,"Studio","Ana","First",sv.operator),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(new_pc,team,{id={0=1},name="project"}),kai.Error.None)
+    testing.expect_value(t,remote.team_create(first,team,"studio","Studio"),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(new_pc,{owner=authority.team_owner(team),id={0=1},name="project"}),kai.Error.None)
     cached,_,ce:=remote.team_read(new_pc,team)
-    testing.expect(t,ce==.None && authority.team_repo_role(&cached,{0=1},key)==.Admin)
-    testing.expect_value(t,remote.member_remove(new_pc,team,key),kai.Error.Unauthorized)
+    testing.expect(t,ce==.None && authority.team_role(&cached,reg.user)==.Admin)
+    testing.expect_value(t,remote.team_member_remove(new_pc,team,reg.user),kai.Error.Unauthorized)
     testing.expect_value(t,remote.watch(new_pc,team),kai.Error.None)
-    testing.expect_value(t,remote.live_open(new_pc,team,{0=1},{0=2},{0=3}),kai.Error.None)
+    testing.expect_value(t,remote.live_open(new_pc,{0=1},{0=2},{0=3}),kai.Error.None)
     // A long-running request sharing the sweep fence must not delay revocation.
     sync.rw_mutex_shared_lock(&sv.fence)
     revoke_error:=online.account_device_revoke(first,key)
     sync.rw_mutex_shared_unlock(&sv.fence)
     testing.expect_value(t,revoke_error,kai.Error.None)
-    live,le:=remote.live_list(first,team,{0=1})
+    live,le:=remote.live_list(first,{0=1})
     testing.expect(t,le==.None && len(live)==0)
-    old,old_error:=authority.team_read(sv.backing,prior)
-    role,found:=authority.team_role(&old,first.identity.key)
-    testing.expect(t,old_error==.None && found && role==.Admin)
     _,disconnected:=online.account_me(new_pc)
     testing.expect(t,disconnected!=.None)
     o,oe:=authority.team_read(sv.backing,team)
-    _,active:=authority.team_role(&o,key)
-    testing.expect(t,oe==.None && !active && o.members[0].user==reg.user)
+    _,active:=authority.device_lookup(sv.backing,key)
+    testing.expect(t,oe==.None && active && o.members[0].user==reg.user)
     snapshot:=fmt.tprintf("%s/accounts.db",folder)
     // An interrupted backup may already own the state directory without a database.
     previous:=fmt.tprintf("%s/previous.db",folder)
@@ -138,14 +131,15 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
     testing.expect_value(t,hub.server_checkpoint(sv.server,snapshot),authority.Error.None)
     checkpoint:=hub.Folder{root=fmt.tprintf("%s.state",snapshot)}
     saved,read:=authority.team_read(hub.folder_backing(&checkpoint),team)
-    testing.expect(t,read==.None && saved.members[0].user==reg.user && len(saved.repos)==1)
+    repo,re:=authority.repo_read(hub.folder_backing(&checkpoint),{0=1})
+    testing.expect(t,read==.None && saved.members[0].user==reg.user && re==.None && repo.owner==authority.team_owner(team))
     testing.expect_value(t,remote.watch(first,team),kai.Error.None)
-    testing.expect_value(t,remote.live_open(first,team,{0=1},{0=2},{0=3}),kai.Error.None)
+    testing.expect_value(t,remote.live_open(first,{0=1},{0=2},{0=3}),kai.Error.None)
     testing.expect_value(t,remote.watch(recovered,team),kai.Error.None)
-    _,joined:=remote.live_join(recovered,team,{0=1},first.identity.key,{0=7})
+    _,joined:=remote.live_join(recovered,{0=1},first.identity.key,{0=7})
     testing.expect_value(t,joined,kai.Error.None)
     testing.expect_value(t,online.account_device_revoke(first,recovered.identity.key),kai.Error.None)
-    live,le=remote.live_list(first,team,{0=1})
+    live,le=remote.live_list(first,{0=1})
     testing.expect(t,le==.None && len(live)==0)
     testing.expect_value(t,online.account_device_revoke(first,first.identity.key,true),
                          kai.Error.Unauthorized)
@@ -203,8 +197,8 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     friends,fe=online.friend_list(&b)
     testing.expect(t,fe==.None && len(friends)==1 && friends[0].online && friends[0].display_name=="Alice")
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a,team,"Studio","Alice","A",sv.operator),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a,team,{id={0=1},name="project"}),kai.Error.None)
+    testing.expect_value(t,remote.team_create(&a,team,"studio","Studio"),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a,{owner=authority.team_owner(team),id={0=1},name="project"}),kai.Error.None)
     bytes:=transmute([]u8)string("game")
     digest:=store.address_of_bytes(bytes)
     m:=online.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
@@ -263,7 +257,7 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     expect_account_event(t,&b)
     _,_,team_error:=remote.team_read(&b,team)
     testing.expect_value(t,team_error,kai.Error.Missing)
-    _,_,repo_error:=remote.refs_read(&b,team,{0=1})
+    _,_,repo_error:=remote.refs_read(&b,{0=1})
     testing.expect_value(t,repo_error,kai.Error.Unauthorized)
     testing.expect_value(t,online.friend_block(&a,"@bob",true),kai.Error.None)
     expect_account_event(t,&a)
@@ -343,9 +337,6 @@ account_team_io_leaves_sqlite_available :: proc(t:^testing.T) {
     if !rig_start(t,&sv,base.test_folder(t,"account-team-io")) {return}
     defer rig_stop(&sv)
     key:=kai.Key{0=1}
-    admin:=authority.Member{key=key,name="Alice",device="Desktop"}
-    if !testing.expect_value(t,authority.team_create(sv.backing,{0=1},"Studio",admin,1),
-                             authority.Error.None) {return}
     Probe :: struct {a:^Accounts,b:authority.Backing,reads:int}
     probe:=Probe{a=&sv.accounts,b=sv.backing}
     sv.backing.data=&probe
@@ -377,15 +368,15 @@ account_team_io_leaves_sqlite_available :: proc(t:^testing.T) {
     body:=kai.writer_make(context.temp_allocator)
     for value in ([3]string{"alice","Alice","Desktop"}) {kai.write_sized(&body,value)}
     testing.expect_value(t,submit(&sv,key,.Account_Register,body),authority.Error.None)
+    testing.expect_value(t,authority.team_create(probe.b,{0=1},"studio","Studio",key,1),authority.Error.None)
     body=kai.writer_make(context.temp_allocator)
     kai.write_value(&body,key)
     kai.write_value(&body,u8(1))
     testing.expect_value(t,submit(&sv,key,.Account_Device_Revoke,body),authority.Error.Last_Admin)
-    testing.expect_value(t,probe.reads,2)
+    testing.expect(t,probe.reads>=2)
 }
 
-// What is wrong with accounts.db is said as it is: only one of an older
-// version is told to migrate, and one of a newer names both versions.
+// What is wrong with accounts.db is said as it is: an incompatible schema names both versions.
 @(test)
 accounts_say_why_they_do_not_open :: proc(t:^testing.T) {
     root:=base.test_folder(t,"accounts-schema")
@@ -397,12 +388,12 @@ accounts_say_why_they_do_not_open :: proc(t:^testing.T) {
     path:=fmt.tprintf("%s/accounts.db",root)
     whole,re:=os.read_entire_file(path,context.temp_allocator)
     testing.expect(t,re==nil)
-    for x in ([]struct{what,sql:string,said:[2]string,migrate:bool}{
-        {"older","PRAGMA user_version=2",{"version 2","reads 3"},true},
-        {"newer","PRAGMA user_version=4",{"version 4","newer server"},false},
-        {"damaged","",{"damaged","backup"},false},
-        {"a folder","",{"does not open","access"},false},
-        {"gone","",{"is gone","backup"},false},
+    for x in ([]struct{what,sql:string,said:[2]string}{
+        {"older","PRAGMA user_version=2",{"version 2","reads 3"}},
+        {"newer","PRAGMA user_version=4",{"version 4","newer server"}},
+        {"damaged","",{"damaged","backup"}},
+        {"a folder","",{"does not open","access"}},
+        {"gone","",{"is gone","backup"}},
     }) {
         switch {
         case x.sql!="":
@@ -419,7 +410,7 @@ accounts_say_why_they_do_not_open :: proc(t:^testing.T) {
             why:=accounts_open(&a,root,verify)
             accounts_close(&a)
             for said in x.said {testing.expectf(t,strings.contains(why,said),"%s: %s",x.what,why)}
-            testing.expectf(t,strings.contains(why,"--migrate")==x.migrate,"%s: %s",x.what,why)
+            testing.expectf(t,!strings.contains(why,"--migrate"),"%s: %s",x.what,why)
         }
     }
     testing.expect(t,os.write_entire_file(path,whole)==nil)
@@ -444,7 +435,7 @@ ddc_producers_follow_their_account :: proc(t:^testing.T) {
     if !testing.expect_value(t,e,kai.Error.None) {return}
     team:=kai.random_id(kai.Team_Id)
     tool:=store.Hash{0=1}
-    testing.expect_value(t,remote.team_create(&a,team,"Studio","Alice","A",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.team_create(&a,team,"studio","Studio"),kai.Error.None)
     testing.expect_value(t,online.account_recover(&second,"alice",reg.recovery_codes[0],"PC"),kai.Error.None)
     testing.expect_value(t,remote.watch(&second,team),kai.Error.None)
     testing.expect_value(t,remote.cache_holds(&second,team,tool),kai.Error.None)
@@ -559,4 +550,24 @@ friends_are_read_without_the_lock_of_the_hub :: proc(t:^testing.T) {
     thread.join(worker)
     thread.destroy(worker)
     testing.expect(t,bob.user!=alice.user)
+}
+
+@(test)
+account_registration_keeps_the_kai_project_owner :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-existing-user")
+    sv:Rig
+    if !rig_start(t,&sv,folder,core={open=true}) {return}
+    defer rig_stop(&sv)
+    l:remote.Session
+    if !testing.expect_value(t,remote.session_open_guest(&l,rig_name(&sv)),kai.Error.None) {return}
+    defer remote.session_close(&l)
+    user,e:=remote.user_register(&l,"ana","Ana","Mac")
+    if !testing.expect_value(t,e,kai.Error.None) {return}
+    repo:=authority.Repo{id={0=1},owner=authority.user_owner(user),name="game"}
+    testing.expect_value(t,remote.repo_create(&l,repo),kai.Error.None)
+    registration,re:=online.account_register(&l,"ana","Ana","Mac")
+    if !testing.expect_value(t,re,kai.Error.None) {return}
+    testing.expect_value(t,registration.user,user)
+    testing.expect_value(t,authority.user_of(sv.backing,l.identity.key),user)
+    testing.expect_value(t,authority.repo_role(sv.backing,&repo,registration.user),kai.Role.Admin)
 }

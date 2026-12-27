@@ -102,14 +102,14 @@ kai_server_chip :: proc(ctx:^ui.Context,v:^Kai_Team_View,i:int,id:ui.Id,launcher
 kai_sync_text :: proc(sync:ka.Workspace_Sync,branch:string,main_here:bool) -> (text,tone,tip:string) {
     switch sync {
     case .Unlinked:
-    case .Unpublished: return "Unpublished","text_faint",fmt.tprintf("Nobody published %s of this repository yet",branch)
+    case .Unpushed: return "Unpushed","text_faint",fmt.tprintf("Nobody pushed %s of this repository yet",branch)
     case .Synced: return "Synced","success",fmt.tprintf("The working copy is the team's %s",branch)
-    case .Ahead: return "Ahead","accent",fmt.tprintf("This copy has what the team's %s lacks: Publish shares it",branch)
+    case .Ahead: return "Ahead","accent",fmt.tprintf("This copy has what the team's %s lacks: Push shares it",branch)
     case .Behind:
         if main_here {return "Behind","accent",fmt.tprintf("The team's %s has what this copy lacks and its files are here: Pull takes them with no server",branch)}
         return "Behind · on server","accent",fmt.tprintf("The team's %s has what this copy lacks and its files are on the server: Pull brings them",branch)
     case .Diverged:
-        if main_here {return "Diverged","accent",fmt.tprintf("The team's %s and this copy each have what the other lacks: Pull merges it, then Publish shares the rest",branch)}
+        if main_here {return "Diverged","accent",fmt.tprintf("The team's %s and this copy each have what the other lacks: Pull merges it, then Push shares the rest",branch)}
         return "Diverged · on server","accent",fmt.tprintf("The team's %s and this copy each have what the other lacks, and its files are on the server: Pull brings and merges them",branch)
     }
     return
@@ -148,7 +148,7 @@ kai_tabs_build :: proc(s:^Session) {
 kai_shared_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
     t:=s.kai.team
-    if t==nil || t.view.team<0 {return}
+    if t==nil || t.view.link.repo=={} {return}
     role:=kai_role(t)
     for &b,i in t.view.shared {
         ui.id_push(ctx,ui.id(ctx,"shared",i))
@@ -158,19 +158,18 @@ kai_shared_build :: proc(s:^Session) {
         picked:=false // a button of the row, not the row
         if ui.box(ctx,{id=row,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0},fill=on?ui.tone(ctx,"chip"):{},radius=ui.metric(ctx,"radius_control")}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),12)
-            shown:[vcs.BRANCH_NAME_MAX+len(ka.TEAM_SUFFIX)]u8
+            shown:[vcs.BRANCH_NAME_MAX+len(ka.REMOTE_SUFFIX)]u8
             kai_row_names(ctx,kai_shared_name(s,&b,shown[:]),!b.here?"on the server":b.by!={}?"commit":"shared",ui.tone(ctx,"text"))
             if b.by=={} && b.name!=vcs.BRANCH_DEFAULT && role>=.Writer {
-                team:=proc(name:string) -> string {return kai_quote(strings.concatenate({name,ka.TEAM_SUFFIX},context.temp_allocator))}
                 switch kai_branch_buttons(ctx,on,b.protected,role>=.Admin,!b.protected,"Remove it from the team, once main holds all of it") {
                 case .None:
-                case .Protect: kai_ask(s,"kai.branch",`{{"%s":%s}}`,b.protected?"unprotect":"protect",team(b.name));picked=true
-                case .End: kai_ask(s,"kai.branch",`{{"remove":%s}}`,team(b.name));picked=true
+                case .Protect: kai_ask(s,"kai.branch",`{{"%s":%s,"remote":true}}`,b.protected?"unprotect":"protect",kai_quote(b.name));picked=true
+                case .End: kai_ask(s,"kai.branch",`{{"remove":%s,"remote":true}}`,kai_quote(b.name));picked=true
                 }
             }
         }
         if it.clicked && !picked {
-            shown:[vcs.BRANCH_NAME_MAX+len(ka.TEAM_SUFFIX)]u8
+            shown:[vcs.BRANCH_NAME_MAX+len(ka.REMOTE_SUFFIX)]u8
             kai_ask(s,"kai.switch",`{{"to":%s}}`,kai_quote(kai_shared_name(s,&b,shown[:])))
         }
         ui.id_pop(ctx)
@@ -204,8 +203,10 @@ kai_team_build :: proc(s:^Session,launcher:=false) {
     ui.spacer(ctx,0,4)
     if v.team>=0 && v.team<len(v.teams) {
         kai_team_entry_build(s,v.team,false)
+    } else if v.link.repo!={} {
+        kai_line(ctx,v.push)
     } else {
-        kai_line(ctx,"This project is in no team yet. Publish it from Changes, or make or join a team in Projects -> Teams.")
+        kai_line(ctx,"Push from Changes to your account or a team. Manage teams in Projects -> Teams.")
     }
 }
 
@@ -255,14 +256,14 @@ kai_profile_fields :: proc(s:^Session) {
 
 // The job with the team's server: what it is, and while it runs how far it is
 // with Cancel, or how it ended with Dismiss. Nothing with no job, nor for a
-// publish refused as stale in the Changes view, whose notice offers the way
+// push refused as stale in the Changes view, whose notice offers the way
 // on. strip: the Changes view's, in a well.
 kai_job_build :: proc(s:^Session,strip:bool) {
     t:=s.kai.team
     if t==nil {return}
     j:=&t.job
     state:=sync.atomic_load(&j.state)
-    if state==.Idle || strip && state==.Failed && j.reason==.Stale && j.kind==.Publish {return}
+    if state==.Idle || strip && state==.Failed && j.reason==.Stale && j.kind==.Push {return}
     ctx:=s.gui.ctx
     busy:=kai_job_busy(j)
     list:=ui.Box{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,padding={KAI_ROW_PAD,2,KAI_ROW_PAD,2}}
@@ -315,7 +316,7 @@ kai_job_lines :: proc(s:^Session,j:^Kai_Job,state:Kai_Job_State,busy:bool) {
 // What the strip of a job heads with, into buffer.
 @(private)
 kai_job_title :: proc(j:^Kai_Job,state:Kai_Job_State,buffer:[]u8) -> string {
-    WHAT :: [Kai_Job_Kind]string{.None="",.Publish="Publish",.Pull="Pull",.Switch="Switch",.Merge="Merge",.Revert="Revert",.Restore="Restore",.Clone="Pull",.Publish_Folder="Publish",.Pull_Folder="Pull",.Branch_Open="Opening the branch",.Branch_Close="Closing the branch",.Branch_Remove="Removing the branch"}
+    WHAT :: [Kai_Job_Kind]string{.None="",.Push="Push",.Pull="Pull",.Switch="Switch",.Merge="Merge",.Revert="Revert",.Restore="Restore",.Clone="Pull",.Push_Folder="Push",.Pull_Folder="Pull",.Branch_Open="Opening the branch",.Branch_Close="Closing the branch",.Branch_Remove="Removing the branch"}
     doing,what:=KAI_JOB_DOING,WHAT
     name:=string(j.name[:j.name_length])
     switch state {
@@ -390,7 +391,7 @@ kai_team_launcher_actions :: proc(s:^Session) {
     cards,ok:=&s.kai.team.screen.(Kai_Team_Cards)
     if !ok {return}
     ctx:=s.gui.ctx
-    if launcher_button(ctx,ui.id(ctx,"kai_join_open"),{label="Join team",variant=cards.open==.Join_Team?"toggle":"field",active=cards.open==.Join_Team,height=34,padding=13}).clicked {
+    if launcher_button(ctx,ui.id(ctx,"kai_join_open"),{label="Join by code",variant=cards.open==.Join_Team?"toggle":"field",active=cards.open==.Join_Team,height=34,padding=13}).clicked {
         cards.open=cards.open==.Join_Team?.None:.Join_Team
         if s.projects!=nil {s.projects.scroll={}}
     }
@@ -427,7 +428,7 @@ kai_team_launcher_build :: proc(s:^Session) {
     }
     if cards.open==.New_Team {
         if launcher_form(ctx,LAUNCHER_FIELD_PATH) {
-            launcher_field(ctx,"kai_team_name",f.team[:],&f.team_length,"Team name")
+            launcher_field(ctx,"kai_team_name",f.team[:],&f.team_length,"Team handle")
             if v.default_server!="" && kai_action(ctx,"custom_server","Server options","ghost","") {
                 t.account.custom=!t.account.custom
                 if !t.account.custom {
@@ -451,11 +452,12 @@ kai_team_launcher_build :: proc(s:^Session) {
         }
     } else if cards.open==.Join_Team {
         if launcher_form(ctx,LAUNCHER_FIELD_PATH) {
+            launcher_field(ctx,"kai_join_server",f.server[:],&f.server_length,"Kai server",hint="host:port#key",width=LAUNCHER_FIELD_PATH)
             launcher_field(ctx,"kai_invite_in",f.invite[:],&f.invite_length,"Invitation code",width=LAUNCHER_FIELD_PATH)
             invite:=kai_typed(f.invite[:],f.invite_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=invite==""}).clicked {
-                    if kai_onboard(s) {kai_ask(s,"kai.join",`{{"invite":%s}}`,kai_quote(invite))}
+                    if kai_onboard(s) {kai_ask(s,"kai.join",`{{"invite":%s,"server":%s}}`,kai_quote(invite),kai_quote(kai_typed(f.server[:],f.server_length)))}
                 }
                 if ui.button(ctx,ui.id(ctx,"kai_join_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {f.invite_length,cards.open=0,.None}
             }
@@ -503,8 +505,7 @@ kai_team_screen_set :: proc(s:^Session,screen:Kai_Team_Screen) {
 
 // One team: its server and whether it answers, its members (an admin changes
 // their roles and removes them), its repositories (in the launcher with Pull
-// or Open), and for an admin its invites and tokens; Forget leaves it on this
-// machine only.
+// or Open), and for an admin its invites and tokens.
 @(private)
 kai_team_entry_build :: proc(s:^Session,i:int,launcher:bool) {
     ctx:=s.gui.ctx
@@ -536,13 +537,12 @@ kai_team_entry_build :: proc(s:^Session,i:int,launcher:bool) {
                     fill=ratio>=1?ui.tone(ctx,"danger"):ui.tone(ctx,"accent"),track=LAUNCHER_FIELD})
                 ui.box_end(ctx,{})
             }
-            popup:=ui.id(ctx,"team_menu")
-            launcher_overflow_button(ctx,ui.id(ctx,"team_options"),popup,"Team options")
-            if ui.popup(ctx,popup,{min_width=200,align_right=true}) {
-                if is_admin {
+            if is_admin {
+                popup:=ui.id(ctx,"team_menu")
+                launcher_overflow_button(ctx,ui.id(ctx,"team_options"),popup,"Team options")
+                if ui.popup(ctx,popup,{min_width=200,align_right=true}) {
                     if ui.menu_item(ctx,ui.id(ctx,"team_tokens"),"Automation tokens",{}) {detail.tab=.Tokens}
                 }
-                if ui.menu_item(ctx,ui.id(ctx,"team_forget"),"Forget on this machine",{}) {t.forget=o.id}
             }
         }
     } else {
@@ -579,7 +579,6 @@ kai_team_entry_build :: proc(s:^Session,i:int,launcher:bool) {
         if is_admin && detail.inviting {kai_invite_dialog(s,o,detail)}
         if ui.scroll_area(ctx,ui.id(ctx,"team_content"),&detail.scroll,
            {width=ui.GROW,height=ui.GROW,direction=.Column}) {
-            if t.forget==o.id {kai_forget_build(s,o,true);return}
             switch detail.tab {
             case .Tokens: kai_token_build(s,o,x,true)
             case .Members:
@@ -605,7 +604,6 @@ kai_team_entry_build :: proc(s:^Session,i:int,launcher:bool) {
             kai_token_build(s,o,x,false)
         }
     }
-    kai_forget_build(s,o,launcher)
 }
 
 @(private)
@@ -618,13 +616,13 @@ kai_repos_build :: proc(s:^Session,o:^ka.Team_View,x:^Kai_Team_Lines,launcher:bo
         id:=ui.id(ctx,"team_repo")
         if launcher {
             if ui.box(ctx,{id=id,track=true,width=ui.GROW,height=ui.fixed(63),gap=12,align_y=.Center}) {
-                row:=projects_repository_local(s,o,repo)
+                row:=projects_repository_local(s,repo)
                 art:ui.Quad
                 if row!=nil {art=projects_thumbnail(s,id,row,base.text_get(row.path[:]))}
                 launcher_cover(ctx,78,47,art,.Cube,radius=5)
-                subtitle:="Not published yet" if row==nil && repo.main_state==.Unpublished else ""
+                subtitle:="Not pushed yet" if row==nil && repo.main_state==.Unpushed else ""
                 launcher_identity(ctx,r.name,subtitle)
-                kai_repo_pull_button(s,o,repo,ui.id(ctx,"pull"),30)
+                kai_repo_pull_button(s,repo,ui.id(ctx,"pull"),30)
             }
         } else if ui.box(ctx,{width=ui.GROW,height=ui.fixed(max(ui.metric(ctx,"row"),26)),
                              align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
@@ -633,28 +631,7 @@ kai_repos_build :: proc(s:^Session,o:^ka.Team_View,x:^Kai_Team_Lines,launcher:bo
         ui.id_pop(ctx)
     }
     if len(x.repos)==0 {
-        kai_line(ctx,launcher?"No projects published yet.":"Nothing published to this team yet.","text_faint")
-    }
-}
-
-@(private)
-kai_forget_build :: proc(s:^Session,o:^ka.Team_View,launcher:bool) {
-    ctx,t:=s.gui.ctx,s.kai.team
-    ui.spacer(ctx,0,6)
-    if t.forget==o.id {
-        if launcher_form(ctx,LAUNCHER_FIELD_PATH,6) {
-            kai_line(ctx,"Forget this team on this machine? It stays on its server, and an invite joins it again.")
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-                if ui.button(ctx,ui.id(ctx,"kai_forget_confirm"),{label="Forget",variant="danger",width=-1,center=true,height=ui.metric(ctx,"control")}).clicked {
-                    kai_ask(s,"kai.team",`{{"team":%s,"forget":true}}`,kai_quote(team_hex(o.id)))
-                    t.forget={}
-                    if launcher {kai_team_screen_set(s,Kai_Team_Cards{})}
-                }
-                if ui.button(ctx,ui.id(ctx,"kai_forget_cancel"),{label="Cancel",variant="ghost",width=-1,center=true,height=ui.metric(ctx,"control")}).clicked {t.forget={}}
-            }
-        }
-    } else if !launcher && ui.button(ctx,ui.id(ctx,"kai_forget"),{label="Forget on this machine",variant="ghost",size=ui.metric(ctx,"font_small"),height=24,tip="The team stays on its server; this machine leaves its list"}).clicked {
-        t.forget=o.id
+        kai_line(ctx,launcher?"No projects pushed yet.":"Nothing pushed to this team yet.","text_faint")
     }
 }
 
@@ -664,8 +641,8 @@ kai_forget_build :: proc(s:^Session,o:^ka.Team_View,launcher:bool) {
 kai_member_row :: proc(s:^Session,o:^ka.Team_View,x:^Kai_Team_Lines,m:^Kai_Member_Line,k:int,is_admin:bool,launcher:=false) {
     ctx:=s.gui.ctx
     // The roles an admin gives in the dropdown.
-    ROLES :: [4]vcs.Role{.None,.Reader,.Writer,.Admin}
-    labels:=[4]string{"None","Reader","Writer","Admin"}
+    ROLES :: [3]vcs.Role{.Reader,.Writer,.Admin}
+    labels:=[3]string{"Reader","Writer","Admin"}
     roles:=ROLES
     index:=-1
     for r,i in roles {if r==m.role {index=i}}
@@ -682,7 +659,7 @@ kai_member_row :: proc(s:^Session,o:^ka.Team_View,x:^Kai_Team_Lines,m:^Kai_Membe
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_y=.Center,gap=9}) {
                 name:=m.you?fmt.tprintf("%s (you)",person.name):person.name
                 ui.label(ctx,name,15,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-                ui.label(ctx,person.device,12,LAUNCHER_DIM,0,fade=true)
+                ui.label(ctx,person.handle,12,LAUNCHER_DIM,0,fade=true)
             }
         } else if !can_role && !can_remove {
             kai_row_names(ctx,m.name,m.rest,ui.tone(ctx,"text"))

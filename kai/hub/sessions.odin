@@ -48,10 +48,13 @@ live_forget :: proc(sv:^Server,x:^Slot) {
 
 // Whether the guest g may still be in the session it joined.
 @(private)
-live_allowed :: proc(o:^authority.Team,g:^Slot) -> bool {
+live_allowed :: proc(sv:^Server,g:^Slot) -> bool {
     h:=g.live.host
-    return h!=nil && h.watching && g.watching && h.watch_team==g.watch_team && h.live.repo!={} && h.c!=nil && g.c!=nil &&
-        authority.team_repo_role(o,h.live.repo,h.c.peer)>=.Writer && authority.team_repo_peer(o,h.live.repo,g.c.peer)
+    if h==nil || !h.watching || !g.watching || h.watch_team!=g.watch_team || h.live.repo=={} || h.c==nil || g.c==nil {return false}
+    b:=sv.backing
+    doc,e:=authority.repo_read(b,h.live.repo)
+    return e==.None && authority.repo_role(b,&doc,authority.user_of(b,h.c.peer))>=.Writer &&
+           authority.repo_is_member(b,&doc,authority.user_of(b,g.c.peer))
 }
 
 // The host whose session ends: those who read its repository are told.
@@ -70,14 +73,14 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         node:=kai.read_value(r,transport.Key)
         if !whole(r) {return false}
         if repo=={} || revision=={} || node=={} {return refuse(se,id,.Invalid,"a session names its repository, its revision and its node")}
-        o,e:=authority.team_read(sv.backing,team)
+        o,e:=authority.repo_read(sv.backing,repo)
         if e!=.None {return settle(se,id,e)}
-        if !authority.team_repo_peer(&o,repo,se.key) || authority.team_repo_role(&o,repo,se.key)<.Writer {
+        if authority.repo_role(sv.backing,&o,authority.user_of(sv.backing,se.key))<.Writer {
             return refuse(se,id,.Unauthorized,"a live session is hosted by who writes in the repository: ask an admin for the role of writer")
         }
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
-        watching:=x.watching && x.watch_team==team
+        watching:=watches(x,team,repo)
         before:kai.Repo_Id
         if watching {
             before=x.live.repo
@@ -85,16 +88,17 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
             x.live.repo,x.live.revision,x.live.node=repo,revision,node
         }
         sync.mutex_unlock(&sv.lock)
-        if !watching {return refuse(se,id,.Invalid,"a session lives on a connection that watches its team: watch the team first")}
+        if !watching {return refuse(se,id,.Invalid,"watch the repository or its team before hosting a session")}
         if before!=repo {live_ended(sv,team,before)}
         server_event(sv,team,.Sessions,repo)
         return answer(se,id)
     case .Session_Close:
+        asked:=kai.read_value(r,kai.Repo_Id)
         if !whole(r) {return false}
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
-        repo:=x.watch_team==team?x.live.repo:{}
-        if x.watch_team==team {
+        repo:=watches(x,team,asked) && x.live.repo==asked?asked:{}
+        if repo!={} {
             live_forget(sv,x)
             x.live.repo,x.live.node={},{}
         }
@@ -104,15 +108,15 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
     case .Session_List:
         repo:=kai.read_value(r,kai.Repo_Id)
         if !whole(r) {return false}
-        o,e:=authority.team_read(sv.backing,team)
+        o,e:=authority.repo_read(sv.backing,repo)
         if e!=.None {return settle(se,id,e)}
-        if _,member:=authority.team_role(&o,se.key);!member {return settle(se,id,.Unauthorized)}
+        if !authority.repo_is_member(sv.backing,&o,authority.user_of(sv.backing,se.key)) {return settle(se,id,.Unauthorized)}
         list:=make([dynamic]remote.Live_Session,context.temp_allocator)
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
             if len(list)==255 {break}
-            if !x.open || !x.watching || x.watch_team!=team || x.c==nil || x.live.repo=={} || repo!={} && x.live.repo!=repo {continue}
-            if !authority.team_repo_peer(&o,x.live.repo,se.key) || authority.team_repo_role(&o,x.live.repo,x.c.peer)<.Writer {continue}
+            if !x.open || !watches(&x,team,repo) || x.c==nil || x.live.repo=={} || repo!={} && x.live.repo!=repo {continue}
+            if authority.repo_role(sv.backing,&o,authority.user_of(sv.backing,x.c.peer))<.Writer {continue}
             append(&list,remote.Live_Session{x.live.repo,x.c.peer,x.live.revision,x.live.node})
         }
         sync.mutex_unlock(&sv.lock)
@@ -123,22 +127,22 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         node:=kai.read_value(r,transport.Key)
         if !whole(r) {return false}
         if node=={} {return refuse(se,id,.Invalid,"a guest names its node")}
-        o,e:=authority.team_read(sv.backing,team)
+        o,e:=authority.repo_read(sv.backing,repo)
         if e!=.None {return settle(se,id,e)}
         // Members with a role of their own alone: who reads a public repository as anyone does joins none of its sessions.
-        if !authority.team_repo_peer(&o,repo,se.key) {
-            return refuse(se,id,.Unauthorized,"the live sessions of a repository are for the members of its team with a role in it: ask an admin for one")
+        if !authority.repo_is_member(sv.backing,&o,authority.user_of(sv.backing,se.key)) {
+            return refuse(se,id,.Unauthorized,"live sessions are for members of this repository")
         }
-        role:=authority.team_repo_role(&o,repo,se.key)
+        role:=authority.repo_role(sv.backing,&o,authority.user_of(sv.backing,se.key))
         out:=kai.writer_make(context.temp_allocator)
         sync.mutex_lock(&sv.lock)
         guest:=&sv.slots[se.slot]
-        watching:=guest.watching && guest.watch_team==team
+        watching:=watches(guest,team,repo)
         found:=false
         if watching {live_leave(sv,guest)}
         for &x in sv.slots {
-            if !watching || !x.open || !x.watching || x.watch_team!=team || x.c==nil || x.c.peer!=host || x.live.repo!=repo || x.c.peer==se.key {continue}
-            if authority.team_repo_role(&o,repo,host)<.Writer {continue}
+            if !watching || !x.open || !watches(&x,team,repo) || x.c==nil || x.c.peer!=host || x.live.repo!=repo || x.c.peer==se.key {continue}
+            if authority.repo_role(sv.backing,&o,authority.user_of(sv.backing,host))<.Writer {continue}
             meet:=kai.writer_make(context.temp_allocator)
             kai.write_value(&meet,repo)
             kai.write_value(&meet,se.key)
@@ -154,7 +158,7 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
             break
         }
         sync.mutex_unlock(&sv.lock)
-        if !watching {return refuse(se,id,.Invalid,"a session is joined on a connection that watches its team: watch the team first")}
+        if !watching {return refuse(se,id,.Invalid,"watch the repository or its team before joining a session")}
         if !found {return refuse(se,id,.Missing,"that member hosts no session of the repository now: it ended, or it was never open")}
         if out.failed {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
         return answer(se,id,out.data[:])
@@ -164,18 +168,9 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
 
 // --- Presence ---
 
-// Whether a's device may know of b's in o: a member of role Reader or more
-// knows every member, one of role None those it works with in a repository
-// (as Team_Read shows them).
 @(private)
-member_knows :: proc(o:^authority.Team,a,b:kai.Key) -> bool {
-    role,member:=authority.team_role(o,a)
-    if _,other:=authority.team_role(o,b);!member || !other {return false}
-    if role>=.Reader || a==b {return true}
-    for x in o.repos {
-        if authority.team_repo_peer(o,x.id,a) && authority.team_repo_peer(o,x.id,b) {return true}
-    }
-    return false
+member_knows :: proc(b:authority.Backing,o:^authority.Team,a,other:kai.Key) -> bool {
+    return authority.team_role(o,authority.user_of(b,a))!=.None && authority.team_role(o,authority.user_of(b,other))!=.None
 }
 
 // The connections of key that watch team now. Under the server's lock.
@@ -192,13 +187,18 @@ watchers_of :: proc(sv:^Server,team:kai.Team_Id,key:kai.Key) -> (count:int) {
 @(private)
 presence_moved :: proc(sv:^Server,team:kai.Team_Id,key:kai.Key) {
     if team=={} {return}
-    o,e:=authority.team_read(sv.backing,team)
-    if e!=.None {return}
+    b:=sv.backing
+    o,_:=authority.team_read(b,team)
     k:=key
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
     for &x in sv.slots {
-        if x.c==nil || x.watch_team!=team || x.c.peer==key || !member_knows(&o,x.c.peer,key) {continue}
+        if x.c==nil || x.watch_team!=team || x.c.peer==key || !x.watching {continue}
+        if x.watch_repo!={} {
+            doc,e:=authority.repo_read(b,x.watch_repo)
+            if e!=.None || !authority.repo_is_member(b,&doc,authority.user_of(b,x.c.peer)) ||
+               !authority.repo_is_member(b,&doc,authority.user_of(b,key)) {continue}
+        } else if !member_knows(b,&o,x.c.peer,key) {continue}
         event_put(&x,team,.Presence,k[:])
     }
 }
@@ -211,15 +211,19 @@ request_presence :: proc(se:^Caller,id:u32,team:kai.Team_Id,r:^kai.Reader) -> bo
     repo:=kai.read_value(r,kai.Repo_Id)
     if !whole(r) {return false}
     if repo=={} {return refuse(se,id,.Invalid,"presence names a repository of the team")}
-    o,e:=authority.team_read(sv.backing,team)
+    o,e:=authority.repo_read(sv.backing,repo)
     if e!=.None {return settle(se,id,e)}
-    if !authority.team_repo_peer(&o,repo,se.key) {
+    if !authority.repo_is_member(sv.backing,&o,authority.user_of(sv.backing,se.key)) {
         return refuse(se,id,.Unauthorized,"who is online in a repository is shown to the members with a role of their own in it: ask an admin for one")
     }
     Listed :: struct #packed {key:kai.Key,connections:u8}
     list:=make([dynamic]Listed,0,len(o.members),context.temp_allocator)
-    for m in o.members {
-        if m.key!=se.key && authority.team_repo_peer(&o,repo,m.key) && len(list)<int(max(u16)) {append(&list,Listed{key=m.key})}
+    devices,ce:=authority.repo_devices(sv.backing,&o)
+    if ce!=.None {return settle(se,id,ce)}
+    for key in devices {
+        if key==se.key {continue}
+        if len(list)>=int(max(u16)) {return settle(se,id,.Too_Large)}
+        append(&list,Listed{key=key})
     }
     sync.mutex_lock(&sv.lock)
     for &x in list {x.connections=u8(min(watchers_of(sv,team,x.key),255))}

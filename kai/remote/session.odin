@@ -53,6 +53,7 @@ Session :: struct {
 @(private)
 Held :: struct {
     team:kai.Team_Id,
+    repo:kai.Repo_Id,
     extension:kai.Msg, // empty-body watch to restore instead of a team
     live:Announcement,
     id:u32, // of the Watch: each event carries it
@@ -173,6 +174,7 @@ Sink :: struct {
 Flight :: struct {
     id:u32, // 0: none
     sink:Sink,
+    proposal:^kai.Writer, // fragments of one bounded proposal reply
     came:int, // chunks and lacks so far
 }
 
@@ -233,6 +235,11 @@ answer_any :: proc(l:^Session,flights:[]Flight) -> (at:int,body:[]u8,error:kai.E
             }
             f.id=0
             return at,nil,refusal_error(l.refusal)
+        case .Proposal_Part:
+            if f.proposal==nil || len(rest)==0 || len(rest)>kai.FRAME_FILL || len(f.proposal.data)+len(rest)>authority.DOCUMENT_MAX {
+                return -1,nil,session_fail(l,.Corrupt)
+            }
+            kai.write_bytes(f.proposal,rest)
         case .Chunks:
             if f.sink.s==nil || len(rest)<2 {return -1,nil,session_fail(l,.Corrupt)}
             f.came+=int(rest[0])|int(rest[1])<<8
@@ -295,7 +302,7 @@ session_why :: proc(l:^Session,e:kai.Error) -> string {
     return kai.error_text(e)
 }
 
-body_make :: proc(team:kai.Team_Id) -> kai.Writer {
+body_make :: proc(team:$T) -> kai.Writer {
     w:=kai.writer_make(context.temp_allocator)
     kai.write_value(&w,team)
     return w
@@ -308,18 +315,6 @@ send :: proc(l:^Session,kind:kai.Msg,w:^kai.Writer) -> (answer:[]u8,error:kai.Er
 
 // --- The team ---
 
-// Makes a team on the server with this device its first admin. operator: the
-// secret of who runs the server, zero on a server open to anyone.
-team_create :: proc(l:^Session,team:kai.Team_Id,name,person,device:string,operator:[32]u8) -> kai.Error {
-    w:=body_make(team)
-    kai.write_sized(&w,name)
-    kai.write_sized(&w,person)
-    kai.write_sized(&w,device)
-    kai.write_value(&w,operator)
-    _,e:=send(l,.Team_Create,&w)
-    return e
-}
-
 // The team as this device may see it, in allocator; doc: the bytes it was read
 // from, which the team's texts point into.
 team_read :: proc(l:^Session,team:kai.Team_Id,allocator:=context.temp_allocator) -> (o:authority.Team,doc:[]u8,error:kai.Error) {
@@ -329,7 +324,7 @@ team_read :: proc(l:^Session,team:kai.Team_Id,allocator:=context.temp_allocator)
     if doc,me=make([]u8,len(answer),allocator);me!=nil {return {},nil,.Out_Of_Memory}
     copy(doc,answer)
     ae:authority.Error
-    if o,ae=authority.team_of_bytes(doc,allocator);ae!=.None {return {},nil,session_fail(l,.Corrupt)}
+    if o,ae=authority.team_of_bytes(doc,allocator);ae!=.None || o.id!=team {return {},nil,session_fail(l,.Corrupt)}
     return o,doc,.None
 }
 
@@ -343,75 +338,6 @@ team_usage :: proc(l:^Session,team:kai.Team_Id) -> (usage:kai.Team_Usage,error:k
     return
 }
 
-member_set :: proc(l:^Session,team:kai.Team_Id,member:authority.Member) -> kai.Error {
-    w:=body_make(team)
-    kai.write_value(&w,member.key)
-    kai.write_value(&w,u8(member.role))
-    kai.write_sized(&w,member.name)
-    kai.write_sized(&w,member.device)
-    _,e:=send(l,.Member_Set,&w)
-    return e
-}
-
-member_remove :: proc(l:^Session,team:kai.Team_Id,key:kai.Key) -> kai.Error {
-    w:=body_make(team)
-    kai.write_value(&w,key)
-    _,e:=send(l,.Member_Remove,&w)
-    return e
-}
-
-repo_set :: proc(l:^Session,team:kai.Team_Id,repo:authority.Repo) -> kai.Error {
-    w:=body_make(team)
-    kai.write_value(&w,repo.id)
-    kai.write_value(&w,repo.access)
-    kai.write_value(&w,repo.min_role)
-    kai.write_sized(&w,repo.name)
-    kai.write_value(&w,u16le(len(repo.roles)))
-    for x in repo.roles {
-        kai.write_value(&w,x.key)
-        kai.write_value(&w,x.role)
-    }
-    _,e:=send(l,.Repo_Set,&w)
-    return e
-}
-
-// Takes repo out of team: an admin's.
-repo_remove :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id) -> kai.Error {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
-    _,e:=send(l,.Repo_Remove,&w)
-    return e
-}
-
-// Makes an invite of role for person, good for seconds: its secret, which the
-// server keeps only the hash of and says once.
-invite_make :: proc(l:^Session,team:kai.Team_Id,role:kai.Role,person:string,seconds:u32) -> (secret:[32]u8,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,u8(role))
-    kai.write_value(&w,u32le(seconds))
-    kai.write_sized(&w,person)
-    return secret_of(l,send(l,.Invite_Make,&w))
-}
-
-// Joins team with an invite's secret: the role it gives this device.
-invite_redeem :: proc(l:^Session,team:kai.Team_Id,secret:[32]u8,person,device:string) -> (role:kai.Role,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,secret)
-    kai.write_sized(&w,person)
-    kai.write_sized(&w,device)
-    answer:=send(l,.Invite_Redeem,&w) or_return
-    if len(answer)!=1 || answer[0]>u8(max(kai.Role)) {return {},session_fail(l,.Corrupt)}
-    return kai.Role(answer[0]),.None
-}
-
-invite_drop :: proc(l:^Session,team:kai.Team_Id,hash:[32]u8) -> kai.Error {
-    w:=body_make(team)
-    kai.write_value(&w,hash)
-    _,e:=send(l,.Invite_Drop,&w)
-    return e
-}
-
-// Makes a token of scopes, good for seconds: its secret, said once.
 token_make :: proc(l:^Session,team:kai.Team_Id,scopes:authority.Scopes,label:string,seconds:u32) -> (secret:[32]u8,error:kai.Error) {
     w:=body_make(team)
     kai.write_value(&w,transmute(u8)scopes)
@@ -451,9 +377,8 @@ secret_of :: proc(l:^Session,answer:[]u8,e:kai.Error) -> (secret:[32]u8,error:ka
 
 // The branches of a repository, the head each device pushed and the paths
 // that are locked, in allocator; doc: the bytes they were read from.
-refs_read :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:authority.Refs,doc:[]u8,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+refs_read :: proc(l:^Session,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:authority.Refs,doc:[]u8,error:kai.Error) {
+    w:=body_make(repo)
     answer:=send(l,.Refs_Read,&w) or_return
     me:runtime.Allocator_Error
     if doc,me=make([]u8,len(answer),allocator);me!=nil {return {},nil,.Out_Of_Memory}
@@ -482,9 +407,8 @@ moved_of :: proc(l:^Session,answer:[]u8,e:kai.Error) -> (m:Moved,error:kai.Error
 // whole, and ends its heads ended that target stands in for, in one write. With
 // a zero target it ends them as they are, with one at each of kept, commits
 // they reached, in their place.
-head_set :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,target:kai.Revision,ended:[]kai.Revision=nil,kept:[]kai.Revision=nil) -> (m:Moved,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+head_set :: proc(l:^Session,repo:kai.Repo_Id,target:kai.Revision,ended:[]kai.Revision=nil,kept:[]kai.Revision=nil) -> (m:Moved,error:kai.Error) {
+    w:=body_make(repo)
     kai.write_value(&w,target)
     kai.addresses_write(&w,ended)
     if target=={} {kai.addresses_write(&w,kept)}
@@ -496,9 +420,8 @@ head_set :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,target:kai.Revisio
 // which main and a protected branch do not): held is next when it moved, else
 // where another machine moved it meanwhile. force: it goes though main does not
 // reach it, which is Stale otherwise.
-branch_move :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string,expect,next:kai.Revision,force:=false) -> (m:Moved,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+branch_move :: proc(l:^Session,repo:kai.Repo_Id,name:string,expect,next:kai.Revision,force:=false) -> (m:Moved,error:kai.Error) {
+    w:=body_make(repo)
     kai.write_value(&w,expect)
     kai.write_value(&w,next)
     kai.write_value(&w,u8(force))
@@ -508,9 +431,8 @@ branch_move :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string,exp
 
 // Protects the branch name, or ends that: an admin's. A protected branch stays
 // when main takes it in, and nobody removes it.
-branch_protect :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string,protected:=true) -> kai.Error {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+branch_protect :: proc(l:^Session,repo:kai.Repo_Id,name:string,protected:=true) -> kai.Error {
+    w:=body_make(repo)
     kai.write_value(&w,u8(protected))
     kai.write_sized(&w,name)
     _,e:=send(l,.Branch_Protect,&w)
@@ -519,8 +441,8 @@ branch_protect :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,name:string,
 
 // The heads the server keeps of the device key (zero: of this one), oldest
 // backup first, in the temp allocator.
-heads_list :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,key:kai.Key={}) -> (heads:[]authority.Head,error:kai.Error) {
-    refs,_:=refs_read(l,team,repo) or_return
+heads_list :: proc(l:^Session,repo:kai.Repo_Id,key:kai.Key={}) -> (heads:[]authority.Head,error:kai.Error) {
+    refs,_:=refs_read(l,repo) or_return
     whose:=key=={}?l.identity.key:key
     out:=make([dynamic]authority.Head,context.temp_allocator)
     for h in refs.heads {
@@ -533,10 +455,9 @@ heads_list :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,key:kai.Key={}) 
 
 // Ends the heads at targets (at most authority.HEADS_DEVICE_MAX) of the device
 // key (zero: this one), whatever reaches them: another device's, for an admin.
-head_retire :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,targets:[]kai.Revision,key:kai.Key={}) -> (retired:int,error:kai.Error) {
+head_retire :: proc(l:^Session,repo:kai.Repo_Id,targets:[]kai.Revision,key:kai.Key={}) -> (retired:int,error:kai.Error) {
     if len(targets)>authority.HEADS_DEVICE_MAX {return 0,.Too_Large}
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+    w:=body_make(repo)
     kai.write_value(&w,key=={}?l.identity.key:key)
     kai.addresses_write(&w,targets)
     answer:=send(l,.Head_Retire,&w) or_return
@@ -546,8 +467,8 @@ head_retire :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,targets:[]kai.R
 
 // The last limit lines of the log of what changed in a team, oldest first, in
 // allocator: an admin's. A line that does not read as one is left out.
-audit_read :: proc(l:^Session,team:kai.Team_Id,limit:int,allocator:=context.temp_allocator) -> (entries:[]authority.Audit_Entry,error:kai.Error) {
-    w:=body_make(team)
+audit_read :: proc(l:^Session,owner:authority.Owner,limit:int,allocator:=context.temp_allocator) -> (entries:[]authority.Audit_Entry,error:kai.Error) {
+    w:=body_make(owner)
     kai.write_value(&w,u16le(clamp(limit,1,int(max(u16)))))
     answer:=send(l,.Audit_Read,&w) or_return
     text,me:=make([]u8,len(answer),allocator)
@@ -567,20 +488,19 @@ audit_read :: proc(l:^Session,team:kai.Team_Id,limit:int,allocator:=context.temp
 // file at base (its address where this machine stands on main; zero: none):
 // Stale when main has another. force: an admin's, over another's lock.
 // Locked names the lock in the way in l.holder and l.holder_path.
-lock_set :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,path:string,base:store.Hash,force:=false) -> kai.Error {
-    return lock_send(l,team,repo,{path=path,kind=.Taken,holders={l.identity.key}},base,force)
+lock_set :: proc(l:^Session,repo:kai.Repo_Id,path:string,base:store.Hash,force:=false) -> kai.Error {
+    return lock_send(l,repo,{path=path,kind=.Taken,holders={l.identity.key}},base,force)
 }
 
 // Protects path: its holders change it, and who has min_role (None: nobody by
 // role). An admin's; it outlives every publish until dropped.
-path_protect :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,path:string,min_role:kai.Role,holders:[]kai.Key,force:=false) -> kai.Error {
-    return lock_send(l,team,repo,{path=path,kind=.Protected,min_role=min_role,holders=holders},{},force)
+path_protect :: proc(l:^Session,repo:kai.Repo_Id,path:string,min_role:kai.Role,holders:[]kai.Key,force:=false) -> kai.Error {
+    return lock_send(l,repo,{path=path,kind=.Protected,min_role=min_role,holders=holders},{},force)
 }
 
 @(private)
-lock_send :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,h:authority.Lock,base:store.Hash,force:bool) -> kai.Error {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+lock_send :: proc(l:^Session,repo:kai.Repo_Id,h:authority.Lock,base:store.Hash,force:bool) -> kai.Error {
+    w:=body_make(repo)
     kai.write_value(&w,h.kind)
     kai.write_value(&w,h.min_role)
     kai.write_value(&w,u8(force))
@@ -594,9 +514,8 @@ lock_send :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,h:authority.Lock,
 
 // Drops the locks of paths this device may drop: its own; an admin's,
 // protected paths too, and with force another's.
-lock_drop :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,paths:[]string,force:=false) -> (dropped:int,error:kai.Error) {
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+lock_drop :: proc(l:^Session,repo:kai.Repo_Id,paths:[]string,force:=false) -> (dropped:int,error:kai.Error) {
+    w:=body_make(repo)
     kai.write_value(&w,u8(force))
     kai.write_value(&w,u16le(len(paths)))
     for p in paths {kai.write_sized(&w,p)}
@@ -607,10 +526,9 @@ lock_drop :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,paths:[]string,fo
 
 // Removes objects (at most authority.OBLITERATED_MAX) from a repository for
 // good: an admin's. added: how many were not removed before.
-obliterate :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,objects:[]store.Hash) -> (added:int,error:kai.Error) {
+obliterate :: proc(l:^Session,repo:kai.Repo_Id,objects:[]store.Hash) -> (added:int,error:kai.Error) {
     if len(objects)>authority.OBLITERATED_MAX {return 0,.Too_Large}
-    w:=body_make(team)
-    kai.write_value(&w,repo)
+    w:=body_make(repo)
     kai.write_value(&w,u16le(len(objects)))
     for o in objects {kai.write_value(&w,o)}
     answer:=send(l,.Obliterate,&w) or_return
@@ -707,6 +625,13 @@ watch :: proc(l:^Session,team:kai.Team_Id) -> kai.Error {
     return watch_start(l,.Watch,w.data[:],team)
 }
 
+watch_repo :: proc(l:^Session,repo:kai.Repo_Id) -> kai.Error {
+    w:=body_make(repo)
+    watch_start(l,.Watch_Repo,w.data[:],{}) or_return
+    l.held.repo=repo
+    return .None
+}
+
 watch_extension :: proc(l:^Session,kind:kai.Msg) -> kai.Error {
     if u8(kind)<kai.MSG_EXTENSION {return .Invalid_Argument}
     return watch_start(l,kind,nil,{})
@@ -724,7 +649,7 @@ watch_start :: proc(l:^Session,kind:kai.Msg,body:[]u8,team:kai.Team_Id) -> kai.E
     answer:=answer_wait(l,id) or_return
     if len(answer)!=0 {return session_fail(l,.Corrupt)}
     l.held.team=team
-    if kind!=.Watch {l.held.extension=kind}
+    if u8(kind)>=kai.MSG_EXTENSION {l.held.extension=kind}
     return .None
 }
 
@@ -767,7 +692,7 @@ event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
             // A wait that ran out is no failure; anything sooner is the connection's end.
             if !sync.atomic_load(&l.c.closed) && time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
             session_fail(l,.Unreachable)
-            if grace<=0 || l.held==nil || l.held.team=={} && l.held.extension=={} || l.server=="" {return {},.Unreachable}
+            if grace<=0 || l.held==nil || l.held.team=={} && l.held.repo=={} && l.held.extension=={} || l.server=="" {return {},.Unreachable}
             watch_reconnect(l,grace) or_return
             return {lost=true,team=l.held.team},.None
         }
@@ -801,6 +726,10 @@ event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
         if len(rest)!=size_of(kai.Meeting) {return {},session_fail(l,.Corrupt)}
         mem.copy(&event.meet,raw_data(rest),size_of(kai.Meeting))
     }
+    if l.held.repo!={} && (event.repo!={} && event.repo!=l.held.repo ||
+        event.kind==.Meet && event.meet.repo!=l.held.repo || event.kind==.Team || event.kind==.Note) {
+        return {},session_fail(l,.Corrupt)
+    }
     return event,.None
 }
 
@@ -821,7 +750,7 @@ note :: proc(l:^Session,team:kai.Team_Id,to:kai.Key,bytes:[]u8) -> (delivered:in
 watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
     address,key,valid:=kai.server_parse(l.server)
     if !valid {return .Invalid_Argument}
-    team,live,extension:=l.held.team,l.held.live,l.held.extension
+    team,repo,live,extension:=l.held.team,l.held.repo,l.held.live,l.held.extension
     started:=time.tick_now()
     l.deadline=time.tick_add(started,grace)
     defer {
@@ -842,7 +771,7 @@ watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
             l.c,l.next=c,0
             kai.conn_patience(c,min(left,25*time.Millisecond))
             if extension!={} {e=watch_extension(l,extension)}
-            else {e=watch_restore(l,team,&live)}
+            else {e=watch_restore(l,team,repo,&live)}
             if e==.None {
                 if time.tick_since(started)>=grace || l.cancel!=nil && sync.atomic_load(l.cancel) {
                     return .Unreachable
@@ -868,11 +797,11 @@ watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
 }
 
 @(private)
-watch_restore :: proc(l:^Session,team:kai.Team_Id,live:^Announcement) -> kai.Error {
+watch_restore :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,live:^Announcement) -> kai.Error {
     if l.token_team!={} {_,e:=token_use(l,l.token_team,l.token);e or_return}
-    watch(l,team) or_return
+    if repo!={} {watch_repo(l,repo) or_return} else {watch(l,team) or_return}
     if live.repo=={} {return .None}
-    if live.host=={} {return live_open(l,team,live.repo,live.revision,live.node)}
-    peer:=live_join(l,team,live.repo,live.host,live.node) or_return
+    if live.host=={} {return live_open(l,live.repo,live.revision,live.node)}
+    peer:=live_join(l,live.repo,live.host,live.node) or_return
     return peer.node==live.peer?.None:.Stale
 }

@@ -8,8 +8,8 @@ import "mirai:kai/authority"
 import "mirai:store"
 
 // What of a repository's store is given to who reads it and writes nothing
-// there: what its branches reach, and to its members what the live sessions
-// and proposals there show them too. Any other chunk, a device's backup above
+// there: what branches and open solutions reach, and to members what live
+// sessions and ephemeral refs show them too. Any other chunk, a device's backup above
 // all, is to them one the server does not hold.
 
 // Whom the chunks of a repository are given to.
@@ -45,10 +45,10 @@ session_shown :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id) -> Shown_To 
 }
 
 // The commits shown with what they come from, each list sorted, in the temp
-// allocator: where the branches are, and to Readers those of the live sessions
-// and proposals too.
+// allocator: branches and open solutions, plus live sessions and ephemeral refs
+// for members.
 @(private)
-shown_tips :: proc(sv:^Server,k:^Kept,refs:^authority.Refs,to:Shown_To) -> (branches,live:[]kai.Revision) {
+shown_tips :: proc(sv:^Server,k:^Kept,refs:^authority.Refs,to:Shown_To) -> (branches,live:[]kai.Revision,ok:bool) {
     sorted :: proc(list:[]kai.Revision) -> []kai.Revision {
         slice.sort_by(list,proc(a,b:kai.Revision) -> bool {
             a,b:=a,b
@@ -58,15 +58,18 @@ shown_tips :: proc(sv:^Server,k:^Kept,refs:^authority.Refs,to:Shown_To) -> (bran
     }
     tips,more:=make([dynamic]kai.Revision,0,len(refs.branches),context.temp_allocator),make([dynamic]kai.Revision,context.temp_allocator)
     for x in refs.branches {append(&tips,x.target)}
+    solutions,e:=authority.proposal_tips(sv.backing,k.repo)
+    if e!=.None {return nil,nil,false}
+    append(&tips,..solutions)
     if to==.Readers {
         sync.mutex_lock(&sv.lock)
         for &p in k.proposals {append(&more,p.revision)}
         for &x in sv.slots {
-            if x.open && x.watching && k.of!=nil && sv.teams[x.watch_team]==k.of && x.live.repo==k.repo && x.live.revision!={} {append(&more,x.live.revision)}
+            if x.open && x.watching && x.live.repo==k.repo && x.live.revision!={} {append(&more,x.live.revision)}
         }
         sync.mutex_unlock(&sv.lock)
     }
-    return sorted(tips[:]),sorted(more[:])
+    return sorted(tips[:]),sorted(more[:]),true
 }
 
 // Whether one of tips is want or comes from it. One walk of the graph in
@@ -171,7 +174,8 @@ shown_of :: proc(sv:^Server,k:^Kept,to:Shown_To,refs:^authority.Refs,gone,addres
         }
         return may,true
     }
-    branches,live:=shown_tips(sv,k,refs,to)
+    branches,live,readable:=shown_tips(sv,k,refs,to)
+    if !readable {return nil,false}
     scratch:=kai.scratch_make()
     read:=make([dynamic]store.Hash,context.temp_allocator)
     sync.mutex_lock(&k.shown_lock)

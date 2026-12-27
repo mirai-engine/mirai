@@ -110,7 +110,7 @@ Kai_View :: struct {
     sync:ka.Workspace_Sync, // against the team's branch shared, as its server said last
     shared:string,        // the branch of the team it is against: its own, main on none
     sync_text,sync_tone,sync_tip:string, // what the chip says of it
-    publish:string,       // what the button of a publish says
+    push:string,       // what the button of a push says
     main_here:bool,       // behind that one: its files are on this machine, so a pull needs no server
     waiting:string,       // why the files of the working copy are not all written; "": they are
     skipped:string,       // what Kai could not version of the project (ka.skipped_text)
@@ -803,7 +803,7 @@ kai_changed_read :: proc(st:^Kai_State,w:^vcs.Workspace,working:vcs.Revision) {
 
 // Asks the locks of the files the working copy changed that no driver merges,
 // once each while it stays changed: the team sees who edits them before
-// another starts, and the server refuses another's publish of them. One the
+// another starts, and the server refuses another's push of them. One the
 // views show locked by another device is asked too, as the server knows; it
 // refuses it and the edit is undone (kai_refusals_settle). Only of a project a
 // team's repository is, while no request runs.
@@ -861,7 +861,7 @@ kai_lock_refused :: proc(s:^Session,path:string) -> bool {
 }
 
 // Between frames: says of each edited file whose lock was refused who holds
-// it, and undoes its edit, which could not be published: the file is again as
+// it, and undoes its edit, which could not be pushed: the file is again as
 // @- has it, recorded first, so Undo brings the edit back. Only an edit seen
 // as it was made, over a file that had no other change, and once the files
 // are quiet; any other stays, and the user knows.
@@ -917,7 +917,7 @@ kai_read :: proc(s:^Session) {
     if c,e:=vcs.commit_get(r.s,working,a);e==.None {
         v.commit=ka.commit_text(c.id,a)
         v.branch=strings.clone(ka.branch_current(w),a)
-        v.publish=v.branch!=""?strings.concatenate({"Publish to ",v.branch},a):"Publish"
+        v.push=v.branch!=""?strings.concatenate({"Push to ",v.branch},a):"Push"
         v.title=strings.concatenate({v.branch!=""?v.branch:"No branch"," @ ",v.commit},a)
         v.description=c.description
         if len(c.parents)==1 {v.parent_revision=c.parents[0]}

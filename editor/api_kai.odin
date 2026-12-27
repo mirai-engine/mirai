@@ -10,6 +10,7 @@ import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import "mirai:project"
 import vcs "mirai:kai"
+import "mirai:kai/remote"
 
 // The kai.* methods: the version control of the project as the Kai tab shows
 // it. A commit is named by @ (the working copy), @- (its parent), a branch,
@@ -38,8 +39,8 @@ Api_Kai_Status :: struct {
     conflicts:[]string `mirai:"label=The files in conflict: kai.resolve lists their fields and settles them"`,
     operation:string `mirai:"label=The operation kai.undo takes back next; empty when none"`,
     redo:bool `mirai:"label=An undo stands that kai.redo takes back"`,
-    sync:string `mirai:"label=Against the team's branch of that name (main while on none), as its server said last: unlinked (in no team), unpublished, synced, ahead, behind or diverged"`,
-    shared:string `mirai:"optional,label=Where the files of that branch of the team are: unpublished, here or on_server (kai.pull brings them)"`,
+    sync:string `mirai:"label=Against the team's branch of that name (main while on none), as its server said last: unlinked (in no team), unpushed, synced, ahead, behind or diverged"`,
+    shared:string `mirai:"optional,label=Where the files of that branch of the team are: unpushed, here or on_server (kai.pull brings them)"`,
     server:Api_Kai_Server `mirai:"optional,label=The server of the project's team"`,
     job:Api_Kai_Job `mirai:"label=The job with the team's server that runs or ended last"`,
     backup:string `mirai:"label=Whether the newest commit is on the team's server, where every commit goes by itself: none (it is, or there is none to send), running or waiting (the server did not take it yet)"`,
@@ -55,7 +56,7 @@ Api_Kai_Status :: struct {
 }
 
 Api_Kai_Switch_Params :: struct {
-    to:string `mirai:"label=The branch or the commit it goes onto: a branch of this machine, else of the team (<name>@team when both have one), another machine's commit (person@device, as kai.branch lists it) or a commit"`,
+    to:string `mirai:"label=The branch or the commit it goes onto: a branch of this machine, else of the team (<name>@remote when both have one), another machine's commit (person@device, as kai.branch lists it) or a commit"`,
 }
 Api_Kai_Switched :: struct {
     commit:string `mirai:"label=The working copy; empty while a job brings files first"`,
@@ -103,7 +104,7 @@ Api_Kai_Init :: struct {
 Api_Kai_Log_Params :: struct {
     limit:int `mirai:"optional,min=1,max=4096,label=Commits listed, newest first; with ops, operations"`,
     ops:bool `mirai:"optional,label=Lists the operations of the repository instead: what kai.undo takes back, one each or down to one with to"`,
-    published:bool `mirai:"optional,label=Lists the moves of the project's shared branches instead, as the team's server said last"`,
+    pushed:bool `mirai:"optional,label=Lists the moves of the project's shared branches instead, as the team's server said last"`,
 }
 Api_Kai_Move :: struct {
     branch:string,
@@ -111,7 +112,7 @@ Api_Kai_Move :: struct {
     from:string `mirai:"optional,label=The commit it moved from; none: the move made the branch"`,
     by:string `mirai:"label=person@device, as the team names that machine"`,
     time:string,
-    why:string `mirai:"label=publish, create, obliterate, or merge when main took the branch in and it went"`,
+    why:string `mirai:"label=push, create, obliterate, or merge when main took the branch in and it went"`,
     description:string,
 }
 Api_Kai_Log_Row :: struct {
@@ -136,7 +137,7 @@ Api_Kai_Operation :: struct {
 Api_Kai_Log :: struct {
     commits:[]Api_Kai_Log_Row,
     operations:[]Api_Kai_Operation `mirai:"optional,label=With ops: newest first"`,
-    moves:[]Api_Kai_Move `mirai:"optional,label=With published: newest first"`,
+    moves:[]Api_Kai_Move `mirai:"optional,label=With pushed: newest first"`,
 }
 
 Api_Kai_Diff_Params :: struct {
@@ -187,7 +188,7 @@ Api_Kai_Redo_Params :: struct {
 Api_Kai_Undone :: struct {
     undone:string `mirai:"label=The last operation taken back, or done again"`,
     steps:int `mirai:"label=How many"`,
-    published:bool `mirai:"optional,label=A commit it took back is what the team's server holds as a shared branch: kai.pull brings it again"`,
+    pushed:bool `mirai:"optional,label=A commit it took back is what the team's server holds as a shared branch: kai.pull brings it again"`,
 }
 Api_Kai_Cleaned :: struct {freed:i64 `mirai:"label=Bytes the store's sweep freed"`}
 
@@ -230,13 +231,14 @@ Api_Kai_Branches_Params :: struct {
     new:string `mirai:"optional,label=A branch to make at the current commit and go onto, your changes with it"`,
     folder:string `mirai:"optional,label=With new: opens that branch, a new one or one there is, in this other folder (new or empty) instead, its files cloned where the file system clones"`,
     close:string `mirai:"optional,label=A branch whose other folder ends: what is not committed there becomes a commit of the branch, which stays, and the files a commit holds leave the folder"`,
-    remove:string `mirai:"optional,label=A branch to remove, not main nor one a workspace is on; its commits stay in kai.log; <name>@team removes one from the team, which main must hold"`,
-    force:bool `mirai:"optional,label=With remove of <name>@team: also one with commits main lacks"`,
-    protect:string `mirai:"optional,label=A branch that stays when main takes it in; <name>@team protects the team's, which nobody then removes: an admin's"`,
-    unprotect:string `mirai:"optional,label=A branch whose protection ends; <name>@team the team's: an admin's"`,
+    remove:string `mirai:"optional,label=The bare branch name to remove. Main and local branches in use stay. Commits remain in kai.log"`,
+    remote:bool `mirai:"optional,label=Apply remove, protect or unprotect on the server. Only admins can change remote protection"`,
+    force:bool `mirai:"optional,label=Allow remote removal even if main lacks commits from this branch"`,
+    protect:string `mirai:"optional,label=Keep this branch when main takes it in. Protected remote branches cannot be removed"`,
+    unprotect:string `mirai:"optional,label=End protection for this branch"`,
 }
 Api_Kai_Branch :: struct {
-    name:string `mirai:"label=What kai.switch takes; <name>@team of a shared one while a branch of this machine has its name"`,
+    name:string `mirai:"label=What kai.switch takes; <name>@remote of a shared one while a branch of this machine has its name"`,
     commit:string `mirai:"label=Where it stands; empty before its first commit, while two workspaces moved it apart (kai.switch to it merges), or while its commit is not all in the store"`,
     current:bool `mirai:"optional,label=The workspace is on it"`,
     folder:string `mirai:"optional,label=The other workspace that is on it: a branch is open in one at a time"`,
@@ -258,13 +260,13 @@ kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.commit",summary="Commits your changes, all of them or the files given, on this machine: it asks the server nothing, and the editor then backs the commit up on the team's server by itself (kai.status, backup). The rest of the files stay your changes. With amend they go into the last commit instead of a new one; with describe it describes a commit again, and with split it splits one by files.",params=type_info_of(Api_Kai_Commit_Params),result=type_info_of(Api_Kai_Committed),run=api_kai_commit})
     api_register(s,st,{name="kai.switch",summary="Goes onto a branch, or onto a commit: the branch that stands there, or none, where a commit is kept all the same. It makes no branch (kai.branch does). What was not committed stays as a commit on the branch it was on. Files this machine lacks come from the team's server first, as a job.",params=type_info_of(Api_Kai_Switch_Params),result=type_info_of(Api_Kai_Switched),run=api_kai_switch})
     api_register(s,st,{name="kai.merge",summary="Starts merging a branch or a commit into the branch the workspace is on: that moves forward when it can, else a commit on both holds them. What was not committed is kept as a commit of the branch first. With files in conflict the merge waits in the working copy, and kai.commit ends it. kai.job says how it ended.",params=type_info_of(Api_Kai_Merge_Params),result=type_info_of(Api_Kai_Job),run=api_kai_merge})
-    api_register(s,st,{name="kai.revert",summary="Starts taking back what one commit of the branch did, in a commit of its own that says so; the later ones stay, and nothing is published. What was not committed is kept as a commit first. With files in conflict it waits in the working copy, and kai.commit ends it. A merge is refused. kai.job says how it ended.",params=type_info_of(Api_Kai_Revert_Params),result=type_info_of(Api_Kai_Job),run=api_kai_revert})
+    api_register(s,st,{name="kai.revert",summary="Starts taking back what one commit of the branch did, in a commit of its own that says so; the later ones stay, and nothing is pushed. What was not committed is kept as a commit first. With files in conflict it waits in the working copy, and kai.commit ends it. A merge is refused. kai.job says how it ended.",params=type_info_of(Api_Kai_Revert_Params),result=type_info_of(Api_Kai_Job),run=api_kai_revert})
     api_register(s,st,{name="kai.drop",summary="Takes a commit out of the log, one no shared branch holds, and puts the later ones on its parent: what it did leaves the files, and what was not committed stays. It refuses a merge, and one a later commit would conflict without; kai.revert takes those back in a new commit. kai.undo brings it back.",params=type_info_of(Api_Kai_Drop_Params),result=type_info_of(Api_Kai_Dropped),flags={.Destructive},run=api_kai_drop})
     api_register(s,st,{name="kai.restore",summary="Gives the working copy the files of another commit, all or those given, and writes them. Files this machine lacks come from the team's server first, as a job.",params=type_info_of(Api_Kai_Restore_Params),result=type_info_of(Api_Kai_Restored),flags={.Destructive},run=api_kai_restore})
-    api_register(s,st,{name="kai.undo",summary="Takes back the newest operations of the repository, one each, or everything since one of them, and writes the files as that leaves them. It says when a commit it took back is published.",params=type_info_of(Api_Kai_Undo_Params),result=type_info_of(Api_Kai_Undone),flags={.Destructive},run=api_kai_undo})
+    api_register(s,st,{name="kai.undo",summary="Takes back the newest operations of the repository, one each, or everything since one of them, and writes the files as that leaves them. It says when a commit it took back is pushed.",params=type_info_of(Api_Kai_Undo_Params),result=type_info_of(Api_Kai_Undone),flags={.Destructive},run=api_kai_undo})
     api_register(s,st,{name="kai.redo",summary="Does again the operations undos took back, newest first; nothing is left to redo after any other operation.",params=type_info_of(Api_Kai_Redo_Params),result=type_info_of(Api_Kai_Undone),flags={.Destructive},run=api_kai_redo})
     api_register(s,st,{name="kai.resolve",summary="The files of the working copy in conflict, or the one named, an asset with the fields both sides changed apart, as the working copy is recorded now; a file with one way resolves it first: field by field with the conflicts that take theirs, one side whole, or as it was edited by hand (mark); with all, every file takes one side. What it resolves is written and recorded, and what is asked wrong changes nothing.",params=type_info_of(Api_Kai_Resolve_Params),result=type_info_of(Api_Kai_Conflicts),flags={.Destructive},run=api_kai_resolve})
-    api_register(s,st,{name="kai.branch",summary="The branches of this machine with the one the workspace is on, then those the project's team shares and the newest commit each other machine backed up; makes one and goes onto it, opens one in another folder, closes that folder, removes one, or protects one, first when asked (kai.switch goes onto one, kai.publish shares the current one).",params=type_info_of(Api_Kai_Branches_Params),result=type_info_of(Api_Kai_Branches),flags={.Destructive},run=api_kai_branches})
+    api_register(s,st,{name="kai.branch",summary="The branches of this machine with the one the workspace is on, then those the project's team shares and the newest commit each other machine backed up; makes one and goes onto it, opens one in another folder, closes that folder, removes one, or protects one, first when asked (kai.switch goes onto one, kai.push shares the current one).",params=type_info_of(Api_Kai_Branches_Params),result=type_info_of(Api_Kai_Branches),flags={.Destructive},run=api_kai_branches})
     api_register(s,st,{name="kai.clean",summary="Upkeep of the machine's store, for all its projects: cuts the operation log of every repository to its last 30 days and what the workspaces stand on, forgets the cache results the machine's cache policy expires (14 days unread, 20 GiB by default), then reclaims what nothing reaches any more. Undo does not go past it.",result=type_info_of(Api_Kai_Cleaned),flags={.Destructive},run=api_kai_clean})
     kai_team_api_register(s,st)
 }
@@ -361,7 +363,7 @@ api_kai_status :: proc(s:^Session,call:^api.Call) {
 // the team's server, the job and the locks.
 @(private)
 api_kai_status_machine :: proc(s:^Session,call:^api.Call,r:^Api_Kai_Status) {
-    SYNCS :: [ka.Workspace_Sync]string{.Unlinked="unlinked",.Unpublished="unpublished",.Synced="synced",.Ahead="ahead",.Behind="behind",.Diverged="diverged"}
+    SYNCS :: [ka.Workspace_Sync]string{.Unlinked="unlinked",.Unpushed="unpushed",.Synced="synced",.Ahead="ahead",.Behind="behind",.Diverged="diverged"}
     syncs:=SYNCS
     r.sync=syncs[.Unlinked]
     r.job.kind,r.job.state="none","none"
@@ -378,11 +380,12 @@ api_kai_status_machine :: proc(s:^Session,call:^api.Call,r:^Api_Kai_Status) {
     r.sync=syncs[state.sync]
     #partial switch state.sync {
     case .Unlinked:
-    case .Unpublished: r.shared="unpublished"
+    case .Unpushed: r.shared="unpushed"
     case .Behind,.Diverged: r.shared=state.main_here?"here":"on_server"
     case: r.shared="here"
     }
     if server,o,ok:=kai_team_server(k);ok {r.server=api_kai_server_fill(k,server.team,o.server,call)}
+    else if k.view.link.repo!={} {r.server=api_kai_server_fill(k,{},remote.server_host(k.machine.server),call)}
     r.locks_stale=k.view.locks_stale
     r.locks=make([]Api_Kai_Lock,len(k.view.locks),call.allocator)
     for x,i in k.view.locks {r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine,x.protected}}
@@ -497,7 +500,7 @@ api_kai_log :: proc(s:^Session,call:^api.Call) {
         return
     }
     machine,_:=kai_team_of(s)
-    if p.published {
+    if p.pushed {
         list:=make([dynamic]ka.Move_View,context.temp_allocator)
         if machine!=nil {ka.moves(&s.kai.state.project,machine,"",&list,call.allocator)}
         r.moves=make([]Api_Kai_Move,min(len(list),limit),call.allocator)
@@ -591,7 +594,7 @@ api_kai_undone :: proc(s:^Session,call:^api.Call,steps:int,to:string,redo:bool) 
         return
     }
     r:=api.call_result(call,Api_Kai_Undone)
-    r.undone,r.steps,r.published=strings.clone(done.last,call.allocator),done.steps,done.published
+    r.undone,r.steps,r.pushed=strings.clone(done.last,call.allocator),done.steps,done.pushed
 }
 
 @(private)
@@ -705,9 +708,13 @@ api_kai_branches :: proc(s:^Session,call:^api.Call) {
     protects:=p.protect!="" || p.unprotect!=""
     protected:=p.protect!=""?p.protect:p.unprotect
     named:=protects?protected:p.remove
-    shared:=strings.has_suffix(named,ka.TEAM_SUFFIX)
-    if int(p.new!="")+int(p.close!="")+int(p.remove!="")+int(p.protect!="")+int(p.unprotect!="")>1 || (p.folder!="" && p.new=="") || (p.force && (!shared || protects)) {
-        api.call_fail(call,api.INVALID_PARAMS,"new, close, remove, protect and unprotect go one per call, folder with new, and force with remove of <name>@team")
+    if int(p.new!="")+int(p.close!="")+int(p.remove!="")+int(p.protect!="")+int(p.unprotect!="")>1 ||
+       (p.folder!="" && p.new=="") || (p.remote && named=="") || (p.force && (!p.remote || p.remove=="")) {
+        api.call_fail(call,api.INVALID_PARAMS,"Choose one branch action. Use folder with new, remote with remove, protect or unprotect, and force only with remote removal.")
+        return
+    }
+    if strings.contains_rune(named,'@') || strings.contains_rune(p.new,'@') || strings.contains_rune(p.close,'@') {
+        api.call_fail(call,api.INVALID_PARAMS,"Use a bare branch name and set remote to true for a server branch.")
         return
     }
     said,message:string
@@ -720,10 +727,10 @@ api_kai_branches :: proc(s:^Session,call:^api.Call) {
     case: job={}
     }
     switch {
-    case shared:
+    case p.remote:
         q,first:=api_kai_asked(s,call)
         if first {
-            if _,l,ok:=api_kai_linked(s,call);ok {api_kai_ask(s,call,{kind=protects?.Branch_Protect:.Branch_Remove,team=l.team,repo=l.repo,text=strings.trim_suffix(named,ka.TEAM_SUFFIX),flag=protects?p.protect!="":p.force})}
+            if _,l,ok:=api_kai_linked(s,call);ok {api_kai_ask(s,call,{kind=protects?.Branch_Protect:.Branch_Remove,repo=l.repo,text=named,flag=protects?p.protect!="":p.force})}
             return
         }
         if q==nil {return}

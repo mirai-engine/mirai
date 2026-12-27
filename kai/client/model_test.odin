@@ -1,4 +1,5 @@
 package client
+import "mirai:kai/authority"
 
 import "base:runtime"
 import "core:fmt"
@@ -62,11 +63,11 @@ Model_Place :: struct {
 }
 
 @(private="file")
-Model_Step :: enum u8 {Edit,Commit,Describe,Amend,Split,Branch,Remove,Switch,Merge,Revert,Drop,Restore,Pull,Publish,Undo,Redo,Add_Workspace,Remove_Workspace,Server}
+Model_Step :: enum u8 {Edit,Commit,Describe,Amend,Split,Branch,Remove,Switch,Merge,Revert,Drop,Restore,Pull,Push,Undo,Redo,Add_Workspace,Remove_Workspace,Server}
 
 @(private="file")
 MODEL_WEIGHTS :: [Model_Step]int{
-    .Edit=30,.Commit=16,.Describe=4,.Amend=5,.Split=5,.Branch=7,.Remove=6,.Switch=16,.Merge=8,.Revert=5,.Drop=5,.Restore=4,.Pull=7,.Publish=7,.Undo=10,.Redo=6,
+    .Edit=30,.Commit=16,.Describe=4,.Amend=5,.Split=5,.Branch=7,.Remove=6,.Switch=16,.Merge=8,.Revert=5,.Drop=5,.Restore=4,.Pull=7,.Push=7,.Undo=10,.Redo=6,
     .Add_Workspace=4,.Remove_Workspace=3,.Server=3,
 }
 
@@ -253,7 +254,7 @@ model_target :: proc(m:^Model,x:^Model_Place) -> string {
         return text
     }
     name:=model_pick_name(m)
-    return how<15?strings.concatenate({name,TEAM_SUFFIX},context.temp_allocator):name
+    return how<15?strings.concatenate({name,REMOTE_SUFFIX},context.temp_allocator):name
 }
 
 // One random step of a random workspace.
@@ -362,8 +363,8 @@ model_step :: proc(m:^Model) {
         pulled:Pulled
         pulled,e=pull(&x.p,t,model_chance(m,50)?"":name,nil)
         model_said(m,"    %q: %v, conflicts %d %s",name,e,pulled.conflicts,t.why)
-    case .Publish:
-        _,_,e=publish(&x.p,t,{closing=model_chance(m,50)?fmt.tprintf("publish %d",m.steps):"",retry=model_chance(m,40)},nil)
+    case .Push:
+        _,_,e=push(&x.p,t,{closing=model_chance(m,50)?fmt.tprintf("push %d",m.steps):"",retry=model_chance(m,40)},nil)
         model_said(m,"    %v %s",e,t.why)
     case .Undo,.Redo:
         to:=""
@@ -481,7 +482,7 @@ model_server :: proc(m:^Model,up:bool) {
     model_fail(m,"the server does not start: %s",why)
 }
 
-// A new team with its server: Ana's project published, and Ben's clone of it.
+// A new team with its server: Ana's project pushed, and Ben's clone of it.
 @(private="file")
 model_start :: proc(m:^Model) {
     model_server(m,true)
@@ -498,13 +499,14 @@ model_start :: proc(m:^Model) {
     os.make_directory_all(a.root)
     _=os.write_entire_file(strings.concatenate({a.root,"/project.mirai"},context.temp_allocator),transmute([]u8)string("{\"name\": \"Model\"}\n"))
     e:=project_create(&a.p,a.root,&ana.s)
-    if e==.None {m.link.team,e=remote.machine_team_create(&ana.machine,hub.server_name(&m.sv,fmt.tprintf("127.0.0.1:%d",m.port)),"studio",m.sv.operator)}
-    if e==.None {m.link,e=project_join(&a.p,&ana.machine,m.link.team,.Team)}
-    if e==.None {_,_,e=publish(&a.p,&ana.machine,{closing="first"},nil)}
+    team:vcs.Team_Id
+    if e==.None {team,e=test_team(&ana.machine,hub.server_name(&m.sv,fmt.tprintf("127.0.0.1:%d",m.port)),"studio",m.sv.operator)}
+    if e==.None {m.link,e=project_join(&a.p,&ana.machine,authority.team_owner(team),.Private)}
+    if e==.None {_,_,e=push(&a.p,&ana.machine,{closing="first"},nil)}
     text:string
-    if e==.None {text,e=remote.machine_invite(&ana.machine,m.link.team,.Writer,"")}
-    if e==.None {_,e=remote.machine_join(&ben.machine,text)}
-    if e==.None {_,e=project_clone_folder(&ben.s,&ben.machine,b.root,m.link.team,m.link.repo)}
+    if e==.None {text,e=remote.machine_invite_make(&ana.machine,team_scope(team),.Writer,label="")}
+    if e==.None {_,e=test_join(&ben.machine,ana.machine.server,text)}
+    if e==.None {_,e=project_clone_folder(&ben.s,&ben.machine,b.root,m.link.repo)}
     if e==.None {e=project_open(&b.p,b.root,&ben.s)}
     if e!=.None {
         model_fail(m,"the project does not start: %v %s %s",e,ana.machine.why,ben.machine.why)

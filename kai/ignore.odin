@@ -76,6 +76,7 @@ Ignore_Rule :: struct {
 
 // The rules of one walk. The zero value holds the structural ones alone.
 Ignore :: struct {
+    private_lists:[dynamic]Private_Rules, // disk and checkout rules, evaluated independently
     rules:[dynamic]Ignore_Rule, // their patterns point into the text they were read from
     checkouts:[]string,         // folders from the root that another version control makes; "" is none
 }
@@ -128,6 +129,14 @@ ignore_entry :: proc(ig:^Ignore,path:string,folder:bool,lines_alone:=false) -> (
         if litter(name) {return LITTER_RULE,0,true}
         for c in ig.checkouts {
             if c!="" && glob(c,path) {return "the checkout of a plugin from git, which git versions",0,true}
+        }
+        if path==PRIVATE_FILE {return}
+        // A later negation can make a child public. Always descend into
+        // private folders and ask the lists about the full file path.
+        if !folder {
+            for &rules in ig.private_lists {
+                if private_match(&rules,path) {return PRIVATE_FILE,0,true}
+            }
         }
         if path==IGNORE_FILE {return}
     }
@@ -265,17 +274,28 @@ ignore_refusal :: proc(root:string) -> string {
 ignore_of_tree :: proc(ig:^Ignore,s:^store.Store,tree:store.Hash) -> Error {
     entries:=make([dynamic]Tree_Entry,context.temp_allocator)
     _=folder_get(s,tree,&entries,nil,context.temp_allocator) or_return
-    at,found:=slice.binary_search_by(entries[:],IGNORE_FILE,proc(x:Tree_Entry,name:string) -> slice.Ordering {return slice.cmp(x.name,name)})
-    if !found {return .None}
+    for name in ([2]string{IGNORE_FILE,PRIVATE_FILE}) {
+        at,found:=slice.binary_search_by(entries[:],name,proc(x:Tree_Entry,name:string) -> slice.Ordering {return slice.cmp(x.name,name)})
+        if found {ignore_tree_entry(ig,s,entries[at]) or_return}
+    }
+    return .None
+}
+
+@(private)
+ignore_tree_entry :: proc(ig:^Ignore,s:^store.Store,entry:Tree_Entry) -> Error {
     sides:=terms_make(Term,context.temp_allocator)
-    #partial switch entries[at].kind {
-    case .File,.Executable: append(&sides.adds,term_of(entries[at]))
-    case .Conflict: conflict_get(s,entries[at].address,&sides) or_return
+    #partial switch entry.kind {
+    case .File,.Executable: append(&sides.adds,term_of(entry))
+    case .Conflict: conflict_get(s,entry.address,&sides) or_return
     }
     for side in sides.adds {
         if (side.kind!=.File && side.kind!=.Executable) || side.address==empty_address() {continue}
         bytes:=file_bytes(s,side.address,context.temp_allocator,IGNORE_TREE_BYTES_MAX) or_return
-        ignore_parse(ig,string(bytes),false)
+        if entry.name==PRIVATE_FILE {
+            rules:=private_parse(string(bytes))
+            if rules.error!=.None {return rules.error}
+            if _,e:=append(&ig.private_lists,rules);e!=nil {return .Out_Of_Memory}
+        } else {ignore_parse(ig,string(bytes),false)}
     }
     return .None
 }

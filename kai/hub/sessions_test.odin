@@ -5,7 +5,6 @@ import "core:sync"
 import "core:testing"
 import "core:time"
 import "mirai:kai"
-import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:transport"
@@ -39,14 +38,15 @@ live_team :: proc(t:^testing.T,x:^Live_Team,name:string,relay:=false) -> bool {
     // Each device is opened once the one before is a member: the server seats few guests of one address.
     if !live_device(t,&x.ana,&x.sv) {return false}
     x.team,x.repo=kai.random_id(kai.Team_Id),kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&x.ana.l,x.team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&x.ana.l,x.team,{id=x.repo,name="demo",access=.Public}),kai.Error.None)
+    testing.expect_value(t,test_team(&x.ana.l,x.team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&x.ana.l,{owner=test_owner(x.team),id=x.repo,name="demo",visibility=.Public}),kai.Error.None)
     joins:=[]struct{d:^Live_Device,role:kai.Role,name:string}{{&x.ben,.Writer,"ben"},{&x.cai,.Reader,"cai"},{&x.dan,.None,"dan"}}
     for j in joins {
         if !live_device(t,j.d,&x.sv) {return false}
-        secret,e:=remote.invite_make(&x.ana.l,x.team,j.role,j.name,3600)
+        if j.role==.None {_,e:=remote.user_register(&j.d.l,"dan","Dan","pc");testing.expect_value(t,e,kai.Error.None);continue}
+        secret,e:=remote.invite_make(&x.ana.l,test_scope(x.team),j.role,3600,1,j.name)
         testing.expect_value(t,e,kai.Error.None)
-        _,re:=remote.invite_redeem(&j.d.l,x.team,secret,j.name,"pc")
+        _,re:=remote.invite_redeem(&j.d.l,secret,test_handle(&j.d.l),j.name,"pc")
         if !testing.expect_value(t,re,kai.Error.None) {return false}
     }
     return live_device(t,&x.eve,&x.sv)
@@ -79,32 +79,32 @@ session_visibility_and_join_enforce_per_repo_roles :: proc(t:^testing.T) {
     node:=transport.Key{0=9}
 
     // A session lives on a watching connection of who writes in the repository.
-    testing.expect_value(t,remote.live_open(&x.ana.l,x.team,x.repo,revision,node),kai.Error.Invalid_Argument)
+    testing.expect_value(t,remote.live_open(&x.ana.l,x.repo,revision,node),kai.Error.Invalid_Argument)
     testing.expect_value(t,remote.watch(&x.cai.l,x.team),kai.Error.None)
-    testing.expect_value(t,remote.live_open(&x.cai.l,x.team,x.repo,revision,node),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.live_open(&x.cai.l,x.repo,revision,node),kai.Error.Unauthorized)
     testing.expect_value(t,remote.watch(&x.ana.l,x.team),kai.Error.None)
-    testing.expect_value(t,remote.live_open(&x.ana.l,x.team,x.repo,revision,node),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&x.ana.l,x.repo,revision,node),kai.Error.None)
     if e,seen:=live_event(&x.cai.l,.Sessions);testing.expect(t,seen,"a reader is told a session opened") {
         testing.expect(t,e.repo==x.repo)
     }
 
     // A reader sees it; a member of no role and who is in no team see nothing, even of a public repository.
-    list,le:=remote.live_list(&x.cai.l,x.team,{})
+    list,le:=remote.live_list(&x.cai.l,x.repo)
     testing.expect(t,le==.None && len(list)==1 && list[0].host==x.ana.identity.key && list[0].revision==revision && list[0].repo==x.repo && list[0].node==node,"a reader lists the session")
-    list,le=remote.live_list(&x.dan.l,x.team,x.repo)
-    testing.expect(t,le==.None && len(list)==0,"a member of no role lists nothing")
-    _,le=remote.live_list(&x.eve.l,x.team,{})
+    list,le=remote.live_list(&x.dan.l,x.repo)
+    testing.expect(t,le==.Unauthorized && len(list)==0,"a nonmember lists nothing")
+    _,le=remote.live_list(&x.eve.l,x.repo)
     testing.expect_value(t,le,kai.Error.Unauthorized)
-    _,de:=remote.live_join(&x.dan.l,x.team,x.repo,x.ana.identity.key,node)
+    _,de:=remote.live_join(&x.dan.l,x.repo,x.ana.identity.key,node)
     testing.expect_value(t,de,kai.Error.Unauthorized)
-    _,ee:=remote.live_join(&x.eve.l,x.team,x.repo,x.ana.identity.key,node)
+    _,ee:=remote.live_join(&x.eve.l,x.repo,x.ana.identity.key,node)
     testing.expect_value(t,ee,kai.Error.Unauthorized)
-    _,me:=remote.live_join(&x.cai.l,x.team,x.repo,x.ben.identity.key,node)
+    _,me:=remote.live_join(&x.cai.l,x.repo,x.ben.identity.key,node)
     testing.expect_value(t,me,kai.Error.Missing)
 
     // The reader joins as a reader, and each end is told the other's key and its node.
     guest_node:=transport.Key{0=5}
-    host,je:=remote.live_join(&x.cai.l,x.team,x.repo,x.ana.identity.key,guest_node)
+    host,je:=remote.live_join(&x.cai.l,x.repo,x.ana.identity.key,guest_node)
     if testing.expect_value(t,je,kai.Error.None) {
         testing.expect(t,host.role==.Reader && host.node==node && host.revision==revision,"the guest learns its role and the host's node")
     }
@@ -114,8 +114,8 @@ session_visibility_and_join_enforce_per_repo_roles :: proc(t:^testing.T) {
     }
 
     // A reader removed from the team lists nothing more.
-    testing.expect_value(t,remote.member_remove(&x.ana.l,x.team,x.cai.identity.key),kai.Error.None)
-    _,le=remote.live_list(&x.cai.l,x.team,{})
+    testing.expect_value(t,remote.team_member_remove(&x.ana.l,x.team,test_user(&x.cai.l)),kai.Error.None)
+    _,le=remote.live_list(&x.cai.l,x.repo)
     testing.expect_value(t,le,kai.Error.Unauthorized)
 
     // The session ends with the host's connection, and who reads the repository is told.
@@ -123,7 +123,7 @@ session_visibility_and_join_enforce_per_repo_roles :: proc(t:^testing.T) {
     remote.session_close(&x.ana.l)
     _,seen:=live_event(&x.ben.l,.Sessions)
     testing.expect(t,seen,"a writer is told the session ended")
-    list,le=remote.live_list(&x.ben.l,x.team,x.repo)
+    list,le=remote.live_list(&x.ben.l,x.repo)
     testing.expect(t,le==.None && len(list)==0,"no session is left")
 }
 
@@ -149,13 +149,13 @@ an_introduction_lasts_as_long_as_guest_and_host_may_meet :: proc(t:^testing.T) {
         return len(x.sv.link.meets)==len(guests)
     }
     join :: proc(t:^testing.T,x:^Live_Team,l:^remote.Session,node:transport.Key,want:=kai.Error.None,loc:=#caller_location) {
-        _,e:=remote.live_join(l,x.team,x.repo,x.ana.identity.key,node)
+        _,e:=remote.live_join(l,x.repo,x.ana.identity.key,node)
         testing.expect_value(t,e,want,loc)
     }
     for s in ([]^remote.Session{h,g}) {
         if !testing.expect_value(t,remote.watch(s,team),kai.Error.None) {return}
     }
-    if !testing.expect_value(t,remote.live_open(h,team,x.repo,{2=9},host),kai.Error.None) {return}
+    if !testing.expect_value(t,remote.live_open(h,x.repo,{2=9},host),kai.Error.None) {return}
     testing.expect(t,met(x,host),"a session open introduces nobody")
     join(t,x,other,second,.Invalid_Argument)
     testing.expect(t,met(x,host),"who does not watch the team is not introduced")
@@ -171,16 +171,16 @@ an_introduction_lasts_as_long_as_guest_and_host_may_meet :: proc(t:^testing.T) {
     testing.expect(t,met(x,host,second,{1=7}))
     join(t,x,g,guest)
     // Another revision of the same session changes nothing.
-    testing.expect_value(t,remote.live_open(h,team,x.repo,{2=10},host),kai.Error.None)
+    testing.expect_value(t,remote.live_open(h,x.repo,{2=10},host),kai.Error.None)
     testing.expect(t,met(x,host,guest,second))
-    testing.expect_value(t,remote.live_close(h,team),kai.Error.None)
+    testing.expect_value(t,remote.live_close(h,x.repo),kai.Error.None)
     testing.expect(t,met(x,host),"a session that closed introduces nobody")
     join(t,x,g,guest,.Missing)
-    testing.expect_value(t,remote.live_open(h,team,x.repo,{2=10},host),kai.Error.None)
+    testing.expect_value(t,remote.live_open(h,x.repo,{2=10},host),kai.Error.None)
     testing.expect(t,met(x,host),"nor does the next one before it is joined")
     join(t,x,g,guest)
     join(t,x,other,second)
-    testing.expect_value(t,remote.member_remove(h,team,x.cai.identity.key),kai.Error.None)
+    testing.expect_value(t,remote.team_member_remove(h,team,test_user(&x.cai.l)),kai.Error.None)
     testing.expect(t,met(x,host,second),"who left the team is let go")
     remote.session_close(other)
     // The first event may still be of its arrival.
@@ -191,14 +191,14 @@ an_introduction_lasts_as_long_as_guest_and_host_may_meet :: proc(t:^testing.T) {
     if !live_device_again(t,&x.ben,&x.sv) {return}
     testing.expect_value(t,remote.watch(other,team),kai.Error.None)
     join(t,x,other,second)
-    testing.expect_value(t,remote.live_open(h,team,x.repo,{2=10},{1=4}),kai.Error.None)
+    testing.expect_value(t,remote.live_open(h,x.repo,{2=10},{1=4}),kai.Error.None)
     testing.expect(t,met(x,{1=4}))
 }
 
 // The connections of key that watch the team, as presence lists them to l; -1 when it lists no key.
 @(private="file")
 online :: proc(t:^testing.T,l:^remote.Session,x:^Live_Team,key:kai.Key,loc:=#caller_location) -> int {
-    list,e:=remote.presence(l,x.team,x.repo)
+    list,e:=remote.presence(l,x.repo)
     if !testing.expect_value(t,e,kai.Error.None,loc) {return -1}
     for p in list {
         if p.key==key {return int(p.connections)}
@@ -232,11 +232,11 @@ presence_follows_every_connection_of_a_device_and_roles_in_the_repository :: pro
     testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),0)
     testing.expect_value(t,online(t,&x.cai.l,x,x.dan.identity.key),-1)
     testing.expect_value(t,online(t,&x.cai.l,x,x.cai.identity.key),-1)
-    _,de:=remote.presence(&x.dan.l,x.team,x.repo)
+    _,de:=remote.presence(&x.dan.l,x.repo)
     testing.expect_value(t,de,kai.Error.Unauthorized)
-    _,ee:=remote.presence(&x.eve.l,x.team,x.repo)
+    _,ee:=remote.presence(&x.eve.l,x.repo)
     testing.expect_value(t,ee,kai.Error.Unauthorized)
-    _,ze:=remote.presence(&x.cai.l,x.team,{})
+    _,ze:=remote.presence(&x.cai.l,{})
     testing.expect_value(t,ze,kai.Error.Invalid_Argument)
 
     // A device is online from its first watching connection to its last.
@@ -261,19 +261,16 @@ presence_follows_every_connection_of_a_device_and_roles_in_the_repository :: pro
     testing.expect(t,presence_event(&x.cai.l,x.ben.identity.key),"a device that connects again is online")
     testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),1)
 
-    // A role of its own in the repository lists a member of no role in the team, who may then be sent a note; a role
-    // the repository takes away leaves it out.
-    testing.expect_value(t,remote.watch(&x.dan.l,x.team),kai.Error.None)
+    testing.expect_value(t,remote.watch(&x.dan.l,x.team),kai.Error.Unauthorized)
     _,ne:=remote.note(&x.cai.l,x.team,x.dan.identity.key,{1})
     testing.expect_value(t,ne,kai.Error.Unauthorized)
-    roles:=make([dynamic]authority.Repo_Role,context.temp_allocator)
-    append(&roles,authority.Repo_Role{x.dan.identity.key,.Writer})
-    testing.expect_value(t,remote.repo_set(&x.ana.l,x.team,{id=x.repo,name="demo",access=.Public,roles=roles}),kai.Error.None)
+    testing.expect_value(t,remote.repo_member_set(&x.ana.l,x.repo,{test_user(&x.dan.l),.Writer}),kai.Error.None)
+    testing.expect_value(t,remote.watch_repo(&x.dan.l,x.repo),kai.Error.None)
     testing.expect_value(t,online(t,&x.cai.l,x,x.dan.identity.key),1)
     delivered,ne2:=remote.note(&x.cai.l,x.team,x.dan.identity.key,{1})
-    testing.expect(t,ne2==.None && delivered==1,"a member who works in a repository of the sender takes its note")
+    testing.expect(t,ne2==.Unauthorized && delivered==0,"a repo grant does not allow team notes")
     testing.expect_value(t,online(t,&x.dan.l,x,x.cai.identity.key),1)
-    testing.expect_value(t,remote.member_set(&x.ana.l,x.team,{key=x.ben.identity.key,role=.None,name="ben",device="pc"}),kai.Error.None)
+    testing.expect_value(t,remote.team_member_remove(&x.ana.l,x.team,test_user(&x.ben.l)),kai.Error.None)
     testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),-1)
 }
 
@@ -313,13 +310,14 @@ session_requests_and_meetings_refuse_hostile_bytes :: proc(t:^testing.T) {
     defer live_team_close(x)
     if !ok {return}
     bodies:=[]struct{kind:kai.Msg,body:[]u8}{
-        {.Session_Open,make([]u8,16+16+32+31,context.temp_allocator)},
-        {.Session_Open,make([]u8,16+16+32+32+1,context.temp_allocator)},
-        {.Session_Join,make([]u8,16+16+32+32+1,context.temp_allocator)},
+        {.Session_Open,make([]u8,16+32+31,context.temp_allocator)},
+        {.Session_Open,make([]u8,16+32+32+1,context.temp_allocator)},
+        {.Session_Join,make([]u8,16+32+32+1,context.temp_allocator)},
         {.Session_List,make([]u8,16+15,context.temp_allocator)},
         {.Session_Close,make([]u8,16+1,context.temp_allocator)},
     }
     for b in bodies {
+        copy(b.body,x.repo[:])
         d:Live_Device
         if !live_device(t,&d,&x.sv) {return}
         head:=[4]u8{1,0,0,0}

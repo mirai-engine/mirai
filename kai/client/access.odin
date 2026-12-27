@@ -1,72 +1,65 @@
 package client
 
-import "core:bytes"
-import "core:slice"
+import "core:os"
+import "core:strings"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
 
-// Who a repository of a team is for, which an admin of the team sets with a
-// command: the team's members by their role in it (team), those and anyone to
-// read (public), or the members it lists alone (listed); the least role in
-// the team that counts in it; and the role of one member in it, whatever its
-// role in the team.
-
-@(private)
-ACCESS_WORDS :: [authority.Repo_Access]string{.Team="team",.Public="public",.Listed="listed"}
-
-access_of :: proc(text:string) -> (access:authority.Repo_Access,ok:bool) {
-    words:=ACCESS_WORDS
-    for word,a in words {
-        if word==text {return a,true}
+account_defaults :: proc(t:^remote.Machine,handle,name,device:string) -> (h,n,d:string) {
+    h,n,d=strings.trim_prefix(handle,"@"),name,device
+    account,_:=os.lookup_env("USER",context.temp_allocator)
+    if account=="" {account,_=os.lookup_env("USERNAME",context.temp_allocator)}
+    if h=="" {
+        h=account
+        if !authority.handle_valid(h) {
+            key:=t.identity.key
+            h=strings.concatenate({"user-",hex(key[:4])},context.temp_allocator)
+        }
+    }
+    if n=="" {n=t.name!=""?t.name:vcs.name_valid(account)?account:h}
+    if d=="" {
+        buf:[256]u8
+        host:=vcs.host_name(buf[:])
+        d=t.device!=""?t.device:vcs.name_valid(host)?strings.clone(host,context.temp_allocator):"computer"
     }
     return
 }
 
-access_text :: proc(access:authority.Repo_Access) -> string {
-    words:=ACCESS_WORDS
-    return words[access]
+login :: proc(t:^remote.Machine,server:="",handle:="",name:="",device:="",operator:=[32]u8{},code:="") -> vcs.Error {
+    h,n,d:=account_defaults(t,handle,name,device)
+    at:=server!=""?server:t.server!=""?t.server:vcs.default_server()
+    if code!="" {return remote.machine_pair_redeem(t,at,code,d)}
+    return remote.machine_login(t,at,h,n,d,operator)
 }
 
-// What an admin changes of a repository's access; what is nil stays.
-Access_Change :: struct {
-    access:Maybe(authority.Repo_Access),
-    least:Maybe(vcs.Role),
-    member:vcs.Key,       // whose role in it changes; zero: nobody's
-    role:Maybe(vcs.Role), // of member there; nil: what the team makes it
-    force:bool,           // Public without this machine's look for paths named like secrets: its server still looks
-}
-
-// Changes who the repository repo of team is for, on the team as its server
-// holds it now. One whose history holds a path named like a secret is not made
-// public without force (public_refuse).
-repo_access_set :: proc(t:^remote.Machine,team:vcs.Team_Id,repo:vcs.Repo_Id,change:Access_Change,cancel:^bool=nil) -> vcs.Error {
-    server:=remote.machine_server(t,team) or_return
-    se:remote.Session
-    remote.machine_connect(t,team,&se,cancel) or_return
-    defer remote.session_close(&se)
-    o:=remote.machine_team_refresh(t,&se,team,server) or_return
-    x,listed:=authority.team_repo(&o,repo)
-    if !listed {
-        t.why="the team lists no such repository: "+vcs.PROGRAM+" team show lists them"
-        return .Missing
-    }
-    if access,given:=change.access.?;given && access==.Public && x.access!=.Public {public_refuse(t,&se,{team=team,repo=repo},change.force) or_return}
-    x.access=change.access.? or_else x.access
-    x.min_role=change.least.? or_else x.min_role
-    if change.member!={} {
-        roles:=make([dynamic]authority.Repo_Role,0,len(x.roles)+1,context.temp_allocator)
-        for r in x.roles {
-            if r.key!=change.member {append(&roles,r)}
+push_link :: proc(p:^Project,t:^remote.Machine,options:Push_Options) -> (l:remote.Link,error:vcs.Error) {
+    r:=&p.workspace.repo
+    if held,ok:=remote.machine_link_of(t,r.id);ok {
+        if options.team!={} || options.public {
+            t.why="already linked: use "+vcs.PROGRAM+" access to change ownership or visibility"
+            return {},.Invalid_Argument
         }
-        if role,own:=change.role.?;own {append(&roles,authority.Repo_Role{change.member,role})}
-        slice.sort_by(roles[:],proc(a,b:authority.Repo_Role) -> bool {
-            a,b:=a,b
-            return bytes.compare(a.key[:],b.key[:])<0
-        })
-        x.roles=roles
+        return held,.None
     }
-    if e:=remote.repo_set(&se,team,x);e!=.None {return remote.machine_said(t,&se,e)}
-    _,e:=remote.machine_team_refresh(t,&se,team,server)
+    if options.public {secrets_refuse(r.s,&r.graph,t,"the push",nil,vcs.repo_working(r),vcs.repo_working(r)) or_return}
+    if t.user_id=={} {login(t) or_return}
+    owner:=options.team=={}?authority.user_owner(t.user_id):authority.team_owner(options.team)
+    return project_join(p,t,owner,options.public?.Public:.Private)
+}
+
+repo_visibility_set :: proc(t:^remote.Machine,repo:vcs.Repo_Id,vis:authority.Visibility) -> vcs.Error {
+    se:remote.Session
+    remote.machine_connect(t,&se) or_return
+    defer remote.session_close(&se)
+    x:=remote.machine_repo_refresh(t,&se,repo) or_return
+    if x.visibility==vis {return .None}
+    x.visibility=vis
+    if e:=remote.repo_update(&se,x);e!=.None {return remote.machine_said(t,&se,e)}
+    _,e:=remote.machine_repo_refresh(t,&se,repo)
     return e
+}
+
+repo_transfer :: proc(t:^remote.Machine,repo:vcs.Repo_Id,owner:authority.Owner) -> vcs.Error {
+    return remote.machine_repo_transfer(t,repo,owner)
 }

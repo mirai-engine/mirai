@@ -33,16 +33,15 @@ Extension :: struct {
     request:proc(data:rawptr,se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool,
     // A connection ended: what the extension kept in se.extension goes.
     leave:proc(data:rawptr,se:^Caller),
+    // Optional plan limits in bytes. The catalog makes user and team ids
+    // disjoint. The host can use a Principal_Id directly for a personal plan.
+    // Negative results retain the server default. Zero disables that space.
+    quota:proc(data:rawptr,owner_id:[16]u8) -> (repos,cache:i64),
     // Before each sweep of the stores. now: Unix seconds.
     sweep:proc(data:rawptr,sv:^Server,now:i64),
     // Says what is wrong with what it keeps (problem). v.sv has its root, its
     // backing and its blobs alone.
     verify:proc(data:rawptr,v:^Verify),
-    // Holds what it keeps under root to change its format, then, once the
-    // server's documents are written (done) or were left as they are, does so
-    // and lets go. Both on one thread, the second whenever the first ran.
-    migrate_begin:proc(data:rawptr,root:string) -> (why:string),
-    migrate_end:proc(data:rawptr,done:bool) -> (why:string),
     // Copies what it keeps to a snapshot at dest (server_checkpoint).
     checkpoint:proc(data:rawptr,sv:^Server,dest:string) -> authority.Error,
 }

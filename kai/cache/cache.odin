@@ -91,7 +91,7 @@ client_open :: proc(c:^Client,machine:^remote.Machine,team:kai.Team_Id,options:O
 // member of it: a build machine's, which takes and gives what the token's
 // scopes allow. false when text is no token.
 client_open_token :: proc(c:^Client,machine:^remote.Machine,text:string,options:Options={}) -> bool {
-    server,team,secret,ok:=remote.invite_parse(text,remote.TOKEN_MARK)
+    server,team,secret,ok:=remote.token_parse(text,remote.TOKEN_MARK)
     if !ok {return false}
     kept,e:=strings.clone(server,machine.allocator)
     if e!=nil {return false}
@@ -243,7 +243,7 @@ take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash,
         if o!={} && !kai.object_whole(into,o,scratch) {append(&held,o)}
     }
     began=time.tick_now()
-    e:=remote.fetch_objects(&c.ask.l,into,c.team,kai.CACHE,held[:])
+    e:=remote.fetch_objects(&c.ask.l,into,kai.CACHE,held[:],cache=c.team)
     body:=time.tick_since(began)
     bytes:u64
     for o in held {
@@ -362,8 +362,8 @@ send :: proc(c:^Client,g:Give) -> bool {
     for {
         held:=line.connected
         if !reach(c,line) {return false}
-        lacking,e:=remote.missing(&line.l,c.team,kai.CACHE,chunks[:])
-        if e==.None && len(lacking)>0 {e=remote.put(&line.l,g.s,c.team,kai.CACHE,lacking)}
+        lacking,e:=remote.missing(&line.l,kai.CACHE,chunks[:],cache=c.team)
+        if e==.None && len(lacking)>0 {e=remote.put(&line.l,g.s,kai.CACHE,lacking,cache=c.team)}
         if e==.None {_,e=remote.cache_put(&line.l,c.team,g.key,g.output,shader=space_trusted(g.space))}
         if e==.None {return true}
         if !lost(c,line,e,held) {return false}
@@ -512,7 +512,7 @@ fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
         if remote.cache_get(&x,c.team,pending[:count],found[:count])!=.None {continue}
         hits:=make([dynamic]store.Hash,context.temp_allocator)
         for a in found[:count] {if a!={} {append(&hits,a)}}
-        if len(hits)==0 || remote.fetch_objects(&x,into,c.team,kai.CACHE,hits[:])!=.None {continue}
+        if len(hits)==0 || remote.fetch_objects(&x,into,kai.CACHE,hits[:],cache=c.team)!=.None {continue}
         for a,j in found[:count] {
             if time.tick_since(deadline)>=0 {break}
             k:=indices[j]

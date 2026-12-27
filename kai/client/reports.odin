@@ -1,6 +1,8 @@
 package client
 
+import "base:runtime"
 import "core:encoding/json"
+import "core:os"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
@@ -48,13 +50,16 @@ Row_Report :: struct {
 }
 
 Status_Report :: struct {
+    private_files:Maybe(int) `json:"private_files,omitempty"`,
+    repo_id,server,owner,team,team_id:string,
+    personal,can_push:bool,
+    other_devices:[]Device_Work_Report,
     branch:string,        // "" on none
     working:Commit_Report,
     files:[]File_Report,
     conflicts:u32,        // files
-    sync:string,          // unlinked, unpublished, synced, ahead, behind or diverged, against shared
+    sync:string,          // unlinked, unpushed, synced, ahead, behind or diverged, against shared
     shared:string,        // the team's branch that says it, "" in no team
-    can_publish:bool,
     left_out:[]Left_Out_Report, // what Kai cannot version
 }
 
@@ -81,8 +86,11 @@ Move_Report :: struct {
 }
 
 Branch_Report :: struct {
+    repo_id,server,owner,team,team_id:string,
+    personal,can_push:bool,
+    other_devices:[]Device_Work_Report,
     branches:[]Own_Branch_Report,
-    shared:[]Shared_Branch_Report, // as the team's server said last
+    shared:[]Shared_Branch_Report, // as the server said last
 }
 
 Own_Branch_Report :: struct {
@@ -109,7 +117,7 @@ Sent_Report :: struct {
     commit,revision,branch,server:string, // branch: "" of a backup
     chunks,bytes:i64,
     taken:[]string,       // the team's branches main took in with it
-    ended,left:int,       // of a wip-push with nothing to send: older ones it ended, and those of other changes that stay
+    ended,left:int,       // of a push --wip with nothing to send: older ones it ended, and those of other changes that stay
 }
 
 Pull_Report :: struct {
@@ -121,7 +129,7 @@ Pull_Report :: struct {
 
 // What a watch tells, a report for each event.
 Watch_Report :: struct {
-    event:string,         // branch, backup, locks, team, sessions, presence, or reconnected
+    event:string,         // branch, backup, backed_up, locks, team, sessions, presence, or reconnected
     name:string,          // the branch, or the person@device that backed up; of presence, who came or went
     commit,revision:string, // where the branch or the backup stands: "" of a branch that went
     by:string,            // who moved the branch
@@ -135,6 +143,7 @@ Clean_Report :: struct {
     evicted:int,          // files its servers hold too, given up
     evicted_bytes,kept_bytes:i64,
     unasked:int,          // repositories whose server did not answer
+    retired:int,          // remote backups ended with --remote
 }
 
 Head_Report :: struct {
@@ -172,7 +181,7 @@ revision_text :: proc(revision:vcs.Revision,allocator:=context.temp_allocator) -
 // The report of the commit at revision.
 commit_report :: proc(p:^Project,t:^remote.Machine,revision:vcs.Revision,allocator:=context.temp_allocator) -> (report:Commit_Report,error:vcs.Error) {
     c:=vcs.commit_get(p.workspace.repo.s,revision,allocator) or_return
-    o,listed:=repo_team(t,p.workspace.repo.id)
+    o,listed:=project_directory(t,p.workspace.repo.id)
     author:=clone(author_text(t,listed?&o:nil,c.author),allocator) or_return
     report={commit=commit_text(c.id,allocator),revision=revision_text(revision,allocator),description=c.description,author=author,created=c.created/NS_PER_MS,written=c.written/NS_PER_MS}
     report.working=revision==vcs.repo_working(&p.workspace.repo)
@@ -211,10 +220,15 @@ file_detail_report :: proc(x:Changed,d:^File_Detail,rows:bool,allocator:=context
 
 // What the working copy holds and where it is against its team, as the server said last.
 status_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_allocator) -> (report:Status_Report,error:vcs.Error) {
-    WORDS :: [Workspace_Sync]string{.Unlinked="unlinked",.Unpublished="unpublished",.Synced="synced",.Ahead="ahead",.Behind="behind",.Diverged="diverged"}
+    WORDS :: [Workspace_Sync]string{.Unlinked="unlinked",.Unpushed="unpushed",.Synced="synced",.Ahead="ahead",.Behind="behind",.Diverged="diverged"}
     words:=WORDS
     w:=&p.workspace
     st:=vcs.workspace_status(w,context.temp_allocator) or_return
+    if os.exists(path_join(w.root,vcs.PRIVATE_FILE)) {
+        rules,valid:=vcs.private_load(w.root)
+        if !valid {return {},rules.error}
+        report.private_files=len(vcs.workspace_private_files(w,&rules) or_return)
+    }
     report.branch=clone(branch_current(w),allocator) or_return
     report.working=commit_report(p,t,st.revision,allocator) or_return
     report.working.conflicts,report.conflicts=st.conflicts,st.conflicts
@@ -224,7 +238,8 @@ status_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
     for x in rows {append(&files,file_report(x))}
     report.files=files[:]
     state:=project_sync_state(w.repo.s,t,w.root,allocator)
-    report.sync,report.shared,report.can_publish=words[state.sync],state.branch,state.can_publish
+    report.sync,report.shared=words[state.sync],state.branch
+    identity_report(p,t,&report,state.can_push,allocator) or_return
     report.left_out=left_out_report(w.skipped[:],allocator) or_return
     return
 }
@@ -267,12 +282,13 @@ branch_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
         append(&given,Shared_Branch_Report{b.name,text,revision_text(b.target,allocator),b.by!={},b.here,b.protected})
     }
     report.shared=given[:]
+    identity_report(p,t,&report,project_sync_state(w.repo.s,t,w.root).can_push,allocator) or_return
     return
 }
 
-sent_report :: proc(p:^Project,revision:vcs.Revision,published:Published,allocator:=context.temp_allocator) -> Sent_Report {
+sent_report :: proc(p:^Project,revision:vcs.Revision,pushed:Pushed,allocator:=context.temp_allocator) -> Sent_Report {
     text,_:=move_commit(p.workspace.repo.s,revision,allocator)
-    return {text,revision_text(revision,allocator),published.branch,published.server,published.chunks,published.bytes,published.taken,published.ended,published.left}
+    return {text,revision_text(revision,allocator),pushed.branch,pushed.server,pushed.chunks,pushed.bytes,pushed.taken,pushed.ended,pushed.left}
 }
 
 pull_report :: proc(p:^Project,pulled:Pulled,allocator:=context.temp_allocator) -> Pull_Report {
@@ -280,12 +296,12 @@ pull_report :: proc(p:^Project,pulled:Pulled,allocator:=context.temp_allocator) 
     return {pulled.name,text,revision_text(pulled.revision,allocator),pulled.conflicts,pulled.up_to_date,pulled.offline,pulled.chunks,pulled.bytes}
 }
 
-clean_report :: proc(c:^Cleaned) -> Clean_Report {
-    return {c.swept.busy,c.swept.chunks,c.swept.bytes+c.swept.held,c.evicted,c.evicted_bytes,c.kept_bytes,c.unasked}
+clean_report :: proc(c:^Cleaned,retired:=0) -> Clean_Report {
+    return {c.swept.busy,c.swept.chunks,c.swept.bytes+c.swept.held,c.evicted,c.evicted_bytes,c.kept_bytes,c.unasked,retired}
 }
 
 moves_report :: proc(list:[]Move_View,allocator:=context.temp_allocator) -> []Move_Report {
-    WORDS :: [authority.Move_Why]string{.Publish="publish",.Create="create",.Revert="revert",.Obliterate="obliterate",.Merge="merge"}
+    WORDS :: [authority.Move_Why]string{.Publish="push",.Create="create",.Obliterate="obliterate",.Merge="merge"}
     words:=WORDS
     out:=make([dynamic]Move_Report,0,len(list),allocator)
     for m in list {append(&out,Move_Report{m.branch,m.commit,m.from,m.by,words[m.why],m.description,m.at/NS_PER_MS})}
@@ -327,4 +343,43 @@ sweep_reason_text :: proc(s:vcs.Sweep_Stats) -> string {
     case .Undeletable: return "files did not delete"
     }
     return ""
+}
+
+Device_Work_Report :: struct {
+    device:string,
+    commits:int,
+    wip:bool,
+    commit,revision,wip_revision:string,
+}
+
+@(private)
+identity_report :: proc(p:^Project,t:^remote.Machine,out:^$T,can_push:bool,a:runtime.Allocator) -> vcs.Error {
+    id:=p.workspace.repo.id
+    out.can_push=can_push
+    if t!=nil {
+        if l,ok:=remote.machine_link_of(t,id);ok {
+            id=l.repo
+            out.server=clone(remote.server_host(l.server),a) or_return
+            if x,e:=remote.machine_repo(t,id);e==.None {
+                out.owner=clone(owner_handle(t,&x),a) or_return
+                out.personal=x.owner.kind==.User
+                if !out.personal {
+                    out.team=clone(out.owner,a) or_return
+                    out.team_id=hex(x.owner.id[:],a)
+                }
+            }
+        }
+    }
+    out.repo_id=hex(id[:],a)
+    work:=own_device_work(p,t)
+    out.other_devices=make([]Device_Work_Report,len(work),a)
+    for x,i in work {
+        d:=&out.other_devices[i]
+        d.device=clone(x.device,a) or_return
+        d.commits,d.wip=x.commits,x.wip!={}
+        d.revision=revision_text(x.target,a)
+        d.wip_revision=revision_text(x.wip,a)
+        if x.target!={} {d.commit,_=move_commit(t.store,x.target,a)}
+    }
+    return .None
 }

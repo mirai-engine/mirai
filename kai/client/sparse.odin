@@ -6,12 +6,12 @@ import "mirai:kai/remote"
 
 // A partial workspace writes only the files of the paths of its list
 // (Workspace_State.only, kai.only_holds): the others stay absent, entries as
-// they are, through every snapshot, commit and publish, and only the files of
-// its paths come from the team's server. The host's manifest and .kaiignore are
+// they are, through every snapshot, commit and push, and only the files of
+// its paths come from the server. The host's manifest and .kaiignore are
 // always written.
 
 // Makes paths the workspace's list, which takes the manifest in: what they
-// take in comes from the team's server and is written; what they leave out
+// take in comes from the server and is written; what they leave out
 // stays on disk until only_drop. None: every file.
 only_set :: proc(p:^Project,t:^remote.Machine,paths:[]string,progress:^remote.Progress=nil,cancel:^bool=nil) -> (written:int,error:vcs.Error) {
     w:=&p.workspace

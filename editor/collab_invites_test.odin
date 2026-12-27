@@ -66,8 +66,13 @@ collab_members_put_the_online_first_and_leave_this_device_out :: proc(t:^testing
     inv:=new(Collab_Invites);defer free(inv)
     self:=vcs.Key{0=9}
     presence:=[]remote.Presence{{key={0=1}},{key={0=2},connections=2},{key=self,connections=1},{key={0=3}},{key={0=4},connections=1}}
-    members:=[]authority.Member{{key={0=2},name="bo",device="laptop"},{key={0=1},name="ana",device="desk"}}
-    collab_members_set(inv,presence,members,self)
+    members:=remote.Directory{members=make([dynamic]remote.Directory_Member,context.temp_allocator)}
+    for name,i in ([2]string{"ana","bo"}) {
+        m:=remote.Directory_Member{role=.Writer,user={name=name,devices=make([dynamic]authority.Device,context.temp_allocator)}}
+        append(&m.user.devices,authority.Device{key={0=u8(i+1)},name=i==0?"desk":"laptop"})
+        append(&members.members,m)
+    }
+    collab_members_set(inv,presence,&members,self)
     testing.expect_value(t,inv.member_count,4)
     order:=[4]u8{2,4,1,3}
     online:=[4]bool{true,true,false,false}
@@ -76,7 +81,7 @@ collab_members_put_the_online_first_and_leave_this_device_out :: proc(t:^testing
     }
     testing.expect(t,string(inv.members[0].name[:inv.members[0].name_len])=="bo" && string(inv.members[0].device[:inv.members[0].device_len])=="laptop","a member is named as the team names it")
     testing.expect_value(t,inv.members[1].name_len,0)
-    collab_members_set(inv,nil,members,self)
+    collab_members_set(inv,nil,&members,self)
     testing.expect_value(t,inv.member_count,0)
 }
 
@@ -86,10 +91,10 @@ collab_invites_fit_only_the_project_of_their_team_and_repository :: proc(t:^test
     n:=invite_note(.Offer,1,1)
     n.team,n.repo={0=1},{0=2}
     cases:=[]struct{link:remote.Link,linked:bool,fits:bool}{
-        {{team={0=1},repo={0=2}},true,true},
-        {{team={0=1},repo={0=3}},true,false},
-        {{team={0=4},repo={0=2}},true,false},
-        {{team={0=1},repo={0=2}},false,false},
+        {{repo={0=2}},true,true},
+        {{repo={0=3}},true,false},
+        {{repo={}},true,false},
+        {{repo={0=2}},false,false},
     }
     for c,i in cases {
         why:=collab_invite_fits(&n,c.link,c.linked)

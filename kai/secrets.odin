@@ -1,12 +1,29 @@
 package kai
 
 import "core:slice"
+import "core:strings"
 import "mirai:store"
 
 // Names like those of keys and credentials, as a list of patterns
 // (ignore_parse): what a public repository refuses to take. The list a
 // new project starts with (IGNORE_DEFAULT) leaves every one of them out.
 SECRET_PATTERNS :: ".env\n.env.*\n*.pem\n*.key\n*.p12\n*.pfx\n*.jks\n*.keystore\nid_rsa\nid_dsa\nid_ecdsa\nid_ed25519\ncredentials.json\n.npmrc\n.netrc\n"
+
+// Only the final filename can be a template. A matching parent still blocks it.
+@(private)
+secret_path :: proc(secrets:^Ignore,path:string) -> bool {
+    rule,_,hit:=ignore_path(secrets,path,lines_alone=true)
+    if !hit || rule!=".env.*" {return hit}
+    slash:=strings.last_index_byte(path,'/')
+    name:=path[slash+1:]
+    for template in ([]string{".env.example",".env.sample",".env.template",".env.dist"}) {
+        if !glob(template,name) {continue}
+        if slash<0 {return false}
+        _,_,blocked:=ignore_path(secrets,path[:slash],folder=true,lines_alone=true)
+        return blocked
+    }
+    return true
+}
 
 // A path named like a secret, and the commit that added it.
 Secret :: struct {
@@ -51,7 +68,7 @@ secret_paths :: proc(s:^store.Store,g:^Graph_Index,held:[]Revision,revision:Revi
             tree_diff(s,len(parents)==0?empty:g.trees[parents[side]],g.trees[index],&diffs,context.temp_allocator) or_return
             for d in diffs {
                 if d.before.address!={} || d.after.address=={} || hash_listed(gone,d.after.address) {continue}
-                if _,_,secret:=ignore_path(&secrets,d.path,lines_alone=true);secret {added[d.path]+=1}
+                if secret_path(&secrets,d.path) {added[d.path]+=1}
             }
         }
         for path,count in added {

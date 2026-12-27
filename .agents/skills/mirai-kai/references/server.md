@@ -42,13 +42,13 @@ cache. An unknown flag prints the usage (`hub.SERVE_USAGE` and the extension's).
 
 `hub.Extension` is how a program adds services to the server: a table of procedures for its flags,
 the opening and closing of its state, the requests from `kai.MSG_EXTENSION` on, datagrams, the
-sweep, `--verify`, `--migrate` and checkpoints, each called at its point of the server's life. All
+sweep, owner quotas, `--verify` and checkpoints, each called at its point of the server's life. All
 are optional. Its documents go through the same `Backing` (`authority.doc_open`).
 
 `online/service` is Mirai's: accounts, friends, releases, matches, Play and the HTTP API. What this
 page says of `accounts.db`, `releases/`, `--play-*`, `--http-*`, `--web-root` and `--release-*` is
-of that extension. Without it the server refuses those requests and flags, and `--verify` and
-`--migrate` read no account or release: use `mirai kai` or `mirai-hub` on a folder that has them.
+of that extension. Without it the server refuses those requests and flags, and `--verify` skips
+accounts and releases. Use `mirai kai` or `mirai-hub` on a folder that has them.
 
 ## State on disk
 
@@ -57,12 +57,13 @@ Under `--root`, with one server process per root because the
 
 - `key` (or `--key`): the server's Ed25519 seed and the operator secret, owner-only.
 - `state/`: authority documents, replaced atomically and only if nobody wrote them meanwhile: one
-  per team, and the refs, uploads and [build records](#builds-by-commit) of each repository.
+  per user, team and repository, a catalog, plus refs, uploads and [build
+  records](#builds-by-commit) of each repository.
 - `accounts.db`: embedded SQLite with accounts, device bindings, pairing, recovery code hashes and
   friends. Team membership is never copied into it.
 - `releases/uploads` stages resumable uploads and `releases/objects` (or R2) holds sealed artifacts.
   `state/release_objects/` records the signing keys of artifacts shared across releases.
-- `orgs/<team>/repos/<repo>` and `orgs/<team>/cache`: isolated stores.
+- `repos/<repo>` and `cache/<owner>`: isolated stores.
 
 Back up one checkpoint of all of it together: `scripts/kai_backup_restore.py`, with writers stopped.
 
@@ -123,7 +124,7 @@ its stores.
   send through the server in all (2 MiB); two machines get an eighth of it each way. 0 is no relay.
   Each byte is received and sent, so the machine's traffic is twice that.
 - **Heads:** a device keeps up to 64 per repository. One more ends its oldest, and never stops a
-  backup or a publish (`remote.publish` needs no head).
+  backup or a push.
 - **Quotas** are the same for every team, with no plans: `--quota` bounds the repositories of one
   together (5 GiB) and `--cache-quota` its hosted cache (1 GiB; 0 hosts none, and the sweep drops
   what was there).
@@ -159,7 +160,7 @@ cost nothing.
 
 Each sweep logs what lives, what it freed, the packs it compacted, how long it took and why it left
 anything. An admin reads the last one of the team
-with `mirai kai server-stats <team>`.
+with `mirai kai team stats <team>`.
 
 ## Builds by commit
 
@@ -172,7 +173,7 @@ them.
 
 ## Deployment
 
-Upgrade the hub, launcher and publishing clients together: wire `kai/25`, manifest v3 and MREL v2
+Upgrade the hub, launcher and publishing clients together: wire `kai/29`, manifest v3 and MREL v2
 archives, `mirai-play/3`. Back up first. Install a signed release from Explore before reopening
 publishing. Older manifests lack a signed tree and cannot be reused, installed or rolled back to:
 republish all three targets with the same game ID and publisher account.
@@ -183,14 +184,8 @@ republish all three targets with the same game ID and publisher account.
   its name. SQLite is linked statically.
 - **A server of Mirai's platform runs `mirai-hub`.** An upgrade from a `mirai-kai` of before
   replaces the file and the `ExecStart` of its unit; the flags and variables are the same.
-- **A folder of wire `kai/20`** (team documents 5, refs 2, `accounts.db` 2) or `kai/21` (refs 3) is
-  refused, naming the document, its version and the one read here. With the server stopped and the
-  folder backed up, `mirai-hub serve --migrate --root <folder>` rewrites it once. It drops the
-  plans and payments it held and keeps the rest; running it again is harmless. Then run
-  `--verify`, and take the flags that no longer exist out of the service. Clients read their teams
-  and refs again from the server by themselves. To go back, restore the copy of the folder, and on
-  each machine that ran the new client a copy of its store from before: the old side reads neither.
-- Moving a server with team documents of an older version than that follows the
+- Authority v2 requires a new server folder. Preserve the original folder and verify backups
+  with the matching revision. For older deployments follow the
   [recovery runbook](../../../../docs/PLAN_MIRAI_ONLINE.md#step-0-kai-recovery-runbook).
 - The store needs local ext4 or xfs, never overlayfs or NFS.
 - Open UDP 7350 (Kai and live sessions) and the Play port (UDP 7351). Nothing of Kai is on TCP but

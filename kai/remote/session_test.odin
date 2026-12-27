@@ -80,7 +80,7 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
     get_call :: proc(l:^Session) -> kai.Error {
         hs:=(^Hostile_Store)(context.user_ptr)
         lacking:=make([dynamic]store.Hash,context.temp_allocator)
-        return get(l,&hs.s,TEAM,REPO,{store.address_of_bytes(transmute([]u8)string("abc"))},&lacking)
+        return get(l,&hs.s,REPO,{store.address_of_bytes(transmute([]u8)string("abc"))},&lacking)
     }
     watch_call :: proc(l:^Session) -> kai.Error {
         watch(l,TEAM) or_return
@@ -122,31 +122,31 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         // What each answer holds.
         {"a team that is no document",team_read_call,{{.Ok,cat(ONE,{1,2,3})}},.Corrupt},
         {"a team that is refs",team_read_call,{{.Ok,cat(ONE,refs_doc)}},.Corrupt},
-        {"refs that are no document",proc(l:^Session) -> kai.Error {_,_,e:=refs_read(l,TEAM,REPO);return e},{{.Ok,cat(ONE,{9})}},.Corrupt},
-        {"a role past the last",proc(l:^Session) -> kai.Error {_,e:=invite_redeem(l,TEAM,{},"a","b");return e},{{.Ok,cat(ONE,{u8(max(kai.Role))+1})}},.Corrupt},
-        {"a role with bytes after it",proc(l:^Session) -> kai.Error {_,e:=invite_redeem(l,TEAM,{},"a","b");return e},{{.Ok,cat(ONE,{1,0})}},.Corrupt},
+        {"refs that are no document",proc(l:^Session) -> kai.Error {_,_,e:=refs_read(l,REPO);return e},{{.Ok,cat(ONE,{9})}},.Corrupt},
+        {"a role past the last",proc(l:^Session) -> kai.Error {_,e:=invite_redeem(l,"code","","a","b");return e},{{.Ok,cat(ONE,{u8(max(kai.Role))+1})}},.Corrupt},
+        {"a role with bytes after it",proc(l:^Session) -> kai.Error {_,e:=invite_redeem(l,"code","","a","b");return e},{{.Ok,cat(ONE,{1,0})}},.Corrupt},
         {"a scope it does not know",proc(l:^Session) -> kai.Error {_,e:=token_use(l,TEAM,{});return e},{{.Ok,cat(ONE,{0x80})}},.Corrupt},
         {"no scope byte",proc(l:^Session) -> kai.Error {_,e:=token_use(l,TEAM,{});return e},{{.Ok,ONE}},.Corrupt},
-        {"a secret cut short",proc(l:^Session) -> kai.Error {_,e:=invite_make(l,TEAM,.Reader,"a",60);return e},{{.Ok,cat(ONE,key[:31])}},.Corrupt},
-        {"a move cut short",proc(l:^Session) -> kai.Error {_,e:=head_set(l,TEAM,REPO,kai.Revision{0=1});return e},{{.Ok,cat(ONE,{0,0,0,0},key[:31])}},.Corrupt},
-        {"a count of locks cut short",proc(l:^Session) -> kai.Error {_,e:=lock_drop(l,TEAM,REPO,{"a"});return e},{{.Ok,cat(ONE,{1})}},.Corrupt},
+        {"a secret cut short",proc(l:^Session) -> kai.Error {_,e:=invite_make(l,{.Team,{0=1}},.Reader,60,1,"a");return e},{{.Ok,cat(ONE,key[:31])}},.Corrupt},
+        {"a move cut short",proc(l:^Session) -> kai.Error {_,e:=head_set(l,REPO,kai.Revision{0=1});return e},{{.Ok,cat(ONE,{0,0,0,0},key[:31])}},.Corrupt},
+        {"a count of locks cut short",proc(l:^Session) -> kai.Error {_,e:=lock_drop(l,REPO,{"a"});return e},{{.Ok,cat(ONE,{1})}},.Corrupt},
         {"an output of the cache cut short",proc(l:^Session) -> kai.Error {out:[1]store.Hash;return cache_get(l,TEAM,{{}},out[:])},{{.Ok,cat(ONE,key[:31])}},.Corrupt},
         {"an output that stands with bytes after it",proc(l:^Session) -> kai.Error {_,e:=cache_put(l,TEAM,{},{});return e},{{.Ok,cat(ONE,key[:],{0})}},.Corrupt},
         {"a note delivered to no count",proc(l:^Session) -> kai.Error {_,e:=note(l,TEAM,{},{1});return e},{{.Ok,ONE}},.Corrupt},
-        {"a room with no lack",proc(l:^Session) -> kai.Error {_,e:=missing(l,TEAM,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0})}},.Corrupt},
-        {"more missing than were asked",proc(l:^Session) -> kai.Error {_,e:=missing(l,TEAM,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0},{2,0},address[:],lying[:])}},.Corrupt},
-        {"what is missing with bytes after it",proc(l:^Session) -> kai.Error {_,e:=missing(l,TEAM,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0},one_address,{0})}},.Corrupt},
-        {"no count of sources",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,ONE}},.Corrupt},
-        {"more sources than one download meets",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,cat(ONE,{kai.SOURCES_MAX+1})}},.Corrupt},
-        {"a source cut short",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,cat(ONE,{1},key[:])}},.Corrupt},
+        {"a room with no lack",proc(l:^Session) -> kai.Error {_,e:=missing(l,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0})}},.Corrupt},
+        {"more missing than were asked",proc(l:^Session) -> kai.Error {_,e:=missing(l,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0},{2,0},address[:],lying[:])}},.Corrupt},
+        {"what is missing with bytes after it",proc(l:^Session) -> kai.Error {_,e:=missing(l,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0},one_address,{0})}},.Corrupt},
+        {"no count of sources",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,REPO,{},&out);return e},{{.Ok,ONE}},.Corrupt},
+        {"more sources than one download meets",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,REPO,{},&out);return e},{{.Ok,cat(ONE,{kai.SOURCES_MAX+1})}},.Corrupt},
+        {"a source cut short",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,REPO,{},&out);return e},{{.Ok,cat(ONE,{1},key[:])}},.Corrupt},
         {"truncated proposal",proc(l:^Session) -> kai.Error {
-            _,e:=ephemeral_list(l,TEAM,REPO);return e
+            _,e:=ephemeral_list(l,REPO);return e
         },{{.Ok,cat(ONE,{1,0},sized("draft"),address[:])}},.Corrupt},
         {"too many proposals",proc(l:^Session) -> kai.Error {
-            _,e:=ephemeral_list(l,TEAM,REPO);return e
+            _,e:=ephemeral_list(l,REPO);return e
         },{{.Ok,cat(ONE,{255,255})}},.Corrupt},
         {"extra proposal drop data",proc(l:^Session) -> kai.Error {
-            return ephemeral_drop(l,TEAM,REPO,"draft")
+            return ephemeral_drop(l,REPO,"draft")
         },{{.Ok,cat(ONE,{1})}},.Corrupt},
         // What a watching session is told.
         {"account event with a payload",account_call,{{.Ok,ONE},
@@ -176,8 +176,8 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         // What reads, and stays a session's.
         {"a meeting",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Meet)},team[:],meet)}},.None},
         {"a refusal",team_read_call,{{.Fail,cat(ONE,{u8(kai.Refusal.Missing)},transmute([]u8)string("no \x1b[31morg\x00 here"))}},.Missing},
-        {"a lock in the way",proc(l:^Session) -> kai.Error {_,e:=branch_move(l,TEAM,REPO,"main",{},kai.Revision{0=1});return e},{{.Fail,cat(ONE,{u8(kai.Refusal.Locked)},key[:],sized("levels/a.scene"))}},.Locked},
-        {"lines of a log that are none",proc(l:^Session) -> kai.Error {x,e:=audit_read(l,TEAM,9);return e==.None && len(x)==0?.None:.Corrupt},{{.Ok,cat(ONE,transmute([]u8)string("\x00\xff\nnot a line\n"))}},.None},
+        {"a lock in the way",proc(l:^Session) -> kai.Error {_,e:=branch_move(l,REPO,"main",{},kai.Revision{0=1});return e},{{.Fail,cat(ONE,{u8(kai.Refusal.Locked)},key[:],sized("levels/a.scene"))}},.Locked},
+        {"lines of a log that are none",proc(l:^Session) -> kai.Error {x,e:=audit_read(l,{.Team,{0=1}},9);return e==.None && len(x)==0?.None:.Corrupt},{{.Ok,cat(ONE,transmute([]u8)string("\x00\xff\nnot a line\n"))}},.None},
     }
     identity:=kai.identity_make()
     for c in cases {
@@ -208,15 +208,15 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
 ephemeral_requests_refuse_invalid_names_revisions_and_lifetimes :: proc(t:^testing.T) {
     l:Session
     for name in ([]string{"","bad name","bad\x00",string(make([]u8,256,context.temp_allocator))}) {
-        testing.expect_value(t,ephemeral_set(&l,TEAM,REPO,name,{0=1},60),kai.Error.Invalid_Argument)
-        testing.expect_value(t,ephemeral_drop(&l,TEAM,REPO,name),kai.Error.Invalid_Argument)
-        _,e:=ephemeral_get(&l,TEAM,REPO,name)
+        testing.expect_value(t,ephemeral_set(&l,REPO,name,{0=1},60),kai.Error.Invalid_Argument)
+        testing.expect_value(t,ephemeral_drop(&l,REPO,name),kai.Error.Invalid_Argument)
+        _,e:=ephemeral_get(&l,REPO,name)
         testing.expect_value(t,e,kai.Error.Invalid_Argument)
     }
     for ttl in ([]u32{0,kai.EPHEMERAL_SECONDS_MAX+1}) {
-        testing.expect_value(t,ephemeral_set(&l,TEAM,REPO,"a",{0=1},ttl),kai.Error.Invalid_Argument)
+        testing.expect_value(t,ephemeral_set(&l,REPO,"a",{0=1},ttl),kai.Error.Invalid_Argument)
     }
-    testing.expect_value(t,ephemeral_set(&l,TEAM,REPO,"a",{},60),kai.Error.Invalid_Argument)
+    testing.expect_value(t,ephemeral_set(&l,REPO,"a",{},60),kai.Error.Invalid_Argument)
 }
 
 @(test)
@@ -263,7 +263,7 @@ a_dropped_watch_reauthenticates_and_restores_its_host_within_grace :: proc(t:^te
         if !testing.expect_value(t,opened,kai.Error.None) {return}
         defer session_close(&l)
         if !testing.expect_value(t,watch(&l,TEAM),kai.Error.None) {return}
-        announced:=live_open(&l,TEAM,REPO,{0=1},{1=2})
+        announced:=live_open(&l,REPO,{0=1},{1=2})
         if !testing.expect_value(t,announced,kai.Error.None) {return}
         start:=time.tick_now()
         grace:=mode==.Expire?150*time.Millisecond:3*time.Second

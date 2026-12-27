@@ -8,57 +8,38 @@ Code: `kai/{machine,told,team}.odin`, `kai/authority`, `kai/remote/machine.odin`
 - Each machine has one Ed25519 device key whose seed lives in the owner-only `kai-identity` at the
   machine root (`store.machine_root`), created exclusively on first use and shared by every store
   layout. An unreadable file is preserved and refused, never replaced.
-- `Machine` (`kai/remote`) keeps local copies of what the server last said (`Told`): the team
-  documents, the refs of each repository and the links from local to team repositories. They let a
-  machine work offline, are never synced and have no authority. `machine_team_forget` drops them
-  without touching the server. `mirai kai team me` sets the person and device names.
+- `mirai kai login --server host:port#key --handle ana` registers this device or signs it in.
+  Closed servers require `--operator` on registration. Use `mirai kai login --link` to pair
+  another device and `mirai kai whoami` to inspect the current login.
+- `remote.Machine` caches the active account, its teams, accessible repositories, directories
+  and refs. Local workspace links include the server and repository ID.
 
 ## The team
 
-- A team is one server document (`authority.Team`): members with roles, who left, repositories with
-  their access, and the hashes of open invites and tokens. It is one document, not a record per
-  member, because its rules span records under a single conditional write: at least one admin
-  (`Last_Admin`), repository names unique whatever their case, an invite and its member at once.
-- Names are 1..64 UTF-8 bytes without control characters; repository names must also be valid folder
-  names on every system. Removing a member also removes the invites and tokens they created.
-- `mirai kai team new <name> --server host:port#key [--operator hex]` creates a team with this
-  device as admin. It needs the operator secret unless the server runs `--open`
-  ([limits](server.md#the-server)).
-- `Team_Read` returns the full document to admins. Others see only the repositories they can read,
-  without invites or tokens; role `None` sees only members who share a repository; an outsider gets
-  `Missing` unless a repository is public.
+- `mirai kai team new <handle> [name]` creates an optional team with your user as admin.
+- Authority v2 stores users, teams and repositories separately. The catalog indexes handles,
+  devices and owner-scoped names. A team must retain at least one admin.
+- A user can have multiple devices. Revoking one device leaves the user's grants in place.
 
 ## Roles
 
-| Role | Reads | Writes |
-| --- | --- | --- |
-| `None` | Public repos, repos listing it | Per-repo granted writes only |
-| `Reader` | What branches, live sessions and proposals of team repos show, and locks | None |
-| `Writer` | Team repos whole and locks | Uploads, shared branches, locks, cache, new repos |
-| `Admin` | All repos, invites, tokens, audit log | Members, roles, repos, invites, tokens, force locks, protected paths, obliterate |
-
-- The server reads a connection's role again at most every 2 s (`ROLE_SECONDS`): that bounds how
-  long a removed member or a dropped token keeps access.
-- **Role in a repository** (`authority.team_repo_role`, the one rule): team `Admin`; else the
-  repository's own role for that member; else the team role if it reaches `min_role` and the access
-  is not `Listed`; else `Reader` if `Public`; else none. An unreadable repository is `Missing` to
-  team readers and `Unauthorized` to outsiders, everywhere the server answers.
-- Outsiders of a public repository see only published branches and the history they reach: never
-  device heads, locks, the journal or introductions to peers. Each repository has its own store on
-  the server, so chunks never leak across repositories.
-- **Who writes nothing in a repository gets no backup of it**, member or not: no device head is
-  listed, and `Graph`, `Get`, `Missing` and `Packed` treat any chunk that nothing shown reaches as
-  one the server does not hold (`kai/hub/shown.odin`). A token that reads the team gets all of it.
+- Owners and team admins have admin rights. Explicit project grants take precedence over other
+  team roles. Inherited access applies when the repository allows it. See `authority.repo_role`.
+- A reader can inspect shared history. Writers may push, lock files and create device backups.
+  Public readers outside the project cannot access device backups or private overlays.
+- `mirai kai members add @ana --role writer` grants access directly to the project.
+  `mirai kai team member <team> @ana --role writer` edits team membership.
 
 ## Who a repository is for
 
-Access (`Team`, `Public`, `Listed`), `--least <role>` and per-member roles (`none` excludes a team
-member) are set by admins with `mirai kai team repo <team> access <repo> ...` (`kai.repo`). Writers
-can list new repositories; only admins change the access of listed ones.
+By default, `mirai kai push` creates a private personal project. Use `--team <team>` for team
+ownership and `--public` for public source. Use `mirai kai access public`, `access private` or
+`access transfer <team|personal>` on an existing link. The server checks branch and
+open solution history before making a repository public. There is no override.
 
-Making one public is refused while its shared branches reach, or ever did, a file named like a
-secret (`kai/secrets.odin`). The client looks first and `--force` skips that; the server looks too,
-and passes only what was [removed for good](#removed-for-good).
+In the web app, **Nuevo repositorio** creates an empty repository under your account or a team
+you administer. Clone it or run `mirai kai init` and `mirai kai push` in a folder of the same name.
+Match the owner and visibility on the first push with `--team <team>` and `--public` as needed.
 
 ## Shared branches and device heads
 
@@ -67,22 +48,23 @@ and passes only what was [removed for good](#removed-for-good).
 - `Branch_Move` is a compare-and-swap that needs forward ancestry (`Diverged` otherwise; there is
   no `--force`), the complete closure on the server and no blocking lock. A device adds and
   ends only its own heads.
-- **A branch main takes in goes.** When a publish moves `main`, each branch whose tip the new main
+- **A branch main takes in goes.** When a push moves `main`, each branch whose tip the new main
   reaches and the old one did not is removed in the same write, if it is still at that tip: one
   published to meanwhile stays (`branches_taken`, `kai/hub/refs.odin`). Other machines drop theirs
   as their own main moves ([branches](model.md#branches)).
-- `mirai kai branch <name>@team --remove` takes away one nobody goes on with, as any writer who may
-  move it: at once when main holds it, else with `--force`. Never main, nor one published to since.
-- `mirai kai branch <name>@team --protect` (an admin's) keeps the team's branch: main takes it in
-  without ending it, and nobody removes it until `--unprotect`.
-- **The same name here and on the team.** A name means this machine's branch when it has one, else
-  the team's, and switching to it makes yours there. `<name>@team` is always the team's. Neither
-  moves over commits the other lacks: `pull` merges and `publish` only goes forward. Starting a
-  branch is refused when the team's of that name has commits yours lacks.
+- `mirai kai branch <name> --remote --remove` lets a writer remove a server branch once main
+  contains its commits. Add `--force` to discard commits outside main. Main itself always stays.
+- Admins can run `mirai kai branch <name> --remote --protect` to keep a server branch after merge
+  and prevent removal. Use `--remote --unprotect` to end protection.
+- `mirai kai branch` lists each name once and compares the local and server tips. A plain name
+  selects the local branch first. Use `<name>@remote` for the server tip in `diff`, `merge`,
+  `restore` and `switch`. Switching by bare name when only the server has it creates a local
+  branch. Pull merges and push only goes forward. Starting a branch fails when the server branch
+  of that name has commits yours lacks.
 - **One head per line of work.** A device keeps a head for each line no branch holds, whatever
   workspace or clone made it, so no commit takes another line's backup away. At most
   `HEADS_DEVICE_MAX` (64) per device and repository: past them a backup is refused and says to
-  publish or merge a line.
+  push or merge a line.
 - **A head ends only for what stands in its place**, in the write that adds the new one and by the
   commits the server holds then (`heads_ended`, `kai/hub/refs.odin`): a branch, the new head or
   another of the device reaches it, or, of those the device names as amended or split, the new head
@@ -99,30 +81,31 @@ and passes only what was [removed for good](#removed-for-good).
 
 ## Uncommitted work
 
-`@` is a commit that each snapshot writes again, so `kai wip-push` sends it as a head like any
+`@` is a commit that each snapshot writes again, so `kai push --wip` sends it as a head like any
 other: no branch moves and no operation is written.
 
-- What goes up is a copy that says so (the attachment `KWIP`). `wip-pull` looks at those of machines
-  alone: it takes no branch, whatever its name, and no backup of a commit, which `pull` takes.
-- With no changes `wip-push` ends what it had sent before, so nobody goes on with dropped work, and
-  says how many backups of other changes stay. New Nexus code (`NXAS`) alone is a change.
-- The next `wip-push`, the backup of its commit and a publish of it each end the older one
-  (`heads_replaced`, `heads_settle`). `kai heads` does not call it abandoned while a workspace goes
-  on with its commit.
-- `kai wip-pull <person@device>` takes what that head did to its parents into `@`, uncommitted, with
-  its author as a coauthor and conflicts where both edited. One `undo` gives your files back. The
-  start of the machine's key, 4 hex digits or more, names it too. A commit has one `NXAS`: when both
-  sides changed it apart nothing is taken (`Code_Apart`).
+- What goes up is a copy that says so (the attachment `KWIP`). `pull --wip` looks at those of
+  machines alone: it takes no branch, whatever its name, and no backup of a commit, which `pull`
+  takes.
+- With no changes `push --wip` ends what it had sent before, so nobody goes on with dropped work,
+  and says how many backups of other changes stay. New Nexus code (`NXAS`) alone is a change.
+- The next `push --wip`, the backup of its commit and a push of it each end the older one
+  (`heads_replaced`, `heads_settle`). `kai log --backups` does not call it abandoned while a
+  workspace goes on with its commit.
+- `kai pull --wip <person@device>` takes what that head did to its parents into `@`, uncommitted,
+  with its author as a coauthor and conflicts where both edited. One `undo` gives your files back.
+  The start of the machine's key, 4 hex digits or more, names it too. A commit has one `NXAS`: when
+  both sides changed it apart nothing is taken (`Code_Apart`).
 - It needs what the work stands on (`Stale` otherwise): `pull` brings main, and
   `pull <person@device>` the commits of that machine with the work in them. In a partial workspace
   the files it wrote come to disk, whatever the list says.
 
 ## The journal
 
-- `mirai kai log --published [branch] [-n N]` prints the last moves of the shared branches;
+- `mirai kai log --pushed [branch] [-n N]` prints the last moves of the shared branches;
   for main, also the branches that went into it.
 - What is published only moves forward. To go back, `kai revert <commit>` one
-  commit, or `kai restore <commit>` the files of an earlier one, and publish.
+  commit, or `kai restore <commit>` the files of an earlier one, and push.
 
 ## Removed for good
 
@@ -146,30 +129,28 @@ Every write of the authority that others see appends time, actor, repository and
 segments. Device heads and own locks are omitted. Admins read it with
 `mirai kai team audit <team> [-n N]`.
 
-## Commit and publish
+## Commit and push
 
 - **Commit** closes `@` (or splits the named paths) locally, without the server.
-- **Backup.** A commit is uploaded by itself as a device head without moving `main`; there is
-  no `push` command. `mirai kai commit` and `drop` wait 2 s for the connection (`--offline` skips
+- **Backup.** A commit is uploaded by itself as a device head without moving `main`.
+  `mirai kai commit` and `drop` wait 2 s for the connection (`--offline` skips
   it); the editor backs up from its watch thread ([editor
   team](../../mirai-editor/references/kai.md#team)).
-- **Publish** checks conflicts, unpushed git plugin pins, role, secret names and ancestry BEFORE
+- **Push** checks conflicts, unpushed git plugin pins, role, secret names and ancestry BEFORE
   touching the operation log. A refusal leaves `@` as it was. On success `@` closes in one
   operation, and a move of `main` drops this device's locks on the published paths; another branch
   keeps them.
-- **Public secret guard.** Publishes and backups to a public repository ask the server for its live
-  visibility and refuse any unpushed commit, even one deleted later, that adds a path matching
-  `SECRET_PATTERNS` (`.env`, private keys, keystores, credentials). The fix is `.kaiignore` plus
-  `mirai kai undo`.
-- `publish --team` or `team repo add` links a project to a team.
+- **Public secret guard.** Pushes, backups and proposals to a public repository check unpushed
+  history for [secret paths](../../../../docs/KAI_FORMAT.md#branch-selection-and-public-history).
+  Deleting a file later leaves the original commit in history. Undo the local commit and exclude
+  the file in `.kaiignore` before committing again.
 
 ## Invites and joins
 
-- Admins create single-use invites (`mirai kai team invite <team> [--role R] [--name person]`;
-  writer and 72 h by default, 30 days at most). The server stores only the hash of the secret; the
-  text (`kai8...`: team, secret, server address and key) is printed once.
-- `mirai kai join <text>` pins the server key from the invite and redeems it sealed, which adds the
-  device and deletes the invite atomically. Admins can revoke open invites.
+- Project admins use `mirai kai members invite`. Team admins use `mirai kai team invite <team>`.
+  Both accept `--role`, `--days`, `--uses` and `--label`. The server stores the code hash.
+- `mirai kai join <code|url> [--server host:port#key]` redeems a project or team invitation.
+  Clone with `mirai kai clone <owner>/<repo> [folder]`.
 
 ## Tokens
 
@@ -177,7 +158,7 @@ segments. Device heads and own locks are omitted. Admins read it with
   `Cache_Write`: `mirai kai team token <team> new|remove`, 30 days by default, 366 at most, printed
   once as `kait...` and stored as a hash.
 - **Read only** (`new --read-only`, the scope `read` alone): a machine in no team clones with
-  `mirai kai clone <team> <repository> --token <text>` and pulls with the token in
+  `mirai kai clone <team>/<repository> --token <text>` and pulls with the token in
   `MIRAI_KAI_TOKEN`. It sees no member and publishes nothing.
 - CI passes `MIRAI_KAI_TOKEN` for the shared cache too ([the cache](sync.md#the-cache)). No token
   commits to a team or moves a branch.

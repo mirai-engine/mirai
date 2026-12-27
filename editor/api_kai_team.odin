@@ -8,11 +8,12 @@ import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:kai/client"
 import "mirai:kai/remote"
 
 // The kai.* methods of the team: this machine's names and its teams on their
 // servers (members, repositories, invites and tokens), joining one, the jobs
-// that move changes with the team's server (publish, pull) and the locks of
+// that move changes with the server (push, pull) and the locks of
 // the project's files, through the procedures
 // of cook/kai and kai/remote that `mirai kai` runs. A change of a team is
 // asked of its server while the call waits and given back whole; a job runs
@@ -20,18 +21,16 @@ import "mirai:kai/remote"
 // how far it is. A failure says what failed and how to fix it.
 
 Api_Kai_Member :: struct {
-    key:string `mirai:"label=The first hex digits of its device key"`,
-    name,device,role:string,
+    id,name,handle,role:string,
     you:bool `mirai:"label=This machine"`,
 }
 Api_Kai_Repository :: struct {
     id,name:string,
-    access:string `mirai:"label=Who it is for: team (the team's members, by their role), public (those, and anyone reads it) or listed (the members it lists alone)"`,
-    least:string `mirai:"optional,label=The least role in the team that counts in it, when it asks for one"`,
+    access:string `mirai:"label=Private or public visibility"`,
     role:string `mirai:"label=This machine's role in it: none, reader, writer or admin"`,
     roles:[]Api_Kai_Member `mirai:"optional,label=The members it lists with a role of their own, whatever theirs in the team: an admin's view"`,
     main:string `mirai:"label=The commit main names, once its history is on this machine"`,
-    main_state:string `mirai:"label=unpublished, on_server (published; its history comes with a pull) or here"`,
+    main_state:string `mirai:"label=unpushed, on_server (pushed; its history comes with a pull) or here"`,
     bytes:i64 `mirai:"optional,label=Total file bytes of main's tree when known"`,
     linked:bool `mirai:"label=A workspace of this machine is one of it"`,
 }
@@ -44,7 +43,7 @@ Api_Kai_Pending :: struct {
 }
 Api_Kai_Server :: struct {
     state:string `mirai:"label=unknown (not asked since the editor started), connected or offline"`,
-    host:string `mirai:"label=host:port of the team's server"`,
+    host:string `mirai:"label=host:port of the server"`,
     answered_seconds:f64 `mirai:"optional,label=Seconds since it last answered; absent when it did not since the editor started"`,
     why:string `mirai:"optional,label=Why it is offline, or what it refused"`,
 }
@@ -62,36 +61,39 @@ Api_Kai_Teams :: struct {
     default_server:string `mirai:"label=The server kai.team new uses when it names none (MIRAI_KAI_SERVER or the official server)"`,
     teams:[]Api_Kai_Team,
 }
+Api_Kai_Login_Params :: struct {
+    server:string `mirai:"optional,label=Kai server host:port#key, defaults to the current or configured server"`,
+    handle:string `mirai:"optional,label=User handle for first login"`,
+    operator:string `mirai:"optional,label=Operator secret for registration on a closed server"`,
+}
 Api_Kai_Team_Params :: struct {
     name:string `mirai:"optional,label=With device: names this machine's person, which every team it makes or joins shows"`,
     device:string `mirai:"optional,label=With name: this machine's name, as Mac or Studio PC"`,
-    new:string `mirai:"optional,label=Makes a team of this name on server, with this machine its admin"`,
-    server:string `mirai:"optional,label=With new: the team's server, host:port#key as mirai kai serve prints it; none: default_server"`,
+    new:string `mirai:"optional,label=Makes a team with this handle on server, with this machine its admin"`,
+    server:string `mirai:"optional,label=With new: the server, host:port#key as mirai kai serve prints it; none: default_server"`,
     operator:string `mirai:"optional,label=With new: the secret of who runs the server, in hex; none on a server open to anyone"`,
     team:string `mirai:"optional,label=The team, by its name or a prefix of its id; alone: lists only it"`,
-    forget:bool `mirai:"optional,label=With team: forgets it on this machine; it stays on its server"`,
 }
 Api_Kai_Member_Params :: struct {
     team:string `mirai:"label=The team, by its name or a prefix of its id"`,
-    member:string `mirai:"label=A member, by its device name or a prefix of its key"`,
-    role:string `mirai:"optional,label=Sets the member's role in the team: none, reader, writer or admin"`,
+    member:string `mirai:"label=A member, by handle or user id prefix"`,
+    role:string `mirai:"optional,label=Sets the member's role in the team: reader, writer or admin"`,
     remove:bool `mirai:"optional,label=Removes the member from the team"`,
 }
 Api_Kai_Repo_Params :: struct {
-    team:string `mirai:"label=The team, by its name or a prefix of its id"`,
-    add:string `mirai:"optional,label=Adds the open project to team as a public, a team or a listed repository"`,
-    repository:string `mirai:"optional,label=A repository of team, by its name or a prefix of its id; with access, protect, member, or remove"`,
-    access:string `mirai:"optional,label=With repository: who it is for from now on, public, team or listed"`,
-    least:string `mirai:"optional,label=With access: the least role in the team that counts in the repository; none: any. With protect: the least role that changes the path; none: nobody by role"`,
-    protect:string `mirai:"optional,label=With repository: a path of it to protect, an admin's: only who least and members say changes it, through every publish; with remove: it is protected no more"`,
-    members:[]string `mirai:"optional,label=With protect: the members, by device name or a prefix of their key, that commit the path"`,
+    team:string `mirai:"optional,label=Limit lookup to this team"`,
+    repository:string `mirai:"label=Repository name or unique id prefix"`,
+    access:string `mirai:"optional,label=With repository: who it is for from now on, private or public"`,
+    least:string `mirai:"optional,label=With protect: the least role that changes the path; none: nobody by role"`,
+    protect:string `mirai:"optional,label=With repository: a path of it to protect, an admin's: only who least and members say changes it, through every push; with remove: it is protected no more"`,
+    members:[]string `mirai:"optional,label=With protect: the members, by handle or user id prefix, that commit the path"`,
     member:string `mirai:"optional,label=With repository: a member's role there, whatever its role in the team"`,
-    role:string `mirai:"optional,label=With member: none, reader, writer or admin"`,
+    role:string `mirai:"optional,label=With member: reader, writer or admin"`,
     remove:bool `mirai:"optional,label=With repository alone: removes it from the team; with member: the member is in the repository what the team makes it; with protect: the path is protected no more"`,
 }
 Api_Kai_Invite_Params :: struct {
     team:string `mirai:"label=The team, by its name or a prefix of its id; alone: lists its invites"`,
-    role:string `mirai:"optional,label=Makes an invite of this role: none (a member that reads only the repositories that list it), reader, writer or admin"`,
+    role:string `mirai:"optional,label=Makes an invite of this role: reader, writer or admin"`,
     person:string `mirai:"optional,label=Display name in the team. Leave empty to use the joining member’s name."`,
     hours:int `mirai:"optional,min=1,max=720,label=With role: how long it holds; none: 72"`,
     remove:string `mirai:"optional,label=Removes the invite of this id, as the list gives it"`,
@@ -112,20 +114,22 @@ Api_Kai_Token :: struct {
     tokens:[]Api_Kai_Pending,
 }
 Api_Kai_Join_Params :: struct {
+    server:string `mirai:"optional,label=Server of the invite code. Defaults to the current server."`,
     invite:string `mirai:"label=The invite's text, as kai.invite gave it"`,
 }
 Api_Kai_Joined :: struct {
+    repository:string,
     team:string,
     name:string,
 }
 Api_Kai_Job :: struct {
-    kind:string `mirai:"label=none, publish, pull, clone, switch, merge, revert, restore, branch open, branch close or branch remove"`,
+    kind:string `mirai:"label=none, push, pull, clone, switch, merge, revert, restore, branch open, branch close or branch remove"`,
     state:string `mirai:"label=none, running, done, failed or cancelled"`,
-    reason:string `mirai:"optional,label=Of a failure: stale (someone published meanwhile: kai.publish with retry), offline, unauthorized, conflicts, locked or other"`,
+    reason:string `mirai:"optional,label=Of a failure: stale (someone pushed meanwhile: kai.push with retry), offline, unauthorized, conflicts, locked or other"`,
     why:string `mirai:"optional,label=Of a failure: what failed and how to fix it"`,
     said:string `mirai:"optional,label=What it did"`,
-    commit:string `mirai:"optional,label=The commit it published or pulled, or the working copy it stood on"`,
-    folder:string `mirai:"optional,label=Of a clone into a new folder, or of the launcher's publish and pull"`,
+    commit:string `mirai:"optional,label=The commit it pushed or pulled, or the working copy it stood on"`,
+    folder:string `mirai:"optional,label=Of a clone into a new folder, or of the launcher's push and pull"`,
     chunks:i64 `mirai:"label=Chunks moved"`,
     bytes:i64 `mirai:"label=Of them, as files hold them"`,
     total:i64 `mirai:"label=Chunks to move in all, as known so far; 0 while unknown"`,
@@ -136,15 +140,15 @@ Api_Kai_Job :: struct {
     conflicts:int `mirai:"optional,label=Of a pull, a switch or a merge: files in conflict"`,
     offline:bool `mirai:"optional,label=Of a pull: the server did not answer, and it took what the last pull brought"`,
 }
-Api_Kai_Publish_Params :: struct {
+Api_Kai_Push_Params :: struct {
     description:string `mirai:"optional,label=Describes the commit it makes of your changes"`,
-    team:string `mirai:"optional,label=When the project is in no team yet: the team it goes into first"`,
-    access:string `mirai:"optional,label=With team: who the repository is for, public (anyone reads it), listed (the members it lists alone) or team (the default)"`,
-    retry:bool `mirai:"optional,label=Pulls the branch first: what a publish refused as stale does"`,
+    team:string `mirai:"optional,label=First push owner, defaults to your personal account"`,
+    access:string `mirai:"optional,label=First push visibility, private by default or public"`,
+    retry:bool `mirai:"optional,label=Pulls the branch first: what a push refused as stale does"`,
 }
 Api_Kai_Clone_Params :: struct {
-    team:string `mirai:"label=The team, by its name or a prefix of its id"`,
-    repository:string `mirai:"label=A repository of it, by its name or a prefix of its id"`,
+    team:string `mirai:"optional,label=Limit lookup to this team"`,
+    repository:string `mirai:"label=Repository name or unique id prefix"`,
     folder:string `mirai:"optional,label=Where it goes: empty, not there yet, or a workspace a clone of it left; none: the projects screen's location"`,
 }
 Api_Kai_Pull_Params :: struct {
@@ -154,7 +158,7 @@ Api_Kai_Lock :: struct {
     path:string,
     holder:string `mirai:"label=person@device, as the team names that machine; of a protected path, who may change it"`,
     mine:bool,
-    protected:bool `mirai:"optional,label=A protected path: an admin says who changes it, and no publish ends that"`,
+    protected:bool `mirai:"optional,label=A protected path: an admin says who changes it, and no push ends that"`,
 }
 Api_Kai_Locks :: struct {
     locks:[]Api_Kai_Lock,
@@ -169,18 +173,19 @@ Api_Kai_Lock_Params :: struct {
 
 @(private)
 kai_team_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="kai.team",summary="This machine's names and its teams as their servers said last, with each server's status, members, repositories, invites and tokens; names the person and the machine, makes a team on a server, or forgets one on this machine, first when asked.",params=type_info_of(Api_Kai_Team_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_team})
+    api_register(s,st,{name="kai.login",summary="Signs this device in to Kai for personal and team projects.",params=type_info_of(Api_Kai_Login_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_login})
+    api_register(s,st,{name="kai.team",summary="This machine's names and its teams as their servers said last, with each server's status, members, repositories, invites and tokens; names the person and the machine, makes a team on a server, first when asked.",params=type_info_of(Api_Kai_Team_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_team})
     api_register(s,st,{name="kai.member",summary="Sets a member's role in a team or removes the member from it, giving the team back as it is then. An admin's.",params=type_info_of(Api_Kai_Member_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_member})
-    api_register(s,st,{name="kai.repo",summary="Adds the open project to a team, changes who a repository is for, sets or removes a member's role in it, protects a path of it, or removes the repository from the team, giving the team back as it is then.",params=type_info_of(Api_Kai_Repo_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_repo})
+    api_register(s,st,{name="kai.repo",summary="Changes visibility, repository membership or path protection, or removes a repository.",params=type_info_of(Api_Kai_Repo_Params),result=type_info_of(Api_Kai_Teams),run=api_kai_repo})
     api_register(s,st,{name="kai.invite",summary="The invites of a team nobody used yet; makes one of a role for one machine, once, shown this once, or removes one, first when asked. An admin's.",params=type_info_of(Api_Kai_Invite_Params),result=type_info_of(Api_Kai_Invite),run=api_kai_invite})
     api_register(s,st,{name="kai.token",summary="The tokens of a team: what a build machine or a tool gives its server with no device key; makes one with its scopes, shown this once, or removes one, first when asked. An admin's.",params=type_info_of(Api_Kai_Token_Params),result=type_info_of(Api_Kai_Token),run=api_kai_token})
-    api_register(s,st,{name="kai.join",summary="Joins the team of an invite on its server: this machine becomes the member the invite names.",params=type_info_of(Api_Kai_Join_Params),result=type_info_of(Api_Kai_Joined),run=api_kai_join})
-    api_register(s,st,{name="kai.publish",summary="Starts publishing the branch the workspace is on for the whole team: commits your changes, sends what the server lacks and moves the team's branch of that name from where this machine saw it; a project in no team goes into one first. A publish that is refused (a file in conflict, the team's branch moved past it, on no branch, anything) leaves your changes as they were; refused as stale, retry pulls it first. kai.job says how far it is and how it ended.",params=type_info_of(Api_Kai_Publish_Params),result=type_info_of(Api_Kai_Job),run=api_kai_publish})
-    api_register(s,st,{name="kai.clone",summary="Starts cloning a repository of a team into a new folder: a workspace of it with the files of main. kai.job says how far it is.",params=type_info_of(Api_Kai_Clone_Params),result=type_info_of(Api_Kai_Job),run=api_kai_clone})
-    api_register(s,st,{name="kai.pull",summary="Starts bringing the team's branch of the one the workspace is on (main when it shares none), or target, from the team's server and taking it into the working copy: local edits and commits stay, and a file both sides changed is a conflict. With the server away it takes what the last pull brought, and says so. kai.job says how far it is.",params=type_info_of(Api_Kai_Pull_Params),result=type_info_of(Api_Kai_Job),run=api_kai_pull})
-    api_register(s,st,{name="kai.job",summary="The job with the team's server that runs or ended last: what it is, chunks and bytes moved, its speed and time left, its server, and what it did or why it failed.",result=type_info_of(Api_Kai_Job),flags={.Read_Only},run=api_kai_job})
+    api_register(s,st,{name="kai.join",summary="Redeems a project or team invitation on its server.",params=type_info_of(Api_Kai_Join_Params),result=type_info_of(Api_Kai_Joined),run=api_kai_join})
+    api_register(s,st,{name="kai.push",summary="Commits and pushes the current branch. First push creates a private personal project unless team or access is specified. Use retry to pull before pushing. Track progress with kai.job.",params=type_info_of(Api_Kai_Push_Params),result=type_info_of(Api_Kai_Job),run=api_kai_push})
+    api_register(s,st,{name="kai.clone",summary="Downloads the main branch into a new workspace. Track progress with kai.job.",params=type_info_of(Api_Kai_Clone_Params),result=type_info_of(Api_Kai_Job),run=api_kai_clone})
+    api_register(s,st,{name="kai.pull",summary="Starts bringing the team's branch of the one the workspace is on (main when it shares none), or target, from the server and taking it into the working copy: local edits and commits stay, and a file both sides changed is a conflict. With the server away it takes what the last pull brought, and says so. kai.job says how far it is.",params=type_info_of(Api_Kai_Pull_Params),result=type_info_of(Api_Kai_Job),run=api_kai_pull})
+    api_register(s,st,{name="kai.job",summary="The job with the server that runs or ended last: what it is, chunks and bytes moved, its speed and time left, its server, and what it did or why it failed.",result=type_info_of(Api_Kai_Job),flags={.Read_Only},run=api_kai_job})
     api_register(s,st,{name="kai.cancel",summary="Stops the job that runs, keeping what it moved for the next one, or dismisses one that ended.",result=type_info_of(Api_Kai_Job),run=api_kai_cancel})
-    api_register(s,st,{name="kai.lock",summary="The locks and the protected paths of the project in its team, as its server said last: who holds each. With files it takes their locks on the team's server first, on the version main has of each: nobody else publishes them until this device publishes them or releases them. With release it releases locks instead.",params=type_info_of(Api_Kai_Lock_Params),result=type_info_of(Api_Kai_Locks),run=api_kai_lock})
+    api_register(s,st,{name="kai.lock",summary="The locks and the protected paths of the project in its team, as its server said last: who holds each. With files it takes their locks on the server first, on the version main has of each: nobody else pushes them until this device pushes them or releases them. With release it releases locks instead.",params=type_info_of(Api_Kai_Lock_Params),result=type_info_of(Api_Kai_Locks),run=api_kai_lock})
 }
 
 @(private)
@@ -222,10 +227,10 @@ api_kai_server_fill :: proc(t:^Kai_Team,team:vcs.Team_Id,host:string,call:^api.C
 }
 
 @(private)
-api_kai_pending_invites :: proc(list:[]ka.Invite_View,call:^api.Call) -> []Api_Kai_Pending {
+api_kai_pending_invites :: proc(list:[]authority.Invite,call:^api.Call) -> []Api_Kai_Pending {
     out:=make([]Api_Kai_Pending,len(list),call.allocator)
     now:=time.now()._nsec
-    for &x,i in list {out[i]={id=ka.hex(x.hash[:4],call.allocator),name=x.name,role=ka.role_text(x.role),expires_seconds=max(x.expires-now,0)/i64(time.Second)}}
+    for &x,i in list {out[i]={id=ka.hex(x.id[:4],call.allocator),name=x.label,role=ka.role_text(x.role),expires_seconds=max(x.expires-now,0)/i64(time.Second)}}
     return out
 }
 
@@ -250,7 +255,7 @@ api_kai_teams_fill :: proc(s:^Session,call:^api.Call,t:^remote.Machine,only:vcs.
     r.default_server=vcs.default_server(call.allocator)
     ids:=remote.machine_team_ids(t)
     teams:=make([dynamic]Api_Kai_Team,0,len(ids),call.allocator)
-    MAIN_STATES :: [ka.Repo_Main_State]string{.Unpublished="unpublished",.Coming="on_server",.Here="here"}
+    MAIN_STATES :: [ka.Repo_Main_State]string{.Unpushed="unpushed",.Coming="on_server",.Here="here"}
     main_states:=MAIN_STATES
     for id in ids {
         if only!={} && id!=only {continue}
@@ -260,18 +265,24 @@ api_kai_teams_fill :: proc(s:^Session,call:^api.Call,t:^remote.Machine,only:vcs.
         o.server=api_kai_server_fill(k,id,v.server,call)
         o.members=make([]Api_Kai_Member,len(v.members),call.allocator)
         for m,i in v.members {
-            key:=m.key
-            o.members[i]={ka.hex(key[:4],call.allocator),m.name,m.device,ka.role_text(m.role),m.you}
+            key:=m.user
+            o.members[i]={ka.hex(key[:4],call.allocator),m.name,m.handle,ka.role_text(m.role),m.you}
         }
         o.repositories=make([]Api_Kai_Repository,len(v.repos),call.allocator)
         for x,i in v.repos {
             repo:=x.id
-            roles:=make([]Api_Kai_Member,len(x.roles),call.allocator)
-            for m,k in x.roles {
-                key:=m.key
-                roles[k]={ka.hex(key[:4],call.allocator),m.name,m.device,ka.role_text(m.role),m.you}
+            doc,_:=remote.machine_repo(t,repo)
+            roles:=make([]Api_Kai_Member,len(doc.members),call.allocator)
+            d:=client.repo_directory(t,repo)
+            for &grant,k in doc.members {
+                roles[k]={id=ka.hex(grant.user[:],call.allocator),role=ka.role_text(grant.role),you=grant.user==t.user_id}
+                for m in d.members {
+                    if m.user.id!=grant.user {continue}
+                    roles[k].name=strings.clone(m.user.name,call.allocator)
+                    roles[k].handle=strings.clone(m.user.handle,call.allocator)
+                }
             }
-            o.repositories[i]={ka.hex(repo[:],call.allocator),x.name,ka.access_text(x.access),x.least!=.None?ka.role_text(x.least):"",ka.role_text(x.role),roles,x.main,main_states[x.main_state],x.size.? or_else 0,x.linked}
+            o.repositories[i]={ka.hex(repo[:],call.allocator),x.name,x.visibility==.Public?"public":"private",ka.role_text(x.role),roles,x.main,main_states[x.main_state],x.size.? or_else 0,x.linked}
         }
         o.invites=api_kai_pending_invites(v.invites,call)
         o.tokens=api_kai_pending_tokens(v.tokens,call)
@@ -289,7 +300,7 @@ api_kai_asked :: proc(s:^Session,call:^api.Call) -> (q:^Kai_Request,first:bool) 
     if s.kai!=nil && s.kai.team!=nil {q=&s.kai.team.request}
     state:=q!=nil?sync.atomic_load(&q.state):.Idle
     if state==.Idle || q.ticket!=call.kept {
-        api.call_fail(call,api.SERVER_ERROR,"Kai closed while it asked the team's server: kai.team says what the team is now")
+        api.call_fail(call,api.SERVER_ERROR,"Kai closed while it asked the server: kai.team says what the team is now")
         return nil,false
     }
     if state!=.Kept {
@@ -307,11 +318,11 @@ api_kai_asked :: proc(s:^Session,call:^api.Call) -> (q:^Kai_Request,first:bool) 
 // Whether a call off the frames goes on, or fails: in a batch nothing waits.
 @(private)
 api_kai_waits :: proc(call:^api.Call) -> bool {
-    if !call.can_wait {api.call_failf(call,api.INVALID_REQUEST,"%s asks the team's server and waits for its answer: send it in a request of its own, not in a batch",call.method.name)}
+    if !call.can_wait {api.call_failf(call,api.INVALID_REQUEST,"%s asks the server and waits for its answer: send it in a request of its own, not in a batch",call.method.name)}
     return call.can_wait
 }
 
-// Asks the team's server off the frames (kai_requests.odin). A call of the API
+// Asks the server off the frames (kai_requests.odin). A call of the API
 // waits for it on its connection and is called again once it ended, when
 // api_kai_asked gives it; a gesture of the person returns, and the views say
 // how it ended.
@@ -338,6 +349,23 @@ api_kai_ask :: proc(s:^Session,call:^api.Call,params:Kai_Request_Params) {
 }
 
 @(private)
+api_kai_login :: proc(s:^Session,call:^api.Call) {
+    t:=api_kai_machine(s,call)
+    if t==nil {return}
+    if q,first:=api_kai_asked(s,call);!first {
+        if q!=nil {api_kai_teams_fill(s,call,t)}
+        return
+    }
+    p:=api.call_params(call,Api_Kai_Login_Params)
+    operator:[32]u8
+    if text:=strings.trim_space(p.operator);text!="" && (len(text)!=64 || !vcs.hex_parse(text,operator[:])) {
+        api.call_fail(call,api.INVALID_PARAMS,"operator must contain 64 hex digits")
+        return
+    }
+    api_kai_ask(s,call,{kind=.Login,server=strings.trim_space(p.server),text=strings.trim_space(p.handle),operator=operator})
+}
+
+@(private)
 api_kai_team :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Team_Params)
     t:=api_kai_machine(s,call)
@@ -347,9 +375,9 @@ api_kai_team :: proc(s:^Session,call:^api.Call) {
         return
     }
     names:=p.name!="" || p.device!=""
-    verbs:=int(names)+int(p.new!="")+int(p.forget)
+    verbs:=int(names)+int(p.new!="")
     if verbs>1 {
-        api.call_fail(call,api.INVALID_PARAMS,"name with device, new and forget are given together: give one per call")
+        api.call_fail(call,api.INVALID_PARAMS,"name with device, and new are given together: give one per call")
         return
     }
     if names {
@@ -389,24 +417,11 @@ api_kai_team :: proc(s:^Session,call:^api.Call) {
         return
     }
     if p.team=="" {
-        if p.forget {
-            api.call_fail(call,api.INVALID_PARAMS,"name the team: its name or a prefix of its id")
-            return
-        }
         api_kai_teams_fill(s,call,t)
         return
     }
     team,ok:=api_kai_team_find(call,t,p.team)
     if !ok {return}
-    if p.forget {
-        if e:=remote.machine_team_forget(t,team);e!=.None {
-            api_kai_why(call,t,e)
-            return
-        }
-        kai_team_wrote(s)
-        api_kai_teams_fill(s,call,t)
-        return
-    }
     api_kai_teams_fill(s,call,t,team)
 }
 
@@ -422,20 +437,38 @@ api_kai_member :: proc(s:^Session,call:^api.Call) {
     team,ok:=api_kai_team_find(call,t,p.team)
     if !ok {return}
     role,known:=ka.role_of(p.role)
-    if (p.role!="" && !known) || p.remove==known {
-        api.call_fail(call,api.INVALID_PARAMS,"give role (none, reader, writer or admin) or remove, not both")
+    if (p.role!="" && (!known || role==.None)) || p.remove==known {
+        api.call_fail(call,api.INVALID_PARAMS,"give role (reader, writer or admin) or remove, not both")
         return
     }
-    m,e:=ka.member_find(t,team,p.member)
+    m,e:=kai_directory_member(t,client.team_scope(team),p.member)
     if e!=.None {
         api_kai_why(call,t,e)
         return
     }
     if p.remove {
-        api_kai_ask(s,call,{kind=.Member_Remove,team=team,key=m.key})
+        api_kai_ask(s,call,{kind=.Member_Remove,team=team,user=m.id})
         return
     }
-    api_kai_ask(s,call,{kind=.Member_Set,team=team,key=m.key,role=role})
+    api_kai_ask(s,call,{kind=.Member_Set,team=team,user=m.id,role=role})
+}
+
+@(private)
+api_kai_repository :: proc(call:^api.Call,t:^remote.Machine,team,name:string) -> (repo:authority.Repo,ok:bool) {
+    if name=="" {
+        api.call_fail(call,api.INVALID_PARAMS,"give a repository name or id")
+        return
+    }
+    owner:=""
+    if team!="" {
+        id,found:=api_kai_team_find(call,t,team)
+        if !found {return}
+        o,_,_:=remote.machine_team(t,id)
+        owner=o.handle
+    }
+    e:vcs.Error
+    if repo,e=ka.repo_find(t,owner,name);e!=.None {api_kai_why(call,t,e);return}
+    return repo,true
 }
 
 @(private)
@@ -447,36 +480,10 @@ api_kai_repo :: proc(s:^Session,call:^api.Call) {
         if q!=nil {api_kai_teams_fill(s,call,t,q.team)}
         return
     }
-    team,ok:=api_kai_team_find(call,t,p.team)
+    repo,ok:=api_kai_repository(call,t,p.team,p.repository)
     if !ok {return}
-    if (p.add!="")==(p.repository!="") {
-        api.call_fail(call,api.INVALID_PARAMS,"give add (public, team or listed) or repository, not both")
-        return
-    }
-    if p.add!="" {
-        if p.access!="" || p.least!="" || p.protect!="" || len(p.members)>0 || p.member!="" || p.role!="" || p.remove {
-            api.call_fail(call,api.INVALID_PARAMS,"add goes with team alone")
-            return
-        }
-        access,known:=ka.access_of(p.add)
-        if !known {
-            api.call_fail(call,api.INVALID_PARAMS,"add is public, team or listed: who the repository is for")
-            return
-        }
-        if kai_workspace(s)==nil {
-            api.call_fail(call,api.SERVER_ERROR,kai_missing(s))
-            return
-        }
-        api_kai_ask(s,call,{kind=.Team_Add,team=team,access={access=access}})
-        return
-    }
-    repo,e:=ka.repo_find(t,team,p.repository)
-    if e!=.None {
-        api_kai_why(call,t,e)
-        return
-    }
-    change:ka.Access_Change
-    access,word:=ka.access_of(p.access)
+    team:=kai_repo_team(t,repo.id)
+    access,word:=kai_visibility(p.access)
     least,floor:=ka.role_of(p.least)
     role,given:=ka.role_of(p.role)
     if p.protect!="" {
@@ -486,16 +493,16 @@ api_kai_repo :: proc(s:^Session,call:^api.Call) {
         }
         paths,valid:=api_kai_paths(call,{p.protect})
         if !valid {return}
-        keys:=make([]vcs.Key,len(p.members),context.temp_allocator)
-        for name,i in p.members {
-            m,me:=ka.member_find(t,team,name)
+        keys:=make([dynamic]vcs.Key,context.temp_allocator)
+        for name in p.members {
+            m,me:=kai_directory_member(t,client.repo_scope(repo.id),name)
             if me!=.None {
                 api_kai_why(call,t,me)
                 return
             }
-            keys[i]=m.key
+            for d in m.devices {if !d.revoked {append(&keys,d.key)}}
         }
-        api_kai_ask(s,call,{kind=.Protect,team=team,repo=repo.id,text=paths[0],role=least,keys=keys,flag=p.remove})
+        api_kai_ask(s,call,{kind=.Protect,team=team,repo=repo.id,text=paths[0],role=least,keys=keys[:],flag=p.remove})
         return
     }
     if len(p.members)>0 {
@@ -503,25 +510,23 @@ api_kai_repo :: proc(s:^Session,call:^api.Call) {
         return
     }
     switch {
-    case p.member!="" && p.access=="" && p.least=="" && given!=p.remove && (p.role=="" || given):
-        m,me:=ka.member_find(t,team,p.member)
-        if me!=.None {
-            api_kai_why(call,t,me)
+    case p.member!="" && p.access=="" && p.least=="" && given!=p.remove && (p.role=="" || given && role!=.None):
+        if strings.has_prefix(p.member,"@") {
+            api_kai_ask(s,call,{kind=.Repo_Access,team=team,repo=repo.id,text=p.member,role=role,flag=p.remove})
             return
         }
-        change.member=m.key
-        if given {change.role=role}
-    case p.member=="" && word && !p.remove && (p.least=="" || floor):
-        change.access=access
-        if floor {change.least=least}
+        m,me:=kai_directory_member(t,client.repo_scope(repo.id),p.member)
+        if me!=.None {api_kai_why(call,t,me);return}
+        api_kai_ask(s,call,{kind=.Repo_Access,team=team,repo=repo.id,user=m.id,role=role,flag=p.remove})
+    case p.member=="" && word && !p.remove && p.least=="" && p.role=="":
+        api_kai_ask(s,call,{kind=.Repo_Access,team=team,repo=repo.id,access=access})
     case p.member=="" && p.access=="" && p.least=="" && p.remove:
         api_kai_ask(s,call,{kind=.Repo_Remove,team=team,repo=repo.id})
         return
     case:
-        api.call_fail(call,api.INVALID_PARAMS,"repository goes with access (public, team or listed, and least: a role), with protect, with member and role or remove, or with remove alone; kai.clone clones one")
+        api.call_fail(call,api.INVALID_PARAMS,"repository goes with access (private or public), with protect, with member and role or remove, or with remove alone; kai.clone clones one")
         return
     }
-    api_kai_ask(s,call,{kind=.Repo_Access,team=team,repo=repo.id,access=change})
 }
 
 @(private)
@@ -549,8 +554,8 @@ api_kai_invite :: proc(s:^Session,call:^api.Call) {
         switch {
         case p.role!="":
             role,known:=ka.role_of(p.role)
-            if !known {
-                api.call_fail(call,api.INVALID_PARAMS,"role is none, reader, writer or admin")
+            if !known || role==.None {
+                api.call_fail(call,api.INVALID_PARAMS,"role is reader, writer or admin")
                 return
             }
             params,message:=kai_invite_params(team,role,strings.trim_space(p.person),p.hours)
@@ -561,12 +566,13 @@ api_kai_invite :: proc(s:^Session,call:^api.Call) {
             api_kai_ask(s,call,params)
             return
         case p.remove!="":
-            hash,e:=ka.pending_find(t,team,p.remove,false)
+            o,_,_:=remote.machine_team(t,team)
+            id,e:=client.invite_find(t,o.invites[:],p.remove)
             if e!=.None {
                 api_kai_why(call,t,e)
                 return
             }
-            api_kai_ask(s,call,{kind=.Invite_Drop,team=team,hash=hash})
+            api_kai_ask(s,call,{kind=.Invite_Drop,team=team,invite=id})
             return
         }
     }
@@ -633,7 +639,7 @@ api_kai_token :: proc(s:^Session,call:^api.Call) {
             api_kai_ask(s,call,{kind=.Token,team=team,scopes=scopes,text=label,seconds=u32(days*24*3600)})
             return
         case p.remove!="":
-            hash,e:=ka.pending_find(t,team,p.remove,true)
+            hash,e:=client.token_find(t,team,p.remove)
             if e!=.None {
                 api_kai_why(call,t,e)
                 return
@@ -655,15 +661,21 @@ api_kai_join :: proc(s:^Session,call:^api.Call) {
     if first {
         text:=strings.trim_space(p.invite)
         if text=="" {
-            api.call_fail(call,api.INVALID_PARAMS,"paste an invite: it begins with " + remote.INVITE_MARK)
+            api.call_fail(call,api.INVALID_PARAMS,"paste an invite code")
             return
         }
-        api_kai_ask(s,call,{kind=.Join,text=text})
+        api_kai_ask(s,call,{kind=.Join,text=text,server=p.server})
         return
     }
     if q==nil {return}
-    o,_,_:=remote.machine_team(t,q.team)
     r:=api.call_result(call,Api_Kai_Joined)
+    if q.repo!={} {
+        x,_:=remote.machine_repo(t,q.repo)
+        r.repository=ka.hex(q.repo[:],call.allocator)
+        r.name=strings.clone(x.name,call.allocator)
+        return
+    }
+    o,_,_:=remote.machine_team(t,q.team)
     r.team=strings.clone(team_hex(q.team),call.allocator)
     r.name=strings.clone(o.name,call.allocator)
 }
@@ -685,7 +697,7 @@ api_kai_job_of :: proc(j:^Kai_Job,r:^Api_Kai_Job,call:^api.Call) {
     rate:=kai_job_rate(j)
     r.chunks,r.bytes,r.total=rate.chunks,rate.bytes,rate.total
     r.bytes_per_second,r.eta_seconds,r.seconds=rate.bytes_per_second,rate.eta_seconds,rate.seconds
-    if j.kind==.Clone || j.kind==.Publish_Folder || j.kind==.Pull_Folder {r.folder=strings.clone(string(j.folder[:j.folder_length]),call.allocator)}
+    if j.kind==.Clone || j.kind==.Push_Folder || j.kind==.Pull_Folder {r.folder=strings.clone(string(j.folder[:j.folder_length]),call.allocator)}
     if j.host_length>0 {r.source=fmt.aprintf("server %s",string(j.host[:j.host_length]),allocator=call.allocator)}
     if kai_job_busy(j) {return}
     // What the thread wrote is read once it ended.
@@ -726,26 +738,21 @@ api_kai_linked :: proc(s:^Session,call:^api.Call) -> (t:^remote.Machine,l:remote
 @(private)
 api_kai_clone :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Clone_Params)
-    if p.team=="" || p.repository=="" {
-        api.call_fail(call,api.INVALID_PARAMS,"kai.clone takes team and repository, and an optional folder")
+    if p.repository=="" {
+        api.call_fail(call,api.INVALID_PARAMS,"kai.clone takes a repository, and an optional folder")
         return
     }
     t:=api_kai_machine(s,call)
     if t==nil {return}
-    team,ok:=api_kai_team_find(call,t,p.team)
+    x,ok:=api_kai_repository(call,t,p.team,p.repository)
     if !ok {return}
-    x,e:=ka.repo_find(t,team,p.repository)
-    if e!=.None {
-        api_kai_why(call,t,e)
-        return
-    }
     folder:=strings.trim_space(p.folder)
-    if folder=="" {folder=kai_clone_folder(s,team,x.id,x.name)}
+    if folder=="" {folder=kai_clone_folder(s,x.id,x.name)}
     if folder=="" {
         api.call_fail(call,api.INVALID_PARAMS,"give folder: where the repository goes (the projects screen has no location)")
         return
     }
-    api_kai_job_start(s,call,{kind=.Clone,folder=folder,name=x.name,team=team,repo=x.id})
+    api_kai_job_start(s,call,{kind=.Clone,folder=folder,name=x.name,repo=x.id})
 }
 
 @(private)
@@ -755,39 +762,35 @@ api_kai_pull :: proc(s:^Session,call:^api.Call) {
     api_kai_job_start(s,call,{kind=.Pull,branch=strings.trim_space(p.target)})
 }
 
-// What a publish is refused for (a file in conflict, main moved past the
-// working copy, a reader's role) the job says: ka.publish checks it all
+// What a push is refused for (a file in conflict, main moved past the
+// working copy, a reader's role) the job says: ka.push checks it all
 // before it closes the working commit.
 @(private)
-api_kai_publish :: proc(s:^Session,call:^api.Call) {
-    p:=api.call_params(call,Api_Kai_Publish_Params)
+api_kai_push :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Kai_Push_Params)
     t:=api_kai_machine(s,call)
     if t==nil {return}
     if kai_workspace(s)==nil {
         api.call_fail(call,api.SERVER_ERROR,kai_missing(s))
         return
     }
-    access,known:=ka.access_of(p.access)
+    access,known:=kai_visibility(p.access)
     if p.access!="" && !known {
-        api.call_fail(call,api.INVALID_PARAMS,"access is public, team or listed")
+        api.call_fail(call,api.INVALID_PARAMS,"access is private or public")
         return
     }
-    // What params a publish takes: team with the first one, and never after.
+    // What params a push takes: team with the first one, and never after.
     _,linked:=remote.machine_link_of(t,s.kai.state.project.workspace.repo.id)
-    if !linked && p.team=="" {
-        api.call_fail(call,api.INVALID_PARAMS,"the project is in no team yet: give team, and access public, team or listed")
-        return
-    }
     if linked && (p.team!="" || p.access!="") {
-        api.call_fail(call,api.INVALID_PARAMS,"the project is in a team already: team and access go with its first publish; kai.repo changes who it is for")
+        api.call_fail(call,api.INVALID_PARAMS,"the project is already linked: team and access go with its first push; kai.repo changes who it is for")
         return
     }
-    params:=Kai_Job_Params{kind=.Publish,description=strings.trim_space(p.description),retry=p.retry}
+    params:=Kai_Job_Params{kind=.Push,description=strings.trim_space(p.description),retry=p.retry}
     if p.team!="" {
         ok:bool
         if params.team,ok=api_kai_team_find(call,t,p.team);!ok {return}
-        params.join,params.access=true,access
     }
+    params.access=access
     api_kai_job_start(s,call,params)
 }
 
@@ -858,21 +861,38 @@ kai_shared_names :: proc(s:^Session,revision:vcs.Revision,allocator:=context.tem
     if s.kai==nil || s.kai.team==nil {return ""}
     names:=make([dynamic]string,context.temp_allocator)
     for &b in s.kai.team.view.shared {
-        if b.target==revision {append(&names,kai_shared_name(s,&b,make([]u8,vcs.BRANCH_NAME_MAX+len(ka.TEAM_SUFFIX),context.temp_allocator)))}
+        if b.target==revision {append(&names,kai_shared_name(s,&b,make([]u8,vcs.BRANCH_NAME_MAX+len(ka.REMOTE_SUFFIX),context.temp_allocator)))}
     }
     return strings.join(names[:],", ",allocator)
 }
 
 // What kai.branch lists of the project: its shared branches after the
-// workspace's own, <name>@team where one of those has the name.
+// workspace's own, <name>@remote where one of those has the name.
 @(private)
 api_kai_shared :: proc(s:^Session,call:^api.Call,out:^[dynamic]Api_Kai_Branch) {
     w:=kai_workspace(s)
     if s.kai.team==nil {return}
     for &b in s.kai.team.view.shared {
-        buffer:[vcs.BRANCH_NAME_MAX+len(ka.TEAM_SUFFIX)]u8
+        buffer:[vcs.BRANCH_NAME_MAX+len(ka.REMOTE_SUFFIX)]u8
         x:=Api_Kai_Branch{name=strings.clone(kai_shared_name(s,&b,buffer[:]),call.allocator),shared=true,here=b.here,protected=b.protected}
         if b.here {x.commit=api_kai_text(w,b.target,call)}
         append(out,x)
     }
+}
+
+
+kai_visibility :: proc(text:string) -> (authority.Visibility,bool) {
+    return text=="public"?.Public:.Private,text=="private" || text=="public"
+}
+
+kai_directory_member :: proc(t:^remote.Machine,scope:authority.Invite_Scope,text:string) -> (who:authority.User,error:vcs.Error) {
+    d:=remote.machine_directory(t,scope)
+    for &m in d.members {
+        if !strings.equal_fold(m.user.handle,strings.trim_prefix(text,"@")) &&
+           (len(text)<ka.COMMIT_TEXT_MIN || !strings.has_prefix(ka.hex(m.user.id[:]),text)) {continue}
+        if who.id!={} {return {},.Invalid_Argument}
+        who=m.user
+    }
+    if who.id=={} {t.why="give a member's handle or user id";return {},.Invalid_Argument}
+    return
 }

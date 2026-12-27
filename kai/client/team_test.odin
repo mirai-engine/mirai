@@ -88,16 +88,16 @@ read_text :: proc(root,path:string) -> string {
 }
 
 // What the editor and the launcher do with a project of a team, without a terminal: a
-// project is published to main of a team on a server (the team names the
+// project is pushed to main of a team on a server (the team names the
 // repository and whether it is public), a second machine joins by an invite,
 // pulls the repository into an empty folder and has the files of main. Its
 // commit is not on the server until its backup sends it; the first then sees it as
 // person@device and switches to it, which brings its files, while main stays
-// where it was. Then its edit published to main reaches the first with a
-// pull. A publish from where main no longer is moves nothing, and with the
+// where it was. Then its edit pushed to main reaches the first with a
+// pull. A push from where main no longer is moves nothing, and with the
 // server down a commit and a pull of what an earlier one brought still work.
 @(test)
-a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
+a_project_pushes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-flow")
     if folder=="" {return}
     sv:hub.Server
@@ -115,29 +115,29 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     p:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s,titled()),vcs.Error.None) {return}
     defer project_close(&p)
-    team,oe:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",mac.machine.why) {return}
-    link,je:=project_join(&p,&mac.machine,team,.Public)
+    link,je:=project_join(&p,&mac.machine,authority.team_owner(team),.Public)
     testing.expectf(t,je==.None,"the project joins the team: %s",mac.machine.why)
-    first,moved,pe:=publish(&p,&mac.machine,{closing="first version"},nil)
-    if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.machine.why) {return}
-    testing.expectf(t,moved.chunks>0 && moved.bytes>0 && strings.contains(publish_text("abc",moved),"uploaded"),"the publish says what it uploaded: %v",moved)
+    first,moved,pe:=push(&p,&mac.machine,{closing="first version"},nil)
+    if !testing.expectf(t,pe==.None,"push: %v %s",pe,mac.machine.why) {return}
+    testing.expectf(t,moved.chunks>0 && moved.bytes>0 && strings.contains(push_text("abc",moved),"uploaded"),"the push says what it uploaded: %v",moved)
     v:Team_View
     testing.expect_value(t,team_view(&mac.machine,team,&v),vcs.Error.None)
-    testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].access==.Public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
+    testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].visibility==.Public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
     testing.expect_value(t,v.repos[0].main_state,Repo_Main_State.Here)
     testing.expectf(t,v.role=="admin" && len(v.members)==1 && v.members[0].you,"its maker is its admin: %v",v)
 
-    text,ie:=remote.machine_invite(&mac.machine,team,.Writer,"")
+    text,ie:=remote.machine_invite_make(&mac.machine,team_scope(team),.Writer,label="")
     testing.expectf(t,ie==.None,"the admin invites: %s",mac.machine.why)
     testing.expect_value(t,team_view(&mac.machine,team,&v),vcs.Error.None)
     testing.expect_value(t,len(v.invites),1)
-    joined,ne:=remote.machine_join(&pc.machine,text)
+    joined,ne:=test_join(&pc.machine,mac.machine.server,text)
     if !testing.expectf(t,ne==.None && joined==team,"join: %v %s",ne,pc.machine.why) {return}
-    _,again:=remote.machine_join(&pc.machine,text)
+    _,again:=test_join(&pc.machine,mac.machine.server,text)
     testing.expect(t,again!=.None,"an invite admits one device once")
     testing.expect_value(t,team_view(&pc.machine,team,&v),vcs.Error.None)
-    testing.expectf(t,v.repos[0].main_state==.Unpublished && !v.repos[0].linked,"what the team lists shows before anything is pulled: %v",v.repos)
+    testing.expectf(t,v.repos[0].main_state==.Unpushed && !v.repos[0].linked,"what the team lists shows before anything is pulled: %v",v.repos)
     testing.expect_value(t,teams_sync(&pc.machine),1)
     testing.expect_value(t,team_view(&pc.machine,team,&v),vcs.Error.None)
     testing.expectf(t,v.repos[0].main_state==.Here && v.repos[0].size!=nil,"once read from the server, main's history is here: %v",v.repos)
@@ -145,7 +145,7 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     // Pull into an empty folder: the workspace, main and its files.
     clone_root:=strings.concatenate({pc.folder,"/Lighthouse"},context.temp_allocator)
     progress:remote.Progress
-    pulled,ce:=project_clone_folder(&pc.s,&pc.machine,clone_root,team,link.repo,{},&progress)
+    pulled,ce:=project_clone_folder(&pc.s,&pc.machine,clone_root,link.repo,{},&progress)
     if !testing.expectf(t,ce==.None,"pull: %v %s",ce,pc.machine.why) {return}
     testing.expectf(t,pulled.bytes>0 && !pulled.up_to_date && !pulled.offline && pulled.conflicts==0,"the pull brought main: %v",pulled)
     if made,me:=vcs.commit_get(&pc.s,pulled.revision,context.temp_allocator);testing.expect_value(t,me,vcs.Error.None) {
@@ -159,7 +159,7 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expect_value(t,project_create(&stray,stray_root,&pc.s),vcs.Error.None)
     stray_repo:=stray.workspace.repo.id
     project_close(&stray)
-    _,xe:=project_clone_folder(&pc.s,&pc.machine,stray_root,team,link.repo)
+    _,xe:=project_clone_folder(&pc.s,&pc.machine,stray_root,link.repo)
     _,stray_linked:=remote.machine_link_of(&pc.machine,stray_repo)
     testing.expectf(t,xe==.Invalid_Argument && strings.contains(pc.machine.why,"a workspace already") && !stray_linked && read_text(stray_root,"assets/readme.txt")=="<missing>","a pull into a workspace of another history is refused: %v %s",xe,pc.machine.why)
     q:Project
@@ -174,21 +174,21 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     if !testing.expectf(t,me==.None,"commit: %s",pc.machine.why) {return}
     testing.expect_value(t,teams_sync(&mac.machine),1)
     list:=make([dynamic]Shared_Branch,context.temp_allocator)
-    repo_branches(&mac.machine,team,link.repo,&list)
+    repo_branches(&mac.machine,link.repo,&list)
     testing.expectf(t,len(list)==1,"a commit not backed up shows on no other machine: %v",list)
     to,pending,any:=backup_pending(&pc.s,&pc.machine,clone_root)
-    if !testing.expect(t,any && pending==committed && to.team==link.team && to.repo==link.repo,"the commit is what a backup sends") {return}
+    if !testing.expect(t,any && pending==committed && to.server==link.server && to.repo==link.repo,"the commit is what a backup sends") {return}
     sent,se:=backup(&pc.s,&pc.machine,to,pending)
     if !testing.expectf(t,se==.None && sent.chunks>0,"backup: %v %s",se,pc.machine.why) {return}
     _,_,any=backup_pending(&pc.s,&pc.machine,clone_root)
     testing.expect(t,!any,"what the server holds is backed up once")
     testing.expect_value(t,teams_sync(&mac.machine),1)
     clear(&list)
-    repo_branches(&mac.machine,team,link.repo,&list)
+    repo_branches(&mac.machine,link.repo,&list)
     seen:=false
     for b in list {seen||=b.name=="Ben@laptop" && b.by==pc.machine.identity.key && b.target==committed && b.here}
     if !testing.expectf(t,seen,"the first machine sees the commit as Ben@laptop: %v",list) {return}
-    main_target,_:=remote.machine_branch(&mac.machine,team,link.repo,vcs.BRANCH_DEFAULT)
+    main_target,_:=remote.machine_branch(&mac.machine,link.repo,vcs.BRANCH_DEFAULT)
     testing.expect(t,main_target==first,"a backup moves main on no machine")
     on,we:=revision_resolve(&p,&mac.machine,"Ben@laptop")
     testing.expect(t,we==.None && on==committed,"the commit resolves by who and where")
@@ -199,7 +199,7 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expect_value(t,read_text(root,"assets/readme.txt"),"committed on the PC\n")
 
     // A lock says who holds a file before two edit it apart; its holder's
-    // publish releases it.
+    // push releases it.
     _,ke:=lock(&q,&pc.machine,"assets/readme.txt")
     testing.expectf(t,ke==.None,"the writer locks a file: %s",pc.machine.why)
     holder,he:=lock(&p,&mac.machine,"assets/readme.txt")
@@ -208,20 +208,20 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expect_value(t,locks(&p,&mac.machine,&held),vcs.Error.None)
     testing.expectf(t,len(held)==1 && held[0].path=="assets/readme.txt" && !held[0].mine && held[0].holder=="Ben@laptop","the locks of the repository: %v",held)
 
-    // The second machine publishes an edit; the first takes it with a pull.
+    // The second machine pushes an edit; the first takes it with a pull.
     write(t,clone_root,"assets/readme.txt","edited on the PC\n")
-    second,_,pe2:=publish(&q,&pc.machine,{closing="edit"},nil)
-    if !testing.expectf(t,pe2==.None,"the writer publishes: %s",pc.machine.why) {return}
+    second,_,pe2:=push(&q,&pc.machine,{closing="edit"},nil)
+    if !testing.expectf(t,pe2==.None,"the writer pushes: %s",pc.machine.why) {return}
     clear(&held)
     testing.expect_value(t,locks(&p,&mac.machine,&held),vcs.Error.None)
     testing.expect_value(t,len(held),0)
     state:=project_sync_state(&mac.s,&mac.machine,root)
     testing.expectf(t,state.sync==.Synced || state.sync==.Ahead,"the first machine knows of no new main until it asks: %v",state)
-    // A publish from where main no longer is moves nothing.
+    // A push from where main no longer is moves nothing.
     write(t,root,"assets/mine.txt","the first machine's own\n")
-    _,_,stale:=publish(&p,&mac.machine,{closing="mine"},nil)
-    testing.expectf(t,stale==.Stale && strings.contains(mac.machine.why,vcs.PROGRAM+" pull"),"a publish behind main is refused, with what to do: %v %s",stale,mac.machine.why)
-    main_target,_=remote.machine_branch(&mac.machine,team,link.repo,vcs.BRANCH_DEFAULT)
+    _,_,stale:=push(&p,&mac.machine,{closing="mine"},nil)
+    testing.expectf(t,stale==.Stale && strings.contains(mac.machine.why,vcs.PROGRAM+" pull"),"a push behind main is refused, with what to do: %v %s",stale,mac.machine.why)
+    main_target,_=remote.machine_branch(&mac.machine,link.repo,vcs.BRANCH_DEFAULT)
     testing.expect(t,main_target==second,"main is where the second machine put it")
     state=project_sync_state(&mac.s,&mac.machine,root)
     testing.expectf(t,sync_behind(state.sync) && !state.main_here,"main moved and its files are not here yet: %v",state)
@@ -229,8 +229,8 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expectf(t,ue==.None && !result.offline && !result.up_to_date && result.conflicts==0,"pull: %v %v %s",ue,result,mac.machine.why)
     testing.expect_value(t,read_text(root,"assets/readme.txt"),"edited on the PC\n")
     testing.expect_value(t,read_text(root,"assets/mine.txt"),"the first machine's own\n")
-    third,_,pe3:=publish(&p,&mac.machine,{closing="mine"},nil)
-    testing.expectf(t,pe3==.None,"once main is taken, the publish goes: %s",mac.machine.why)
+    third,_,pe3:=push(&p,&mac.machine,{closing="mine"},nil)
+    testing.expectf(t,pe3==.None,"once main is taken, the push goes: %s",mac.machine.why)
 
     // With the server down the work goes on: a commit, and a pull of
     // what an earlier pull brought; its backup says why it waits.
@@ -252,57 +252,18 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expectf(t,se==.Unreachable && pc.machine.why!="","a backup says the server does not answer: %v %s",se,pc.machine.why)
 }
 
-// A project in no team says which repository it is and the command that links
-// it: no team on the machine, a team that lists the repository without a link
-// here, one that has another repository of its name, or teams to add it to.
 @(test)
-a_project_in_no_team_says_how_to_link_it :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-link-why")
-    if folder=="" {return}
-    sv:hub.Server
-    if !server_open(t,&sv,folder) {return}
-    defer hub.server_stop(&sv)
-    mac:Team_Machine
-    if !team_open(t,&mac,folder,"Ana") {return}
-    defer team_close(&mac)
-    s,machine:=&mac.s,&mac.machine
-    root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
-    write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
-    p:Project
-    if !testing.expect_value(t,project_create(&p,root,s,titled()),vcs.Error.None) {return}
-    defer project_close(&p)
-    id:=p.workspace.repo.id
-    repo:=hex(id[:])
-    Case :: struct {setup:proc(t:^testing.T,machine:^remote.Machine,sv:^hub.Server,id:vcs.Repo_Id),says:[]string}
-    cases:=[]Case{
-        {nil,{repo,"this machine is in none",vcs.PROGRAM+" team new"}},
-        {proc(t:^testing.T,machine:^remote.Machine,sv:^hub.Server,id:vcs.Repo_Id) {remote.machine_team_create(machine,test_server(sv),"studio",sv.operator)},{repo,vcs.PROGRAM+" publish --team studio "}},
-        {proc(t:^testing.T,machine:^remote.Machine,sv:^hub.Server,id:vcs.Repo_Id) {
-            team:=remote.machine_team_ids(machine)[0]
-            testing.expect_value(t,remote.machine_repo_set(machine,team,{id=vcs.Repo_Id{1=1},name="Lighthouse"}),vcs.Error.None)
-        },{repo,"another one",vcs.PROGRAM+" clone studio"}},
-        {proc(t:^testing.T,machine:^remote.Machine,sv:^hub.Server,id:vcs.Repo_Id) {
-            team:=remote.machine_team_ids(machine)[0]
-            testing.expect_value(t,remote.machine_repo_remove(machine,team,vcs.Repo_Id{1=1}),vcs.Error.None)
-            testing.expect_value(t,remote.machine_repo_set(machine,team,{id=id,name="Lighthouse",access=.Public}),vcs.Error.None)
-        },{repo,"team studio lists it",vcs.PROGRAM+" publish --team studio --access public"}},
-    }
-    for c in cases {
-        if c.setup!=nil {c.setup(t,machine,&sv,id)}
-        view:=p.workspace.repo.view_address
-        _,_,e:=publish(&p,machine,{},nil)
-        testing.expect_value(t,e,vcs.Error.Missing)
-        testing.expect(t,p.workspace.repo.view_address==view,"a publish that is refused leaves the working commit as it was")
-        for text in c.says {testing.expectf(t,strings.contains(machine.why,text),"%q says %q",machine.why,text)}
-    }
+unlinked_workspace_points_to_push :: proc(t:^testing.T) {
+    why:=link_missing_why(nil,{},"game",{})
+    testing.expect(t,strings.contains(why,vcs.PROGRAM+" push") && !strings.contains(why,"--team"))
 }
 
-// A publish from a working copy that does not hold where main is now, which
+// A push from a working copy that does not hold where main is now, which
 // another workspace moved, is refused before anything closes, and goes once
 // a pull takes main.
 @(test)
-a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-publish-behind")
+a_push_that_would_drop_main_is_refused :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-push-behind")
     if folder=="" {return}
     sv:hub.Server
     if !server_open(t,&sv,folder) {return}
@@ -318,56 +279,56 @@ a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
     a,b:Project
     if !testing.expect_value(t,project_create(&a,a_root,s),vcs.Error.None) {return}
     defer project_close(&a)
-    team,oe:=remote.machine_team_create(machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
-    link,je:=project_join(&a,machine,team,.Team)
+    link,je:=project_join(&a,machine,authority.team_owner(team),.Private)
     testing.expect_value(t,je,vcs.Error.None)
-    if _,_,pe:=publish(&a,machine,{closing="first"},nil);!testing.expectf(t,pe==.None,"publish: %s",machine.why) {return}
-    if !testing.expectf(t,project_clone(&b,machine,b_root,s,team,link.repo)==.None,"clone: %s",machine.why) {return}
+    if _,_,pe:=push(&a,machine,{closing="first"},nil);!testing.expectf(t,pe==.None,"push: %s",machine.why) {return}
+    if !testing.expectf(t,project_clone(&b,machine,b_root,s,link.repo)==.None,"clone: %s",machine.why) {return}
     defer project_close(&b)
     _,ce:=pull(&b,machine,"",nil)
     testing.expect_value(t,ce,vcs.Error.None)
     write(t,a_root,"assets/a.txt","two, from a\n")
-    if _,_,pe:=publish(&a,machine,{closing="second"},nil);!testing.expectf(t,pe==.None,"publish: %s",machine.why) {return}
+    if _,_,pe:=push(&a,machine,{closing="second"},nil);!testing.expectf(t,pe==.None,"push: %s",machine.why) {return}
 
     write(t,b_root,"assets/b.txt","b's own\n")
-    _,_,pe:=publish(&b,machine,{closing="from b"},nil)
+    _,_,pe:=push(&b,machine,{closing="from b"},nil)
     testing.expect_value(t,pe,vcs.Error.Stale)
     testing.expectf(t,strings.contains(machine.why,vcs.PROGRAM+" pull"),"the refusal says how to fix it: %s",machine.why)
     c,_:=vcs.commit_get(s,vcs.repo_working(&b.workspace.repo),context.temp_allocator)
     testing.expect_value(t,c.description,"")
     _,ue:=pull(&b,machine,"",nil)
     testing.expectf(t,ue==.None,"pull: %s",machine.why)
-    _,_,pe=publish(&b,machine,{closing="from b"},nil)
-    testing.expectf(t,pe==.None,"once main is taken, the publish goes: %s",machine.why)
+    _,_,pe=push(&b,machine,{closing="from b"},nil)
+    testing.expectf(t,pe==.None,"once main is taken, the push goes: %s",machine.why)
     testing.expect_value(t,read_text(b_root,"assets/a.txt"),"two, from a\n")
 
     // Another branch the same way, and its retry pulls that branch: main stays where it was.
-    main,_:=remote.machine_branch(machine,team,link.repo,vcs.BRANCH_DEFAULT)
+    main,_:=remote.machine_branch(machine,link.repo,vcs.BRANCH_DEFAULT)
     write(t,a_root,"assets/side.txt","a's side\n")
     testing.expect(t,branch_new(&a,machine,"side")==.None && branch_new(&b,machine,"side")==.None,"each goes onto a branch side")
-    _,_,pe=publish(&a,machine,{closing="side from a"},nil)
-    testing.expectf(t,pe==.None,"a publishes side: %s",machine.why)
+    _,_,pe=push(&a,machine,{closing="side from a"},nil)
+    testing.expectf(t,pe==.None,"a pushes side: %s",machine.why)
     write(t,b_root,"assets/b2.txt","b again\n")
-    _,_,pe=publish(&b,machine,{closing="side from b"},nil)
-    testing.expectf(t,pe==.Stale && strings.contains(machine.why,"side is at"),"a publish behind side is refused: %v %s",pe,machine.why)
-    published,_,re:=publish(&b,machine,{closing="side from b",retry=true},nil)
-    side,_:=remote.machine_branch(machine,team,link.repo,"side")
-    still,_:=remote.machine_branch(machine,team,link.repo,vcs.BRANCH_DEFAULT)
-    testing.expectf(t,re==.None && side==published && still==main,"the retry takes side and publishes it: %v %s",re,machine.why)
+    _,_,pe=push(&b,machine,{closing="side from b"},nil)
+    testing.expectf(t,pe==.Stale && strings.contains(machine.why,"side is at"),"a push behind side is refused: %v %s",pe,machine.why)
+    pushed,_,re:=push(&b,machine,{closing="side from b",retry=true},nil)
+    side,_:=remote.machine_branch(machine,link.repo,"side")
+    still,_:=remote.machine_branch(machine,link.repo,vcs.BRANCH_DEFAULT)
+    testing.expectf(t,re==.None && side==pushed && still==main,"the retry takes side and pushes it: %v %s",re,machine.why)
     testing.expect_value(t,read_text(b_root,"assets/side.txt"),"a's side\n")
 }
 
-// A publish that is refused leaves the repository as it was, whatever refuses
+// A push that is refused leaves the repository as it was, whatever refuses
 // it: main moved past the working copy, a file in conflict, or the server.
 // No operation is written, so a redo has nothing to do again, the working
 // commit stays open and main stays where it was. One cut after the server
 // moved main and before this machine's operation is closed by the next pull,
-// with no conflict and no file lost. The publish that goes is one operation,
+// with no conflict and no file lost. The push that goes is one operation,
 // which an undo takes back and a redo does again.
 @(test)
-a_publish_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-publish-refused")
+a_push_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-push-refused")
     if folder=="" {return}
     sv:hub.Server
     if !server_open(t,&sv,folder) {return}
@@ -387,12 +348,12 @@ a_publish_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing
     if !testing.expect_value(t,project_create(&p,x.root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
     oe:vcs.Error
-    x.team,oe=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
+    x.team,oe=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",mac.machine.why) {return}
-    if _,_,pe:=publish(&p,&mac.machine,{closing="first",join=true,team=x.team},nil);!testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
-    invite,_:=remote.machine_invite(&mac.machine,x.team,.Writer,"")
-    if _,je:=remote.machine_join(&pc.machine,invite);!testing.expectf(t,je==.None,"join: %s",pc.machine.why) {return}
-    if _,ce:=project_clone_folder(&pc.s,&pc.machine,x.clone_root,x.team,p.workspace.repo.id);!testing.expectf(t,ce==.None,"pull into a folder: %s",pc.machine.why) {return}
+    if _,_,pe:=push(&p,&mac.machine,{closing="first",team=x.team},nil);!testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
+    invite,_:=remote.machine_invite_make(&mac.machine,team_scope(x.team),.Writer,label="")
+    if _,je:=test_join(&pc.machine,mac.machine.server,invite);!testing.expectf(t,je==.None,"join: %s",pc.machine.why) {return}
+    if _,ce:=project_clone_folder(&pc.s,&pc.machine,x.clone_root,p.workspace.repo.id);!testing.expectf(t,ce==.None,"pull into a folder: %s",pc.machine.why) {return}
     if !testing.expect_value(t,project_open(&q,x.clone_root,&pc.s),vcs.Error.None) {return}
     defer project_close(&q)
 
@@ -400,8 +361,8 @@ a_publish_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing
     cases:=[]Case{
         {"main moved past it",proc(t:^testing.T,x:^Env) {
             write(t,x.root,"a.txt","ana\n")
-            _,_,pe:=publish(x.p,&x.mac.machine,{closing="second"},nil)
-            testing.expectf(t,pe==.None,"publish: %s",x.mac.machine.why)
+            _,_,pe:=push(x.p,&x.mac.machine,{closing="second"},nil)
+            testing.expectf(t,pe==.None,"push: %s",x.mac.machine.why)
             write(t,x.clone_root,"a.txt","ben\n")
         },.Stale,vcs.PROGRAM+" pull"},
         {"a file in conflict",proc(t:^testing.T,x:^Env) {
@@ -412,9 +373,9 @@ a_publish_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing
             // Resolved, and a reader on the server while this machine still reads itself a writer.
             resolved,re:=conflicts_take(&x.q.workspace,{},.Ours)
             testing.expect(t,re==.None && resolved==1)
-            ben:=authority.Member{key=x.pc.machine.identity.key,role=.Reader,name="Ben",device="laptop"}
-            testing.expectf(t,remote.machine_member_set(&x.mac.machine,x.team,ben)==.None,"the admin makes the writer a reader: %s",x.mac.machine.why)
-        },.Unauthorized,"a writer of the repository"},
+            ben:=authority.Team_Member{user=x.pc.machine.user_id,role=.Reader}
+            testing.expectf(t,remote.machine_team_member_set(&x.mac.machine,x.team,ben)==.None,"the admin makes the writer a reader: %s",x.mac.machine.why)
+        },.Unauthorized,"writer"},
     }
     w:=&q.workspace
     for c in cases {
@@ -422,32 +383,32 @@ a_publish_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing
         _,se:=snapshot(w)
         testing.expect_value(t,se,vcs.Error.None)
         view,op,working:=w.repo.view_address,w.repo.op,vcs.repo_working(&w.repo)
-        main,_:=remote.machine_branch(&mac.machine,x.team,p.workspace.repo.id,vcs.BRANCH_DEFAULT)
-        _,_,pe:=publish(&q,&pc.machine,{closing="from ben"},nil)
+        main,_:=remote.machine_branch(&mac.machine,p.workspace.repo.id,vcs.BRANCH_DEFAULT)
+        _,_,pe:=push(&q,&pc.machine,{closing="from ben"},nil)
         testing.expectf(t,pe==c.refused && strings.contains(pc.machine.why,c.says),"%s: refused as %v, saying %q: %v %s",c.name,c.refused,c.says,pe,pc.machine.why)
         held,_:=vcs.commit_get(&pc.s,vcs.repo_working(&w.repo),context.temp_allocator)
         testing.expectf(t,w.repo.op==op && w.repo.view_address==view && vcs.repo_working(&w.repo)==working && held.description=="","%s: no operation is written and the working commit is as it was",c.name)
         _,re:=redo(w,1,nil)
         testing.expectf(t,re==.Missing && w.repo.op==op,"%s: a redo has nothing to do again: %v",c.name,re)
         testing.expect_value(t,teams_sync(&mac.machine),1)
-        after,_:=remote.machine_branch(&mac.machine,x.team,p.workspace.repo.id,vcs.BRANCH_DEFAULT)
+        after,_:=remote.machine_branch(&mac.machine,p.workspace.repo.id,vcs.BRANCH_DEFAULT)
         testing.expectf(t,main!={} && after==main,"%s: main stays where it was",c.name)
     }
-    ben:=authority.Member{key=pc.machine.identity.key,role=.Writer,name="Ben",device="laptop"}
-    testing.expect_value(t,remote.machine_member_set(&mac.machine,x.team,ben),vcs.Error.None)
+    ben:=authority.Team_Member{user=pc.machine.user_id,role=.Writer}
+    testing.expect_value(t,remote.machine_team_member_set(&mac.machine,x.team,ben),vcs.Error.None)
     testing.expect_value(t,teams_sync(&pc.machine),1)
 
     // The server moves main and this machine's operation is cut: the log is as it was and the
     // working commit open. Files written since stay its own when the next pull closes it.
     op,working:=w.repo.op,vcs.repo_working(&w.repo)
     w.repo.cut_commit=true
-    _,_,pe:=publish(&q,&pc.machine,{closing="from ben"},nil)
-    testing.expectf(t,pe==.Io && strings.contains(pc.machine.why,vcs.PROGRAM+" pull") && w.repo.op==op && vcs.repo_working(&w.repo)==working,"a publish cut after the server took it says a pull closes it: %v %s",pe,pc.machine.why)
+    _,_,pe:=push(&q,&pc.machine,{closing="from ben"},nil)
+    testing.expectf(t,pe==.Io && strings.contains(pc.machine.why,vcs.PROGRAM+" pull") && w.repo.op==op && vcs.repo_working(&w.repo)==working,"a push cut after the server took it says a pull closes it: %v %s",pe,pc.machine.why)
     testing.expect_value(t,teams_sync(&mac.machine),1)
-    main,_:=remote.machine_branch(&mac.machine,x.team,p.workspace.repo.id,vcs.BRANCH_DEFAULT)
+    main,_:=remote.machine_branch(&mac.machine,p.workspace.repo.id,vcs.BRANCH_DEFAULT)
     closed,_:=vcs.commit_get(&pc.s,main,context.temp_allocator)
     open,_:=vcs.commit_get(&pc.s,working,context.temp_allocator)
-    testing.expect(t,main!={} && closed.id==open.id && closed.description=="from ben","main is the working commit as the publish closed it")
+    testing.expect(t,main!={} && closed.id==open.id && closed.description=="from ben","main is the working commit as the push closed it")
     write(t,x.clone_root,"since.txt","written since\n")
     pulled,ue:=pull(&q,&pc.machine,"",nil)
     testing.expectf(t,ue==.None && pulled.conflicts==0 && len(w.state.conflicts)==0,"the pull closes it with no conflict: %v %v %s",ue,pulled,pc.machine.why)
@@ -458,15 +419,15 @@ a_publish_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing
     testing.expect_value(t,read_text(x.clone_root,"a.txt"),"ben\n")
     testing.expect_value(t,read_text(x.clone_root,"since.txt"),"written since\n")
 
-    // The publish that goes is one operation: an undo takes it back, saying it is published, and a redo does it again.
+    // The push that goes is one operation: an undo takes it back, saying it is pushed, and a redo does it again.
     op=w.repo.op
-    _,_,pe=publish(&q,&pc.machine,{closing="since"},nil)
-    testing.expectf(t,pe==.None,"once nothing refuses it, the publish goes: %s",pc.machine.why)
+    _,_,pe=push(&q,&pc.machine,{closing="since"},nil)
+    testing.expectf(t,pe==.None,"once nothing refuses it, the push goes: %s",pc.machine.why)
     newest,_:=vcs.op_get(&pc.s,w.repo.op,context.temp_allocator)
-    testing.expect(t,len(newest.parents)==1 && newest.parents[0]==op,"a publish is one operation")
+    testing.expect(t,len(newest.parents)==1 && newest.parents[0]==op,"a push is one operation")
     view:=w.repo.view_address
     done,de:=undo(w,&pc.machine,1,"",nil)
-    testing.expectf(t,de==.None && done.steps==1 && done.published,"an undo takes the publish back and says it is published: %v %v",de,done)
+    testing.expectf(t,de==.None && done.steps==1 && done.pushed,"an undo takes the push back and says it is pushed: %v %v",de,done)
     _,re:=redo(w,1,nil)
     testing.expectf(t,re==.None && w.repo.view_address==view,"a redo closes it again: %v",re)
     testing.expect_value(t,read_text(x.clone_root,"since.txt"),"written since\n")
@@ -492,26 +453,26 @@ a_merge_brings_the_files_of_what_both_come_from :: proc(t:^testing.T) {
     p,q:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    team,oe:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",mac.machine.why) {return}
-    origin,_,pe:=publish(&p,&mac.machine,{closing="origin",join=true,team=team},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
+    origin,_,pe:=push(&p,&mac.machine,{closing="origin",team=team},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
     // Two commits on the origin, each with a line of its own: main and side.
     write(t,root,"notes.txt","ONE, on main\ntwo\nthree\n")
-    main,_,me:=publish(&p,&mac.machine,{closing="main's line"},nil)
+    main,_,me:=push(&p,&mac.machine,{closing="main's line"},nil)
     _,se:=switch_to(&p,&mac.machine,{parents={origin},onto="side"},nil)
     write(t,root,"notes.txt","one\ntwo\nTHREE, on side\n")
-    side,_,de:=publish(&p,&mac.machine,{closing="side's line"},nil)
-    if !testing.expectf(t,me==.None && se==.None && de==.None,"main and side are published: %v %v %v %s",me,se,de,mac.machine.why) {return}
+    side,_,de:=push(&p,&mac.machine,{closing="side's line"},nil)
+    if !testing.expectf(t,me==.None && se==.None && de==.None,"main and side are pushed: %v %v %v %s",me,se,de,mac.machine.why) {return}
 
     // Another machine has their history and none of their files.
-    invite,_:=remote.machine_invite(&mac.machine,team,.Writer,"")
-    if _,je:=remote.machine_join(&pc.machine,invite);!testing.expectf(t,je==.None,"join: %s",pc.machine.why) {return}
+    invite,_:=remote.machine_invite_make(&mac.machine,team_scope(team),.Writer,label="")
+    if _,je:=test_join(&pc.machine,mac.machine.server,invite);!testing.expectf(t,je==.None,"join: %s",pc.machine.why) {return}
     clone_root:=strings.concatenate({pc.folder,"/game"},context.temp_allocator)
-    if !testing.expectf(t,project_clone(&q,&pc.machine,clone_root,&pc.s,team,p.workspace.repo.id)==.None,"a workspace of the repository: %s",pc.machine.why) {return}
+    if !testing.expectf(t,project_clone(&q,&pc.machine,clone_root,&pc.s,p.workspace.repo.id)==.None,"a workspace of the repository: %s",pc.machine.why) {return}
     defer project_close(&q)
     testing.expect_value(t,teams_sync(&pc.machine),1)
-    taken,we:=merge(&q,&pc.machine,"main@team",nil)
+    taken,we:=merge(&q,&pc.machine,"main@remote",nil)
     testing.expectf(t,we==.None && taken.forward,"main goes to the team's: %v %s",we,pc.machine.why)
     taken,we=merge(&q,&pc.machine,"side",nil)
     testing.expectf(t,we==.None && taken.commit!={} && strings.contains(taken_text(&q,taken),"Merged side into main"),"the two merge: %v %s %s",we,pc.machine.why,taken_text(&q,taken))
@@ -523,7 +484,7 @@ a_merge_brings_the_files_of_what_both_come_from :: proc(t:^testing.T) {
 // is refused when it opens; then, by row, a project in no team, one that is
 // main, one main moved past, one with a file in conflict, a reader's, and one
 // whose server does not answer. A verb that refuses leaves the project as it
-// was; publish runs last, and what the others did is undone before the next.
+// was; push runs last, and what the others did is undone before the next.
 @(test)
 each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-verb-state")
@@ -537,10 +498,10 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
     defer team_close(&mac)
     defer team_close(&pc)
     defer team_close(&other)
-    team,oe:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",mac.machine.why) {return}
-    invite,_:=remote.machine_invite(&mac.machine,team,.Reader,"")
-    if _,je:=remote.machine_join(&pc.machine,invite);!testing.expectf(t,je==.None,"join: %s",pc.machine.why) {return}
+    invite,_:=remote.machine_invite_make(&mac.machine,team_scope(team),.Reader,label="")
+    if _,je:=test_join(&pc.machine,mac.machine.server,invite);!testing.expectf(t,je==.None,"join: %s",pc.machine.why) {return}
 
     // A folder that opens no workspace says why, and what makes it one.
     bare:=strings.concatenate({mac.folder,"/bare"},context.temp_allocator)
@@ -554,7 +515,7 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
     testing.expectf(t,ne!=.None && strings.contains(open_why(bare,ne),"--store"),"a workspace of another store: %v %s",ne,open_why(bare,ne))
 
     State :: enum {In_No_Team,On_Main,Behind,Conflicted,Reader,Offline}
-    Verb :: enum {Status,Commit,Pull,Switch,Resolve,Undo,Redo,Restore,Lock,Publish}
+    Verb :: enum {Status,Commit,Pull,Switch,Resolve,Undo,Redo,Restore,Lock,Push}
     Env :: struct {mac,pc:^Team_Machine,sv:^hub.Server,team:vcs.Team_Id,a,b:Project,p:^Project,machine:^remote.Machine,root:string}
     // The project of a state, open in x.p with the team that works on it.
     enter :: proc(t:^testing.T,x:^Env,state:State) -> bool {
@@ -569,7 +530,7 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
             write(t,a_root,"b.txt","mine\n")
             return true
         }
-        if _,_,e:=publish(&x.a,&x.mac.machine,{closing="first",join=true,team=x.team},nil);!testing.expectf(t,e==.None,"%s: publish: %s",name,x.mac.machine.why) {return false}
+        if _,_,e:=push(&x.a,&x.mac.machine,{closing="first",team=x.team},nil);!testing.expectf(t,e==.None,"%s: push: %s",name,x.mac.machine.why) {return false}
         if state==.On_Main {return true}
         if state==.Offline {
             write(t,a_root,"b.txt","mine\n")
@@ -580,12 +541,12 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
         on:=state==.Reader?x.pc:x.mac
         b_root:=strings.concatenate({on.folder,"/",name,"-b"},context.temp_allocator)
         if state==.Reader {testing.expect_value(t,teams_sync(&on.machine),1)}
-        if _,e:=project_clone_folder(&on.s,&on.machine,b_root,x.team,x.a.workspace.repo.id);!testing.expectf(t,e==.None,"%s: pull into a folder: %s",name,on.machine.why) {return false}
+        if _,e:=project_clone_folder(&on.s,&on.machine,b_root,x.a.workspace.repo.id);!testing.expectf(t,e==.None,"%s: pull into a folder: %s",name,on.machine.why) {return false}
         if !testing.expect_value(t,project_open(&x.b,b_root,&on.s),vcs.Error.None) {return false}
         x.p,x.machine,x.root=&x.b,&on.machine,b_root
         if state!=.Reader {
             write(t,a_root,"a.txt","ana\n")
-            if _,_,e:=publish(&x.a,&x.mac.machine,{closing="second"},nil);!testing.expectf(t,e==.None,"%s: publish: %s",name,x.mac.machine.why) {return false}
+            if _,_,e:=push(&x.a,&x.mac.machine,{closing="second"},nil);!testing.expectf(t,e==.None,"%s: push: %s",name,x.mac.machine.why) {return false}
         }
         write(t,b_root,state==.Conflicted?"a.txt":"b.txt","mine\n")
         if state==.Conflicted {
@@ -611,20 +572,20 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
         case .Restore: e=restore(w,parent,nil,nil)
         case .Lock:
             if _,e=lock(x.p,x.machine,"a.txt");e==.None {unlock(x.p,x.machine,{"a.txt"})}
-        case .Publish: _,_,e=publish(x.p,x.machine,{closing="work"},nil)
+        case .Push: _,_,e=push(x.p,x.machine,{closing="work"},nil)
         }
         return e
     }
     Cell :: struct {refused:vcs.Error,says:string}
     acts:=Cell{}
-    in_no_team:=Cell{.Missing,vcs.PROGRAM+" publish --team studio"}
+    in_no_team:=Cell{.Missing,vcs.PROGRAM+" push"}
     table:=[State][Verb]Cell{
-        .In_No_Team={.Pull=in_no_team,.Lock=in_no_team,.Publish=in_no_team,.Status=acts,.Commit=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
-        .On_Main={.Commit={.Invalid_Argument,"change a file or give a description"},.Status=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts,.Publish=acts},
-        .Behind={.Publish={.Stale,vcs.PROGRAM+" pull"},.Lock={.Stale,vcs.PROGRAM+" pull"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
-        .Conflicted={.Publish={.Invalid_Argument,vcs.PROGRAM+" resolve"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts},
-        .Reader={.Lock={.Unauthorized,""},.Publish={.Unauthorized,"a writer"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
-        .Offline={.Lock={.Unreachable,""},.Publish={.Unreachable,""},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
+        .In_No_Team={.Pull=in_no_team,.Lock=in_no_team,.Push=acts,.Status=acts,.Commit=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
+        .On_Main={.Commit={.Invalid_Argument,"change a file or give a description"},.Status=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts,.Push=acts},
+        .Behind={.Push={.Stale,vcs.PROGRAM+" pull"},.Lock={.Stale,vcs.PROGRAM+" pull"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
+        .Conflicted={.Push={.Invalid_Argument,vcs.PROGRAM+" resolve"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts},
+        .Reader={.Lock={.Unauthorized,""},.Push={.Unauthorized,"a writer"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
+        .Offline={.Lock={.Unreachable,""},.Push={.Unreachable,""},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
     }
     x:=new(Env,context.temp_allocator)
     x.mac,x.pc,x.sv,x.team=&mac,&pc,&sv,team
@@ -659,13 +620,13 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
 }
 
 // What a repository anyone reads would take is asked of the names of the
-// paths its commits add, on every route up: the first publish refuses before
-// it makes the repository, a publish asks the team's server whether the
+// paths its commits add, on every route up: the first push refuses before
+// it makes the repository, a push asks the team's server whether the
 // repository is public now, and the backup of each commit refuses as a
-// publish does. The refusal names the paths and the commits in what the
+// push does. The refusal names the paths and the commits in what the
 // editor keeps of a job's text.
 @(test)
-public_publish_refuses_secret_paths :: proc(t:^testing.T) {
+public_push_refuses_secret_paths :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-secrets")
     if folder=="" {return}
     sv:hub.Server
@@ -674,7 +635,7 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
     mac:Team_Machine
     if !team_open(t,&mac,folder,"Ana") {return}
     defer team_close(&mac)
-    team,oe:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",mac.machine.why) {return}
     root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
     write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
@@ -704,9 +665,9 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
         testing.expectf(t,hit,"%s is left out of a new project",pattern)
     }
 
-    // The first publish to a public repository refuses before the repository is made or linked.
+    // The first push to a public repository refuses before the repository is made or linked.
     working:=vcs.repo_working(&w.repo)
-    _,_,pe:=publish(&p,&mac.machine,{closing="first",join=true,team=team,access=.Public},nil)
+    _,_,pe:=push(&p,&mac.machine,{closing="first",team=team,public=true},nil)
     testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
     testing.expectf(t,strings.contains(mac.machine.why,"deploy/credentials.json") && !strings.contains(mac.machine.why,"(commit") && strings.contains(mac.machine.why,vcs.IGNORE_FILE),"the refusal names the path and what to do: %s",mac.machine.why)
     testing.expect(t,vcs.repo_working(&w.repo)==working,"the working commit stays open as it was")
@@ -718,12 +679,12 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
 
     // A line of the list takes it out of the working commit, and the file stays.
     write(t,root,vcs.IGNORE_FILE,"credentials.json\n")
-    _,_,pe=publish(&p,&mac.machine,{closing="first",join=true,team=team,access=.Public},nil)
-    if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.machine.why) {return}
+    _,_,pe=push(&p,&mac.machine,{closing="first",team=team,public=true},nil)
+    if !testing.expectf(t,pe==.None,"push: %v %s",pe,mac.machine.why) {return}
     testing.expect_value(t,read_text(root,"deploy/credentials.json"),"{}\n")
     testing.expect_value(t,paths(t,w),".kaiignore project.mirai")
 
-    // The backup of a commit that adds one refuses as a publish does: nothing goes up.
+    // The backup of a commit that adds one refuses as a push does: nothing goes up.
     long:=strings.repeat("\xc3\xb1",40,context.temp_allocator)
     write(t,root,"keys/id_rsa","key\n")
     for k in 0..<3 {write(t,root,fmt.tprintf("keys/%s/%d/server.pem",long,k),"pem\n")}
@@ -738,10 +699,10 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
     _,_,still:=backup_pending(w.repo.s,&mac.machine,root)
     testing.expect(t,still,"the commit is not on the server")
 
-    // A publish refuses a commit that added one though a later commit removed it: the history would carry its bytes.
+    // A push refuses a commit that added one though a later commit removed it: the history would carry its bytes.
     os.remove_all(strings.concatenate({root,"/keys"},context.temp_allocator))
     write(t,root,"assets/a.txt","one\n")
-    _,_,pe=publish(&p,&mac.machine,{closing="second"},nil)
+    _,_,pe=push(&p,&mac.machine,{closing="second"},nil)
     testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
     testing.expectf(t,strings.contains(mac.machine.why,"keys/id_rsa (commit "),"the refusal names the commit that added it: %s",mac.machine.why)
 
@@ -753,37 +714,30 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
     q:Project
     if !testing.expect_value(t,project_create(&q,inner,&mac.s),vcs.Error.None) {return}
     defer project_close(&q)
-    _,_,pe=publish(&q,&mac.machine,{closing="first",join=true,team=team},nil)
-    if !testing.expectf(t,pe==.None,"a repository of the team alone publishes it: %v %s",pe,mac.machine.why) {return}
+    _,_,pe=push(&q,&mac.machine,{closing="first",team=team},nil)
+    if !testing.expectf(t,pe==.None,"a repository of the team alone pushes it: %v %s",pe,mac.machine.why) {return}
     hex:[32]u8
     name:=strings.concatenate({remote.TEAM_PREFIX,vcs.team_ref_name(team,&hex)},context.temp_allocator)
     revisions,doc,te:=vcs.told_get(&mac.s,name)
     if !testing.expect_value(t,te,vcs.Error.None) {return}
     ql,_:=remote.machine_link_of(&mac.machine,q.workspace.repo.id)
     // Nor is it made public by any command while its history holds the path.
-    public :: proc(mac:^Team_Machine,team:vcs.Team_Id,repo:vcs.Repo_Id) -> bool {
-        o,_,_:=remote.machine_team(&mac.machine,team)
-        x,_:=authority.team_repo(&o,repo)
-        return x.access==.Public
+    public :: proc(mac:^Team_Machine, repo:vcs.Repo_Id) -> bool {
+        x,_:=remote.machine_repo(&mac.machine,repo)
+        return x.visibility==.Public
     }
-    for how in 0..<2 {
-        ae:vcs.Error
-        if how==0 {ae=repo_access_set(&mac.machine,team,ql.repo,{access=authority.Repo_Access.Public})} else {_,ae=project_join(&q,&mac.machine,team,.Public)}
-        testing.expectf(t,ae==.Invalid_Argument && !public(&mac,team,ql.repo) && strings.contains(mac.machine.why,"deploy/credentials.json (commit "),"%d: %v %s",how,ae,mac.machine.why)
-    }
-    // An admin's word passes this machine's look, and the server's own only once the file was removed for good.
-    ae:=repo_access_set(&mac.machine,team,ql.repo,{access=authority.Repo_Access.Public,force=true})
-    testing.expectf(t,ae==.Invalid_Argument && !public(&mac,team,ql.repo) && strings.contains(mac.machine.why,"deploy/credentials.json"),"the server refuses: %v %s",ae,mac.machine.why)
+    ae:=repo_visibility_set(&mac.machine,ql.repo,.Public)
+    testing.expectf(t,ae==.Invalid_Argument && !public(&mac,ql.repo) && strings.contains(mac.machine.why,"deploy/credentials.json"),"the server refuses: %v %s",ae,mac.machine.why)
     os.remove(strings.concatenate({inner,"/deploy/credentials.json"},context.temp_allocator))
-    _,_,pe=publish(&q,&mac.machine,{closing="without it"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",mac.machine.why)
-    _,oe=obliterate(&mac.machine,team,ql.repo,"deploy/credentials.json",{})
+    _,_,pe=push(&q,&mac.machine,{closing="without it"},nil)
+    testing.expectf(t,pe==.None,"push: %s",mac.machine.why)
+    _,oe=obliterate(&mac.machine,ql.repo,"deploy/credentials.json",{})
     testing.expectf(t,oe==.None,"obliterate: %s",mac.machine.why)
-    ae=repo_access_set(&mac.machine,team,ql.repo,{access=authority.Repo_Access.Public,force=true})
-    if !testing.expectf(t,ae==.None && public(&mac,team,ql.repo),"%v %s",ae,mac.machine.why) {return}
+    ae=repo_visibility_set(&mac.machine,ql.repo,.Public)
+    if !testing.expectf(t,ae==.None && public(&mac,ql.repo),"%v %s",ae,mac.machine.why) {return}
     testing.expect_value(t,vcs.told_set(&mac.s,name,revisions,doc),vcs.Error.None)
     write(t,inner,"keys/server.pem","pem\n")
-    _,_,pe=publish(&q,&mac.machine,{closing="second"},nil)
+    _,_,pe=push(&q,&mac.machine,{closing="second"},nil)
     testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
     testing.expectf(t,strings.contains(mac.machine.why,"keys/server.pem"),"the server says the repository is public now: %s",mac.machine.why)
 }
@@ -809,24 +763,24 @@ a_workspace_behind_main_pulls_and_keeps_its_work :: proc(t:^testing.T) {
     a:Project
     if !testing.expect_value(t,project_create(&a,a_root,&mac.s),vcs.Error.None) {return}
     defer project_close(&a)
-    team,oe:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",mac.machine.why) {return}
-    link,je:=project_join(&a,&mac.machine,team,.Team)
+    link,je:=project_join(&a,&mac.machine,authority.team_owner(team),.Private)
     testing.expect_value(t,je,vcs.Error.None)
-    _,_,pe:=publish(&a,&mac.machine,{closing="first"},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
+    _,_,pe:=push(&a,&mac.machine,{closing="first"},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
 
     // Two more workspaces of the repository on main: b works on it, c does not.
-    pulled :: proc(t:^testing.T,mac:^Team_Machine,root:string,team:vcs.Team_Id,repo:vcs.Repo_Id) -> bool {
+    pulled :: proc(t:^testing.T,mac:^Team_Machine,root:string, repo:vcs.Repo_Id) -> bool {
         q:Project
-        if !testing.expectf(t,project_clone(&q,&mac.machine,root,&mac.s,team,repo)==.None,"clone: %s",mac.machine.why) {return false}
+        if !testing.expectf(t,project_clone(&q,&mac.machine,root,&mac.s,repo)==.None,"clone: %s",mac.machine.why) {return false}
         defer project_close(&q)
         _,e:=pull(&q,&mac.machine,"",nil)
         return testing.expectf(t,e==.None,"pull: %s",mac.machine.why)
     }
     b_root:=strings.concatenate({mac.folder,"/b"},context.temp_allocator)
     c_root:=strings.concatenate({mac.folder,"/c"},context.temp_allocator)
-    if !pulled(t,&mac,b_root,team,link.repo) || !pulled(t,&mac,c_root,team,link.repo) {return}
+    if !pulled(t,&mac,b_root,link.repo) || !pulled(t,&mac,c_root,link.repo) {return}
     b:Project
     if !testing.expect_value(t,project_open(&b,b_root,&mac.s),vcs.Error.None) {return}
     write(t,b_root,"assets/local.txt","committed here\n")
@@ -845,8 +799,8 @@ a_workspace_behind_main_pulls_and_keeps_its_work :: proc(t:^testing.T) {
 
     write(t,a_root,"assets/shared.txt","one\ntwo\nthree\nfour\n")
     write(t,a_root,"assets/clash.txt","theirs, on a\n")
-    _,_,pe=publish(&a,&mac.machine,{closing="second"},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
+    _,_,pe=push(&a,&mac.machine,{closing="second"},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
 
     state=project_sync_state(&mac.s,&mac.machine,b_root)
     testing.expectf(t,state.sync==.Diverged && state.main_here,"b is behind main and still has its own: %v",state)
@@ -886,7 +840,7 @@ a_workspace_behind_main_pulls_and_keeps_its_work :: proc(t:^testing.T) {
 }
 
 // A working copy whose edits are what main took since is main once it pulls:
-// the pull is on main alone, not a merge, and nothing is left to publish.
+// the pull is on main alone, not a merge, and nothing is left to push.
 // A merge of the working copy and main whose files are main's, with nothing
 // described, is synced too. A commit somebody described stays on its branch,
 // under an edit that took back what it changed too.
@@ -906,17 +860,17 @@ a_pull_of_what_main_holds_is_main :: proc(t:^testing.T) {
     a:Project
     if !testing.expect_value(t,project_create(&a,a_root,&mac.s),vcs.Error.None) {return}
     defer project_close(&a)
-    team,oe:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",mac.machine.why) {return}
-    link,_:=project_join(&a,&mac.machine,team,.Team)
-    _,_,pe:=publish(&a,&mac.machine,{closing="first"},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
+    link,_:=project_join(&a,&mac.machine,authority.team_owner(team),.Private)
+    _,_,pe:=push(&a,&mac.machine,{closing="first"},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
     roots:[3]string
     mine:vcs.Revision
     for name,k in ([3]string{"b","c","d"}) {
         roots[k]=strings.concatenate({mac.folder,"/",name},context.temp_allocator)
         q:Project
-        if !testing.expectf(t,project_clone(&q,&mac.machine,roots[k],&mac.s,team,link.repo)==.None,"clone: %s",mac.machine.why) {return}
+        if !testing.expectf(t,project_clone(&q,&mac.machine,roots[k],&mac.s,link.repo)==.None,"clone: %s",mac.machine.why) {return}
         _,ce:=pull(&q,&mac.machine,"",nil)
         testing.expectf(t,ce==.None,"pull: %s",mac.machine.why)
         if name=="d" {
@@ -933,8 +887,8 @@ a_pull_of_what_main_holds_is_main :: proc(t:^testing.T) {
         project_close(&q)
     }
     write(t,a_root,"assets/shared.txt","one\ntwo\n")
-    second,_,se:=publish(&a,&mac.machine,{closing="second"},nil)
-    if !testing.expectf(t,se==.None,"publish: %s",mac.machine.why) {return}
+    second,_,se:=push(&a,&mac.machine,{closing="second"},nil)
+    if !testing.expectf(t,se==.None,"push: %s",mac.machine.why) {return}
     state:=project_sync_state(&mac.s,&mac.machine,roots[0])
     testing.expectf(t,state.sync==.Diverged,"b has its edit and lacks main: %v",state)
     result,ue:=project_pull_folder(&mac.s,&mac.machine,roots[0])
@@ -943,7 +897,7 @@ a_pull_of_what_main_holds_is_main :: proc(t:^testing.T) {
     c,_:=vcs.commit_get(&mac.s,result.revision,context.temp_allocator)
     testing.expectf(t,len(c.parents)==1 && c.parents[0]==second,"the pull is on main alone: %v",c.parents)
     state=project_sync_state(&mac.s,&mac.machine,roots[0])
-    testing.expectf(t,state.sync==.Synced && state.conflicts==0,"b is main, nothing to publish: %v",state)
+    testing.expectf(t,state.sync==.Synced && state.conflicts==0,"b is main, nothing to push: %v",state)
 
     // A merge made before pulls collapsed: its files are main's.
     q:Project
@@ -959,7 +913,7 @@ a_pull_of_what_main_holds_is_main :: proc(t:^testing.T) {
     if !testing.expectf(t,ue==.None,"pull: %v %s",ue,mac.machine.why) {return}
     testing.expect(t,reaches(&mac.s,{result.revision},mine),"the commit described stays in the history of the working copy")
     state=project_sync_state(&mac.s,&mac.machine,roots[2])
-    testing.expectf(t,state.sync==.Ahead,"a publish shares it: %v",state)
+    testing.expectf(t,state.sync==.Ahead,"a push shares it: %v",state)
 
     // A pull into a merge of main and another line leaves main on the team's, not on that line.
     aside,third:vcs.Revision
@@ -972,8 +926,8 @@ a_pull_of_what_main_holds_is_main :: proc(t:^testing.T) {
     if !testing.expectf(t,we==.None,"the merge that waits: %v %s",we,mac.machine.why) {return}
     if !testing.expect_value(t,project_open(&q,roots[0],&mac.s),vcs.Error.None) {return}
     write(t,roots[0],"assets/third.txt","third\n")
-    third,_,pe=publish(&q,&mac.machine,{closing="third"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",mac.machine.why)
+    third,_,pe=push(&q,&mac.machine,{closing="third"},nil)
+    testing.expectf(t,pe==.None,"push: %s",mac.machine.why)
     project_close(&q)
     _,ue=pull(&a,&mac.machine,"",nil)
     testing.expectf(t,ue==.None,"pull: %v %s",ue,mac.machine.why)
@@ -996,7 +950,7 @@ a_build_machine_bears_a_token_of_the_teams_cache :: proc(t:^testing.T) {
     if !team_open(t,&mac,folder,"Ana") || !team_open(t,&ci,folder,"CI") {return}
     defer team_close(&mac)
     defer team_close(&ci)
-    team,oe:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",mac.machine.why) {return}
     // A copy of the team another version kept names its server alone: the team is asked again.
     hex:[32]u8
@@ -1007,7 +961,7 @@ a_build_machine_bears_a_token_of_the_teams_cache :: proc(t:^testing.T) {
     testing.expect_value(t,vcs.told_set(&mac.s,name,nil,held.data[:]),vcs.Error.None)
     _,_,unread:=remote.machine_team(&mac.machine,team)
     testing.expect_value(t,unread,vcs.Error.Corrupt)
-    remote.machine_renew(&mac.machine)
+    teams_sync(&mac.machine)
     renewed,_,_:=remote.machine_team(&mac.machine,team)
     testing.expect_value(t,renewed.name,"studio")
     key:=store.address_of_bytes(transmute([]u8)string("a key"))
@@ -1022,13 +976,13 @@ a_build_machine_bears_a_token_of_the_teams_cache :: proc(t:^testing.T) {
     Case :: struct {scopes:authority.Scopes,takes,gives:bool}
     for c in ([]Case{{{.Cache_Read},true,false},{{.Cache_Write},true,true}}) {
         se:remote.Session
-        if !testing.expect_value(t,remote.machine_connect(&mac.machine,team,&se),vcs.Error.None) {return}
+        if !testing.expect_value(t,remote.machine_connect(&mac.machine,&se),vcs.Error.None) {return}
         secret,te:=remote.token_make(&se,team,c.scopes,"ci",3600)
         remote.session_close(&se)
         testing.expect_value(t,te,vcs.Error.None)
         server,_:=remote.machine_server(&mac.machine,team)
         bearer:kcache.Client
-        if !testing.expect(t,kcache.client_open_token(&bearer,&ci.machine,remote.invite_text(server,team,secret,remote.TOKEN_MARK)),"the token reads") {return}
+        if !testing.expect(t,kcache.client_open_token(&bearer,&ci.machine,remote.token_text(server,team,secret,remote.TOKEN_MARK)),"the token reads") {return}
         outputs:[1]store.Hash
         took:=kcache.fetch(&bearer,&ci.s,{key},outputs[:])
         testing.expectf(t,took==c.takes && (outputs[0]==output)==c.takes,"%v takes: %v %v",c.scopes,took,outputs[0]==output)
@@ -1045,108 +999,11 @@ a_build_machine_bears_a_token_of_the_teams_cache :: proc(t:^testing.T) {
     testing.expect(t,!kcache.client_open_token(&member,&ci.machine,"kai8notatoken"),"an invite is no token")
 }
 
-// A repository is for whom its team says, by commands of an admin: one for
-// the members it lists shows to a member only once it lists it, with the
-// role it gives it there whatever its role in the team; who has no role in
-// the team publishes in the repository that makes it a writer, and no longer
-// once the role is taken back. A writer that lists a repository for those it
-// lists is the first of them.
-@(test)
-a_repository_is_for_whom_an_admin_says :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-team-access")
-    sv:hub.Server
-    if !server_open(t,&sv,folder) {return}
-    defer hub.server_stop(&sv)
-    ana,bo:Team_Machine
-    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") {return}
-    defer team_close(&ana)
-    defer team_close(&bo)
-    a_root:=strings.concatenate({ana.folder,"/a"},context.temp_allocator)
-    b_root:=strings.concatenate({bo.folder,"/b"},context.temp_allocator)
-    c_root:=strings.concatenate({bo.folder,"/c"},context.temp_allocator)
-    write(t,a_root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
-    write(t,a_root,"assets/a.txt","one\n")
-    a,b,c:Project
-    if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
-    defer project_close(&a)
-    team,oe:=remote.machine_team_create(&ana.machine,test_server(&sv),"studio",sv.operator)
-    if !testing.expectf(t,oe==.None,"the team is made: %s",ana.machine.why) {return}
-    _,_,pe:=publish(&a,&ana.machine,{closing="first",join=true,team=team,access=.Listed},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",ana.machine.why) {return}
-    repo:=a.workspace.repo.id
-    invite,ie:=remote.machine_invite(&ana.machine,team,.None,"Bo")
-    testing.expect_value(t,ie,vcs.Error.None)
-    _,je:=remote.machine_join(&bo.machine,invite)
-    if !testing.expectf(t,je==.None,"join: %s",bo.machine.why) {return}
-    key:=bo.machine.identity.key
-    seen :: proc(t:^testing.T,x:^Team_Machine,team:vcs.Team_Id) -> Team_View {
-        teams_sync(&x.machine)
-        v:Team_View
-        testing.expect_value(t,team_view(&x.machine,team,&v),vcs.Error.None)
-        return v
-    }
-    v:=seen(t,&bo,team)
-    testing.expectf(t,v.role=="none" && len(v.repos)==0 && len(v.members)==1,"a member of no role sees no repository that does not list it, and nobody: %v",v)
-    testing.expect_value(t,repo_access_set(&bo.machine,team,repo,{member=key,role=vcs.Role.Writer}),vcs.Error.Missing)
-
-    // Listed as a reader, it pulls and does not publish.
-    testing.expectf(t,repo_access_set(&ana.machine,team,repo,{member=key,role=vcs.Role.Reader})==.None,"an admin gives a role in the repository: %s",ana.machine.why)
-    v=seen(t,&bo,team)
-    testing.expectf(t,len(v.repos)==1 && v.repos[0].access==.Listed && v.repos[0].role==.Reader && len(v.members)==2,"listed, it sees the repository, its role in it and who it works with: %v",v)
-    if !testing.expectf(t,project_clone(&b,&bo.machine,b_root,&bo.s,team,repo)==.None,"clone: %s",bo.machine.why) {return}
-    defer project_close(&b)
-    _,ce:=pull(&b,&bo.machine,"",nil)
-    testing.expect_value(t,ce,vcs.Error.None)
-    testing.expect_value(t,read_text(b_root,"assets/a.txt"),"one\n")
-    write(t,b_root,"assets/b.txt","bo's\n")
-    _,_,pe=publish(&b,&bo.machine,{closing="from bo"},nil)
-    testing.expectf(t,pe==.Unauthorized && strings.contains(bo.machine.why,"writer of the repository"),"a reader of the repository publishes nothing: %v %s",pe,bo.machine.why)
-
-    // A writer there, whatever it is in the team, it publishes; an admin sees who the repository lists.
-    testing.expect_value(t,repo_access_set(&ana.machine,team,repo,{member=key,role=vcs.Role.Writer}),vcs.Error.None)
-    _,_,pe=publish(&b,&bo.machine,{closing="from bo"},nil)
-    testing.expectf(t,pe==.None,"a writer of the repository publishes: %s",bo.machine.why)
-    v=seen(t,&ana,team)
-    testing.expectf(t,len(v.repos)==1 && len(v.repos[0].roles)==1 && v.repos[0].roles[0].name=="Bo" && v.repos[0].roles[0].role==.Writer && v.repos[0].role==.Admin,"an admin sees the roles a repository lists: %v",v.repos)
-    testing.expect_value(t,repo_access_set(&bo.machine,team,repo,{access=authority.Repo_Access.Public}),vcs.Error.Unauthorized)
-
-    // Its role taken back, it is there what the team makes it: nothing.
-    testing.expect_value(t,repo_access_set(&ana.machine,team,repo,{member=key}),vcs.Error.None)
-    v=seen(t,&bo,team)
-    testing.expectf(t,len(v.repos)==0,"with no role there, the repository shows no more: %v",v.repos)
-    write(t,b_root,"assets/b.txt","bo's again\n")
-    _,_,pe=publish(&b,&bo.machine,{closing="again"},nil)
-    testing.expect(t,pe!=.None,"and it publishes nothing there")
-
-    // For the team from its writers up, a member of none still has no role in it.
-    testing.expect_value(t,repo_access_set(&ana.machine,team,repo,{access=authority.Repo_Access.Team,least=vcs.Role.Writer}),vcs.Error.None)
-    v=seen(t,&ana,team)
-    testing.expectf(t,v.repos[0].access==.Team && v.repos[0].least==.Writer && len(v.repos[0].roles)==0,"who a repository is for changes whole: %v",v.repos)
-    testing.expect_value(t,len(seen(t,&bo,team).repos),0)
-
-    // A writer of the team lists a repository for those it lists, and is the first of them.
-    m,_:=member_find(&ana.machine,team,"Bo")
-    m.role=.Writer
-    testing.expect_value(t,remote.machine_member_set(&ana.machine,team,m),vcs.Error.None)
-    teams_sync(&bo.machine)
-    write(t,c_root,"project.mirai","{\"name\": \"Notes\"}\n")
-    write(t,c_root,"assets/n.txt","notes\n")
-    if !testing.expect_value(t,project_create(&c,c_root,&bo.s),vcs.Error.None) {return}
-    defer project_close(&c)
-    _,_,pe=publish(&c,&bo.machine,{closing="notes",join=true,team=team,access=.Listed},nil)
-    testing.expectf(t,pe==.None,"a writer publishes its own listed repository: %s",bo.machine.why)
-    v=seen(t,&bo,team)
-    for r in v.repos {
-        if r.name=="Notes" {testing.expectf(t,r.access==.Listed && r.role==.Writer && len(r.roles)==1 && r.roles[0].you,"who lists a repository is the first it lists: %v",r)}
-    }
-    testing.expect_value(t,len(v.repos),2)
-}
-
 // A file no driver merges is told apart from one a driver merges, and its
 // lock is taken on the version main has: a machine behind main is told to
-// pull first. Another's publish that changes it is refused, naming who holds
-// it, and changes nothing; the holder's publish goes and lets go of what it
-// published alone. A path an admin protects stays so through every publish.
+// pull first. Another's push that changes it is refused, naming who holds
+// it, and changes nothing; the holder's push goes and lets go of what it
+// pushed alone. A path an admin protects stays so through every push.
 @(test)
 a_locked_file_moves_only_with_its_holder :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-locks")
@@ -1167,19 +1024,19 @@ a_locked_file_moves_only_with_its_holder :: proc(t:^testing.T) {
     if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
     defer project_close(&a)
     testing.expect(t,unmergeable(&a,"art/hero.bin") && !unmergeable(&a,"notes.txt") && !unmergeable(&a,"project.mirai") && !unmergeable(&a,"none.bin"),"what no driver merges is told apart")
-    team,oe:=remote.machine_team_create(&ana.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&ana.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",ana.machine.why) {return}
-    if _,_,pe:=publish(&a,&ana.machine,{closing="first",join=true,team=team},nil);!testing.expectf(t,pe==.None,"publish: %s",ana.machine.why) {return}
+    if _,_,pe:=push(&a,&ana.machine,{closing="first",team=team},nil);!testing.expectf(t,pe==.None,"push: %s",ana.machine.why) {return}
     repo:=a.workspace.repo.id
-    invite,_:=remote.machine_invite(&ana.machine,team,.Writer,"Bo")
-    if _,je:=remote.machine_join(&bo.machine,invite);!testing.expectf(t,je==.None,"join: %s",bo.machine.why) {return}
-    if !testing.expectf(t,project_clone(&b,&bo.machine,b_root,&bo.s,team,repo)==.None,"clone: %s",bo.machine.why) {return}
+    invite,_:=remote.machine_invite_make(&ana.machine,team_scope(team),.Writer,label="Bo")
+    if _,je:=test_join(&bo.machine,ana.machine.server,invite);!testing.expectf(t,je==.None,"join: %s",bo.machine.why) {return}
+    if !testing.expectf(t,project_clone(&b,&bo.machine,b_root,&bo.s,repo)==.None,"clone: %s",bo.machine.why) {return}
     defer project_close(&b)
     if _,pe:=pull(&b,&bo.machine,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.machine.why) {return}
 
-    // Ana publishes the tree again; Bo, behind, may not lock it until he pulls.
+    // Ana pushes the tree again; Bo, behind, may not lock it until he pulls.
     write(t,a_root,"art/tree.bin","\x00tree two")
-    if _,_,pe:=publish(&a,&ana.machine,{closing="tree"},nil);!testing.expectf(t,pe==.None,"publish: %s",ana.machine.why) {return}
+    if _,_,pe:=push(&a,&ana.machine,{closing="tree"},nil);!testing.expectf(t,pe==.None,"push: %s",ana.machine.why) {return}
     _,le:=lock(&b,&bo.machine,"art/tree.bin")
     testing.expectf(t,le==.Stale && strings.contains(bo.machine.why,vcs.PROGRAM+" pull"),"a lock of a version main left is refused: %v %s",le,bo.machine.why)
     _,le=lock(&b,&bo.machine,"art/hero.bin")
@@ -1192,45 +1049,45 @@ a_locked_file_moves_only_with_its_holder :: proc(t:^testing.T) {
     holder,ae:=lock(&a,&ana.machine,"art/hero.bin")
     testing.expectf(t,ae==.Locked && holder=="Bo@laptop" && strings.contains(ana.machine.why,"Bo@laptop holds art/hero.bin"),"%v %s",ae,ana.machine.why)
 
-    // Ana's publish of it is refused and leaves her working commit open.
+    // Ana's push of it is refused and leaves her working commit open.
     write(t,a_root,"art/hero.bin","\x00ana's")
-    _,_,pe:=publish(&a,&ana.machine,{closing="hero"},nil)
+    _,_,pe:=push(&a,&ana.machine,{closing="hero"},nil)
     testing.expectf(t,pe==.Locked && strings.contains(ana.machine.why,"Bo@laptop holds art/hero.bin"),"%v %s",pe,ana.machine.why)
     c,_:=vcs.commit_get(&ana.s,vcs.repo_working(&a.workspace.repo),context.temp_allocator)
     testing.expect_value(t,c.description,"")
     write(t,a_root,"art/hero.bin","\x00one")
     write(t,a_root,"notes.txt","two\n")
-    if _,_,pe=publish(&a,&ana.machine,{closing="notes"},nil);!testing.expectf(t,pe==.None,"what nobody holds is published: %s",ana.machine.why) {return}
+    if _,_,pe=push(&a,&ana.machine,{closing="notes"},nil);!testing.expectf(t,pe==.None,"what nobody holds is pushed: %s",ana.machine.why) {return}
 
-    // Bo publishes it and lets go of it alone.
+    // Bo pushes it and lets go of it alone.
     if _,pe:=pull(&b,&bo.machine,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.machine.why) {return}
     write(t,b_root,"art/hero.bin","\x00bo's")
-    if _,_,pe=publish(&b,&bo.machine,{closing="hero"},nil);!testing.expectf(t,pe==.None,"the holder publishes: %s",bo.machine.why) {return}
+    if _,_,pe=push(&b,&bo.machine,{closing="hero"},nil);!testing.expectf(t,pe==.None,"the holder pushes: %s",bo.machine.why) {return}
     list:=make([dynamic]Lock_View,context.temp_allocator)
     testing.expect_value(t,locks(&a,&ana.machine,&list),vcs.Error.None)
     if !testing.expect_value(t,len(list),2) {return}
-    testing.expect(t,list[0].path=="art/new.bin" && list[1].path=="art/tree.bin" && list[1].holder=="Bo@laptop" && !list[1].mine,"what it did not publish it holds still")
+    testing.expect(t,list[0].path=="art/new.bin" && list[1].path=="art/tree.bin" && list[1].holder=="Bo@laptop" && !list[1].mine,"what it did not push it holds still")
     released,ue:=unlock(&b,&bo.machine,nil)
     testing.expect(t,ue==.None && released==2)
 
-    // A protected path is an admin's and stays so through every publish.
-    testing.expect_value(t,path_protect(&bo.machine,team,repo,"art",.Admin,nil),vcs.Error.Unauthorized)
-    testing.expectf(t,path_protect(&ana.machine,team,repo,"art",.Admin,nil)==.None,"an admin protects a path: %s",ana.machine.why)
+    // A protected path is an admin's and stays so through every push.
+    testing.expect_value(t,path_protect(&bo.machine,repo,"art",.Admin,nil),vcs.Error.Unauthorized)
+    testing.expectf(t,path_protect(&ana.machine,repo,"art",.Admin,nil)==.None,"an admin protects a path: %s",ana.machine.why)
     for text in ([]string{"\x00a1","\x00a2"}) {
         if _,pe:=pull(&a,&ana.machine,"",nil);!testing.expectf(t,pe==.None,"pull: %s",ana.machine.why) {return}
         write(t,a_root,"art/hero.bin",text)
-        _,_,pe=publish(&a,&ana.machine,{closing=text},nil)
-        testing.expectf(t,pe==.None,"who may change it publishes: %s",ana.machine.why)
+        _,_,pe=push(&a,&ana.machine,{closing=text},nil)
+        testing.expectf(t,pe==.None,"who may change it pushes: %s",ana.machine.why)
     }
     if _,pe:=pull(&b,&bo.machine,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.machine.why) {return}
     write(t,b_root,"art/tree.bin","\x00bo's tree")
-    _,_,pe=publish(&b,&bo.machine,{closing="tree"},nil)
+    _,_,pe=push(&b,&bo.machine,{closing="tree"},nil)
     testing.expectf(t,pe==.Locked && strings.contains(bo.machine.why,"art is a protected path, for admins and up"),"%v %s",pe,bo.machine.why)
     clear(&list)
     testing.expect_value(t,locks(&b,&bo.machine,&list),vcs.Error.None)
-    testing.expect(t,len(list)==1 && list[0].protected && list[0].holder=="admins and up","no publish ends it")
-    testing.expect_value(t,path_protect(&ana.machine,team,repo,"art",.None,nil,true),vcs.Error.None)
-    testing.expect_value(t,path_protect(&ana.machine,team,repo,"art",.None,nil,true),vcs.Error.Missing)
+    testing.expect(t,len(list)==1 && list[0].protected && list[0].holder=="admins and up","no push ends it")
+    testing.expect_value(t,path_protect(&ana.machine,repo,"art",.None,nil,true),vcs.Error.None)
+    testing.expect_value(t,path_protect(&ana.machine,repo,"art",.None,nil,true),vcs.Error.Missing)
 }
 
 // An admin removes a file from a repository for good: its versions become
@@ -1274,14 +1131,14 @@ an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history ::
     a,b:Project
     if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
     defer project_close(&a)
-    team,oe:=remote.machine_team_create(&ana.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&ana.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",ana.machine.why) {return}
-    first,_,pe:=publish(&a,&ana.machine,{closing="first",join=true,team=team},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",ana.machine.why) {return}
+    first,_,pe:=push(&a,&ana.machine,{closing="first",team=team},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",ana.machine.why) {return}
     repo:=a.workspace.repo.id
-    invite,_:=remote.machine_invite(&ana.machine,team,.Writer,"Bo")
-    if _,je:=remote.machine_join(&bo.machine,invite);!testing.expectf(t,je==.None,"join: %s",bo.machine.why) {return}
-    if !testing.expectf(t,project_clone(&b,&bo.machine,b_root,&bo.s,team,repo)==.None,"clone: %s",bo.machine.why) {return}
+    invite,_:=remote.machine_invite_make(&ana.machine,team_scope(team),.Writer,label="Bo")
+    if _,je:=test_join(&bo.machine,ana.machine.server,invite);!testing.expectf(t,je==.None,"join: %s",bo.machine.why) {return}
+    if !testing.expectf(t,project_clone(&b,&bo.machine,b_root,&bo.s,repo)==.None,"clone: %s",bo.machine.why) {return}
     defer project_close(&b)
     if _,pe:=pull(&b,&bo.machine,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.machine.why) {return}
     testing.expect_value(t,read_text(b_root,"art/secret.bin")==secret,true)
@@ -1306,34 +1163,34 @@ an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history ::
     }
 
     // A file main still has stays unless main goes forward without it first.
-    _,e:=obliterate(&ana.machine,team,repo,"art/secret.bin",{})
+    _,e:=obliterate(&ana.machine,repo,"art/secret.bin",{})
     testing.expectf(t,e==.Invalid_Argument && strings.contains(ana.machine.why,"--including-tip"),"%v %s",e,ana.machine.why)
-    _,e=obliterate(&bo.machine,team,repo,"art/secret.bin",{tip=true})
+    _,e=obliterate(&bo.machine,repo,"art/secret.bin",{tip=true})
     testing.expect_value(t,e,vcs.Error.Unauthorized)
-    done,de:=obliterate(&ana.machine,team,repo,"art/secret.bin",{tip=true})
+    done,de:=obliterate(&ana.machine,repo,"art/secret.bin",{tip=true})
     if !testing.expectf(t,de==.None && done.objects==1 && done.tip!={},"obliterate: %v %s",de,ana.machine.why) {return}
-    refs,_:=remote.machine_refs(&ana.machine,team,repo)
+    refs,_:=remote.machine_refs(&ana.machine,repo)
     tip,_:=vcs.commit_get(&ana.s,done.tip,context.temp_allocator)
     main:=authority.refs_branch(&refs,vcs.BRANCH_DEFAULT)
     testing.expectf(t,main==done.tip && len(tip.parents)==1 && tip.parents[0]==first,"main went forward, its history as it was")
     testing.expect(t,len(refs.obliterated)==1 && refs.obliterated[0].object==object[0] && refs.moves[len(refs.moves)-1].why==.Obliterate)
     testing.expectf(t,held(&ana.s,own[:])==0 && held(&ana.s,shared[:])==len(shared),"the admin's store keeps only what is shared: %d %d",held(&ana.s,own[:]),held(&ana.s,shared[:]))
-    again,ae:=obliterate(&ana.machine,team,repo,"art/secret.bin",{})
+    again,ae:=obliterate(&ana.machine,repo,"art/secret.bin",{})
     testing.expect(t,ae==.None && again.objects==0 && again.tip=={},"what is removed is removed once")
 
     // Nothing names it again: no ref, and not its bytes.
     se:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&bo.machine,team,&se),vcs.Error.None) {return}
-    _,he:=remote.head_set(&se,team,repo,first)
+    if !testing.expect_value(t,remote.machine_connect(&bo.machine,&se),vcs.Error.None) {return}
+    _,he:=remote.head_set(&se,repo,first)
     testing.expectf(t,he!=.None && se.refusal==.Gone,"a head on a commit that has it: %v %v",he,se.refusal)
     xs,xe:=store.open(strings.concatenate({folder,"/scratch"},context.temp_allocator))
     testing.expect_value(t,xe,store.Error.None)
     defer store.close(&xs)
     if sent,_:=store.put(&xs,transmute([]u8)secret);testing.expect_value(t,sent,object[0]) {
         store.commit(&xs)
-        _,me:=remote.missing(&se,team,repo,object[:1])
+        _,me:=remote.missing(&se,repo,object[:1])
         testing.expect(t,me!=.None && se.refusal==.Gone,"a push that would send it again is refused")
-        testing.expect(t,remote.put(&se,&xs,team,repo,object[:1])!=.None && se.refusal==.Gone,"its bytes sent again are refused")
+        testing.expect(t,remote.put(&se,&xs,repo,object[:1])!=.None && se.refusal==.Gone,"its bytes sent again are refused")
     }
     remote.session_close(&se)
 
@@ -1352,9 +1209,9 @@ an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history ::
     // The server keeps what is shared alone, and its folder checks clean.
     hub.server_stop(&sv)
     stopped=true
-    o,r:=team,repo
-    oh,rh:[32]u8
-    server_store:=strings.concatenate({folder,"/server/orgs/",vcs.hex_text(o[:],oh[:]),"/repos/",vcs.hex_text(r[:],rh[:])},context.temp_allocator)
+    r:=repo
+    rh:[32]u8
+    server_store:=strings.concatenate({folder,"/server/repos/",vcs.hex_text(r[:],rh[:])},context.temp_allocator)
     ss,sse:=store.open(server_store)
     if testing.expect_value(t,sse,store.Error.None) {
         testing.expectf(t,held(&ss,own[:])==0 && held(&ss,shared[:])==len(shared),"the server keeps only what is shared: %d %d",held(&ss,own[:]),held(&ss,shared[:]))
@@ -1368,7 +1225,7 @@ an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history ::
 
 // A pull into a new folder with --only writes, and brings from the server,
 // the files of its paths alone and the manifest; the others stay absent,
-// their entries as they were, through commits, publishes and pulls of other
+// their entries as they were, through commits, pushes and pulls of other
 // machines' commits. Taking a path in brings and writes it; dropping what
 // the list leaves out takes it off the disk and out of nothing else.
 @(test)
@@ -1391,16 +1248,16 @@ sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files :: pro
     a,b:Project
     if !testing.expect_value(t,project_create(&a,a_root,&ana.s,titled()),vcs.Error.None) {return}
     defer project_close(&a)
-    team,oe:=remote.machine_team_create(&ana.machine,test_server(&sv),"studio",sv.operator)
+    team,oe:=test_team(&ana.machine,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the team is made: %s",ana.machine.why) {return}
-    first,_,pe:=publish(&a,&ana.machine,{closing="game",join=true,team=team},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",ana.machine.why) {return}
-    invite,ie:=remote.machine_invite(&ana.machine,team,.Writer,"Bo")
+    first,_,pe:=push(&a,&ana.machine,{closing="game",team=team},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",ana.machine.why) {return}
+    invite,ie:=remote.machine_invite_make(&ana.machine,team_scope(team),.Writer,label="Bo")
     testing.expect_value(t,ie,vcs.Error.None)
-    _,je:=remote.machine_join(&bo.machine,invite)
+    _,je:=test_join(&bo.machine,ana.machine.server,invite)
     if !testing.expectf(t,je==.None,"join: %s",bo.machine.why) {return}
 
-    _,ce:=project_clone_folder(&bo.s,&bo.machine,b_root,team,a.workspace.repo.id,titled(),only={"assets/a.txt"})
+    _,ce:=project_clone_folder(&bo.s,&bo.machine,b_root,a.workspace.repo.id,titled(),only={"assets/a.txt"})
     if !testing.expectf(t,ce==.None,"a partial pull: %s",bo.machine.why) {return}
     testing.expect_value(t,read_text(b_root,"assets/a.txt"),"one\n")
     testing.expect_value(t,read_text(b_root,"project.mirai"),"{\"name\": \"Game\"}\n")
@@ -1412,20 +1269,20 @@ sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files :: pro
     defer project_close(&b)
     testing.expectf(t,len(b.workspace.state.only)==2 && b.workspace.state.only[0]=="assets/a.txt" && b.workspace.state.only[1]=="project.mirai","the list stays with the workspace: %v",b.workspace.state.only[:])
 
-    // Its commits and publishes keep what is absent as it was.
+    // Its commits and pushes keep what is absent as it was.
     write(t,b_root,"assets/a.txt","bo's\n")
-    _,_,pe=publish(&b,&bo.machine,{closing="from bo"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",bo.machine.why)
+    _,_,pe=push(&b,&bo.machine,{closing="from bo"},nil)
+    testing.expectf(t,pe==.None,"push: %s",bo.machine.why)
     _,pe=pull(&a,&ana.machine,"",nil)
     testing.expectf(t,pe==.None,"pull: %s",ana.machine.why)
     testing.expect_value(t,read_text(a_root,"assets/a.txt"),"bo's\n")
     testing.expect_value(t,read_text(a_root,"levels/one.txt"),"level one\n")
-    testing.expect(t,read_text(a_root,"levels/big.txt")==big,"an absent file goes through a publish untouched")
+    testing.expect(t,read_text(a_root,"levels/big.txt")==big,"an absent file goes through a push untouched")
 
     // Another machine's edit of an absent file moves its entry and nothing on disk.
     write(t,a_root,"levels/one.txt","level one, again\n")
-    _,_,pe=publish(&a,&ana.machine,{closing="level"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",ana.machine.why)
+    _,_,pe=push(&a,&ana.machine,{closing="level"},nil)
+    testing.expectf(t,pe==.None,"push: %s",ana.machine.why)
     _,pe=pull(&b,&bo.machine,"",nil)
     testing.expectf(t,pe==.None,"pull: %s",bo.machine.why)
     _,there=read(b_root,"levels/one.txt")
@@ -1437,8 +1294,8 @@ sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files :: pro
     // the sparse workspace still fetches it rather than treating the absent
     // entry in its working tree as already held.
     write(t,a_root,"assets/a.txt",big)
-    _,_,pe=publish(&a,&ana.machine,{closing="copy absent into only"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",ana.machine.why)
+    _,_,pe=push(&a,&ana.machine,{closing="copy absent into only"},nil)
+    testing.expectf(t,pe==.None,"push: %s",ana.machine.why)
     _,pe=pull(&b,&bo.machine,"",nil)
     testing.expectf(t,pe==.None,"sparse pull fetches a file whose bytes match an absent entry: %v %s",pe,bo.machine.why)
     testing.expect(t,read_text(b_root,"assets/a.txt")==big,"the file inside --only is written whole")
@@ -1466,7 +1323,7 @@ sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files :: pro
     testing.expect(t,entry.address!={} && big_entry.address!={},"the commit keeps what is absent")
 }
 
-// The commits of a device that nothing published holds stay on the team's
+// The commits of a device that nothing pushed holds stay on the team's
 // server until one of the same line takes their place: of two workspaces, of
 // one that goes to another line, of another clone in the same store, of one
 // taken out, and what a store restored from an older copy knows nothing of.
@@ -1488,10 +1345,10 @@ every_line_of_a_device_stays_backed_up :: proc(t:^testing.T) {
     p,q,r:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    team,_:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
-    link,_:=project_join(&p,&mac.machine,team,.Team)
-    first,_,pe:=publish(&p,&mac.machine,{closing="first"},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
+    team,_:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
+    link,_:=project_join(&p,&mac.machine,authority.team_owner(team),.Private)
+    first,_,pe:=push(&p,&mac.machine,{closing="first"},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
 
     // Commits in the workspace at root and sends what waits.
     line :: proc(t:^testing.T,x:^Team_Machine,p:^Project,name:string,loc:=#caller_location) -> vcs.Revision {
@@ -1510,7 +1367,7 @@ every_line_of_a_device_stays_backed_up :: proc(t:^testing.T) {
         testing.expect(t,!any,"it went up",loc=loc)
     }
     holds :: proc(t:^testing.T,sv:^hub.Server,link:remote.Link,what:string,expect:..vcs.Revision,loc:=#caller_location) {
-        refs,e:=authority.refs_kept(sv.backing,link.team,link.repo)
+        refs,e:=authority.refs_kept(sv.backing,link.repo)
         testing.expectf(t,e==.None && len(refs.heads)==len(expect),"%s: %d heads, not %d",what,len(refs.heads),len(expect),loc=loc)
         for x,i in expect {
             found:=false
@@ -1522,7 +1379,7 @@ every_line_of_a_device_stays_backed_up :: proc(t:^testing.T) {
     why:string
     if !testing.expectf(t,project_workspace_add(&q,sibling,&mac.s,root,&why)==.None,"add: %s",why) {return}
     clone:=strings.concatenate({mac.folder,"/clone"},context.temp_allocator)
-    _,ce:=project_clone_folder(&mac.s,&mac.machine,clone,team,link.repo)
+    _,ce:=project_clone_folder(&mac.s,&mac.machine,clone,link.repo)
     if !testing.expectf(t,ce==.None,"clone: %s",mac.machine.why) {return}
     if !testing.expect_value(t,project_open(&r,clone,&mac.s),vcs.Error.None) {return}
     a:=line(t,&mac,&p,"a")
@@ -1536,7 +1393,7 @@ every_line_of_a_device_stays_backed_up :: proc(t:^testing.T) {
     d:=line(t,&mac,&p,"d")
     holds(t,&sv,link,"one workspace on another line",a,b,c,d)
 
-    // The amended one stands for it. Undone, it stays: the server holds no later one.
+    // The amended one stands for it. Undo retires just the amended backup.
     amended,de:=describe(&p,&mac.machine,hex(d[:]),"d, said better")
     testing.expectf(t,de==.None && amended!=d,"describe: %v %s",de,mac.machine.why)
     send(t,&mac,&p)
@@ -1544,16 +1401,16 @@ every_line_of_a_device_stays_backed_up :: proc(t:^testing.T) {
     _,ue:=undo(&p.workspace,&mac.machine,1,"",nil)
     testing.expect_value(t,ue,vcs.Error.None)
     d=line(t,&mac,&p,"d2")
-    holds(t,&sv,link,"undone",a,b,c,d,amended)
+    holds(t,&sv,link,"undone",a,b,c,d)
 
     // The other machine sees each line and takes one by its name.
-    text,_:=remote.machine_invite(&mac.machine,team,.Writer,"")
-    _,ne:=remote.machine_join(&pc.machine,text)
+    text,_:=remote.machine_invite_make(&mac.machine,team_scope(team),.Writer,label="")
+    _,ne:=test_join(&pc.machine,mac.machine.server,text)
     testing.expect_value(t,ne,vcs.Error.None)
     teams_sync(&pc.machine)
     list:=make([dynamic]Shared_Branch,context.temp_allocator)
-    testing.expect_value(t,repo_branches(&pc.machine,team,link.repo,&list),vcs.Error.None)
-    if !testing.expect_value(t,len(list),6) {return}
+    testing.expect_value(t,repo_branches(&pc.machine,link.repo,&list),vcs.Error.None)
+    if !testing.expect_value(t,len(list),5) {return}
     testing.expect(t,list[1].name=="Ana@laptop" && list[1].target==d,"the newest goes by who and where alone")
     b_commit,_:=vcs.commit_get(&mac.s,b,context.temp_allocator)
     b_name:=fmt.tprintf("Ana@laptop/%s",commit_text(b_commit.id))
@@ -1561,53 +1418,53 @@ every_line_of_a_device_stays_backed_up :: proc(t:^testing.T) {
     testing.expectf(t,found && target==b,"%s names the sibling's line",b_name)
 
     // A copy another version of Mirai kept counts as none until it is read again.
-    name:=fmt.tprintf("%s%s-%s",remote.REFS_PREFIX,hex(link.team[:]),hex(link.repo[:]))
+    name:=fmt.tprintf("%s%s",remote.REFS_PREFIX,hex(link.repo[:]))
     held,doc,te:=vcs.told_get(&mac.s,name)
     testing.expect_value(t,te,vcs.Error.None)
     doc[6]=2
     testing.expect_value(t,vcs.told_set(&mac.s,name,held,doc),vcs.Error.None)
-    _,re:=remote.machine_refs(&mac.machine,team,link.repo)
+    _,re:=remote.machine_refs(&mac.machine,link.repo)
     testing.expect_value(t,re,vcs.Error.Missing)
-    remote.machine_renew(&mac.machine)
-    _,re=remote.machine_refs(&mac.machine,team,link.repo)
+    teams_sync(&mac.machine)
+    _,re=remote.machine_refs(&mac.machine,link.repo)
     testing.expect_value(t,re,vcs.Error.None)
 
     // A folder that was lost, not taken out: its line stays through a new clone.
     project_close(&r)
     testing.expect(t,os.remove_all(clone)==nil)
-    _,ce=project_clone_folder(&mac.s,&mac.machine,clone,team,link.repo)
+    _,ce=project_clone_folder(&mac.s,&mac.machine,clone,link.repo)
     testing.expectf(t,ce==.None,"clone: %s",mac.machine.why)
     if !testing.expect_value(t,project_open(&r,clone,&mac.s),vcs.Error.None) {return}
     defer project_close(&r)
     e:=line(t,&mac,&r,"e")
-    holds(t,&sv,link,"a lost folder",a,b,c,d,e,amended)
+    holds(t,&sv,link,"a lost folder",a,b,c,d,e)
 
     // A head no log of this store knows.
     lost:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),author=mac.machine.identity.key,created=1,written=1,parents={first},tree=b_commit.tree}
     unknown,_:=vcs.commit_put(&mac.s,&lost,&mac.machine.identity)
     store.commit(&mac.s)
     session:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&mac.machine,team,&session),vcs.Error.None) {return}
-    testing.expect_value(t,remote.push_head(&session,&mac.s,team,link.repo,unknown,{first}),vcs.Error.None)
+    if !testing.expect_value(t,remote.machine_connect(&mac.machine,&session),vcs.Error.None) {return}
+    testing.expect_value(t,remote.push_head(&session,&mac.s,link.repo,unknown,{first}),vcs.Error.None)
     remote.session_close(&session)
     e=line(t,&mac,&r,"e2")
-    holds(t,&sv,link,"unknown to the log",a,b,c,d,e,amended,unknown)
+    holds(t,&sv,link,"unknown to the log",a,b,c,d,e,unknown)
 
     // The sibling is taken out: its line stays.
     project_close(&q)
     _,_,we:=project_workspace_remove(sibling,&mac.s,&why)
     testing.expectf(t,we==.None,"remove: %s",why)
-    holds(t,&sv,link,"a workspace taken out",a,b,c,d,e,amended,unknown)
+    holds(t,&sv,link,"a workspace taken out",a,b,c,d,e,unknown)
 
     // What main holds needs no head of its own.
-    _,_,pe=publish(&p,&mac.machine,{closing="out"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",mac.machine.why)
+    _,_,pe=push(&p,&mac.machine,{closing="out"},nil)
+    testing.expectf(t,pe==.None,"push: %s",mac.machine.why)
     e=line(t,&mac,&r,"e3")
-    holds(t,&sv,link,"published",a,b,c,e,amended,unknown)
+    holds(t,&sv,link,"pushed",a,b,c,e,unknown)
 
     // A file only an older line has is removed for good too, and a sweep keeps
     // what every line reaches.
-    done,oe:=obliterate(&mac.machine,team,link.repo,"assets/c.txt",{})
+    done,oe:=obliterate(&mac.machine,link.repo,"assets/c.txt",{})
     testing.expectf(t,oe==.None && done.objects==1,"obliterate: %v %s",oe,mac.machine.why)
     swept:=hub.server_sweep(&sv,time.time_add(time.now(),365*24*time.Hour))
     testing.expectf(t,swept.heads==0 && swept.incomplete==0,"%v",swept)
@@ -1618,7 +1475,7 @@ every_line_of_a_device_stays_backed_up :: proc(t:^testing.T) {
     testing.expectf(t,problems==0,"%s",strings.to_string(said))
 }
 
-// The branches of two machines of a team: each publishes the one it is on, a
+// The branches of two machines of a team: each pushes the one it is on, a
 // switch to one that only the team has makes it here, one of the same name
 // moves only by a merge, and a branch is open in one workspace at a time.
 // What was committed on a branch left behind goes up too, until it is removed.
@@ -1639,14 +1496,14 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
     testing.expect_value(t,branch_new(&p,&mac.machine,"early"),vcs.Error.Invalid_Argument)
-    team,_:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
-    link,_:=project_join(&p,&mac.machine,team,.Team)
-    origin,published,pe:=publish(&p,&mac.machine,{closing="origin"},nil)
-    if !testing.expectf(t,pe==.None && published.branch=="main","publish: %s",mac.machine.why) {return}
-    text,_:=remote.machine_invite(&mac.machine,team,.Writer,"")
-    remote.machine_join(&pc.machine,text)
+    team,_:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
+    link,_:=project_join(&p,&mac.machine,authority.team_owner(team),.Private)
+    origin,pushed,pe:=push(&p,&mac.machine,{closing="origin"},nil)
+    if !testing.expectf(t,pe==.None && pushed.branch=="main","push: %s",mac.machine.why) {return}
+    text,_:=remote.machine_invite_make(&mac.machine,team_scope(team),.Writer,label="")
+    test_join(&pc.machine,mac.machine.server,text)
     clone:=strings.concatenate({pc.folder,"/game"},context.temp_allocator)
-    _,ce:=project_clone_folder(&pc.s,&pc.machine,clone,team,link.repo)
+    _,ce:=project_clone_folder(&pc.s,&pc.machine,clone,link.repo)
     if !testing.expectf(t,ce==.None,"clone: %s",pc.machine.why) {return}
     if !testing.expect_value(t,project_open(&q,clone,&pc.s),vcs.Error.None) {return}
     defer project_close(&q)
@@ -1665,7 +1522,7 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
         return done
     }
     shared :: proc(x:^Team_Machine,link:remote.Link,name:string) -> vcs.Revision {
-        target,_:=remote.machine_branch(&x.machine,link.team,link.repo,name)
+        target,_:=remote.machine_branch(&x.machine,link.repo,name)
         return target
     }
 
@@ -1675,13 +1532,15 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     refused(t,&mac,branch_new(&p,&mac.machine,"main"),vcs.PROGRAM+" switch main")
     refused(t,&mac,branch_new(&p,&mac.machine,"a@b"),"no branch name")
     write(t,root,"hero.txt","hero, by Ana\n")
-    hero,sent,he:=publish(&p,&mac.machine,{closing="hero"},nil)
-    testing.expectf(t,he==.None && sent.branch=="hero" && shared(&mac,link,"hero")==hero && shared(&mac,link,"main")==origin,"hero is published: %s",mac.machine.why)
+    hero,sent,he:=push(&p,&mac.machine,{closing="hero"},nil)
+    testing.expectf(t,he==.None && sent.branch=="hero" && shared(&mac,link,"hero")==hero && shared(&mac,link,"main")==origin,"hero is pushed: %s",mac.machine.why)
     state:=project_sync_state(&mac.s,&mac.machine,root)
-    testing.expectf(t,state.kai=="hero" && state.branch=="hero" && state.sync==.Synced && state.can_publish,"%v",state)
+    testing.expectf(t,state.kai=="hero" && state.branch=="hero" && state.sync==.Synced && state.can_push,"%v",state)
 
     // Ben goes onto it, which makes it there; a branch of that name anew is refused.
     teams_sync(&pc.machine)
+    _,remove_error:=branch_remove(&q,&pc.machine,"hero")
+    refused(t,&pc,remove_error,"hero is only on the server; use --remote to remove it")
     refused(t,&pc,branch_new(&q,&pc.machine,"hero"),vcs.PROGRAM+" switch hero")
     write(t,clone,"left.txt","not committed\n")
     done:=go(t,&pc,&q,"hero")
@@ -1691,25 +1550,30 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     testing.expect_value(t,read_text(clone,"left.txt"),"not committed\n")
     go(t,&pc,&q,"hero")
 
-    // Both commit on hero: neither side moves over the other, a pull merges and the publish goes on.
+    // Both commit on hero: neither side moves over the other, a pull merges and the push goes on.
     write(t,clone,"ben.txt","by Ben\n")
-    bens,_,be:=publish(&q,&pc.machine,{closing="Ben's"},nil)
-    testing.expectf(t,be==.None,"publish: %s",pc.machine.why)
+    bens,_,be:=push(&q,&pc.machine,{closing="Ben's"},nil)
+    testing.expectf(t,be==.None,"push: %s",pc.machine.why)
     write(t,root,"ana.txt","by Ana\n")
     anas,ae:=commit(&p,&mac.machine,"Ana's",nil,nil)
     testing.expect_value(t,ae,vcs.Error.None)
-    _,_,pe=publish(&p,&mac.machine,{},nil)
+    _,_,pe=push(&p,&mac.machine,{},nil)
     testing.expectf(t,pe==.Stale && strings.contains(mac.machine.why,vcs.PROGRAM+" pull"),"%v %s",pe,mac.machine.why)
-    for x in ([]struct {name:string,at:vcs.Revision}{{"hero",anas},{"hero@team",bens},{"main",origin},{"main@team",origin}}) {
+    testing.expect(t,strings.has_prefix(branch_relation(&p.workspace.repo,anas,bens),"diverged from remote "))
+    testing.expect(t,strings.has_prefix(branch_relation(&p.workspace.repo,anas,hero),"ahead of remote "))
+    testing.expect(t,strings.has_prefix(branch_relation(&p.workspace.repo,hero,bens),"behind remote "))
+    _,legacy:=revision_resolve(&p,&mac.machine,"hero@team")
+    testing.expect(t,legacy!=.None)
+    for x in ([]struct {name:string,at:vcs.Revision}{{"hero",anas},{"hero@remote",bens},{"main",origin},{"main@remote",origin}}) {
         at,re:=revision_resolve(&p,&mac.machine,x.name)
         testing.expectf(t,re==.None && at==x.at,"%s: %v %s",x.name,re,mac.machine.why)
     }
     pulled,ue:=pull(&p,&mac.machine,"",nil)
     testing.expect(t,ue==.None && pulled.name=="hero" && branch_current(&p.workspace)=="hero" && read_text(root,"ben.txt")=="by Ben\n" && read_text(root,"ana.txt")=="by Ana\n","both are there")
-    both,_,le:=publish(&p,&mac.machine,{closing="both"},nil)
-    testing.expectf(t,le==.None && reaches(&mac.s,{both},anas) && reaches(&mac.s,{both},bens),"publish: %s",mac.machine.why)
+    both,_,le:=push(&p,&mac.machine,{closing="both"},nil)
+    testing.expectf(t,le==.None && reaches(&mac.s,{both},anas) && reaches(&mac.s,{both},bens),"push: %s",mac.machine.why)
 
-    // On no branch a commit is made and kept; a publish says what to do, and main takes it by name.
+    // On no branch a commit is made and kept; a push says what to do, and main takes it by name.
     go(t,&mac,&p,"@-")
     testing.expect_value(t,branch_current(&p.workspace),"hero")
     origin_commit,_:=vcs.commit_get(&mac.s,origin,context.temp_allocator)
@@ -1722,10 +1586,10 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(branch_none_text(&p.workspace),vcs.PROGRAM+" branch <name>"))
     write(t,root,"loose.txt","loose\n")
     loose,_:=commit(&p,&mac.machine,"loose",nil,nil)
-    _,_,ne:=publish(&p,&mac.machine,{},nil)
+    _,_,ne:=push(&p,&mac.machine,{},nil)
     refused(t,&mac,ne,"on none",vcs.PROGRAM+" branch <name>")
     state=project_sync_state(&mac.s,&mac.machine,root)
-    testing.expect(t,!state.can_publish && state.branch=="main")
+    testing.expect(t,!state.can_push && state.branch=="main")
 
     // The commits of main, left behind with the server not asked, go up after the loose one's.
     for _ in 0..<2 {
@@ -1743,8 +1607,8 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     _,e:=merge(&p,&mac.machine,commit_text(loose_commit.id),nil)
     testing.expectf(t,e==.None,"merge: %s",mac.machine.why)
     testing.expect(t,branch_current(&p.workspace)=="main" && read_text(root,"m.txt")=="on main\n" && read_text(root,"loose.txt")=="loose\n")
-    _,_,pe=publish(&p,&mac.machine,{closing="main and loose"},nil)
-    testing.expectf(t,pe==.None && shared(&mac,link,"hero")==both,"publish: %s",mac.machine.why)
+    _,_,pe=push(&p,&mac.machine,{closing="main and loose"},nil)
+    testing.expectf(t,pe==.None && shared(&mac,link,"hero")==both,"push: %s",mac.machine.why)
 
     // A second workspace opens hero in a folder of its own: nobody else goes onto it or removes it.
     beside:=strings.concatenate({mac.folder,"/beside"},context.temp_allocator)
@@ -1774,7 +1638,7 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     testing.expect(t,pending && line==tried,"try goes up though nobody is on it")
     backup(&mac.s,&mac.machine,l,line)
     on_server :: proc(sv:^hub.Server,link:remote.Link,revision:vcs.Revision) -> bool {
-        refs,_:=authority.refs_kept(sv.backing,link.team,link.repo)
+        refs,_:=authority.refs_kept(sv.backing,link.repo)
         for h in refs.heads {if h.target==revision {return true}}
         return false
     }
@@ -1794,7 +1658,7 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
 }
 
 // Every branch main takes in goes as main moves: on the machine that merges,
-// from the team at the publish, and on another machine at its pull. One with
+// from the team at the push, and on another machine at its pull. One with
 // commits of its own stays, and one just made at main, and one another folder
 // has open.
 @(test)
@@ -1814,12 +1678,12 @@ a_branch_main_takes_in_goes :: proc(t:^testing.T) {
     p,q,w:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    team,_:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
-    link,_:=project_join(&p,&mac.machine,team,.Team)
-    publish(&p,&mac.machine,{closing="origin"},nil)
-    text,_:=remote.machine_invite(&mac.machine,team,.Writer,"")
-    remote.machine_join(&pc.machine,text)
-    _,ce:=project_clone_folder(&pc.s,&pc.machine,clone,team,link.repo)
+    team,_:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
+    link,_:=project_join(&p,&mac.machine,authority.team_owner(team),.Private)
+    push(&p,&mac.machine,{closing="origin"},nil)
+    text,_:=remote.machine_invite_make(&mac.machine,team_scope(team),.Writer,label="")
+    test_join(&pc.machine,mac.machine.server,text)
+    _,ce:=project_clone_folder(&pc.s,&pc.machine,clone,link.repo)
     if !testing.expectf(t,ce==.None,"clone: %s",pc.machine.why) {return}
     if !testing.expect_value(t,project_open(&q,clone,&pc.s),vcs.Error.None) {return}
     defer project_close(&q)
@@ -1838,8 +1702,8 @@ a_branch_main_takes_in_goes :: proc(t:^testing.T) {
         go(t,&mac,&p,"main")
         testing.expect_value(t,branch_new(&p,&mac.machine,name),vcs.Error.None)
         if name!="new" {write(t,root,fmt.tprintf("%s.txt",name),"by Ana\n")}
-        _,_,e:=publish(&p,&mac.machine,{closing=name=="new"?"":name},nil)
-        testing.expectf(t,e==.None,"publish %s: %s",name,mac.machine.why)
+        _,_,e:=push(&p,&mac.machine,{closing=name=="new"?"":name},nil)
+        testing.expectf(t,e==.None,"push %s: %s",name,mac.machine.why)
     }
     teams_sync(&pc.machine)
     go(t,&pc,&q,"hero")
@@ -1858,9 +1722,9 @@ a_branch_main_takes_in_goes :: proc(t:^testing.T) {
     testing.expect_value(t,names(&p),"main new open")
     said:=branches_taken_text(&p.workspace)
     testing.expect(t,strings.contains(said,"Removed branch hero") && strings.contains(said,"Removed branch fix") && strings.contains(said,beside),said)
-    _,published,e:=publish(&p,&mac.machine,{},nil)
-    testing.expectf(t,e==.None && len(published.taken)==3 && strings.contains(publish_text("",published),"went with it"),"%v %s %v",e,mac.machine.why,published)
-    refs,_:=remote.machine_refs(&mac.machine,team,link.repo)
+    _,pushed,e:=push(&p,&mac.machine,{},nil)
+    testing.expectf(t,e==.None && len(pushed.taken)==3 && strings.contains(push_text("",pushed),"The server removed"),"%v %s %v",e,mac.machine.why,pushed)
+    refs,_:=remote.machine_refs(&mac.machine,link.repo)
     testing.expect(t,len(refs.branches)==2 && refs.branches[0].name=="main" && refs.branches[1].name=="new")
     journal:=make([dynamic]Move_View,context.temp_allocator)
     moves(&p,&mac.machine,"main",&journal)
@@ -1872,7 +1736,7 @@ a_branch_main_takes_in_goes :: proc(t:^testing.T) {
     // One nobody goes on with is taken from the team: at once when main holds
     // it, and with force when it does not.
     go(t,&pc,&q,"fix")
-    publish(&q,&pc.machine,{},nil)
+    push(&q,&pc.machine,{},nil)
     for x in ([]struct {name:string,force:bool,error:vcs.Error,says:string}{
         {"new",false,.None,"main holds all of it"},{"main",true,.Invalid_Argument,"main stays"},{"nope",true,.Invalid_Argument,"no branch"},
         {"fix",false,.Invalid_Argument,"--force"},{"fix",true,.None,"commits main lacks"},
@@ -1880,39 +1744,39 @@ a_branch_main_takes_in_goes :: proc(t:^testing.T) {
         gone,re:=team_branch_remove(&mac.s,&mac.machine,link,x.name,x.force)
         testing.expectf(t,re==x.error && strings.contains(re==.None?gone:mac.machine.why,x.says),"%s: %v %s %s",x.name,re,gone,mac.machine.why)
     }
-    refs,_=remote.machine_refs(&mac.machine,team,link.repo)
+    refs,_=remote.machine_refs(&mac.machine,link.repo)
     testing.expect(t,len(refs.branches)==1 && names(&q)=="fix main","another machine keeps its own")
 
     // What the team has is nobody's to change, under a commit of another machine too.
     write(t,root,"late.txt","by Ana\n")
-    late,_,le:=publish(&p,&mac.machine,{closing="late"},nil)
+    late,_,le:=push(&p,&mac.machine,{closing="late"},nil)
     go(t,&pc,&q,"main")
     pull(&q,&pc.machine,"",nil)
     write(t,clone,"later.txt","by Ben\n")
-    _,_,be:=publish(&q,&pc.machine,{closing="later"},nil)
+    _,_,be:=push(&q,&pc.machine,{closing="later"},nil)
     testing.expectf(t,le==.None && be==.None,"%v %s, %v %s",le,mac.machine.why,be,pc.machine.why)
     teams_sync(&mac.machine)
     c,_:=vcs.commit_get(&mac.s,late,context.temp_allocator)
     ask,refused:=commit_text(c.id),""
     _,ae:=describe(&p,&mac.machine,hex(late[:]),"said better")
-    testing.expectf(t,ae==.Invalid_Argument && strings.contains(mac.machine.why,"the team's main holds"),"%v %s",ae,mac.machine.why)
+    testing.expectf(t,ae==.Invalid_Argument && strings.contains(mac.machine.why,"the server's main holds"),"%v %s",ae,mac.machine.why)
     _,_,ae=split(&p,&mac.machine,ask,{"late.txt"},nil,&refused)
-    testing.expectf(t,ae==.Invalid_Argument && strings.contains(refused,"the team's main holds"),"%v %s",ae,refused)
+    testing.expectf(t,ae==.Invalid_Argument && strings.contains(refused,"the server's main holds"),"%v %s",ae,refused)
     _,ae=drop(&p,&mac.machine,ask,nil)
     testing.expectf(t,ae==.Invalid_Argument && strings.contains(mac.machine.why,vcs.PROGRAM+" revert"),"%v %s",ae,mac.machine.why)
 
     // Files that were never here come for a restore, and what it takes back
     // goes to main though main moved, with what moved it.
-    from,_:=revision_resolve(&p,&mac.machine,"main@team")
+    from,_:=revision_resolve(&p,&mac.machine,"main@remote")
     lacking,_:=remote.files_lacking(&mac.s,from)
     fe:=files_ensure(&p,&mac.machine,from)
     re:=restore(&p.workspace,from,{"later.txt"},nil)
     testing.expectf(t,len(lacking)>0 && fe==.None && re==.None && read_text(root,"later.txt")=="by Ben\n","%d, %v, %v %s",len(lacking),fe,re,mac.machine.why)
     re=restore(&p.workspace,c.parents[0],nil,nil)
     testing.expectf(t,re==.None && read_text(root,"late.txt")=="<missing>","%v",re)
-    _,_,le=publish(&p,&mac.machine,{closing="as before late"},nil)
+    _,_,le=push(&p,&mac.machine,{closing="as before late"},nil)
     testing.expect_value(t,le,vcs.Error.Stale)
-    _,_,le=publish(&p,&mac.machine,{closing="as before late",retry=true},nil)
+    _,_,le=push(&p,&mac.machine,{closing="as before late",retry=true},nil)
     testing.expectf(t,le==.None,"%v %s",le,mac.machine.why)
     pull(&q,&pc.machine,"",nil)
     testing.expect(t,read_text(clone,"late.txt")=="<missing>" && read_text(clone,"later.txt")=="by Ben\n")
@@ -1940,10 +1804,10 @@ a_backup_cut_short_leaves_the_line_it_would_end :: proc(t:^testing.T) {
     p:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    team,_:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
-    link,_:=project_join(&p,&mac.machine,team,.Team)
-    _,_,pe:=publish(&p,&mac.machine,{closing="first"},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
+    team,_:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
+    link,_:=project_join(&p,&mac.machine,authority.team_owner(team),.Private)
+    _,_,pe:=push(&p,&mac.machine,{closing="first"},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
     write(t,root,"a.txt","a\n")
     made,_:=commit(&p,&mac.machine,"a",nil,nil)
     _,be:=backup(&mac.s,&mac.machine,link,made)
@@ -1951,7 +1815,7 @@ a_backup_cut_short_leaves_the_line_it_would_end :: proc(t:^testing.T) {
 
     Sending :: struct {mac:^Team_Machine,link:remote.Link,revision:vcs.Revision,cancel:bool,error:vcs.Error}
     alone :: proc(t:^testing.T,sv:^hub.Server,link:remote.Link,revision:vcs.Revision,when_:string,loc:=#caller_location) {
-        refs,_:=authority.refs_kept(sv.backing,link.team,link.repo)
+        refs,_:=authority.refs_kept(sv.backing,link.repo)
         testing.expectf(t,len(refs.heads)==1 && refs.heads[0].target==revision,"%s: %d heads",when_,len(refs.heads),loc=loc)
     }
     for point,i in ([2]hub.Pause_Point{.Put_End,.Ref_Write}) {
@@ -1973,7 +1837,7 @@ a_backup_cut_short_leaves_the_line_it_would_end :: proc(t:^testing.T) {
         if point==.Ref_Write {
             // The server goes on alone, and writes both or nothing.
             for _ in 0..<500 {
-                refs,_:=authority.refs_kept(sv.backing,link.team,link.repo)
+                refs,_:=authority.refs_kept(sv.backing,link.repo)
                 if refs.heads[0].target!=made {break}
                 time.sleep(10*time.Millisecond)
             }
@@ -1981,7 +1845,7 @@ a_backup_cut_short_leaves_the_line_it_would_end :: proc(t:^testing.T) {
         } else {
             alone(t,&sv,link,made,"cut before the write")
         }
-        told,_:=remote.machine_refs(&mac.machine,link.team,link.repo)
+        told,_:=remote.machine_refs(&mac.machine,link.repo)
         testing.expect(t,len(told.heads)==0,"the one it asked to end is not counted on")
         l,line,any:=backup_pending(&mac.s,&mac.machine,root)
         testing.expect(t,any && line==amended,"it still waits to go up")
@@ -2015,7 +1879,7 @@ a_backup_cut_short_leaves_the_line_it_would_end :: proc(t:^testing.T) {
     testing.expect(t,x.error==.None && x.end==.Unsaid,"the answer was lost")
     hub.pause_release(&pauses,.Ref_Write)
     for _ in 0..<500 {
-        refs,_:=authority.refs_kept(sv.backing,link.team,link.repo)
+        refs,_:=authority.refs_kept(sv.backing,link.repo)
         if refs.heads[0].target!=tried {break}
         time.sleep(10*time.Millisecond)
     }
@@ -2049,10 +1913,10 @@ a_removed_branch_says_what_becomes_of_its_backup :: proc(t:^testing.T) {
     p:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    team,_:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
-    link,_:=project_join(&p,&mac.machine,team,.Team)
-    first,_,pe:=publish(&p,&mac.machine,{closing="first"},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
+    team,_:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
+    link,_:=project_join(&p,&mac.machine,authority.team_owner(team),.Private)
+    first,_,pe:=push(&p,&mac.machine,{closing="first"},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
     testing.expect_value(t,branch_new(&p,&mac.machine,"try"),vcs.Error.None)
     write(t,root,"try.txt","try\n")
     tried,_:=commit(&p,&mac.machine,"try",nil,nil)
@@ -2060,7 +1924,7 @@ a_removed_branch_says_what_becomes_of_its_backup :: proc(t:^testing.T) {
     testing.expect_value(t,se,vcs.Error.None)
 
     kept :: proc(sv:^hub.Server,link:remote.Link) -> int {
-        refs,_:=authority.refs_kept(sv.backing,link.team,link.repo)
+        refs,_:=authority.refs_kept(sv.backing,link.repo)
         return len(refs.heads)
     }
     // On main now: the commit of try goes up by itself.
@@ -2115,7 +1979,7 @@ a_removed_branch_says_what_becomes_of_its_backup :: proc(t:^testing.T) {
         undo(&p.workspace,&mac.machine,1,"",nil)
     }
     remove(t,&mac,&p,.Ended,"Its backup on the server ends too")
-    testing.expect_value(t,kept(&sv,link),1)
+    testing.expect_value(t,kept(&sv,link),0)
 
     // One that also holds what two other branches stand at, which went up with it alone: theirs stay.
     below:[2]vcs.Revision
@@ -2131,13 +1995,13 @@ a_removed_branch_says_what_becomes_of_its_backup :: proc(t:^testing.T) {
     testing.expect_value(t,branch_new(&p,&mac.machine,"try"),vcs.Error.None)
     both,_:=commit(&p,&mac.machine,"both",nil,nil)
     _,be=backup(&mac.s,&mac.machine,link,both)
-    testing.expectf(t,be==.None && kept(&sv,link)==2,"backup: %s",mac.machine.why)
+    testing.expectf(t,be==.None && kept(&sv,link)==1,"backup: %s",mac.machine.why)
     plan,_:=switch_plan(&p,&mac.machine,"main")
     _,se=switch_to(&p,&mac.machine,plan,nil)
     testing.expect_value(t,se,vcs.Error.None)
     remove(t,&mac,&p,.Ended,"Its backup on the server ends too")
-    refs,_:=authority.refs_kept(sv.backing,link.team,link.repo)
-    testing.expect_value(t,len(refs.heads),3)
+    refs,_:=authority.refs_kept(sv.backing,link.repo)
+    testing.expect_value(t,len(refs.heads),2)
     for x in below {
         found:=false
         for h in refs.heads {found||=h.target==x}
@@ -2163,14 +2027,14 @@ a_backup_another_folder_stands_on_stays_until_replaced :: proc(t:^testing.T) {
     p,q:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    team,_:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
-    link,_:=project_join(&p,&mac.machine,team,.Team)
-    _,_,pe:=publish(&p,&mac.machine,{closing="first"},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.machine.why) {return}
+    team,_:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
+    link,_:=project_join(&p,&mac.machine,authority.team_owner(team),.Private)
+    _,_,pe:=push(&p,&mac.machine,{closing="first"},nil)
+    if !testing.expectf(t,pe==.None,"push: %s",mac.machine.why) {return}
     if !testing.expectf(t,project_workspace_add(&q,beside,&mac.s,root,&mac.machine.why)==.None,"add: %s",mac.machine.why) {return}
     defer project_close(&q)
     holds :: proc(sv:^hub.Server,link:remote.Link,x:vcs.Revision) -> bool {
-        refs,_:=authority.refs_kept(sv.backing,link.team,link.repo)
+        refs,_:=authority.refs_kept(sv.backing,link.repo)
         for h in refs.heads {if h.target==x {return true}}
         return false
     }
@@ -2189,7 +2053,7 @@ a_backup_another_folder_stands_on_stays_until_replaced :: proc(t:^testing.T) {
         } else {
             said:string
             said,e=drop(&p,&mac.machine,hex(under[:]),nil)
-            testing.expect(t,strings.contains(said,"the team's server keeps it"),said)
+            testing.expect(t,strings.contains(said,"Dropped commit"),said)
         }
         testing.expectf(t,e==.None,"%v %s",e,mac.machine.why)
         for _ in 0..<3 {
@@ -2362,16 +2226,16 @@ a_workspace_whose_branch_does_not_open_is_let_go :: proc(t:^testing.T) {
     p,q:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    team,_:=remote.machine_team_create(&mac.machine,test_server(&sv),"studio",sv.operator)
-    link,_:=project_join(&p,&mac.machine,team,.Team)
-    publish(&p,&mac.machine,{closing="origin"},nil)
+    team,_:=test_team(&mac.machine,test_server(&sv),"studio",sv.operator)
+    link,_:=project_join(&p,&mac.machine,authority.team_owner(team),.Private)
+    push(&p,&mac.machine,{closing="origin"},nil)
     branch_new(&p,&mac.machine,"hero")
     write(t,root,"hero.txt","hero\n")
-    _,_,e:=publish(&p,&mac.machine,{closing="hero"},nil)
-    testing.expectf(t,e==.None,"publish: %s",mac.machine.why)
-    text,_:=remote.machine_invite(&mac.machine,team,.Writer,"")
-    remote.machine_join(&pc.machine,text)
-    _,e=project_clone_folder(&pc.s,&pc.machine,clone,team,link.repo)
+    _,_,e:=push(&p,&mac.machine,{closing="hero"},nil)
+    testing.expectf(t,e==.None,"push: %s",mac.machine.why)
+    text,_:=remote.machine_invite_make(&mac.machine,team_scope(team),.Writer,label="")
+    test_join(&pc.machine,mac.machine.server,text)
+    _,e=project_clone_folder(&pc.s,&pc.machine,clone,link.repo)
     testing.expectf(t,e==.None,"clone: %s",pc.machine.why)
     hub.server_stop(&sv)
     stopped=true
@@ -2381,4 +2245,48 @@ a_workspace_whose_branch_does_not_open_is_let_go :: proc(t:^testing.T) {
     e=project_open(&q,beside,&pc.s)
     testing.expectf(t,e==.None && branch_current(&q.workspace)=="","it opens again: %v",e)
     project_close(&q)
+}
+
+@(private)
+test_team :: proc(t:^remote.Machine,server,handle:string,operator:[32]u8) -> (id:vcs.Team_Id,error:vcs.Error) {
+    remote.machine_login(t,server,t.name,t.name,t.device,operator) or_return
+    return remote.machine_team_create(t,handle,handle)
+}
+
+@(private)
+test_join :: proc(t:^remote.Machine,server,code:string) -> (id:vcs.Team_Id,error:vcs.Error) {
+    x:=remote.machine_invite_redeem(t,server,code,t.name,t.name,t.device) or_return
+    return vcs.Team_Id(x.scope.id),.None
+}
+
+@(test)
+clone_and_first_push_to_empty_repository :: proc(t:^testing.T) {
+    x:Solo
+    if !solo_open(t,&x,"kai-empty-repo") {return}
+    defer solo_close(&x)
+    sv:hub.Server
+    why,ok:=hub.server_start(&sv,{root=fmt.tprintf("%s-hub",x.root),host="127.0.0.1",port=-1,open=true})
+    if !testing.expect(t,ok,why) {return}
+    defer hub.server_stop(&sv)
+    if !testing.expect_value(t,login(&x.m,test_server(&sv),"ana","Ana","desk"),vcs.Error.None) {return}
+    id,e:=remote.machine_repo_create(&x.m,"game",visibility=.Public)
+    if !testing.expect_value(t,e,vcs.Error.None) {return}
+    _,ce:=project_clone_folder(&x.s,&x.m,fmt.tprintf("%s-clone",x.root),id)
+    testing.expectf(t,ce==.None,"clone: %v %s",ce,x.m.why)
+    _,_,pe:=push(&x.p,&x.m,{},nil)
+    testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
+    _,linked:=remote.machine_link_of(&x.m,x.p.workspace.repo.id)
+    testing.expect(t,!linked,"a private push cannot attach to a public repository")
+    _,_,pe=push(&x.p,&x.m,{public=true},nil)
+    if !testing.expectf(t,pe==.None,"push: %v %s",pe,x.m.why) {return}
+    l,_:=remote.machine_link_of(&x.m,x.p.workspace.repo.id)
+    testing.expect(t,l.repo==id && l.local!=id)
+    other:Project
+    folder:=fmt.tprintf("%s-other/game",x.root)
+    write(t,folder,"file","another project")
+    if !testing.expect_value(t,project_create(&other,folder,&x.s),vcs.Error.None) {return}
+    defer project_close(&other)
+    _,_,pe=push(&other,&x.m,{public=true},nil)
+    _,linked=remote.machine_link_of(&x.m,other.workspace.repo.id)
+    testing.expect(t,pe==.Invalid_Argument && !linked,"another project cannot attach after the first push")
 }

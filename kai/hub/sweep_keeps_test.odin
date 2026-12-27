@@ -20,10 +20,10 @@ import "mirai:store"
 // upload to keep it: a head of the machine names it, then ends beside one at before.
 @(private="file")
 rig_loose :: proc(t:^testing.T,m:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,revision,before:kai.Revision,loc:=#caller_location) {
-    testing.expect_value(t,remote.push_head(&m.l,&m.s,team,repo,revision,{before}),kai.Error.None,loc)
-    back,e:=remote.head_set(&m.l,team,repo,before)
+    testing.expect_value(t,remote.push_head(&m.l,&m.s,repo,revision,{before}),kai.Error.None,loc)
+    back,e:=remote.head_set(&m.l,repo,before)
     testing.expect(t,e==.None && back.held==before,"a head at the one before",loc=loc)
-    _,e=remote.head_set(&m.l,team,repo,{},{revision})
+    _,e=remote.head_set(&m.l,repo,{},{revision})
     testing.expect_value(t,e,kai.Error.None,loc)
 }
 
@@ -85,17 +85,17 @@ a_live_session_keeps_its_revision_after_the_device_ends_its_head :: proc(t:^test
     team,repo,_:=rig_team(t,&a)
     first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"}})
     live:=rig_commit(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,live,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,live,nil),kai.Error.None)
     testing.expect_value(t,remote.watch(&a.l,team),kai.Error.None)
-    testing.expect_value(t,remote.live_open(&a.l,team,repo,live,{0=3}),kai.Error.None)
-    _,e:=remote.head_set(&a.l,team,repo,first)
+    testing.expect_value(t,remote.live_open(&a.l,repo,live,{0=3}),kai.Error.None)
+    _,e:=remote.head_set(&a.l,repo,first)
     testing.expect_value(t,e,kai.Error.None)
-    _,e=remote.head_set(&a.l,team,repo,{},{live})
+    _,e=remote.head_set(&a.l,repo,{},{live})
     testing.expect_value(t,e,kai.Error.None)
     later:=time.time_add(time.now(),store.GRACE+time.Minute)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
     testing.expect_value(t,rig_lacking(&sv,team,repo,live),0)
-    testing.expect_value(t,remote.live_close(&a.l,team),kai.Error.None)
+    testing.expect_value(t,remote.live_close(&a.l,repo),kai.Error.None)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
     testing.expect(t,rig_lacking(&sv,team,repo,live)>0)
 }
@@ -116,8 +116,8 @@ a_ref_moved_during_the_mark_keeps_what_it_reaches :: proc(t:^testing.T) {
     defer if !stopped {machine_close(&a)}
     team,repo,_:=rig_team(t,&a)
     first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,first,nil),kai.Error.None)
-    m,me:=remote.branch_move(&a.l,team,repo,"main",{},first)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,first,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,repo,"main",{},first)
     testing.expect(t,me==.None && m.held==first,"main is published")
     // What second and loose reach is on the server, and no ref names it.
     second:=rig_commit(t,&a.s,&a.identity,{{"a.txt","two"},{"big.bin",rig_noise(512<<10)}},{first})
@@ -131,7 +131,7 @@ a_ref_moved_during_the_mark_keeps_what_it_reaches :: proc(t:^testing.T) {
     sweeping_start(&sweeping,&sv)
     reached:=testing.expect(t,pause_reached(&pauses,.Sweep_Roots),"the sweep waits once it read the refs")
     if reached {
-        m,me=remote.branch_move(&a.l,team,repo,"main",first,second)
+        m,me=remote.branch_move(&a.l,repo,"main",first,second)
         testing.expectf(t,me==.None && m.held==second,"main moves while the sweep marks: %v, %d objects lacking",me,m.lacking)
     }
     pause_release(&pauses,.Sweep_Roots)
@@ -161,17 +161,17 @@ a_sweep_and_an_obliterate_keep_a_ref_moved_in_between :: proc(t:^testing.T) {
     if !machine_open(t,&a,rig_name(&sv),folder,"a") || !machine_open(t,&b,rig_name(&sv),folder,"b") {return}
     defer if !stopped {machine_close(&a);machine_close(&b)}
     team,repo,_:=rig_team(t,&a)
-    secret,ie:=remote.invite_make(&a.l,team,.Admin,"bo",3600)
+    secret,ie:=remote.invite_make(&a.l,test_scope(team),.Admin,3600,1,"bo")
     testing.expect_value(t,ie,kai.Error.None)
-    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","desk")
+    _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","desk")
     testing.expect_value(t,re,kai.Error.None)
 
     // first has a file to obliterate; second removes it; third is loose on the server until main moves to it mid-sweep.
     first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"},{"secret.bin",rig_noise(512<<10)}})
     second:=rig_commit(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
     third:=rig_commit(t,&a.s,&a.identity,{{"a.txt","three"},{"kept.bin",rig_noise(512<<10)}},{second})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,second,nil),kai.Error.None)
-    m,me:=remote.branch_move(&a.l,team,repo,"main",{},second)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,second,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,repo,"main",{},second)
     testing.expect(t,me==.None && m.held==second,"main is published")
     rig_loose(t,&a,team,repo,third,second)
     fc,_:=kai.commit_get(&a.s,first,context.temp_allocator)
@@ -195,10 +195,10 @@ a_sweep_and_an_obliterate_keep_a_ref_moved_in_between :: proc(t:^testing.T) {
     reached:=testing.expect(t,pause_reached(&pauses,.Sweep_Roots),"the sweep waits once it read the refs")
     ob_thread:^thread.Thread
     if reached {
-        m,me=remote.branch_move(&a.l,team,repo,"main",second,third)
+        m,me=remote.branch_move(&a.l,repo,"main",second,third)
         testing.expectf(t,me==.None && m.held==third,"main moves while the sweep marks: %v, %d objects lacking",me,m.lacking)
         ob_thread=thread.create_and_start_with_poly_data(&ob,proc(x:^Obliterating) {
-            x.added,x.error=remote.obliterate(x.l,x.team,x.repo,x.objects)
+            x.added,x.error=remote.obliterate(x.l,x.repo,x.objects)
             kai.thread_end()
         })
         time.sleep(100*time.Millisecond)
@@ -232,17 +232,17 @@ what_is_obliterated_is_served_to_nobody_and_leaves_under_an_upload :: proc(t:^te
     if !machine_open(t,&a,rig_name(&sv),folder,"a") || !machine_open(t,&b,rig_name(&sv),folder,"b") || !machine_open(t,&c,rig_name(&sv),folder,"c") {return}
     defer {machine_close(&a);machine_close(&b);machine_close(&c)}
     team,repo,_:=rig_team(t,&a)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game",access=.Public}),kai.Error.None)
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=b.identity.key,role=.Writer,name="bo",device="desk"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_update(&a.l,{owner=test_owner(team),id=repo,name="game",visibility=.Public}),kai.Error.None)
+    testing.expect_value(t,test_grant(&a.l,team,&b.l,.Writer),kai.Error.None)
     _,_,te:=remote.team_read(&b.l,team)
     testing.expect_value(t,te,kai.Error.None)
     // An upload nothing names goes on from before the file came.
     going:=rig_chunks(t,&b.s,rig_commit(t,&b.s,&b.identity,{{"big.bin",rig_noise(1<<20)}}))
-    testing.expect_value(t,remote.put(&b.l,&b.s,team,repo,going),kai.Error.None)
+    testing.expect_value(t,remote.put(&b.l,&b.s,repo,going),kai.Error.None)
     shared:=rig_noise(512<<10)
     first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"},{"kept.bin",shared},{"secret.bin",strings.concatenate({shared,rig_noise(512<<10)},context.temp_allocator)}})
     second:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"},{"kept.bin",shared}},{first})
-    _,pe:=remote.publish(&a.l,&a.s,team,repo,"main",{},second,nil)
+    _,pe:=remote.publish(&a.l,&a.s,repo,"main",{},second,nil)
     testing.expect_value(t,pe,kai.Error.None)
     fc,_:=kai.commit_get(&a.s,first,context.temp_allocator)
     entry,_:=kai.tree_entry(&a.s,fc.tree,"secret.bin")
@@ -254,8 +254,8 @@ what_is_obliterated_is_served_to_nobody_and_leaves_under_an_upload :: proc(t:^te
 
     // Marked, and on the disk still: as a sweep that was cut leaves it.
     got:=make([dynamic]store.Hash,context.temp_allocator)
-    testing.expect(t,remote.get(&c.l,&c.s,team,repo,{entry.address},&got)==.None && len(got)==0,"before that anyone takes it")
-    _,oe:=authority.obliterate(sv.backing,team,repo,a.identity.key,{entry.address},time.now()._nsec)
+    testing.expect(t,remote.get(&c.l,&c.s,repo,{entry.address},&got)==.None && len(got)==0,"before that anyone takes it")
+    _,oe:=authority.obliterate(sv.backing,repo,a.identity.key,{entry.address},time.now()._nsec)
     testing.expect_value(t,oe,authority.Error.None)
     testing.expect_value(t,rig_held(&sv,team,repo,gone_chunks[:]),len(gone_chunks))
     for m,i in ([]^Machine{&a,&b,&c}) {
@@ -263,19 +263,19 @@ what_is_obliterated_is_served_to_nobody_and_leaves_under_an_upload :: proc(t:^te
         testing.expect_value(t,se,store.Error.None)
         defer store.close(&into)
         clear(&got)
-        ge:=remote.get(&m.l,&into,team,repo,{entry.address,kept.address},&got)
+        ge:=remote.get(&m.l,&into,repo,{entry.address,kept.address},&got)
         testing.expectf(t,ge==.None && len(got)==1 && got[0]==entry.address && !store.chunk_here(&into,entry.address),"%d: %v lacks %v",i,ge,got[:])
-        _,me:=remote.missing(&m.l,team,repo,{entry.address})
+        _,me:=remote.missing(&m.l,repo,{entry.address})
         testing.expectf(t,me==.Missing || me==.Invalid_Argument,"%d: %v",i,me)
         testing.expectf(t,strings.contains(m.l.why,"for good"),"%d: %s",i,m.l.why)
     }
     // Who only reads takes no part of it either, but what a file that stays has too.
     clear(&got)
-    testing.expect_value(t,remote.get(&c.l,&c.s,team,repo,gone_chunks[:],&got),kai.Error.None)
+    testing.expect_value(t,remote.get(&c.l,&c.s,repo,gone_chunks[:],&got),kai.Error.None)
     testing.expect_value(t,len(got),len(gone_chunks))
 
     // Asked again, it leaves the disk, though the upload is open and no grace passed.
-    added,re:=remote.obliterate(&a.l,team,repo,{entry.address})
+    added,re:=remote.obliterate(&a.l,repo,{entry.address})
     testing.expectf(t,re==.None && added==0,"%v %d",re,added)
     testing.expect_value(t,rig_held(&sv,team,repo,gone_chunks[:]),0)
     testing.expect_value(t,rig_held(&sv,team,repo,kept_chunks[:]),len(kept_chunks))
@@ -301,11 +301,11 @@ an_upload_longer_than_the_grace_completes :: proc(t:^testing.T) {
     revision:=rig_commit(t,&a.s,&a.identity,{{"big.bin",rig_noise(2<<20)},{"a.txt","one"}})
     chunks:=rig_chunks(t,&a.s,revision)
     half:=len(chunks)/2
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,chunks[:half]),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,repo,chunks[:half]),kai.Error.None)
     swept:=server_sweep(&sv,time.time_add(time.now(),store.GRACE+time.Minute))
     testing.expectf(t,swept.stores==1,"the sweep in the middle of the upload ran to its end: %v",swept)
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,chunks[half:]),kai.Error.None)
-    m,me:=remote.head_set(&a.l,team,repo,revision)
+    testing.expect_value(t,remote.put(&a.l,&a.s,repo,chunks[half:]),kai.Error.None)
+    m,me:=remote.head_set(&a.l,repo,revision)
     testing.expectf(t,me==.None && m.lacking==0 && m.held==revision,"the head names the upload once its rest arrived: %v, %d objects lacking",me,m.lacking)
     machine_close(&a)
     server_stop(&sv)
@@ -329,14 +329,14 @@ a_sweep_reclaims_nothing_under_an_unreadable_object :: proc(t:^testing.T) {
     }
     team,repo,_:=rig_team(t,&a)
     revision:=rig_commit(t,&a.s,&a.identity,{{"art/big.bin",rig_noise(1<<20)},{"art/notes.txt","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,revision,nil),kai.Error.None)
-    m,me:=remote.branch_move(&a.l,team,repo,"main",{},revision)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,revision,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,repo,"main",{},revision)
     testing.expect(t,me==.None && m.held==revision,"main is published")
     sound:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=sound,name="sound"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=sound,name="sound"}),kai.Error.None)
     kept:=rig_commit(t,&a.s,&a.identity,{{"b.txt","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,sound,kept,nil),kai.Error.None)
-    m,me=remote.branch_move(&a.l,team,sound,"main",{},kept)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,sound,kept,nil),kai.Error.None)
+    m,me=remote.branch_move(&a.l,sound,"main",{},kept)
     testing.expect(t,me==.None && m.held==kept,"main of the sound repository is published")
     loose:=rig_commit(t,&a.s,&a.identity,{{"b.txt","two"},{"loose.bin",rig_noise(1<<20)}},{kept})
     rig_loose(t,&a,team,sound,loose,kept)
@@ -386,12 +386,12 @@ an_upload_that_ended_is_reclaimed :: proc(t:^testing.T) {
     defer machine_close(&a)
     team,quiet,_:=rig_team(t,&a)
     long:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=long,name="long"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=long,name="long"}),kai.Error.None)
     chunks:=rig_chunks(t,&a.s,rig_commit(t,&a.s,&a.identity,{{"big.bin",rig_noise(1<<20)}}))
     after :: proc(began:time.Time,days:f64) -> time.Time {return time.time_add(began,time.Duration(days*f64(24*time.Hour)))}
 
     // No ref names what was sent, and its device says nothing more.
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,quiet,chunks),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,quiet,chunks),kai.Error.None)
     began:=time.now()
     server_sweep(&sv)
     testing.expect_value(t,rig_held(&sv,team,quiet,chunks),len(chunks))
@@ -401,14 +401,14 @@ an_upload_that_ended_is_reclaimed :: proc(t:^testing.T) {
     testing.expect_value(t,rig_held(&sv,team,quiet,chunks),0)
 
     // Its device goes on saying it sends, every few days.
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,long,chunks),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,long,chunks),kai.Error.None)
     began=time.now()
     for days:=6.0;days<f64(authority.UPLOAD_DAYS);days+=6 {
-        testing.expect_value(t,authority.upload_renew(sv.backing,team,long,a.identity.key,after(began,days)._nsec),authority.Error.None)
+        testing.expect_value(t,authority.upload_renew(sv.backing,long,a.identity.key,after(began,days)._nsec),authority.Error.None)
     }
     server_sweep(&sv,after(began,authority.UPLOAD_DAYS-1))
     testing.expect_value(t,rig_held(&sv,team,long,chunks),len(chunks))
-    testing.expect_value(t,authority.upload_renew(sv.backing,team,long,a.identity.key,after(began,authority.UPLOAD_DAYS-0.5)._nsec),authority.Error.None)
+    testing.expect_value(t,authority.upload_renew(sv.backing,long,a.identity.key,after(began,authority.UPLOAD_DAYS-0.5)._nsec),authority.Error.None)
     server_sweep(&sv,after(began,authority.UPLOAD_DAYS+1))
     testing.expect_value(t,rig_held(&sv,team,long,chunks),0)
 }
@@ -433,7 +433,7 @@ a_cache_key_set_during_a_sweep_names_a_whole_output :: proc(t:^testing.T) {
     store.commit(&a.s)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
 
     Setting :: struct {
         l:^remote.Session,
@@ -481,50 +481,50 @@ ephemeral_refs_keep_only_live_drafts_without_moving_heads :: proc(t:^testing.T) 
     if !ok {return}
     for m,i in ([]^Machine{&b,&c}) {
         name:=i==0?"writer":"reader"
-        secret,e:=remote.invite_make(&a.l,team,i==0?.Writer:.Reader,name,3600)
+        secret,e:=remote.invite_make(&a.l,test_scope(team),i==0?.Writer:.Reader,3600,1,name)
         if !testing.expect_value(t,e,kai.Error.None) {return}
-        _,join:=remote.invite_redeem(&m.l,team,secret,name,"pc")
+        _,join:=remote.invite_redeem(&m.l,secret,test_handle(&m.l),name,"pc")
         if !testing.expect_value(t,join,kai.Error.None) {return}
     }
     draft:=rig_commit(t,&b.s,&b.identity,{{"src/a","one"},{"src/b","two"}})
     name:="task/one"
-    testing.expect_value(t,remote.ephemeral_set(&b.l,team,repo,name,draft,60),kai.Error.Missing)
-    testing.expect_value(t,remote.push(&b.l,&b.s,team,repo,draft,nil),kai.Error.None)
-    testing.expect_value(t,remote.ephemeral_set(&c.l,team,repo,name,draft,60),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.ephemeral_set(&b.l,repo,name,draft,60),kai.Error.Missing)
+    testing.expect_value(t,remote.push(&b.l,&b.s,repo,draft,nil),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&c.l,repo,name,draft,60),kai.Error.Unauthorized)
     for label in ([]string{"z",name}) {
-        testing.expect_value(t,remote.ephemeral_set(&b.l,team,repo,label,draft,86400),kai.Error.None)
+        testing.expect_value(t,remote.ephemeral_set(&b.l,repo,label,draft,86400),kai.Error.None)
     }
-    list,e:=remote.ephemeral_list(&c.l,team,repo)
+    list,e:=remote.ephemeral_list(&c.l,repo)
     testing.expect(t,e==.None && len(list)==2 && list[0].name==name && list[1].name=="z")
-    ref,re:=remote.ephemeral_get(&a.l,team,repo,name)
+    ref,re:=remote.ephemeral_get(&a.l,repo,name)
     testing.expect(t,re==.None && ref.author==b.identity.key && ref.revision==draft)
     root:=strings.concatenate({folder,"/sparse"},context.temp_allocator)
     if !testing.expect_value(t,os.make_directory(root),nil) {return}
-    testing.expect_value(t,remote.export_revision(&c.l,&c.s,team,repo,ref.revision,root,nil,nil,
+    testing.expect_value(t,remote.export_revision(&c.l,&c.s,repo,ref.revision,root,nil,nil,
         only={"src"},exclude={"src/b"}),kai.Error.None)
     lacking,missing:=remote.files_lacking(&c.s,draft)
     testing.expect(t,missing==.None && len(lacking)==1)
     testing.expect(t,os.is_file(strings.concatenate({root,"/src/a"},context.temp_allocator)))
     testing.expect(t,!os.exists(strings.concatenate({root,"/src/b"},context.temp_allocator)))
-    testing.expect_value(t,remote.ephemeral_set(&a.l,team,repo,name,draft,60),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.ephemeral_drop(&c.l,team,repo,name),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.ephemeral_drop(&a.l,team,repo,"z"),kai.Error.None)
-    testing.expect_value(t,remote.ephemeral_drop(&b.l,team,repo,"z"),kai.Error.Missing)
-    refs,_,err:=remote.refs_read(&a.l,team,repo)
+    testing.expect_value(t,remote.ephemeral_set(&a.l,repo,name,draft,60),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.ephemeral_drop(&c.l,repo,name),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.ephemeral_drop(&a.l,repo,"z"),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_drop(&b.l,repo,"z"),kai.Error.Missing)
+    refs,_,err:=remote.refs_read(&a.l,repo)
     testing.expect(t,err==.None && len(refs.heads)+len(refs.branches)+len(refs.moves)==0)
     later:=time.time_add(time.now(),store.GRACE+time.Minute)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
     testing.expect_value(t,rig_lacking(&sv,team,repo,draft),0)
-    testing.expect_value(t,remote.ephemeral_drop(&b.l,team,repo,name),kai.Error.None)
-    _,gone:=remote.ephemeral_get(&c.l,team,repo,name)
+    testing.expect_value(t,remote.ephemeral_drop(&b.l,repo,name),kai.Error.None)
+    _,gone:=remote.ephemeral_get(&c.l,repo,name)
     testing.expect_value(t,gone,kai.Error.Missing)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
     testing.expect(t,rig_lacking(&sv,team,repo,draft)>0)
-    testing.expect_value(t,remote.push(&b.l,&b.s,team,repo,draft,nil),kai.Error.None)
-    testing.expect_value(t,remote.ephemeral_set(&b.l,team,repo,name,draft,86400),kai.Error.None)
-    testing.expect_value(t,remote.ephemeral_set(&b.l,team,repo,name,draft,60),kai.Error.None)
+    testing.expect_value(t,remote.push(&b.l,&b.s,repo,draft,nil),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&b.l,repo,name,draft,86400),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&b.l,repo,name,draft,60),kai.Error.None)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
-    _,gone=remote.ephemeral_get(&c.l,team,repo,name)
+    _,gone=remote.ephemeral_get(&c.l,repo,name)
     testing.expect_value(t,gone,kai.Error.Missing)
     testing.expect(t,rig_lacking(&sv,team,repo,draft)>0)
 }
@@ -542,14 +542,14 @@ only_a_large_store_keeps_a_reserve :: proc(t:^testing.T) {
     defer machine_close(&a)
     team,small,_:=rig_team(t,&a)
     large:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=large,name="large"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=large,name="large"}),kai.Error.None)
     file :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> string {
         return strings.concatenate({team_store_root(sv,team,repo),"/reserve"},context.temp_allocator)
     }
     sizes:=[2]struct{repo:kai.Repo_Id,bytes:int}{{small,100},{large,256<<10}}
     for x in sizes {
         revision:=rig_commit(t,&a.s,&a.identity,{{"a.bin",rig_noise(x.bytes)}})
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,x.repo,revision,nil),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,x.repo,revision,nil),kai.Error.None)
     }
     testing.expect(t,os.write_entire_file(file(&sv,team,small),make([]u8,100,context.temp_allocator))==nil)
     testing.expect_value(t,server_sweep(&sv).incomplete,0)

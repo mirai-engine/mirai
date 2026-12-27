@@ -15,8 +15,8 @@ import "mirai:std/base"
 import "mirai:store"
 
 // What Kai does with the team's server, on a thread of its own so the frames
-// go on: a publish, a pull, a switch or a restore that brings files first, a
-// pull of a repository into a new folder and the launcher's publish
+// go on: a push, a pull, a switch or a restore that brings files first, a
+// pull of a repository into a new folder and the launcher's push
 // and pull of a project no editor holds; and what it does to a branch that
 // asks that server or writes a whole folder. One runs at a time in an editor
 // (Kai_Team.job); each opens a remote.Machine of its own on the editor's store
@@ -28,14 +28,14 @@ import "mirai:store"
 
 Kai_Job_Kind :: enum u8 {
     None,
-    Publish,        // commit, send what the server lacks and move the branch from where this machine saw it
+    Push,        // commit, send what the server lacks and move the branch from where this machine saw it
     Pull,           // the refs, history and files of what the team shares, then it into the working copy
     Switch,         // the files of commits this machine lacks, then a new working commit on them
     Merge,          // the files of a branch or a commit this machine lacks, then it into the branch
     Revert,         // a commit's files this machine lacks, then a commit that takes back what it did
     Restore,        // the files of a commit this machine lacks, then them into the working copy
     Clone,          // a repository of a team into a new folder
-    Publish_Folder, // the launcher's publish of a project no editor holds
+    Push_Folder, // the launcher's push of a project no editor holds
     Pull_Folder,    // and its pull
     Branch_Open,    // a branch into another folder, new or empty, the files this machine lacks first
     Branch_Close,   // the other folder a branch is open in ends
@@ -54,7 +54,7 @@ Kai_Job_State :: enum u8 {
 // Why a job failed, for whoever acts on it.
 Kai_Job_Reason :: enum u8 {
     None,
-    Stale,        // someone published meanwhile: a pull, then a publish lands it (retry)
+    Stale,        // someone pushed meanwhile: a pull, then a push lands it (retry)
     Offline,      // the team's server does not answer
     Unauthorized, // the team does not let this device do it
     Conflicts,    // files in conflict: resolved first
@@ -62,27 +62,26 @@ Kai_Job_Reason :: enum u8 {
     Other,
 }
 
-KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Publish="publish",.Pull="pull",.Switch="switch",.Merge="merge",.Revert="revert",.Restore="restore",.Clone="clone",.Publish_Folder="publish",.Pull_Folder="pull",.Branch_Open="branch open",.Branch_Close="branch close",.Branch_Remove="branch remove"}
-KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing",.Pull="Pulling",.Switch="Switching",.Merge="Merging",.Revert="Reverting",.Restore="Restoring",.Clone="Cloning",.Publish_Folder="Publishing",.Pull_Folder="Pulling",.Branch_Open="Opening the branch",.Branch_Close="Closing the branch",.Branch_Remove="Removing the branch"}
+KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Push="push",.Pull="pull",.Switch="switch",.Merge="merge",.Revert="revert",.Restore="restore",.Clone="clone",.Push_Folder="push",.Pull_Folder="pull",.Branch_Open="branch open",.Branch_Close="branch close",.Branch_Remove="branch remove"}
+KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Push="Pushing",.Pull="Pulling",.Switch="Switching",.Merge="Merging",.Revert="Reverting",.Restore="Restoring",.Clone="Cloning",.Push_Folder="Pushing",.Pull_Folder="Pulling",.Branch_Open="Opening the branch",.Branch_Close="Closing the branch",.Branch_Remove="Removing the branch"}
 KAI_JOB_STATES :: [Kai_Job_State]string{.Idle="none",.Running="running",.Ended="running",.Done="done",.Failed="failed",.Cancelled="cancelled"}
 KAI_JOB_REASONS :: [Kai_Job_Reason]string{.None="",.Stale="stale",.Offline="offline",.Unauthorized="unauthorized",.Conflicts="conflicts",.Locked="locked",.Other="other"}
 
 // What a job is asked: its texts are copied when it starts.
 Kai_Job_Params :: struct {
     kind:Kai_Job_Kind,
-    folder:string,      // Clone, Publish_Folder, Pull_Folder, Branch_Open
+    folder:string,      // Clone, Push_Folder, Pull_Folder, Branch_Open
     name:string,        // Clone: the repository's name, as the views say it
-    team:vcs.Team_Id,     // Clone; Publish when join
+    team:vcs.Team_Id,     // Push when the owner is a team
     repo:vcs.Repo_Id,   // Clone
     revision:vcs.Revision, // Restore: the commit whose files the working copy takes
     parents:[]vcs.Revision, // Switch: what the new working commit goes on
     paths:[]string,     // Restore: only the files at and under them; none: all
     branch:string,    // Pull: what it takes, "" the team's branch of the one the workspace is on; Switch: the branch it goes onto; Merge: what it takes; Branch_*: which
     ticket:u64,         // of the call that waits for it (Call.kept); 0: nobody does
-    description:string, // Publish: describes the working commit it closes
-    join:bool,          // Publish: the project goes into team first
-    access:authority.Repo_Access, // with join: who the repository is for
-    retry:bool,         // Publish: a pull first, so a publish that was stale lands
+    description:string, // Push: describes the working commit it closes
+    access:authority.Visibility, // with join: who the repository is for
+    retry:bool,         // Push: a pull first, so a push that was stale lands
 }
 
 Kai_Job :: struct {
@@ -112,8 +111,8 @@ Kai_Job :: struct {
     branch_length:int,
     description:[KAI_DESCRIPTION_BYTES]u8,
     description_length:int,
-    join,retry:bool,
-    access:authority.Repo_Access,
+    retry:bool,
+    access:authority.Visibility,
     host:[KAI_HOST]u8,   // the server it moves with, as the views knew it when it started; "" unknown
     host_length:int,
     size:i64,            // bytes it is expected to move, as the team said; 0 unknown
@@ -121,7 +120,7 @@ Kai_Job :: struct {
     why_length:int,
     said:[2*KAI_TEXT]u8, // what it did
     said_length:int,
-    commit:[64]u8,       // the commit it published or left the working copy on
+    commit:[64]u8,       // the commit it pushed or left the working copy on
     commit_length:int,
     conflicts:u32,       // of a pull
     offline:bool,        // a pull of what an earlier one brought
@@ -165,15 +164,15 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     project:^ka.Project
     switch params.kind {
     case .None: return "No job"
-    case .Publish,.Pull,.Switch,.Merge,.Revert,.Restore,.Branch_Open,.Branch_Close,.Branch_Remove:
+    case .Push,.Pull,.Switch,.Merge,.Revert,.Restore,.Branch_Open,.Branch_Close,.Branch_Remove:
         if _,message:=kai_prepare(s);message!="" {return message}
         project=&s.kai.state.project
-    case .Clone,.Publish_Folder,.Pull_Folder:
+    case .Clone,.Push_Folder,.Pull_Folder:
         if params.folder=="" {return "Choose the project's folder"}
     }
     kai_job_end(j)
     kai_job_clear(j)
-    j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,team=params.team,repo=params.repo,revision=params.revision,join=params.join,access=params.access,retry=params.retry,ticket=params.ticket,started=time.tick_now()}
+    j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,team=params.team,repo=params.repo,revision=params.revision,access=params.access,retry=params.retry,ticket=params.ticket,started=time.tick_now()}
     j.folder_length=copy(j.folder[:],params.folder)
     j.name_length=copy(j.name[:],params.name)
     j.branch_length=copy(j.branch[:],params.branch)
@@ -200,22 +199,10 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
 @(private="file")
 kai_job_source :: proc(s:^Session,j:^Kai_Job,params:Kai_Job_Params) {
     t:=s.kai.team
-    v:=&t.view
-    team:=params.team
-    switch {
-    case j.project!=nil: if v.team>=0 {team=v.teams[v.team].id}
-    case params.kind!=.Clone:
-        repo,_,_,_,ok:=vcs.workspace_working_info(&s.store,params.folder)
-        if !ok {return}
-        l,linked:=remote.machine_link_of(&t.machine,repo)
-        if !linked {return}
-        team=l.team
-    }
-    for &o in v.teams {
-        if o.id!=team {continue}
-        j.host_length=copy(j.host[:],o.server)
-        for r in o.repos {
-            if r.id==params.repo {j.size=r.size.? or_else 0}
+    j.host_length=copy(j.host[:],remote.server_host(t.machine.server))
+    if params.kind==.Clone {
+        for r in t.view.repositories {
+            if r.repo.id==params.repo {j.size=r.repo.size.? or_else 0;break}
         }
     }
 }
@@ -320,12 +307,12 @@ kai_job_work :: proc(j:^Kai_Job,machine:^remote.Machine) -> vcs.Error {
     }
     switch j.kind {
     case .None:
-    case .Publish:
-        revision,published,e:=ka.publish(p,machine,{closing=string(j.description[:j.description_length]),join=j.join,team=j.team,access=j.access,retry=j.retry},&changed,progress,cancel)
+    case .Push:
+        revision,pushed,e:=ka.push(p,machine,{closing=string(j.description[:j.description_length]),team=j.team,public=j.access==.Public,retry=j.retry},&changed,progress,cancel)
         j.conflicts=u32(len(p.workspace.state.conflicts))
         if e!=.None {return e}
         commit:=kai_job_commit(j,revision)
-        j.said_length=copy(j.said[:],ka.publish_text(commit[:min(len(commit),8)],published))
+        j.said_length=copy(j.said[:],ka.push_text(commit[:min(len(commit),8)],pushed))
     case .Pull:
         pulled:=ka.pull(p,machine,string(j.branch[:j.branch_length]),&changed,progress,cancel) or_return
         j.offline,j.conflicts=pulled.offline,pulled.conflicts
@@ -355,12 +342,12 @@ kai_job_work :: proc(j:^Kai_Job,machine:^remote.Machine) -> vcs.Error {
         j.said_length=copy(j.said[:],fmt.tprintf("The working copy has the files of %s.",commit[:min(len(commit),8)]))
     case .Clone:
         folder:=string(j.folder[:j.folder_length])
-        pulled:=ka.project_clone_folder(j.s,machine,folder,j.team,j.repo,j.types,progress,cancel) or_return
-        j.said_length=copy(j.said[:],fmt.tprintf("%s is in %s: %s came from the team's server.",string(j.name[:j.name_length]),folder,base.bytes_text(pulled.bytes)))
-    case .Publish_Folder:
-        commit,published:=ka.project_publish_folder(j.s,machine,string(j.folder[:j.folder_length]),j.types,context.temp_allocator,progress,cancel) or_return
+        pulled:=ka.project_clone_folder(j.s,machine,folder,j.repo,j.types,progress,cancel) or_return
+        j.said_length=copy(j.said[:],fmt.tprintf("%s is in %s: %s came from the server.",string(j.name[:j.name_length]),folder,base.bytes_text(pulled.bytes)))
+    case .Push_Folder:
+        commit,pushed:=ka.project_push_folder(j.s,machine,string(j.folder[:j.folder_length]),j.types,context.temp_allocator,progress,cancel) or_return
         j.commit_length=copy(j.commit[:],commit)
-        j.said_length=copy(j.said[:],ka.publish_text(commit[:min(len(commit),8)],published))
+        j.said_length=copy(j.said[:],ka.push_text(commit[:min(len(commit),8)],pushed))
     case .Pull_Folder:
         folder:=string(j.folder[:j.folder_length])
         pulled:=ka.project_pull_folder(j.s,machine,folder,j.types,progress,cancel) or_return
@@ -428,7 +415,7 @@ kai_job_poll :: proc(s:^Session) {
         if w:=kai_workspace(s);w!=nil {vcs.workspace_touched(w,nil,false)}
         kai_wrote(s,j.changed[:])
         if st:=s.kai.state;st!=nil {
-            if j.kind==.Publish && j.state==.Done {st.description_length=0}
+            if j.kind==.Push && j.state==.Done {st.description_length=0}
             kai_here_forget(st)
         }
     }

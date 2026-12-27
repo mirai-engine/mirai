@@ -17,6 +17,7 @@ import "mirai:editor/history"
 import "mirai:host"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:platform"
@@ -123,7 +124,7 @@ live_net_init :: proc(t:^testing.T,n:^Live_Net,host,guest:^Live_End,name:string,
     mem.arena_init(&n.frame,n.frame_bytes)
     n.host,n.guest=host,guest
     if !live_end_init(t,host,fmt.tprintf("%s-host",name)) || !live_end_init(t,guest,fmt.tprintf("%s-guest",name)) {return false}
-    link:=remote.Link{team={0=1},repo={0=2}}
+    link:=remote.Link{server="127.0.0.1:9000#0101010101010101010101010101010101010101010101010101010101010101",repo={0=2}}
     networks:=[2]transport.Transport{transport.sim_transport(&n.sim,0),transport.sim_transport(&n.sim,1)}
     if sv!=nil {
         for e,i in ([2]^Live_End{host,guest}) {networks[i]=live_wall(t,&e.wall,sv)}
@@ -208,7 +209,7 @@ only_an_active_host_passes_a_single_build_restart :: proc(t:^testing.T) {
     if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/project.mirai",e.root),[]u8{'x'})==nil) {return}
     build:=Build_State{started_sources=code_fingerprint(e.root)}
     s.build=&build
-    link:=remote.Link{team={0=1},repo={0=2}}
+    link:=remote.Link{server="127.0.0.1:9000#0101010101010101010101010101010101010101010101010101010101010101",repo={0=2}}
     st,err:=collab_start(s,.Host,0,"Ana",link)
     if !testing.expect_value(t,err,Collab_Error.None) {return}
     st.phase,st.link.step,st.link.writes,st.host_key=.Joined,.Open,true,e.key
@@ -231,7 +232,7 @@ only_an_active_host_passes_a_single_build_restart :: proc(t:^testing.T) {
         r:=o.reopen
         switch i {
         case 0: r.device[0]~=1
-        case 1: r.team[0]~=1
+        case 1: r.server_key[0]~=1
         case 2: r.repo[0]~=1
         case 3: r.code[0]~=1
         }
@@ -403,17 +404,18 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.session_open(&se,server,admin.identity),vcs.Error.None) {return}
     defer remote.session_close(&se)
     team,repo:=vcs.random_id(vcs.Team_Id),vcs.random_id(vcs.Repo_Id)
-    if !testing.expect_value(t,remote.team_create(&se,team,"studio","ana","pc",{}),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.repo_set(&se,team,{id=repo,name="game",access=.Team}),vcs.Error.None) {return}
-    secret,ie:=remote.invite_make(&se,team,.Writer,"ben",3600)
+    if _,e:=remote.user_register(&se,"ana","Ana","pc");!testing.expect_value(t,e,vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.team_create(&se,team,"studio","studio"),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.repo_create(&se,{owner=authority.team_owner(team),id=repo,name="game"}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,{.Team,([16]u8)(team)},.Writer,3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
     machine:remote.Machine
     if !testing.expect_value(t,remote.machine_open(&machine,&s.store),vcs.Error.None) {return}
     defer remote.machine_close(&machine)
     testing.expect_value(t,remote.machine_profile_set(&machine,"ben","desk"),vcs.Error.None)
-    _,je:=remote.machine_join(&machine,remote.invite_text(server,team,secret))
+    _,je:=remote.machine_invite_redeem(&machine,server,secret,"ben","Ben","desk")
     if !testing.expect_value(t,je,vcs.Error.None) {return}
-    link:=remote.Link{team=team,repo=repo}
+    link:=remote.Link{server=server,repo=repo}
     hs,he:=collab_start(&host.s,.Host,0,"Ana",link,live_wall(t,&host.wall,&sv))
     if !testing.expect_value(t,he,Collab_Error.None) {return}
     hs.revision={0=7}
@@ -421,7 +423,7 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     hs.link.hub.claim,_=transport.identity_sign(host.seed,hs.pair.public,vcs.PROTOCOL)
     collab_host_ready(&host.s,hs)
     if !testing.expect_value(t,remote.watch(&se,team),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.live_open(&se,team,repo,hs.revision,hs.pair.public),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.live_open(&se,repo,hs.revision,hs.pair.public),vcs.Error.None) {return}
     l:=new(Live_Open,runtime.heap_allocator())
     now:=time.tick_now()
     l^={link=link,host=host.key,revision=hs.revision,started=now,stage=now,client=1}
@@ -468,7 +470,7 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
         _,e:=remote.event_wait(&se,10*time.Millisecond)
         if !testing.expect_value(t,e,vcs.Error.None) {return}
         if c.pending==nil {continue}
-        peers,pe:=remote.presence(&se,team,repo)
+        peers,pe:=remote.presence(&se,repo)
         if !testing.expect_value(t,pe,vcs.Error.None) {return}
         for p in peers {if p.key==guest.key && p.connections!=0 {watching=true}}
     }
@@ -489,7 +491,7 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     stale.node=l.session
     testing.expect(t,!live_reopened({stale},l) && !live_reopened({stale,fresh},l))
     testing.expect(t,!live_reopened({{host=guest.key,repo=repo,node=other.public}},l))
-    if !testing.expect_value(t,remote.live_open(&se,team,repo,l.revision,other.public),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.live_open(&se,repo,l.revision,other.public),vcs.Error.None) {return}
     check:remote.Session
     if !testing.expect_value(t,remote.session_open(&check,server,machine.identity),vcs.Error.None) {return}
     defer remote.session_close(&check)
@@ -498,14 +500,14 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     mem.arena_init(&arena,make([]u8,4<<20,context.temp_allocator))
     context.temp_allocator=mem.arena_allocator(&arena)
     next:=Live_Open{host=l.host,started=time.tick_now()}
-    job:=Collab_Link{previous=l,prepare=&next,team=team,repo=repo}
+    job:=Collab_Link{previous=l,prepare=&next,server_key=sv.identity.key,repo=repo}
     list,why:=live_reopen_wait(&job,&check)
     testing.expectf(t,len(list)==1 && list[0]==fresh && why=="","%s",why)
     next.started=time.tick_add(time.tick_now(),-LIVE_REOPEN_WAIT)
     _,why=live_reopen_wait(&job,&check)
     testing.expect(t,strings.contains(why,"in time"))
     remote.session_close(&check)
-    if !testing.expect_value(t,remote.member_set(&se,team,{key=guest.key,role=.None,name="ben",device="desk"}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.team_member_remove(&se,team,machine.user_id),vcs.Error.None) {return}
     if !testing.expect_value(t,remote.session_open(&check,server,machine.identity),vcs.Error.None) {return}
     next.started=time.tick_now()
     _,why=live_reopen_wait(&job,&check)
@@ -706,18 +708,19 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     defer remote.machine_close(&member)
     testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
     testing.expect_value(t,remote.machine_profile_set(&member,"Ben","Desk"),vcs.Error.None)
-    team,oe:=remote.machine_team_create(&admin,server,"studio",{})
+    if !testing.expect_value(t,remote.machine_login(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
+    team,oe:=remote.machine_team_create(&admin,"studio","studio")
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:vcs.Repo
     if !testing.expect_value(t,vcs.repo_create(&repo,&host.s.store,admin.identity,vcs.random_id(vcs.Workspace_Id)),vcs.Error.None) {return}
     defer vcs.repo_close(&repo)
     se:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&admin,team,&se),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&admin,&se),vcs.Error.None) {return}
     defer remote.session_close(&se)
-    if !testing.expect_value(t,remote.repo_set(&se,team,{id=repo.id,name="game",access=.Team}),vcs.Error.None) {return}
-    secret,ie:=remote.invite_make(&se,team,.Writer,"Ben",3600)
+    if !testing.expect_value(t,remote.repo_create(&se,{owner=authority.team_owner(team),id=repo.id,name="game"}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,{.Team,([16]u8)(team)},.Writer,3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
-    _,je:=remote.machine_join(&member,remote.invite_text(server,team,secret))
+    _,je:=remote.machine_invite_redeem(&member,server,secret,"ben","Ben","desk")
     if !testing.expect_value(t,je,vcs.Error.None) {return}
 
     // Distinct names keep the snapshot above a reliable channel window
@@ -737,7 +740,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     hs,gs:=collab_state(&host.s),collab_state(&guest.s)
     for st in ([2]^Collab_State{hs,gs}) {
         st.link^={}
-        st.team,st.repo,st.revision=team,repo.id,vcs.repo_working(&repo)
+        st.server_key,st.repo,st.revision=sv.identity.key,repo.id,vcs.repo_working(&repo)
     }
     hs.asked=hs.revision
     gs.host_key,gs.phase=host.key,.Connecting
@@ -1478,7 +1481,8 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
     if !testing.expect_value(t,remote.machine_open(&admin,&host_store),vcs.Error.None) {return}
     defer remote.machine_close(&admin)
     testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
-    team,oe:=remote.machine_team_create(&admin,server,"studio",{})
+    if !testing.expect_value(t,remote.machine_login(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
+    team,oe:=remote.machine_team_create(&admin,"studio","studio")
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
 
     // Host creates a real Kai project with a large shared asset (64 KiB) and a host-only asset.
@@ -1493,9 +1497,9 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
     hp:=new(ka.Project,a)
     if !testing.expect_value(t,ka.project_create(hp,host_dir,&host_store),vcs.Error.None) {return}
     defer ka.project_close(hp)
-    link,le:=ka.project_join(hp,&admin,team,.Team)
+    link,le:=ka.project_join(hp,&admin,authority.team_owner(team),.Private)
     if !testing.expect_value(t,le,vcs.Error.None) {return}
-    base_rev,_,pe:=ka.publish(hp,&admin,{closing="base"},nil)
+    base_rev,_,pe:=ka.push(hp,&admin,{closing="base"},nil)
     if !testing.expect_value(t,pe,vcs.Error.None) {return}
 
     // Host advances onto a feature branch (backed up as device head, NOT main).
@@ -1528,24 +1532,24 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
         testing.expect_value(t,remote.machine_profile_set(&gteam,"Ben",c.name),vcs.Error.None)
 
         ase:remote.Session
-        if !testing.expect_value(t,remote.machine_connect(&admin,team,&ase),vcs.Error.None) {return}
-        secret,ie:=remote.invite_make(&ase,team,.Writer,"Ben",3600)
+        if !testing.expect_value(t,remote.machine_connect(&admin,&ase),vcs.Error.None) {return}
+        secret,ie:=remote.invite_make(&ase,{.Team,([16]u8)(team)},.Writer,3600)
         remote.session_close(&ase)
         if !testing.expect_value(t,ie,vcs.Error.None) {return}
-        _,je:=remote.machine_join(&gteam,remote.invite_text(server,team,secret))
+        _,je:=remote.machine_invite_redeem(&gteam,server,secret,gteam.device,"Ben",gteam.device)
         if !testing.expect_value(t,je,vcs.Error.None) {return}
 
         local_dir:=project.path(folder,fmt.tprintf("%s-local",c.name),allocator=a)
-        if _,ce:=ka.project_clone_folder(&gstore,&gteam,local_dir,team,link.repo);!testing.expect_value(t,ce,vcs.Error.None) {return}
+        if _,ce:=ka.project_clone_folder(&gstore,&gteam,local_dir,link.repo);!testing.expect_value(t,ce,vcs.Error.None) {return}
         gp:=new(ka.Project,a)
         if !testing.expect_value(t,ka.project_open(gp,local_dir,&gstore),vcs.Error.None) {return}
         defer ka.project_close(gp)
         if c.ahead {
             // Pull host's branch first, then add an unpushed local commit on top so guest is strictly ahead.
             gse_pre:remote.Session
-            if !testing.expect_value(t,remote.machine_connect(&gteam,team,&gse_pre),vcs.Error.None) {return}
-            testing.expect_value(t,remote.pull_graph(&gse_pre,&gstore,team,link.repo,host_rev,nil),vcs.Error.None)
-            testing.expect_value(t,remote.fetch_files(&gse_pre,&gstore,team,link.repo,host_rev),vcs.Error.None)
+            if !testing.expect_value(t,remote.machine_connect(&gteam,&gse_pre),vcs.Error.None) {return}
+            testing.expect_value(t,remote.pull_graph(&gse_pre,&gstore,link.repo,host_rev,nil),vcs.Error.None)
+            testing.expect_value(t,remote.fetch_files(&gse_pre,&gstore,link.repo,host_rev),vcs.Error.None)
             remote.session_close(&gse_pre)
             _,sw_err:=ka.switch_to(gp,&gteam,{parents={host_rev},onto="main"},nil)
             if !testing.expect_value(t,sw_err,vcs.Error.None) {return}
@@ -1559,7 +1563,7 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
 
         // Join host_rev into a disposable live checkout with exclude={"assets"}.
         gse:remote.Session
-        if !testing.expect_value(t,remote.machine_connect(&gteam,team,&gse),vcs.Error.None) {return}
+        if !testing.expect_value(t,remote.machine_connect(&gteam,&gse),vcs.Error.None) {return}
         defer remote.session_close(&gse)
         prog:remote.Progress
         gse.progress=&prog
@@ -1570,8 +1574,8 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
         record:vcs.Tree_Export
         defer vcs.export_free(&record)
         exclude:=[1]string{ASSETS_FOLDER}
-        if !testing.expect_value(t,remote.export_revision(&gse,&gstore,team,link.repo,host_rev,live_dir,nil,&record,have={local_working},exclude=exclude[:]),vcs.Error.None) {return}
-        if !testing.expect_value(t,live_assets_fetch(&gse,&gstore,team,link.repo,host_rev,ASSETS_FOLDER),vcs.Error.None) {return}
+        if !testing.expect_value(t,remote.export_revision(&gse,&gstore,link.repo,host_rev,live_dir,nil,&record,have={local_working},exclude=exclude[:]),vcs.Error.None) {return}
+        if !testing.expect_value(t,live_assets_fetch(&gse,&gstore,link.repo,host_rev,ASSETS_FOLDER),vcs.Error.None) {return}
 
         // Verify shared 64 KiB asset was reused from store (not re-downloaded).
         downloaded:=sync.atomic_load(&prog.bytes)
@@ -1594,12 +1598,12 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
     }
 
     // Missing local project case: guest has shared_payload already in its store (e.g. from another project),
-    // does NOT have this repo locally, and clones it on join (including an unpublished-main fallback repo!).
-    for unpublished in ([2]bool{false,true}) {
-        tag:="unpublished" if unpublished else "published"
+    // does NOT have this repo locally, and clones it on join (including an unpushed-main fallback repo!).
+    for unpushed in ([2]bool{false,true}) {
+        tag:="unpushed" if unpushed else "published"
         target_repo:=link.repo
         target_rev:=host_rev
-        if unpublished {
+        if unpushed {
             unpub_dir:=project.path(folder,"unpub-host",allocator=a)
             testing.expect_value(t,os.make_directory_all(project.path(unpub_dir,"game",allocator=a)),nil)
             testing.expect_value(t,os.make_directory_all(project.path(unpub_dir,"assets",allocator=a)),nil)
@@ -1609,7 +1613,7 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
             up:=new(ka.Project,a)
             if !testing.expect_value(t,ka.project_create(up,unpub_dir,&host_store),vcs.Error.None) {return}
             defer ka.project_close(up)
-            ulink,ule:=ka.project_join(up,&admin,team,.Team)
+            ulink,ule:=ka.project_join(up,&admin,authority.team_owner(team),.Private)
             if !testing.expect_value(t,ule,vcs.Error.None) {return}
             target_repo=ulink.repo
             target_rev=vcs.repo_working(&up.workspace.repo)
@@ -1628,15 +1632,15 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
         defer remote.machine_close(&gteam)
         testing.expect_value(t,remote.machine_profile_set(&gteam,"Ben",tag),vcs.Error.None)
         ase:remote.Session
-        if !testing.expect_value(t,remote.machine_connect(&admin,team,&ase),vcs.Error.None) {return}
-        secret,ie:=remote.invite_make(&ase,team,.Writer,"Ben",3600)
+        if !testing.expect_value(t,remote.machine_connect(&admin,&ase),vcs.Error.None) {return}
+        secret,ie:=remote.invite_make(&ase,{.Team,([16]u8)(team)},.Writer,3600)
         remote.session_close(&ase)
         if !testing.expect_value(t,ie,vcs.Error.None) {return}
-        _,je:=remote.machine_join(&gteam,remote.invite_text(server,team,secret))
+        _,je:=remote.machine_invite_redeem(&gteam,server,secret,gteam.device,"Ben",gteam.device)
         if !testing.expect_value(t,je,vcs.Error.None) {return}
 
         clone_dir:=project.path(folder,fmt.tprintf("missing-%s-cloned",tag),allocator=a)
-        pulled,ce:=ka.project_clone_folder(&gstore,&gteam,clone_dir,team,target_repo,fallback=target_rev)
+        pulled,ce:=ka.project_clone_folder(&gstore,&gteam,clone_dir,target_repo,fallback=target_rev)
         if !testing.expect_value(t,ce,vcs.Error.None) {return}
         testing.expectf(t,pulled.bytes<i64(len(shared_payload)),"%s clone reused pre-seeded store object (pulled=%d)",tag,pulled.bytes)
         testing.expect(t,os.is_file(project.path(clone_dir,project.PROJECT_FILE,allocator=a)))

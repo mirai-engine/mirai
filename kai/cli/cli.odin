@@ -10,7 +10,6 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import vcs "mirai:kai"
-import "mirai:kai/authority"
 import "mirai:kai/client"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
@@ -53,21 +52,10 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     if e:=remote.machine_open(&t,&s);e!=.None {return fail_why(verb,&t)}
     defer remote.machine_close(&t)
     switch verb {
-    case "team","clone","publish","pull","lock","branch","status","log","switch","merge","commit","drop","heads","wip-push","wip-pull","watch","artifacts","server-stats": remote.machine_renew(&t)
-    }
-    positionals:=a.positionals[:]
-    switch verb {
+    case "login","join","whoami": return cmd_account(verb,&t,&a)
     case "team": return cmd_team(&t,&a)
-    case "join":
-        team,e:=remote.machine_join(&t,positionals[0])
-        if e!=.None {return fail_why(verb,&t)}
-        o,_,_:=remote.machine_team(&t,team)
-        role,_:=authority.team_role(&o,t.identity.key)
-        fmt.printfln("This machine is in team %s as %s: "+vcs.PROGRAM+" clone %s <repository> takes a repository of it.",o.name,client.role_text(role),o.name)
-        return 0
     case "clean": return cmd_clean(&s,&t,setup.cache,&a)
     case "clone": return cmd_clone(&t,&a)
-    case "server-stats": return cmd_server_stats(&t,&a)
     }
     root:=client.path_absolute(a.folder)
     if !os.is_dir(root) {
@@ -115,7 +103,7 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     if code!=0 {return code}
     if w.waiting!="" {fmt.fprintfln(said_to(&a),"The files of the working copy are not all written: %s.",w.waiting)}
     switch verb {
-    case "status","commit","publish","wip-push":
+    case "status","commit","push":
         if skipped:=client.skipped_text(w);skipped!="" && .Ignored not_in a.flags {fmt.fprintln(said_to(&a),skipped)}
     }
     return code
@@ -196,53 +184,68 @@ fail_said :: proc(command:string,e:vcs.Error,why:string,w:^vcs.Workspace=nil) ->
     return 1
 }
 
-// Reads team from its server, with the refs of its repositories when refs is
-// set: what is shown after it is what the server holds now. When the server
-// does not answer it says so, and what it said last is shown.
 @(private)
-team_fresh :: proc(t:^remote.Machine,id:vcs.Team_Id,refs:bool) {
-    server,e:=remote.machine_server(t,id)
-    if e!=.None {return}
-    se:remote.Session
-    if client.team_connect(t,id,&se)!=.None {
-        fmt.eprintfln("%s; this is what it said last.",t.why)
-        return
+refresh_account :: proc(t:^remote.Machine) -> vcs.Error {
+    if t.user_id=={} {
+        t.why="sign in with "+vcs.PROGRAM+" login first"
+        return .Unauthorized
     }
+    se:remote.Session
+    remote.machine_connect(t,&se) or_return
     defer remote.session_close(&se)
-    o,oe:=remote.machine_team_refresh(t,&se,id,server)
-    if oe!=.None || !refs {return}
-    for r in o.repos {remote.machine_refs_sync(t,&se,id,r.id)}
+    return remote.machine_refresh(t,&se)
 }
 
-// kai clone <team> <repository> [folder]: a repository of a team into a
-// new workspace on main, in folder or in one of the repository's name here.
-// With a token (--token, or the environment's) this machine needs to be in no
-// team: the token says which it opens.
+// A bare name searches the whole account. With two words, prefer a known
+// repository and destination, otherwise try the owner and repository form.
 @(private)
 cmd_clone :: proc(t:^remote.Machine,a:^Args) -> int {
-    positionals,only:=a.positionals[:],a.only[:]
-    // What asks the server after this reads the token where a build machine keeps it.
-    if a.token!="" && os.set_env(client.TOKEN_ENV,a.token)!=nil {
-        fmt.eprintfln(vcs.PROGRAM+" clone: the token could not be used: set %s to it",client.TOKEN_ENV)
-        return 1
+    args:=a.positionals[:]
+    env,set:=os.lookup_env(client.TOKEN_ENV,context.temp_allocator)
+    token:=a.token!=""?a.token:env
+    if a.token!="" {
+        if os.set_env(client.TOKEN_ENV,token)!=nil {return 1}
     }
-    team,oe:=client.team_find(t,positionals[0])
-    if token,_:=os.lookup_env(client.TOKEN_ENV,context.temp_allocator);a.token!="" || (oe!=.None && token!="") {
-        if _,te:=client.token_take(t,token);te!=.None {return fail_why("clone",t)}
-        team,oe=client.team_find(t,positionals[0])
+    defer if a.token!="" {
+        if set {os.set_env(client.TOKEN_ENV,env)} else {os.unset_env(client.TOKEN_ENV)}
     }
-    if oe!=.None {return fail_why("clone",t)}
-    team_fresh(t,team,false)
-    repo,re:=client.repo_find(t,team,positionals[1])
-    if re!=.None {return fail_why("clone",t)}
-    o,_,_:=remote.machine_team(t,team)
-    root:=client.path_absolute(len(positionals)==3?positionals[2]:repo.name)
+    if token!="" {
+        if _,e:=client.token_take(t,token);e!=.None {return fail_why("clone",t,e)}
+    } else if t.user_id!={} {
+        if e:=refresh_account(t);e!=.None {return fail_why("clone",t,e)}
+    } else {t.server=vcs.default_server(t.allocator)}
+    owner,name,folder:="",args[0],""
+    if len(args)>1 {folder=args[1]}
+    if i:=strings.index_byte(name,'/');i>=0 {
+        if i==0 || i+1==len(name) {return usage_refuse()}
+        owner,name=name[:i],name[i+1:]
+    } else if len(args)>=2 {
+        _,e:=client.repo_find(t,"",name)
+        if len(args)==3 || e!=.None {
+            owner,name,folder=name,args[1],len(args)==3?args[2]:""
+        }
+    }
+    owner=strings.trim_prefix(owner,"@")
+    t.why=""
+    repo,re:=client.repo_find(t,owner,name)
+    if re!=.None && owner!="" && token=="" {
+        se:remote.Session
+        if e:=remote.machine_connect(t,&se);e!=.None {return fail_why("clone",t,e)}
+        defer remote.session_close(&se)
+        if ids,e:=remote.repo_list(&se,owner);e==.None {
+            for id in ids {remote.machine_repo_refresh(t,&se,id)}
+            repo,re=client.repo_find(t,owner,name)
+        }
+    }
+    if re!=.None {return fail_why("clone",t,re)}
+    t.why=""
+    root:=client.path_absolute(folder!=""?folder:repo.name)
     x:=Transfer{out=os.stdout}
     transfer_start(&x,"cloning")
-    _,e:=client.project_clone_folder(t.store,t,root,team,repo.id,a.host,&x.progress,only=only)
+    _,e:=client.project_clone_folder(t.store,t,root,repo.id,a.host,&x.progress,only=a.only[:])
     transfer_stop(&x)
-    if e!=.None {return fail_why("clone",t)}
-    fmt.printfln("%s holds %s of %s's repository %s%s.",root,vcs.BRANCH_DEFAULT,o.name,positionals[1],len(only)>0?", the files of the paths it was given alone: "+vcs.PROGRAM+" only takes more":"")
+    if e!=.None {return fail_why("clone",t,e)}
+    fmt.printfln("Cloned %s/%s into %s.",client.owner_handle(t,&repo),repo.name,root)
     return 0
 }
 
@@ -250,15 +253,30 @@ cmd_clone :: proc(t:^remote.Machine,a:^Args) -> int {
 // fetched files past --cache-max and sweeps it.
 @(private)
 cmd_clean :: proc(s:^store.Store,t:^remote.Machine,cache:store.Cache_Policy,a:^Args) -> int {
+    retired:=0
+    if .Remote in a.flags {
+        p:=new(client.Project,context.temp_allocator)
+        root:=client.path_absolute(a.folder)
+        if e:=client.project_open(p,root,s,a.host);e!=.None {return fail_error("clean",e)}
+        defer client.project_close(p)
+        n,e:=client.heads_retire(p,t,len(a.positionals)==0?"all":a.positionals[0])
+        if e!=.None {return fail_why("clean",t,e)}
+        retired=n
+        if .Json not_in a.flags {fmt.printfln("Retired %d remote backups.",n)}
+        if !a.cache_given {
+            if .Json in a.flags {return print_report(struct {retired:int}{n})}
+            return 0
+        }
+    }
     cleaned,pe:=client.clean(s,t,time.now()._nsec,cache,a.cache_max)
     if pe!=.None {return fail_error("clean",pe)}
-    if .Json in a.flags {return print_report(client.clean_report(&cleaned))}
+    if .Json in a.flags {return print_report(client.clean_report(&cleaned,retired))}
     result:=cleaned.swept
     if result.busy {
         fmt.println("Another process writes the store: the sweep runs again later.")
         return 0
     }
-    if cleaned.evicted>0 {fmt.printfln("Gave up %d files of published versions no workspace holds on disk (%s): their servers hold them, and a switch or a restore brings them again.",cleaned.evicted,base.bytes_text(cleaned.evicted_bytes))}
+    if cleaned.evicted>0 {fmt.printfln("Gave up %d files of pushed versions no workspace holds on disk (%s): their servers hold them, and a switch or a restore brings them again.",cleaned.evicted,base.bytes_text(cleaned.evicted_bytes))}
     if cleaned.unasked>0 {fmt.printfln("The files of %d %s stay, whose server does not answer.",cleaned.unasked,cleaned.unasked==1?"repository":"repositories")}
     days:=vcs.OP_RETENTION/i64(24*time.Hour)
     if result.chunks==0 && result.packs==0 {

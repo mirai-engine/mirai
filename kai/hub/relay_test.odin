@@ -106,8 +106,8 @@ a_host_and_its_guest_meet_and_go_by_the_relay_only_when_there_is_one :: proc(t:^
         testing.expect(t,live_ends_run(ends,2*time.Second,proc(ends:[]^Live_End) -> bool {return ends[0].reached>0 && ends[1].reached>0}),"both reach the server")
         testing.expect_value(t,remote.watch(&x.ana.l,x.team),kai.Error.None)
         testing.expect_value(t,remote.watch(&x.cai.l,x.team),kai.Error.None)
-        testing.expect_value(t,remote.live_open(&x.ana.l,x.team,x.repo,{0=1},host.pair.public),kai.Error.None)
-        met,je:=remote.live_join(&x.cai.l,x.team,x.repo,x.ana.identity.key,guest.pair.public)
+        testing.expect_value(t,remote.live_open(&x.ana.l,x.repo,{0=1},host.pair.public),kai.Error.None)
+        met,je:=remote.live_join(&x.cai.l,x.repo,x.ana.identity.key,guest.pair.public)
         testing.expect(t,je==.None && met.node==host.pair.public)
         event,seen:=live_event(&x.ana.l,.Session_Meet)
         if !testing.expect(t,seen && event.guest.node==guest.pair.public,"the host is told of the guest") {return}
@@ -121,7 +121,7 @@ a_host_and_its_guest_meet_and_go_by_the_relay_only_when_there_is_one :: proc(t:^
         testing.expectf(t,host.relayed==c.relay && guest.relayed==c.relay,"%s: relayed %v %v",c.name,host.relayed,guest.relayed)
         if !c.relay {continue}
         // Who leaves the team is carried no more.
-        testing.expect_value(t,remote.member_remove(&x.ana.l,x.team,x.cai.identity.key),kai.Error.None)
+        testing.expect_value(t,remote.team_member_remove(&x.ana.l,x.team,test_user(&x.cai.l)),kai.Error.None)
         live_ends_run(ends,200*time.Millisecond)
         before:=host.got
         transport.message_send(&guest.endpoint,guest.other,1,{8})

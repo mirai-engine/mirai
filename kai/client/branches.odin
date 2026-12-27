@@ -12,11 +12,11 @@ import vcs "mirai:kai"
 // The branches of a project. A workspace is on one, main at first, and its
 // commits move it along (vcs.commit_new); one is open in one workspace of the
 // repository at a time. A name is this machine's branch when it has one, else
-// the one its team shares, and <name>@team is always the shared one. Nothing
-// moves one to the other but a merge (pull) and a publish, which only moves
+// the one on the server, and <name>@remote is always the shared one. Nothing
+// moves one to the other but a merge (pull) and a push, which only moves
 // forward, so neither drops a commit.
 
-TEAM_SUFFIX :: "@team" // after a name: the branch as the team shares it
+REMOTE_SUFFIX :: "@remote" // after a name: the branch on the server
 
 // A branch of the repository, as a list shows it.
 Branch_View :: struct {
@@ -48,6 +48,16 @@ branches :: proc(w:^vcs.Workspace,out:^[dynamic]Branch_View,allocator:=context.t
         if _,e:=append(out,x);e!=nil {return .Out_Of_Memory}
     }
     return .None
+}
+
+// Compare the two tips using the history already brought by refresh.
+branch_relation :: proc(r:^vcs.Repo,at,target:vcs.Revision) -> string {
+    if at==target {return "synced"}
+    id,_:=move_commit(r.s,target)
+    if at=={} || vcs.graph_extend(&r.graph,r.s,{at,target})!=.None {return fmt.tprintf("remote %s",id)}
+    if vcs.graph_is_ancestor(&r.graph,target,at) {return fmt.tprintf("ahead of remote %s",id)}
+    if vcs.graph_is_ancestor(&r.graph,at,target) {return fmt.tprintf("behind remote %s",id)}
+    return fmt.tprintf("diverged from remote %s",id)
 }
 
 // The branch w is on, "" when on none.
@@ -111,7 +121,7 @@ branch_at :: proc(w:^vcs.Workspace,revision:vcs.Revision) -> (name:string) {
 // The shared branch name of the project's team, as its server said last.
 branch_shared :: proc(p:^Project,t:^remote.Machine,name:string) -> (target:vcs.Revision,found:bool) {
     l:=remote.machine_link_of(t,p.workspace.repo.id) or_return
-    return remote.machine_branch(t,l.team,l.repo,strings.trim_suffix(name,TEAM_SUFFIX))
+    return remote.machine_branch(t,l.repo,strings.trim_suffix(name,REMOTE_SUFFIX))
 }
 
 @(private)
@@ -151,40 +161,47 @@ branch_new :: proc(p:^Project,t:^remote.Machine,name:string) -> vcs.Error {
         return .Invalid_Argument
     }
     if target,shared:=branch_shared(p,t,name);shared && !reaches(r.s,c.parents,target) {
-        t.why=fmt.tprintf("the team shares a branch %s with commits this one does not hold: "+vcs.PROGRAM+" switch %s goes onto it",name,name)
+        t.why=fmt.tprintf("the server has a branch %s with commits this one does not hold: "+vcs.PROGRAM+" switch %s goes onto it",name,name)
         return .Invalid_Argument
     }
     return branch_said(w,t,vcs.branch_new(r,name))
 }
 
 // Removes the branch name of this machine. Its commits stay in the log; its
-// backup on the team's server ends (branch_removed_text says so), but for what
+// backup on the server ends (branch_removed_text says so), but for what
 // another line holds.
 branch_remove :: proc(p:^Project,t:^remote.Machine,name:string) -> (backup:Backup_End,error:vcs.Error) {
     w:=&p.workspace
     r:=&w.repo
     snapshot_said(w,t) or_return
+    if vcs.view_branch(&r.view,name)==nil {
+        refresh(p,t)
+        if _,shared:=branch_shared(p,t,name);shared {
+            t.why=fmt.tprintf("%s is only on the server; use --remote to remove it",name)
+            return {},.Invalid_Argument
+        }
+    }
     at:=branch_take(w,t,name) or_return
     return backup_end(r.s,t,r.id,at),.None
 }
 
 // Removes the branch name of the repository of l from its team, for one nobody
 // goes on with: what it says, in the temp allocator. Refused when main lacks
-// commits of it, unless force says so, and when someone published to it since
+// commits of it, unless force says so, and when someone pushed to it since
 // it was looked at.
 team_branch_remove :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,name:string,force:bool,cancel:^bool=nil) -> (said:string,error:vcs.Error) {
     if name==vcs.BRANCH_DEFAULT {
-        t.why="main stays: it is what the team starts from"
+        t.why="main stays: it is the default branch on the server"
         return "",.Invalid_Argument
     }
     writer(t,l) or_return
     se:remote.Session
-    remote.machine_connect(t,l.team,&se,cancel) or_return
+    remote.machine_dial(t,l.server,&se,cancel) or_return
     defer remote.session_close(&se)
     refs:=refs_sync(t,&se,l) or_return
     at,main:=authority.refs_branch(&refs,name),authority.refs_branch(&refs,vcs.BRANCH_DEFAULT)
     if at=={} {
-        t.why=fmt.tprintf("the team has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
+        t.why=fmt.tprintf("the server has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
         return "",.Invalid_Argument
     }
     g:vcs.Graph_Index
@@ -192,18 +209,18 @@ team_branch_remove :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,name:s
     held:=main!={} && vcs.graph_extend(&g,s,{main,at})==.None && vcs.graph_is_ancestor(&g,at,main)
     commit,_:=move_commit(s,at)
     if !held && !force {
-        t.why=fmt.tprintf("main does not hold all of %s%s, which is at %s: merge it first, or remove it all the same with --force (force in kai.branch)",name,TEAM_SUFFIX,commit)
+        t.why=fmt.tprintf("main does not hold all of %s on the server at %s. Merge it first or remove it with --remote --remove --force",name,commit)
         return "",.Invalid_Argument
     }
-    remote.machine_refs_end(t,l.team,l.repo,nil,name) or_return
-    m,e:=remote.branch_move(&se,l.team,l.repo,name,at,{},force)
+    remote.machine_refs_end(t,l.repo,nil,name) or_return
+    m,e:=remote.branch_move(&se,l.repo,name,at,{},force)
     if e!=.None {return "",remote.machine_said(t,&se,e)}
-    remote.machine_refs_sync(t,&se,l.team,l.repo)
+    remote.machine_refs_sync(t,&se,l.repo)
     if m.held!={} {
-        t.why=fmt.tprintf("someone published to %s meanwhile: look at it and remove it again",name)
+        t.why=fmt.tprintf("someone pushed to %s meanwhile: look at it and remove it again",name)
         return "",.Stale
     }
-    return fmt.tprintf("Removed %s from the team, where it was at %s%s.",name,commit,held?": main holds all of it":", with commits main lacks"),.None
+    return fmt.tprintf("Removed %s from the server, where it was at %s%s.",name,commit,held?": main holds all of it":", with commits main lacks"),.None
 }
 
 // Keeps the branch name of this machine when main takes it in, or no longer.
@@ -225,15 +242,15 @@ team_branch_protect :: proc(t:^remote.Machine,l:remote.Link,name:string,on:bool,
         return .Invalid_Argument
     }
     se:remote.Session
-    remote.machine_connect(t,l.team,&se,cancel) or_return
+    remote.machine_dial(t,l.server,&se,cancel) or_return
     defer remote.session_close(&se)
-    e:=remote.branch_protect(&se,l.team,l.repo,name,on)
+    e:=remote.branch_protect(&se,l.repo,name,on)
     if e==.Missing {
-        t.why=fmt.tprintf("the team has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
+        t.why=fmt.tprintf("the server has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
         return e
     }
     if e!=.None {return remote.machine_said(t,&se,e)}
-    _,e=remote.machine_refs_sync(t,&se,l.team,l.repo)
+    _,e=remote.machine_refs_sync(t,&se,l.repo)
     return e
 }
 
@@ -242,7 +259,7 @@ branch_removed_text :: proc(name:string,backup:Backup_End) -> string {
     switch backup {
     case .None:
     case .Ended: return fmt.tprintf("Removed branch %s: its commits stay in "+vcs.PROGRAM+" log. Its backup on the server ends too; "+vcs.PROGRAM+" undo brings the branch back, and the next backup sends it again.",name)
-    case .Unsaid: return fmt.tprintf("Removed branch %s: its commits stay in "+vcs.PROGRAM+" log. The team's server did not answer, so its backup may stay there: once it answers, "+vcs.PROGRAM+" undo and removing the branch again ends it.",name)
+    case .Unsaid: return fmt.tprintf("Removed branch %s: its commits stay in "+vcs.PROGRAM+" log. The server did not answer, so its backup may stay there: once it answers, "+vcs.PROGRAM+" undo and removing the branch again ends it.",name)
     }
     return fmt.tprintf("Removed branch %s: its commits stay in "+vcs.PROGRAM+" log, and "+vcs.PROGRAM+" undo brings it back.",name)
 }
@@ -316,7 +333,7 @@ switch_plan :: proc(p:^Project,t:^remote.Machine,name:string) -> (plan:Switch_Pl
         if vcs.branch_name_valid(name) {t.why=fmt.tprintf("there is no branch or commit %q: "+vcs.PROGRAM+" branch %s starts a branch of that name here",name,name)}
         return {},e
     }
-    if _,shared:=branch_shared(p,t,name);shared && !strings.has_suffix(name,TEAM_SUFFIX) {
+    if _,shared:=branch_shared(p,t,name);shared && !strings.has_suffix(name,REMOTE_SUFFIX) {
         branch_name_check(t,name) or_return
         plan.onto=name
     } else {
@@ -401,6 +418,9 @@ branch_close :: proc(p:^Project,t:^remote.Machine,name:string) -> (said:string,e
             folder=cut_folder
             kept=vcs.workspace_closed(r,id,folder) or_return
             left=folder_left(folder)
+        }
+        if !os.exists(folder) && folder==folder_real(cow_workspace_path(r.s,w.root,r.id,name,p.host)) {
+            os.remove(os.dir(folder)) // only succeeds when empty
         }
         vcs.repo_refresh(r) or_return
         b:=strings.builder_make(context.temp_allocator)

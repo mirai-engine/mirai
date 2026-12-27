@@ -1,7 +1,6 @@
 package hub
 
 import "core:crypto"
-import "core:fmt"
 import "core:net"
 import "core:sync"
 import "core:thread"
@@ -22,6 +21,7 @@ Slot :: struct {
     c:^kai.Conn,       // once admitted
     watching:bool,
     watch_team:kai.Team_Id,
+    watch_repo:kai.Repo_Id,
     watch_user:kai.Principal_Id,
     watch_id:u32,
     outbox:^Outbox,    // a watcher's events, which its own thread sends
@@ -52,9 +52,8 @@ Standing :: struct {
     read:time.Tick,
     member:bool,
     role:kai.Role,      // in the team; None for who is no member
-    listed:bool,        // the team lists repo
-    repo_role:kai.Role, // in repo: authority.team_repo_role
-    peer:bool,          // it has a role of its own there: authority.team_repo_peer
+    repo_role:kai.Role, // in repo: authority.repo_role
+    peer:bool,          // it has a role of its own there: authority.repo_is_member
 }
 
 // The standing of the session's device in team, and in repo when it names
@@ -65,16 +64,21 @@ Standing :: struct {
 session_standing :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id={}) -> (x:Standing,found:bool) {
     x=se.standing
     if x.team==team && x.read!={} && time.tick_since(x.read)<ROLE_SECONDS*time.Second && (repo=={} || repo==x.repo) {return x,true}
-    o,e:=authority.team_read(se.sv.backing,team)
-    if e!=.None {return {},false}
+    b:=se.sv.backing
+    user:=authority.user_of(b,se.key)
+    o,e:=authority.team_read(b,team)
+    if e!=.None && repo=={} {return {},false}
     x={team=team,repo=repo,read=time.tick_now()}
-    x.role,x.member=authority.team_role(&o,se.key)
-    if x.member {caller_admit(se,true)}
+    x.role=authority.team_role(&o,user)
+    x.member=x.role!=.None
     if repo!={} {
-        _,x.listed=authority.team_repo(&o,repo)
-        x.repo_role=authority.team_repo_role(&o,repo,se.key)
-        x.peer=authority.team_repo_peer(&o,repo,se.key)
+        doc,re:=authority.repo_read(b,repo)
+        if re!=.None || kai.Team_Id(doc.owner.id)!=team {return {},false}
+        x.repo_role=authority.repo_grant(&doc,user,x.role)
+        x.peer=x.repo_role!=.None
+        if !x.peer && doc.visibility==.Public {x.repo_role=.Reader}
     }
+    if x.member || x.peer {caller_admit(se)}
     se.standing=x
     now:=time.now()._nsec
     for &t in se.tokens {
@@ -126,6 +130,7 @@ event_put :: proc(x:^Slot,team:kai.Team_Id,kind:kai.Event_Kind,parts:..[]u8) -> 
     copy(b[2:],id[:])
     b[6]=u8(kind)
     o:=team
+    if x.watch_repo!={} {o={}}
     copy(b[7:],o[:])
     at:=7+size_of(kai.Team_Id)
     for p in parts {
@@ -255,22 +260,31 @@ watch_end :: proc(se:^Caller) {
 // its members now that the team did, and of them those that read repo that its
 // refs did. Who was removed since it began to watch is told nothing more.
 @(private)
-server_event :: proc(sv:^Server,team:kai.Team_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
-    o,e:=authority.team_read(sv.backing,team)
-    if e!=.None && kind!=.Team {return}
+server_event :: proc(sv:^Server,team:kai.Team_Id,kind:kai.Event_Kind,repo:kai.Repo_Id,event:HTTP_Event=.refs) {
+    if kind==.Refs {http_notify(sv,repo,event)}
+    b:=sv.backing
+    o,_:=authority.team_read(b,team)
+    doc:authority.Repo
+    if repo!={} {doc,_=authority.repo_read(b,repo)}
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
     if kind==.Team {ddc_prune(sv,team,&o)}
     r:=repo
     for &x in sv.slots {
         if x.c==nil || x.watch_team!=team {continue}
-        if kind==.Team && x.live.host!=nil && (e!=.None || !live_allowed(&o,&x)) {live_leave(sv,&x)}
-        if e!=.None {continue}
-        if _,member:=authority.team_role(&o,x.c.peer);!member {continue}
-        if kind==.Refs && authority.team_repo_role(&o,repo,x.c.peer)<.Reader {continue}
-        if kind==.Sessions && !authority.team_repo_peer(&o,repo,x.c.peer) {continue}
+        if x.live.host!=nil && !live_allowed(sv,&x) {live_leave(sv,&x)}
+        if !x.watching {continue}
+        user:=authority.user_of(b,x.c.peer)
+        if kind==.Team {
+            if x.watch_repo!={} || authority.team_role(&o,user)==.None {continue}
+        } else if !watches(&x,team,repo) || !authority.repo_is_member(b,&doc,user) {continue}
         event_put(&x,team,kind,kind==.Refs || kind==.Sessions?r[:]:nil)
     }
+}
+
+@(private)
+watches :: proc(x:^Slot,team:kai.Team_Id,repo:kai.Repo_Id) -> bool {
+    return x.watching && x.watch_team==team && (x.watch_repo=={} || x.watch_repo==repo)
 }
 
 // Serves a request of a session about itself: a token it bears, what it
@@ -294,7 +308,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Rea
         }
         if place<0 {return refuse(se,id,.Busy,"this connection uses as many tokens as it may: open another")}
         se.tokens[place]={team,secret,scopes}
-        caller_admit(se,false)
+        caller_admit(se)
         return answer(se,id,{transmute(u8)scopes})
     case .Note:
         to:=kai.read_value(r,kai.Key)
@@ -302,22 +316,22 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Rea
         bytes:=r.data[r.at:]
         o,e:=authority.team_read(b,team)
         if e!=.None {return settle(se,id,e)}
-        // Between two that know each other: a member of role None knows
-        // only those it works with in a repository (member_knows).
-        if !member_knows(&o,se.key,to) || !member_knows(&o,to,se.key) {return settle(se,id,.Unauthorized)}
+        if !member_knows(b,&o,se.key,to) {return settle(se,id,.Unauthorized)}
         from:=se.key
         delivered:u8
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
-            if x.watch_team!=team || x.c==nil || x.c.peer!=to {continue}
+            if x.watch_repo!={} || x.watch_team!=team || x.c==nil || x.c.peer!=to {continue}
             if event_put(&x,team,.Note,from[:],bytes) && delivered<255 {delivered+=1}
         }
         sync.mutex_unlock(&sv.lock)
         return answer(se,id,{delivered})
-    case .Watch:
+    case .Watch,.Watch_Repo:
+        repo:kai.Repo_Id
+        if kind==.Watch_Repo {repo=kai.read_value(r,kai.Repo_Id)}
         se.standing={}
         if !whole(r) {return false}
-        if x,_:=session_standing(se,team);!x.member {return settle(se,id,.Unauthorized)}
+        if x,_:=session_standing(se,team,repo);repo=={} && !x.member || repo!={} && !x.peer {return settle(se,id,.Unauthorized)}
         if se.outbox!=nil && sv.slots[se.slot].watch_team=={} {
             return settle(se,id,.Invalid_Argument)
         }
@@ -333,6 +347,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Rea
         left:=x.watching && ended_team!=team?ended_team:{}
         first:=x.watching && ended_team==team?false:watchers_of(sv,team,se.key)==0
         ddc_peers_drop(sv,se.slot)
+        x.watch_repo=repo
         x.watching,x.watch_team,x.watch_id,x.outbox=true,team,id,se.outbox
         // What it held and hosted of the team it watched before is not said of this one.
         x.holds_repo,x.holds,x.live.repo={},{},{}

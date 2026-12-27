@@ -1,6 +1,5 @@
 package kai
 
-import "core:slice"
 import "mirai:store"
 import "mirai:transport"
 
@@ -9,6 +8,7 @@ import "mirai:transport"
 // that does not parse ends the connection. Two that speak different ones find
 // it out as they connect (PROTOCOL).
 
+PROTOCOL :: "kai/29"
 KAI_PORT :: 7350 // UDP of a server
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
@@ -25,32 +25,45 @@ Msg :: enum u8 {
     // id, after the Chunks and Lack of a Graph or a Get, which carry it too.
     Ok,            // id, then what the request answers
     Fail,          // id, code u8 (Refusal), then why as text
-    Team_Usage,     // team -> Team_Usage, for a member
-    Team_Create,    // team, name, person, device, operator secret [32]u8
-    Team_Read,      // team -> the team's document as its reader may see it
-    Member_Set,    // team, key, role u8, person, device
-    Member_Remove, // team, key
-    Repo_Set,      // team, repo, access u8, min_role u8, name, count u16 x (key, role u8): the repository as authority.Repo says it
-    Repo_Remove,   // team, repo -> Ok
-    Invite_Make,   // team, role u8, seconds u32, person -> secret [32]u8
-    Invite_Redeem, // team, secret, person, device -> role u8
-    Invite_Drop,   // team, hash
+    User_Register, // handle, name, device, operator [32]u8 -> principal id
+    User_Read,     // -> sized32 User, u16 x team id, u16 x repo id (owned and shared)
+    User_Device_Revoke, // device key
+    Web_Token,     // -> sized one-use token, sized HTTP public origin
+    Pair_Make,     // -> XXXX-XXXX
+    Pair_Redeem,   // code, device -> principal id
+    Repo_Create,   // repo, owner (kind, id), visibility, team access, name
+    Repo_Read,     // repo -> Repo
+    Repo_Update,   // repo, visibility, team access, name
+    Repo_Transfer, // repo, owner
+    Repo_Delete,   // repo
+    Repo_Member_Set,    // repo, user, role
+    Repo_Member_Remove, // repo, user
+    Repo_List,     // handle (empty for caller) -> u16 x repo id
+    Team_Usage,    // team -> Team_Usage
+    Team_Create,   // team, handle, name
+    Team_Read,     // team -> Team
+    Team_Member_Set,    // team, user, role
+    Team_Member_Remove, // team, user
+    Invite_Make,   // kind, scope id, role, seconds u32, max uses u16, label -> XXXX-XXXX-XXXX
+    Invite_Redeem, // code, handle, name, device -> kind, scope id, role
+    Invite_Drop,   // kind, scope id, invite id
+    Watch_Repo,    // repo -> events scoped to this repo
     Token_Make,    // team, scopes u8, seconds u32, label -> secret [32]u8
     Token_Use,     // team, secret -> scopes u8
     Token_Drop,    // team, hash
-    Refs_Read,     // team, repo -> the repository's refs document: its branches, heads and locks
-    Graph,         // team, repo, want, count u16 x have -> Chunks of every commit and folder want reaches that no have does
-    Missing,       // team, repo, count u16 x address -> room u64, count u16 x address: the bytes the team's quota and the server's disk leave to write there, and those the repository's store lacks; a zero repo (CACHE) names the team's cache, here and in Put, Put_End and Get
-    Put,           // team, repo, then a Chunks body: no answer until Put_End
-    Put_End,       // team, repo -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
-    Get,           // team, repo, count u16 x address -> Chunks in order, Lack for those not there
-    Packed,        // team, repo, count u16 x address -> packs u16, chunks u16, packs x URL, chunks x Packed_Chunk: where the server's bucket has some of them
-    Head_Set,      // team, repo, target, count u16 x target, and after a zero target count u16 x target -> missing u32, held: when missing is 0 this device has a head at the first target. Of the others end those the first target reaches a later version of whole, and of all its heads those that a branch or another of them reaches; the rest stay. A zero first target ends the others as they are and adds one at each of the last list, which they or another of its heads reached
-    Branch_Move, // team, repo, expect, next, force u8, name -> missing u32, held: moved when missing is 0 and held is next; Fail(Diverged) when next does not come from expect, or when a zero next would remove a branch main does not reach and force is not set; Fail(Locked) when a lock keeps a path it changes from its mover
-    Branch_Protect, // team, repo, protected u8, name -> Ok: an admin's; a protected branch is not removed, as main takes it in either
-    Head_Retire,   // team, repo, key, count u16 x target -> retired u16: the heads of the device key at them end; another device's, for an admin
-    Lock_Set,      // team, repo, kind u8 (authority.Lock_Kind), min_role u8, force u8, base (the address of the file where the locker stands; zero: none, and of a protected path), path, count u16 x key -> Ok; one that is Taken names its taker alone, Fail(Stale) when main has another version of the file
-    Lock_Drop,     // team, repo, force u8, count u16 x path -> dropped u16
+    Refs_Read,     // repo -> the repository's refs document: its branches, heads and locks
+    Graph,         // repo, want, count u16 x have -> Chunks of every commit and folder want reaches that no have does
+    Missing,       // repo, count u16 x address -> room u64, count u16 x address: the bytes the owner's quota and the server's disk leave to write there, and those the repository's store lacks; a zero repo (CACHE) is followed by its team id, here and in Put, Put_End and Get
+    Put,           // repo, then a Chunks body: no answer until Put_End
+    Put_End,       // repo -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
+    Get,           // repo, count u16 x address -> Chunks in order, Lack for those not there
+    Packed,        // repo, count u16 x address -> packs u16, chunks u16, packs x URL, chunks x Packed_Chunk: where the server's bucket has some of them
+    Head_Set,      // repo, target, count u16 x target, and after a zero target count u16 x target -> missing u32, held: when missing is 0 this device has a head at the first target. Of the others end those the first target reaches a later version of whole, and of all its heads those that a branch or another of them reaches; the rest stay. A zero first target ends the others as they are and adds one at each of the last list, which they or another of its heads reached
+    Branch_Move, // repo, expect, next, force u8, name -> missing u32, held: moved when missing is 0 and held is next; Fail(Diverged) when next does not come from expect, or when a zero next would remove a branch main does not reach and force is not set; Fail(Locked) when a lock keeps a path it changes from its mover
+    Branch_Protect, // repo, protected u8, name -> Ok: an admin's; a protected branch is not removed, as main takes it in either
+    Head_Retire,   // repo, key, count u16 x target -> retired u16: the heads of the device key at them end; another device's, for an admin
+    Lock_Set,      // repo, kind u8 (authority.Lock_Kind), min_role u8, force u8, base (the address of the file where the locker stands; zero: none, and of a protected path), path, count u16 x key -> Ok; one that is Taken names its taker alone, Fail(Stale) when main has another version of the file
+    Lock_Drop,     // repo, force u8, count u16 x path -> dropped u16
     // Fail(Locked) of a Branch_Move or a Lock_Set names the lock in the way after the code: the key of who stands behind it, and its path.
     Cache_Holds,   // team, toolchain [32]u8 (zero withdraws)
     Cache_Sources, // team, toolchain, wan u8 -> count u8 x Cache_Source, each told to let the asker in
@@ -59,28 +72,50 @@ Msg :: enum u8 {
     Watch,         // team -> Ok, then an Event of this id whenever the team or the refs of a repository of it this device reads move
     Note,          // team, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the team, it went to
     Event,         // id, kind u8 (Event_Kind), team, then a repository's id (Refs), nothing (Team), who sent it and its bytes (Note) or a Meeting (Meet)
-    Holds,         // team, repo, revision, on a connection that watches team: this machine holds the files of revision (zero: of none) and lets in a member it is told of
-    Sources,       // team, repo, revision -> count u8 x Source: members online that hold revision's files, each told to let the asker in
-    Audit_Read,    // team, limit u16 -> the last lines of the team's log, oldest first (authority.audit_parse reads one): an admin's
+    Holds,         // repo, revision, on a connection watching the repo or its team: this machine holds the files of revision (zero: of none) and lets in a member it is told of
+    Sources,       // repo, revision -> count u8 x Source: members online that hold revision's files, each told to let the asker in
+    Audit_Read,    // owner, limit u16 -> the last lines of the owner's log, oldest first (authority.audit_parse reads one): an admin's
     Team_Policy,    // team, cache policy u8 (authority.Cache_Policy) -> Ok: an admin's
     Cache_Purge,   // team, since i64 (ns; 0: ever) -> removed u32: the keys set or asked for since, forgotten; an admin's
     Cache_Stats,   // team -> bytes u64, entries u32: what the team's cache holds
-    Obliterate,    // team, repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
-    Artifact_Set,  // team, repo, commit, digest, size i64, keep count u16, keep days u16, platform, label -> Ok (authority.Artifact_Record)
-    Artifact_List, // team, repo, commit, platform, label (zero and empty: any) -> an Artifacts document of those there are, oldest first
-    Artifact_Drop, // team, repo, commit, platform, label (empty: any) -> dropped u16
+    Obliterate,    // repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
+    Artifact_Set,  // repo, commit, digest, size i64, keep count u16, keep days u16, platform, label -> Ok (authority.Artifact_Record)
+    Artifact_List, // repo, commit, platform, label (zero and empty: any) -> an Artifacts document of those there are, oldest first
+    Artifact_Drop, // repo, commit, platform, label (empty: any) -> dropped u16
     Sweep_Stats,   // team -> Sweep_Stats: an admin's
     // A live session of the editor (kai/hub/sessions.odin): what the server keeps of it lives as
     // long as the watching connection of its host. The endpoint of each end connects to the server
     // too, as node, and the server introduces the two.
-    Session_Open,  // team, repo, revision, node [32]u8: on a connection that watches team, this device hosts a session of repo at revision, on node
-    Session_Close, // team: the session this connection hosts ends
-    Session_List,  // team, repo (zero: every one it reads) -> count u8 x (repo, host key, revision, node [32]u8): the sessions open where this device has a role of its own
-    Session_Join,  // team, repo, host key, node [32]u8 -> role u8, revision, node [32]u8 of the host: the host is told of the guest (Session_Meet), and the server introduces it from now on
-    Presence,      // team, repo -> count u16 x (key, connections u8): every member with a role of its own in repo but the asker, and how many of its connections watch team now (0: offline); for who has a role of its own there
-    Ephemeral_Set,  // team, repo, revision, seconds u32, name
-    Ephemeral_List, // team, repo, name (empty: all) -> u16 x (name, revision, author, expires ns)
-    Ephemeral_Drop, // team, repo, name
+    Session_Open,  // repo, revision, node [32]u8: on a connection watching the repo or its team, this device hosts a session of repo at revision, on node
+    Session_Close, // repo: the session this connection hosts ends
+    Session_List,  // repo -> count u8 x (repo, host key, revision, node [32]u8): the sessions open where this device has a role of its own
+    Session_Join,  // repo, host key, node [32]u8 -> role u8, revision, node [32]u8 of the host: the host is told of the guest (Session_Meet), and the server introduces it from now on
+    Presence,      // repo -> count u16 x (key, connections u8): every member with a role of its own in repo but the asker, and how many of its connections watch team now (0: offline); for who has a role of its own there
+    Ephemeral_Set,  // repo, revision, seconds u32, name
+    Ephemeral_List, // repo, name (empty: all) -> u16 x (name, revision, author, expires ns)
+    Ephemeral_Drop, // repo, name
+    User_Profile,    // name, device of the authenticated caller
+    User_Find,       // handle -> principal id
+    Directory,       // scope -> owner handle and active member devices
+    Token_Repos,     // team -> readable repo ids for a read token
+    // Same bodies as their public counterparts, on the members-only store.
+    Private_Graph,
+    Private_Missing,
+    Private_Put,
+    Private_Put_End,
+    Private_Get,
+    Private_Move,    // repo, expect, next -> lacking u32, held
+    // Proposal replies are the resulting document, or a page of sized32
+    // documents in number order for List. Continue after the last number.
+    Proposal_List,    // repo, after u32
+    Proposal_Read,    // repo, number u32
+    Proposal_Create,  // repo, title, body, target
+    Proposal_Submit,  // repo, number u32, solution u16 (0 creates), head, title
+    Proposal_Comment, // repo, number u32, solution u16, path, line u32, body
+    Proposal_Review,  // repo, number u32, solution u16, verdict u8, body
+    Proposal_Merge,   // repo, number u32, solution u16
+    Proposal_Close,   // repo, number u32, solution u16 (0 closes the proposal)
+    Proposal_Part,    // id, bytes preceding the final Ok of a large reply
 }
 
 EPHEMERAL_MAX :: 256 // per repository, held until expiry or server shutdown
@@ -121,7 +156,7 @@ Refusal :: enum u8 {
     Moved,        // a branch is not where its mover saw it
     Locked,       // another member holds the path
     Busy,         // the server is at a bound or its state kept changing: try again
-    Full,         // the team's quota or the server's disk does not hold it
+    Full,         // the owner's quota or the server's disk does not hold it
     Failed,       // the server could not read or write its state
     Diverged,     // a branch's new place does not come from where it is
     Stale,        // what the request stands on is behind what the server holds

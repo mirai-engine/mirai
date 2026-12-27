@@ -284,25 +284,41 @@ def headroom(manifest, quota, cache_quota, folder):
     if quota is None or cache_quota is None or quota <= 0 or cache_quota < 0:
         raise ValueError("give both --max-quota-gb (above 0) and "
                          "--max-cache-quota-gb (0: no cache)")
-    teams = max(1, sum(name.startswith("state/org/") for name in manifest["files"]))
-    # What each team holds of its two limits, by the folder it is in.
+    files = manifest["files"]
+    owners = {name.split("/")[2] for name in files if name.startswith(("state/user/", "state/team/"))}
+    # A repository stays in place when it changes hands. Read its current owner
+    # from the verified KAU2 header, id and owner fields (docs/KAI_FORMAT.md).
+    repositories = {}
+    for name in files:
+        if name.startswith("state/repo/"):
+            with (folder / name).open("rb") as doc:
+                prefix = doc.read(41)
+            if (len(prefix) != 41 or prefix[:8] != b"KAU2\x03\0\x01\0" or prefix[24] > 1
+                    or prefix[8:24].hex() != name.removeprefix("state/repo/")):
+                raise ValueError(f"cannot determine quota owner of {name}")
+            owner = prefix[25:].hex()
+            owners.add(owner)
+            repositories[name.removeprefix("state/repo/")] = owner
     held = {}
-    for name, data in manifest["files"].items():
+    for name, data in files.items():
         parts = name.split("/")
-        if parts[0] == "orgs" and len(parts) > 3 and parts[2] in ("repos", "cache"):
-            place = parts[1], parts[2]
+        if len(parts) < 3 or parts[0] not in ("repos", "cache"):
+            continue
+        owner = repositories.get(parts[1]) if parts[0] == "repos" else parts[1]
+        if owner in owners:
+            place = owner, parts[0]
             held[place] = held.get(place, 0) + data["size"]
-    # A team past a limit keeps its bytes and one under it may still fill it.
-    growth = (quota + cache_quota) * GB * teams
+    count = max(1, len(owners))
+    growth = (quota + cache_quota) * GB * count
     for (_, space), size in held.items():
         growth -= min(size, (quota if space == "repos" else cache_quota) * GB)
     used = sum(data["size"] for data in manifest["files"].values())
     free = min(40 * GB - used, shutil.disk_usage(folder).free)
     remaining = free - growth
     if remaining <= RESERVE:
-        raise ValueError(f"unsafe --quota and --cache-quota for {teams} team(s): a 40 GB host "
+        raise ValueError(f"unsafe --quota and --cache-quota for {count} owner(s): a 40 GB host "
                          f"or this disk would be left {remaining / GB:.2f} GB, under the reserve")
-    print(f"--quota {quota * GB} --cache-quota {cache_quota * GB} for {teams} team(s) leave "
+    print(f"--quota {quota * GB} --cache-quota {cache_quota * GB} for {count} owner(s) leave "
           f"{remaining / GB:.2f} GB for the OS, releases, uploads and --disk-reserve")
 
 

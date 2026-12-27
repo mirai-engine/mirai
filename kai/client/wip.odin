@@ -9,7 +9,7 @@ import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:store"
 
-// What is not committed, carried between machines through the team's server.
+// What is not committed, carried between machines through the server.
 // The working copy is a commit that every snapshot writes again, so a machine
 // backs it up as a head of its own like any other (backup), a copy of it that
 // says what it is (vcs.ATTACHED_WIP): no branch and no bookmark moves, here or
@@ -18,8 +18,8 @@ import "mirai:store"
 
 // Backs up the working copy as it is on disk. revision is zero, and nothing is
 // sent, when it has no changes: then what this device had sent of it before
-// ends on the server too (published.ended), so nobody takes it for work that goes on.
-wip_push :: proc(p:^Project,t:^remote.Machine,progress:^remote.Progress=nil,cancel:^bool=nil) -> (revision:vcs.Revision,published:Published,error:vcs.Error) {
+// ends on the server too (pushed.ended), so nobody takes it for work that goes on.
+wip_push :: proc(p:^Project,t:^remote.Machine,progress:^remote.Progress=nil,cancel:^bool=nil) -> (revision:vcs.Revision,pushed:Pushed,error:vcs.Error) {
     w:=&p.workspace
     r:=&w.repo
     snapshot_said(w,t) or_return
@@ -27,7 +27,7 @@ wip_push :: proc(p:^Project,t:^remote.Machine,progress:^remote.Progress=nil,canc
     writer(t,l) or_return
     c:=vcs.commit_get(r.s,vcs.repo_working(r),context.temp_allocator) or_return
     if vcs.commit_empty(r,&c) or_return {
-        published.ended,published.left=wip_end(p,t,l,&c,cancel) or_return
+        pushed.ended,pushed.left=wip_end(p,t,l,&c,cancel) or_return
         return
     }
     mark,me:=store.put(r.s,transmute([]u8)string(vcs.WIP_MARK))
@@ -39,7 +39,7 @@ wip_push :: proc(p:^Project,t:^remote.Machine,progress:^remote.Progress=nil,canc
     c.written-=1 // before the working copy it is of, so whatever that becomes is a later version of it
     vcs.commit_sign_as(&c,&r.identity) or_return
     revision=vcs.commit_put(r.s,&c,&r.identity) or_return
-    published=backup(r.s,t,l,revision,progress,cancel) or_return
+    pushed=backup(r.s,t,l,revision,progress,cancel) or_return
     return
 }
 
@@ -50,7 +50,7 @@ wip_push :: proc(p:^Project,t:^remote.Machine,progress:^remote.Progress=nil,canc
 wip_end :: proc(p:^Project,t:^remote.Machine,l:remote.Link,c:^vcs.Commit,cancel:^bool) -> (ended,left:int,error:vcs.Error) {
     r:=&p.workspace.repo
     se:remote.Session
-    team_connect(t,l.team,&se,cancel) or_return
+    repo_connect(t,l,&se,cancel) or_return
     defer remote.session_close(&se)
     refs:=refs_sync(t,&se,l) or_return
     vcs.graph_extend(&r.graph,r.s,c.parents) or_return
@@ -69,7 +69,7 @@ wip_end :: proc(p:^Project,t:^remote.Machine,l:remote.Link,c:^vcs.Commit,cancel:
         }
     }
     if len(dropped)>0 {
-        retired,e:=remote.head_retire(&se,l.team,l.repo,dropped[:])
+        retired,e:=remote.head_retire(&se,l.repo,dropped[:])
         if e!=.None {return 0,left,remote.machine_said(t,&se,e)}
         ended+=retired
     }
@@ -78,7 +78,7 @@ wip_end :: proc(p:^Project,t:^remote.Machine,l:remote.Link,c:^vcs.Commit,cancel:
         heads_settle(r.s,t,&se,l,c.parents[0])
         ended+=committed
     }
-    if ended>0 {remote.machine_refs_sync(t,&se,l.team,l.repo) or_return}
+    if ended>0 {remote.machine_refs_sync(t,&se,l.repo) or_return}
     return
 }
 
@@ -87,13 +87,11 @@ KEY_TEXT_MIN :: 4 // digits of a key that name a machine
 // How another machine names this one to take what it backed up, in the temp
 // allocator (wip_find): as the team lists it, or the start of its key.
 wip_name :: proc(p:^Project,t:^remote.Machine) -> string {
-    o:authority.Team
-    if l,linked:=remote.machine_link_of(t,p.workspace.repo.id);linked {o,_,_=remote.machine_team(t,l.team)}
-    return member_text(&o,t.identity.key)
+    return fmt.tprintf("%s@%s",t.name,t.device)
 }
 
 // The commit at revision, and whether it is a working copy nobody committed.
-@(private="file")
+@(private)
 wip_commit :: proc(s:^store.Store,revision:vcs.Revision) -> (c:vcs.Commit,uncommitted:bool) {
     e:vcs.Error
     if c,e=vcs.commit_get(s,revision,context.temp_allocator);e!=.None {return}
@@ -108,11 +106,13 @@ wip_commit :: proc(s:^store.Store,revision:vcs.Revision) -> (c:vcs.Commit,uncomm
 // name, and a commit a machine backed up is no uncommitted work.
 @(private="file")
 wip_find :: proc(t:^remote.Machine,l:remote.Link,refs:^authority.Refs,name:string) -> (target:vcs.Revision,error:vcs.Error) {
-    o,_,_:=remote.machine_team(t,l.team)
+    o:=repo_directory(t,l.repo)
     found:authority.Head
     commits:=false
     for h in refs.heads {
         who:=member_text(&o,h.key)
+        short:=device_name(&o,h.key)
+        if short!="" && (name==short || strings.has_prefix(name,fmt.tprintf("%s/",short))) {who=short}
         if !strings.has_prefix(name,who) {
             key:=h.key
             who=name
@@ -123,7 +123,7 @@ wip_find :: proc(t:^remote.Machine,l:remote.Link,refs:^authority.Refs,name:strin
         if rest:=name[len(who):];rest!="" && rest!=fmt.tprintf("/%s",commit_text(c.id)) {continue}
         if !uncommitted {commits=true;continue}
         if found.target!={} && found.key!=h.key {
-            t.why=fmt.tprintf("%q names two machines of the team: "+vcs.PROGRAM+" team me gives one another name, and a longer start of its key names it now",name)
+            t.why=fmt.tprintf("%q names two machines: "+vcs.PROGRAM+" whoami gives one another name, and a longer start of its key names it now",name)
             return {},.Invalid_Argument
         }
         if found.target=={} || h.at>=found.at {found=h}
@@ -131,7 +131,7 @@ wip_find :: proc(t:^remote.Machine,l:remote.Link,refs:^authority.Refs,name:strin
     switch {
     case found.target!={}: return found.target,.None
     case commits: t.why=fmt.tprintf("%s backed up commits and no uncommitted work: "+vcs.PROGRAM+" pull %s takes them",name,name)
-    case: t.why=fmt.tprintf("%q names no machine that backed up uncommitted work of this project: "+vcs.PROGRAM+" branch lists the machines, and "+vcs.PROGRAM+" wip-push there sends its changes",name)
+    case: t.why=fmt.tprintf("%q names no machine that backed up uncommitted work of this project: "+vcs.PROGRAM+" branch lists the machines, and "+vcs.PROGRAM+" push --wip there sends its changes",name)
     }
     return {},.Missing
 }
@@ -151,19 +151,27 @@ wip_pull :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]stri
     }
     l:=project_of(p,t) or_return
     se:remote.Session
-    team_connect(t,l.team,&se,cancel) or_return
+    repo_connect(t,l,&se,cancel) or_return
     defer remote.session_close(&se)
     counted:remote.Progress
     se.progress=progress!=nil?progress:&counted
     refs:=refs_sync(t,&se,l) or_return
-    target:=wip_find(t,l,&refs,name) or_return
+    name:=name
+    target:vcs.Revision
+    if name=="" {
+        target,name=own_target(p,t,true) or_return
+        if target=={} {
+            t.why="none of your other devices has uncommitted work backed up"
+            return {},.Missing
+        }
+    } else {target=wip_find(t,l,&refs,name) or_return}
     pulled={name=name,revision=vcs.repo_working(r)}
     c:=vcs.commit_get(r.s,target,context.temp_allocator) or_return
     vcs.graph_extend(&r.graph,r.s,{pulled.revision,target}) or_return
     for parent in c.parents {
         if vcs.graph_is_ancestor(&r.graph,parent,pulled.revision) {continue}
         under:=vcs.commit_get(r.s,parent,context.temp_allocator) or_return
-        t.why=fmt.tprintf("the work of %s stands on commit %s, which this working copy does not hold: "+HOW_PULL+" takes it once it is published, or "+vcs.PROGRAM+" pull %s takes the commits of that machine and this work with them",name,commit_text(under.id),name)
+        t.why=fmt.tprintf("the work of %s stands on commit %s, which this working copy does not hold: "+vcs.PROGRAM+" pull %s takes the commits first, then retry "+vcs.PROGRAM+" pull --wip %s",name,commit_text(under.id),name,name)
         return pulled,.Stale
     }
     // What it wrote over its first parent, of a merge what the others brought too.

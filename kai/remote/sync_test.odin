@@ -34,10 +34,10 @@ pipelined_get_fills_high_latency_link :: proc(t:^testing.T) {
         for !sync.atomic_load(&f.stop) {
             kind,id,body,ok:=fake_receive(f,c,buffer,5*time.Millisecond)
             if ok {
-                // team, repo, count u16, addresses
-                if kind!=.Get || len(body)<34 {return}
-                addresses:=make([]u8,len(body)-32,context.temp_allocator)
-                copy(addresses,body[32:])
+                // repo, count u16, addresses
+                if kind!=.Get || len(body)<18 {return}
+                addresses:=make([]u8,len(body)-16,context.temp_allocator)
+                copy(addresses,body[16:])
                 append(&queue,Asked{id,time.tick_now(),addresses})
                 link.asked+=1
                 link.most=max(link.most,len(queue))
@@ -65,7 +65,7 @@ pipelined_get_fills_high_latency_link :: proc(t:^testing.T) {
     lacking:=make([dynamic]store.Hash)
     defer delete(lacking)
     began:=time.tick_now()
-    testing.expect_value(t,get(&l,nil,kai.random_id(kai.Team_Id),kai.random_id(kai.Repo_Id),addresses,&lacking),kai.Error.None)
+    testing.expect_value(t,get(&l,nil,kai.random_id(kai.Repo_Id),addresses,&lacking),kai.Error.None)
     took:=time.tick_since(began)
     testing.expectf(t,link.most==GET_WINDOW,"%d Gets were in flight at once",link.most)
     testing.expectf(t,took<BATCHES*LINK_DELAY/8,"%d batches over a link of %v took %v",BATCHES,LINK_DELAY,took)

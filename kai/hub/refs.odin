@@ -1,10 +1,8 @@
 package hub
 
-import "core:crypto"
 import "core:fmt"
 import "core:mem"
 import "base:runtime"
-import "core:net"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -91,7 +89,7 @@ heads_reach :: proc(sv:^Server,k:^Kept,refs:^authority.Refs,key:kai.Key,targets:
 repo_hold :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,open:=false) -> (k:^Kept,refused:bool) {
     // A repository its asker does not read is the same to it listed or not.
     x,_:=session_standing(se,team,repo)
-    if !x.listed || x.repo_role<.Reader {return nil,settle(se,id,x.role>=.Reader?.Missing:.Unauthorized)}
+    if x.repo_role<.Reader {return nil,settle(se,id,x.role>=.Reader?.Missing:.Unauthorized)}
     refusal:kai.Refusal
     if k,refusal=store_take(se.sv,team,repo,open);k==nil {return nil,refuse_store(se,id,refusal)}
     return k,false
@@ -169,6 +167,24 @@ move_paths :: proc(sv:^Server,k:^Kept,from:kai.Revision,to:store.Hash) -> (paths
     return paths,.None
 }
 
+// A push and a proposal merge follow the same ancestry, path lock and
+// protected branch rules. branch_move rechecks the expected tip under CAS.
+@(private)
+move_forward :: proc(se:^Caller,k:^Kept,refs:^authority.Refs,name:string,expect,target:kai.Revision,now:i64,stands:^authority.Lock) -> (kai.Revision,authority.Error) {
+    sv:=se.sv
+    at:=authority.refs_branch(refs,name)
+    if at!=expect {return at,.Moved}
+    step,read:=history_step(sv,k,expect,target)
+    if !read {return at,.Io}
+    if !step.forward {return at,.Diverged}
+    from:=expect!={} || name==kai.BRANCH_DEFAULT?expect:authority.refs_branch(refs,kai.BRANCH_DEFAULT)
+    changed,e:=move_paths(sv,k,from,step.tree)
+    if e!=.None {return at,.Io}
+    taken:[]authority.Branch
+    if name==kai.BRANCH_DEFAULT {taken=branches_taken(sv,k,refs,expect,target)}
+    return authority.branch_move(sv.backing,k.repo,se.key,name,expect,target,now,step.ids,changed,stands,taken)
+}
+
 // Makes a repository public unless a branch of it reaches, or ever did, a file
 // named like a secret that was not removed for good: whoever reads one takes
 // its history. No branch moves from the last look to the write.
@@ -181,14 +197,14 @@ public_set :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,who:kai.Key,x:authority.R
     defer sync.rw_mutex_unlock(&k.gate.lock)
     _,why,refusal=secrets_look(sv,k,team,x.id,looked)
     if refusal!=.None {return}
-    return "",.None,authority.repo_set(sv.backing,team,who,x,now)
+    return "",.None,authority.repo_update(sv.backing,who,x,now)
 }
 
 // Looks for files named like secrets in what the branches of a repository
 // reach and none of looked does: where the branches are, and why it is
 // refused, all in the temp allocator.
 @(private)
-secrets_look :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,repo:kai.Repo_Id,looked:[]kai.Revision) -> (tips:[]kai.Revision,why:string,refusal:kai.Refusal) {
+secrets_look :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,repo:kai.Repo_Id,looked:[]kai.Revision,submitted:=kai.Revision{}) -> (tips:[]kai.Revision,why:string,refusal:kai.Refusal) {
     NAMED :: 3
     UNREAD :: "the history of that repository does not read whole on the server to look for keys or credentials in it, so its access stays as it was"
     gone,refs,refused:=repo_gone(sv,team,repo)
@@ -198,16 +214,23 @@ secrets_look :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,repo:kai.Repo_Id,looked
     held:=make([dynamic]kai.Revision,context.temp_allocator)
     append(&held,..looked)
     names:=make([dynamic]string,context.temp_allocator)
-    for b in refs.branches {
-        found,e:=kai.secret_paths(&k.s,&g,held[:],b.target,gone)
+    inspect:=make([dynamic]kai.Revision,context.temp_allocator)
+    if submitted!={} {append(&inspect,submitted)} else {
+        solutions,e:=authority.proposal_tips(sv.backing,repo)
+        if e!=.None {return nil,UNREAD,.Failed}
+        for b in refs.branches {append(&inspect,b.target)}
+        append(&inspect,..solutions)
+    }
+    for tip in inspect {
+        found,e:=kai.secret_paths(&k.s,&g,held[:],tip,gone)
         if e!=.None {return nil,UNREAD,.Failed}
         for x in found {
             if len(names)<=NAMED {append(&names,len(names)<NAMED?x.path:"...")}
         }
-        append(&held,b.target)
+        append(&held,tip)
     }
     if len(names)>0 {
-        return nil,fmt.tprintf("its history holds files named like keys or credentials, which anyone would read, so its access stays as it was: "+kai.PROGRAM+" team repo <team> obliterate removes one for good. They are %s",strings.join(names[:],", ",context.temp_allocator)),.Invalid
+        return nil,fmt.tprintf("access stays unchanged because these files in the history look like keys or credentials. A repository admin can obliterate them before making the repository public: %s",strings.join(names[:],", ",context.temp_allocator)),.Invalid
     }
     return held[:],"",.None
 }
@@ -231,203 +254,10 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
     b:=sv.backing
     now:=time.now()._nsec
     #partial switch kind {
-    case .Team_Create:
-        name:=kai.read_sized(r)
-        person:=kai.read_sized(r)
-        device:=kai.read_sized(r)
-        secret:=kai.read_value(r,[32]u8)
-        if !whole(r) {return false}
-        operator:=is_operator(sv,secret)
-        if !sv.options.open && !operator {
-            return refuse(se,id,.Unauthorized,"this server makes a team only for who holds its operator's secret: ask who runs it")
-        }
-        // Serialize listing, quota/open checks, and creation so concurrent
-        // Team_Create calls cannot bypass --max-teams or the 1-free-team cap.
-        free:=sv.options.open && !operator
-        refusal:kai.Refusal
-        why:string
-        e:authority.Error
-        {
-            sync.mutex_lock(&sv.open.lock)
-            defer sync.mutex_unlock(&sv.open.lock)
-            teams,le:=authority.teams_list(b)
-            switch {
-            case le!=.None: e=le
-            case len(teams)>=sv.options.max_teams:
-                refusal,why=.Full,"this server keeps as many teams as it may: ask who runs it"
-            case:
-                if free {
-                    if denied:=open_check(se,teams,now);denied!="" {refusal,why=.Unauthorized,denied}
-                }
-                if refusal==.None {
-                    e=authority.team_create(b,team,name,{key=se.key,role=.Admin,name=person,device=device},now,free)
-                    if free && e==.None {append(&sv.open.made,Open_Made{rate_ip(kai.ip_of(se.c.remote.address)),now})}
-                }
-            }
-        }
-        if refusal!=.None {return refuse(se,id,refusal,why)}
-        if e==.None {
-            se.standing={}
-            caller_admit(se,true)
-            server_event(sv,team,.Team,{})
-        }
-        return settle(se,id,e)
-    case .Team_Read:
-        if !whole(r) {return false}
-        o,e:=authority.team_read(b,team)
-        if e!=.None {return settle(se,id,e)}
-        role,member:=authority.team_role(&o,se.key)
-        if authority.team_device_view(&o,se.key) {
-            bytes,be:=authority.team_bytes(&o)
-            return settle(se,id,be,bytes)
-        }
-        if role<.Admin {
-            // Who is no admin learns of the team the repositories it reads,
-            // with its own role in each, and no invite or token; who has no
-            // role in the team learns of the members it works with in a
-            // repository alone, and who is in no team of this server only of
-            // one that made something public. A token that reads shows every
-            // repository, as a clone looks for one by name, and nobody.
-            bears:=session_scope(se,team,.Read)
-            seen:=make([dynamic]authority.Repo,context.temp_allocator)
-            for x in o.repos {
-                if !bears && authority.team_repo_role(&o,x.id,se.key)<.Reader {continue}
-                shown:=x
-                shown.roles=make([dynamic]authority.Repo_Role,context.temp_allocator)
-                for own in x.roles {
-                    if own.key==se.key {append(&shown.roles,own)}
-                }
-                append(&seen,shown)
-            }
-            if !member && len(seen)==0 {return settle(se,id,.Missing)}
-            if role<.Reader {
-                known:=make([dynamic]authority.Member,context.temp_allocator)
-                for m in o.members {
-                    with:=m.key==se.key
-                    for x in o.repos {
-                        with||=authority.team_repo_peer(&o,x.id,se.key) && authority.team_repo_peer(&o,x.id,m.key)
-                    }
-                    if with {append(&known,m)}
-                }
-                o.members=known
-            }
-            o.repos,o.invites,o.tokens,o.departed=seen,nil,nil,nil
-        }
-        bytes,be:=authority.team_bytes(&o)
-        return settle(se,id,be,bytes)
-    case .Member_Set:
-        m:authority.Member
-        m.key=kai.read_value(r,kai.Key)
-        m.role=kai.Role(kai.read_value(r,u8))
-        m.name=kai.read_sized(r)
-        m.device=kai.read_sized(r)
-        if !whole(r) {return false}
-        e:=authority.member_set(b,team,se.key,m,now)
-        if e==.None {
-            se.standing={}
-            server_event(sv,team,.Team,{})
-        }
-        return settle(se,id,e)
-    case .Member_Remove:
-        key:=kai.read_value(r,kai.Key)
-        if !whole(r) {return false}
-        e:=authority.member_remove(b,team,se.key,key,now)
-        if e==.None {
-            se.standing={}
-            server_event(sv,team,.Team,{})
-        }
-        return settle(se,id,e)
-    case .Repo_Set:
-        x:authority.Repo
-        x.id=kai.read_value(r,kai.Repo_Id)
-        access:=kai.read_value(r,u8)
-        min_role:=kai.read_value(r,u8)
-        x.name=kai.read_sized(r)
-        count:=int(kai.read_value(r,u16le))
-        if r.short || access>u8(max(authority.Repo_Access)) || min_role>u8(max(kai.Role)) || count>authority.REPO_ROLES_MAX {return false}
-        x.access,x.min_role=authority.Repo_Access(access),kai.Role(min_role)
-        x.roles=make([dynamic]authority.Repo_Role,0,count,context.temp_allocator)
-        for _ in 0..<count {
-            key:=kai.read_value(r,kai.Key)
-            role:=kai.read_value(r,u8)
-            if r.short || role>u8(max(kai.Role)) {return false}
-            append(&x.roles,authority.Repo_Role{key,kai.Role(role)})
-        }
-        if !whole(r) {return false}
-        if x.id==kai.CACHE {return settle(se,id,.Invalid_Argument)}
-        // A writer's, held while it is listed: a repository that is being
-        // removed is not listed again meanwhile.
-        o,oe:=authority.team_read(b,team)
-        if oe!=.None {return settle(se,id,oe)}
-        if role,_:=authority.team_role(&o,se.key);role<.Writer {return settle(se,id,.Unauthorized)}
-        was,listed:=authority.team_repo(&o,x.id)
-        opens:=listed && x.access==.Public && was.access!=.Public
-        k,refusal:=store_take(sv,team,x.id,opens)
-        if k==nil {return refuse_store(se,id,refusal)}
-        defer store_done(sv,k)
-        e:authority.Error
-        if opens {
-            why:string
-            if why,refusal,e=public_set(sv,k,team,se.key,x,now);refusal!=.None {return refuse(se,id,refusal,why)}
-        } else {
-            e=authority.repo_set(b,team,se.key,x,now)
-        }
-        if e!=.None {return settle(se,id,e)}
-        se.standing={}
-        server_event(sv,team,.Team,{})
-        return answer(se,id)
-    case .Repo_Remove:
-        repo:=kai.read_value(r,kai.Repo_Id)
-        if !whole(r) {return false}
-        e:=authority.repo_remove(b,team,se.key,repo,now)
-        if e==.None {
-            se.standing={}
-            repo_drop(sv,team,repo)
-            server_event(sv,team,.Team,{})
-        }
-        return settle(se,id,e)
-    case .Invite_Make:
-        role:=kai.Role(kai.read_value(r,u8))
-        seconds:=i64(kai.read_value(r,u32le))
-        person:=kai.read_sized(r)
-        if !whole(r) {return false}
-        secret:[32]u8
-        crypto.rand_bytes(secret[:])
-        e:=authority.invite_make(b,team,se.key,secret,role,person,now,seconds)
-        if e==.None {server_event(sv,team,.Team,{})}
-        return settle(se,id,e,secret[:])
-    case .Invite_Redeem:
-        secret:=kai.read_value(r,[32]u8)
-        person:=kai.read_sized(r)
-        device:=kai.read_sized(r)
-        if !whole(r) {return false}
-        role,e:=authority.invite_redeem(b,team,secret,{key=se.key,name=person,device=device},now)
-        if e==.None {
-            se.standing={}
-            caller_admit(se,true)
-            server_event(sv,team,.Team,{})
-        }
-        return settle(se,id,e,{u8(role)})
-    case .Invite_Drop,.Token_Drop:
-        hashed:=kai.read_value(r,[32]u8)
-        if !whole(r) {return false}
-        e:=kind==.Invite_Drop?authority.invite_drop(b,team,se.key,hashed,now):authority.token_drop(b,team,se.key,hashed,now)
-        if e==.None {server_event(sv,team,.Team,{})}
-        return settle(se,id,e)
-    case .Token_Make:
-        scopes:=transmute(authority.Scopes)kai.read_value(r,u8)
-        seconds:=i64(kai.read_value(r,u32le))
-        label:=kai.read_sized(r)
-        if !whole(r) {return false}
-        secret:[32]u8
-        crypto.rand_bytes(secret[:])
-        e:=authority.token_make(b,team,se.key,secret,scopes,label,now,seconds)
-        if e==.None {server_event(sv,team,.Team,{})}
-        return settle(se,id,e,secret[:])
     case .Refs_Read:
         repo:=kai.read_value(r,kai.Repo_Id)
         if !whole(r) {return false}
-        refs,e:=authority.refs_read(b,team,repo,se.key,session_scope(se,team,.Read))
+        refs,e:=authority.refs_read(b,repo,se.key,session_scope(se,team,.Read))
         if e!=.None {return settle(se,id,e)}
         bytes,be:=authority.refs_bytes(&refs)
         return settle(se,id,be,bytes)
@@ -455,7 +285,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
             // address the file has where its machine stands (zero: none).
             main:kai.Revision
             if h.kind==.Taken {
-                refs,re:=authority.refs_read(b,team,repo,se.key)
+                refs,re:=authority.refs_read(b,repo,se.key)
                 if re!=.None {return settle(se,id,re)}
                 main=authority.refs_branch(&refs,kai.BRANCH_DEFAULT)
                 held:kai.Tree_Entry
@@ -467,9 +297,9 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
                 }
                 if held.address!=base {return refuse(se,id,.Stale,fmt.tprintf("%s is another version in %s than on this machine: "+kai.PROGRAM+" pull takes it, then lock it again",path,kai.BRANCH_DEFAULT))}
             }
-            if stands,e=authority.lock_set(b,team,repo,se.key,h,now,force==1,main);e!=.Moved {break}
+            if stands,e=authority.lock_set(b,repo,se.key,h,now,force==1,main);e!=.Moved {break}
         }
-        if e==.None {server_event(sv,team,.Refs,repo)}
+        if e==.None {server_event(sv,team,.Refs,repo,.locks)}
         if e==.Locked {return refuse_locked(se,id,&stands)}
         return settle(se,id,e)
     case .Lock_Drop:
@@ -483,8 +313,8 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         k,refused:=repo_hold(se,id,team,repo)
         if k==nil {return refused}
         defer store_done(sv,k)
-        dropped,e:=authority.lock_drop(b,team,repo,se.key,paths,now,force==1)
-        if e==.None && dropped>0 {server_event(sv,team,.Refs,repo)}
+        dropped,e:=authority.lock_drop(b,repo,se.key,paths,now,force==1)
+        if e==.None && dropped>0 {server_event(sv,team,.Refs,repo,.locks)}
         n:=u16le(dropped)
         return settle(se,id,e,mem.ptr_to_bytes(&n))
     case .Ephemeral_List,.Ephemeral_Drop:
@@ -497,7 +327,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         k,refused:=repo_hold(se,id,team,repo)
         if k==nil {return refused}
         defer store_done(sv,k)
-        body,e:=proposal_apply(se,k,team,kind,name)
+        body,e:=proposal_apply(se,k,kind,name)
         return settle(se,id,e,body)
     case .Head_Set,.Branch_Move,.Ephemeral_Set:
         repo:=kai.read_value(r,kai.Repo_Id)
@@ -539,13 +369,13 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
             k,refusal:=store_take(sv,team,repo)
             if k==nil {return refuse_store(se,id,refusal)}
             defer store_done(sv,k)
-            refs,e:=authority.refs_read(b,team,repo,se.key)
+            refs,e:=authority.refs_read(b,repo,se.key)
             if e!=.None {return settle(se,id,e)}
             // What only the branch holds goes by the word of who removes it.
             main:=authority.refs_branch(&refs,kai.BRANCH_DEFAULT)
             step,read:=history_step(sv,k,expect,main!={}?main:expect)
             alone:=force==0 && (main=={} || !read || !step.forward)
-            out.held,e=authority.branch_move(b,team,repo,se.key,name,expect,{},now,step.ids,alone=alone)
+            out.held,e=authority.branch_move(b,repo,se.key,name,expect,{},now,step.ids,alone=alone)
             if e!=.None && e!=.Moved {return settle(se,id,e)}
             if out.held=={} {server_event(sv,team,.Refs,repo)}
             return answer(se,id,mem.ptr_to_bytes(&out))
@@ -555,18 +385,18 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
                 k,refusal:=store_take(sv,team,repo)
                 if k==nil {return refuse_store(se,id,refusal)}
                 defer store_done(sv,k)
-                refs,re:=authority.refs_read(b,team,repo,se.key)
+                refs,re:=authority.refs_read(b,repo,se.key)
                 if re!=.None {return settle(se,id,re)}
                 if !heads_reach(sv,k,&refs,se.key,kept) {return settle(se,id,.Invalid_Argument)}
             }
             pause(sv,.Ref_Write)
-            if e:=authority.head_set(b,team,repo,se.key,{},now,ended,nil,kept);e!=.None {return settle(se,id,e)}
+            if e:=authority.head_set(b,repo,se.key,{},now,ended,nil,kept);e!=.None {return settle(se,id,e)}
             server_event(sv,team,.Refs,repo)
             return answer(se,id,mem.ptr_to_bytes(&out))
         }
         if kind!=.Ephemeral_Set {
             if _,limit:=team_room(sv,team,.Repos);limit!=.None {
-                if limit==.Full {return refuse(se,id,limit,full_why(sv,.Repos))}
+                if limit==.Full {return refuse(se,id,limit,full_why(sv,team,.Repos))}
                 return settle(se,id,.Io)
             }
         }
@@ -576,7 +406,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         gate_enter(k)
         // Read refs under the gate so tombstones added by a concurrent Obliterate
         // (which holds the gate exclusive) are never missed before checking tree_names.
-        refs,e:=authority.refs_read(b,team,repo,se.key)
+        refs,e:=authority.refs_read(b,repo,se.key)
         if e!=.None {return settle(se,id,e)}
         s:=&k.s
         // No ref names a history with a hole: what target reaches beyond the
@@ -598,43 +428,26 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
             if read!=.None {return settle(se,id,.Io)}
             if object!={} {return refuse(se,id,.Gone,GONE_WHY)}
             if kind==.Ephemeral_Set {
-                _,err:=proposal_apply(se,k,team,kind,name,target,seconds)
-                if err==.None {upload_finish(se,team,repo)}
+                _,err:=proposal_apply(se,k,kind,name,target,seconds)
+                if err==.None {upload_finish(se,repo)}
                 return settle(se,id,err)
             }
             pause(sv,.Ref_Write)
             if kind==.Head_Set {
                 replaced,covered:=heads_ended(sv,k,&refs,se.key,target,ended)
-                e=authority.head_set(b,team,repo,se.key,target,now,replaced,covered)
+                e=authority.head_set(b,repo,se.key,target,now,replaced,covered)
                 if e==.Too_Large {return refuse(se,id,.Invalid,HEADS_WHY)}
                 out.held=target
             } else {
-                at:=authority.refs_branch(&refs,name)
-                step,read:=history_step(sv,k,expect,target)
-                switch {
-                case step.forward && read:
-                case at!=expect:
-                    // It is not where its mover saw it: where it is goes back.
-                    out.held=at
-                    return answer(se,id,mem.ptr_to_bytes(&out))
-                case !read: return refuse(se,id,.Failed,"a commit of that history does not read on the server")
-                case: return refuse(se,id,.Diverged,fmt.tprintf("%s is at a commit this one does not come from, and what is published only moves forward: "+kai.PROGRAM+" pull takes it, then publish again; "+kai.PROGRAM+" restore and a publish take it back to how it was",name))
-                }
-                // What it changes is measured from where it is, or, for a
-                // branch it makes, from main, which it forks from.
-                from:=expect!={} || name==kai.BRANCH_DEFAULT?expect:authority.refs_branch(&refs,kai.BRANCH_DEFAULT)
-                changed,diff_err:=move_paths(sv,k,from,step.tree)
-                if diff_err!=.None {return refuse(se,id,.Failed,"a commit of that history does not read on the server")}
                 stands:authority.Lock
-                taken:[]authority.Branch
-                if name==kai.BRANCH_DEFAULT {taken=branches_taken(sv,k,&refs,expect,target)}
-                out.held,e=authority.branch_move(b,team,repo,se.key,name,expect,target,now,step.ids,changed,&stands,taken)
+                out.held,e=move_forward(se,k,&refs,name,expect,target,now,&stands)
+                if e==.Diverged {return refuse(se,id,.Diverged,fmt.tprintf("%s is at a commit this one does not come from, and a shared branch only moves forward: "+kai.PROGRAM+" pull takes it, then push again. "+kai.PROGRAM+" restore and a push take it back to how it was",name))}
                 if e==.Locked {return refuse_locked(se,id,&stands)}
                 // Where it is goes back: its mover pulls it.
                 if e==.Moved {e=.None}
             }
             if e!=.None {return settle(se,id,e)}
-            if out.held==target {ref_wrote(se,k,team,repo,target)}
+            if out.held==target {ref_wrote(se,k,repo,target)}
             if out.held==target {server_event(sv,team,.Refs,repo)}
         }
         return answer(se,id,mem.ptr_to_bytes(&out))
@@ -646,7 +459,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         k,refused:=repo_hold(se,id,team,repo)
         if k==nil {return refused}
         defer store_done(sv,k)
-        e:=authority.branch_protect(b,team,repo,se.key,name,protected==1,now)
+        e:=authority.branch_protect(b,repo,se.key,name,protected==1,now)
         if e==.None {server_event(sv,team,.Refs,repo)}
         return settle(se,id,e)
     case .Head_Retire:
@@ -657,7 +470,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         k,refused:=repo_hold(se,id,team,repo)
         if k==nil {return refused}
         defer store_done(sv,k)
-        retired,e:=authority.head_retire(b,team,repo,se.key,key,targets,now)
+        retired,e:=authority.head_retire(b,repo,se.key,key,targets,now)
         if e==.None && retired>0 {server_event(sv,team,.Refs,repo)}
         n:=u16le(retired)
         return settle(se,id,e,mem.ptr_to_bytes(&n))
@@ -677,7 +490,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         sync.mutex_lock(&k.gate.sweep_lock)
         defer sync.mutex_unlock(&k.gate.sweep_lock)
         sync.rw_mutex_lock(&k.gate.lock)
-        added,e:=authority.obliterate(b,team,repo,se.key,objects,now)
+        added,e:=authority.obliterate(b,repo,se.key,objects,now)
         sync.rw_mutex_unlock(&k.gate.lock)
         if e!=.None {return settle(se,id,e)}
         // What only those objects held leaves the disk at once, or now, when a
@@ -691,25 +504,20 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         }
         n:=u16le(added)
         return answer(se,id,mem.ptr_to_bytes(&n))
-    case .Audit_Read:
-        limit:=int(kai.read_value(r,u16le))
-        if !whole(r) {return false}
-        text,e:=authority.audit_read(b,team,se.key,limit)
-        return settle(se,id,e,text)
     case .Holds:
         repo:=kai.read_value(r,kai.Repo_Id)
         revision:=kai.read_value(r,kai.Revision)
         if !whole(r) {return false}
-        // A machine says it holds only what it works in, of none when repo is zero.
-        o,e:=authority.team_read(b,team)
+        // A machine says it holds only what it works in, of none when the revision is zero.
+        o,e:=authority.repo_read(b,repo)
         if e!=.None {return settle(se,id,e)}
-        if _,member:=authority.team_role(&o,se.key);!member || repo!={} && !authority.team_repo_peer(&o,repo,se.key) {return settle(se,id,.Unauthorized)}
+        if !authority.repo_is_member(b,&o,authority.user_of(b,se.key)) {return settle(se,id,.Unauthorized)}
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
-        watching:=x.watching && x.watch_team==team
+        watching:=watches(x,team,repo)
         if watching {x.holds_repo,x.holds=repo,revision}
         sync.mutex_unlock(&sv.lock)
-        if !watching {return refuse(se,id,.Invalid,"a connection says what it holds of a team it watches: watch the team first")}
+        if !watching {return refuse(se,id,.Invalid,"watch the repository or its team before announcing a revision")}
         return answer(se,id)
     case .Sources:
         repo:=kai.read_value(r,kai.Repo_Id)
@@ -718,17 +526,16 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         // The server introduces those that work in the repository alone, and
         // to them alone: who left the team, or reads it only as anyone reads
         // a public one, meets nobody for it.
-        o,e:=authority.team_read(b,team)
+        o,e:=authority.repo_read(b,repo)
         if e!=.None {return settle(se,id,e)}
-        if _,e=authority.repo_seen(&o,repo,se.key);e!=.None {return settle(se,id,e)}
-        if !authority.team_repo_peer(&o,repo,se.key) {return settle(se,id,.Unauthorized)}
+        if !authority.repo_is_member(b,&o,authority.user_of(b,se.key)) {return settle(se,id,.Unauthorized)}
         sources:[kai.SOURCES_MAX]kai.Source
         found:=0
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
             if found==kai.SOURCES_MAX {break}
-            if !x.open || !x.watching || x.watch_team!=team || x.c==nil || revision=={} || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
-            if !authority.team_repo_peer(&o,repo,x.c.peer) {continue}
+            if !x.open || !watches(&x,team,repo) || x.c==nil || revision=={} || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
+            if !authority.repo_is_member(b,&o,authority.user_of(b,x.c.peer)) {continue}
             meet:=kai.Meeting{source={se.key,se.c.node},repo=repo,revision=revision}
             if !event_put(&x,team,.Meet,mem.ptr_to_bytes(&meet)) {continue}
             kai.link_introduce(&sv.link,se.c.node,x.c.node,.Direct)
@@ -762,14 +569,14 @@ proposals_expire :: proc(k:^Kept,now:i64) {
 // A set also holds the shared gate from the history check. The sweep takes
 // the current proposals under the exclusive gate just before reclaiming.
 @(private)
-proposal_apply :: proc(se:^Caller,k:^Kept,team:kai.Team_Id,kind:kai.Msg,name:string,
+proposal_apply :: proc(se:^Caller,k:^Kept,kind:kai.Msg,name:string,
                        revision:=kai.Revision{},seconds:u32=0) -> (
     body:[]u8,error:authority.Error,
 ) {
     sv:=se.sv
-    o:=authority.team_read(sv.backing,team) or_return
-    role:=authority.team_repo_role(&o,k.repo,se.key)
-    if !authority.team_repo_peer(&o,k.repo,se.key) || kind==.Ephemeral_Set && role<.Writer {
+    o:=authority.repo_read(sv.backing,k.repo) or_return
+    role:=authority.repo_role(sv.backing,&o,authority.user_of(sv.backing,se.key))
+    if !authority.repo_is_member(sv.backing,&o,authority.user_of(sv.backing,se.key)) || kind==.Ephemeral_Set && role<.Writer {
         return nil,.Unauthorized
     }
     sync.mutex_lock(&sv.lock)
@@ -814,4 +621,41 @@ proposal_apply :: proc(se:^Caller,k:^Kept,team:kai.Team_Id,kind:kai.Msg,name:str
     p.length=copy(p.name[:],name)
     p.author,p.revision,p.expires=se.key,revision,now+i64(seconds)*i64(time.Second)
     return nil,.None
+}
+
+// Only request's membership gate dispatches here. Use the overlay's graph
+// and gate throughout, including the check of the known history.
+@(private)
+request_private_move :: proc(se:^Caller,id:u32,team:kai.Team_Id,r:^kai.Reader) -> bool {
+    repo:=kai.read_value(r,kai.Repo_Id)
+    expect:=kai.read_value(r,kai.Revision)
+    next:=kai.read_value(r,kai.Revision)
+    if !whole(r) {return false}
+    if next=={} {return settle(se,id,.Invalid_Argument)}
+    sv:=se.sv
+    k,refusal:=store_take(sv,team,repo,private_store=true)
+    if k==nil {return refuse_store(se,id,refusal)}
+    defer store_done(sv,k)
+    gate_enter(k)
+    refs,e:=authority.refs_read(sv.backing,repo,se.key)
+    if e!=.None {return settle(se,id,e)}
+    out:struct #packed {lacking:u32le,held:kai.Revision}
+    out.held=refs.private_overlay
+    if out.held!=expect || expect==next {return answer(se,id,mem.ptr_to_bytes(&out))}
+    known:[]kai.Revision
+    if expect!={} {known={expect}}
+    n,le:=kai.history_lacking(&k.s,known,next)
+    if le==.Unauthorized {return settle(se,id,.Unauthorized)}
+    if le!=.None {return settle(se,id,.Io)}
+    out.lacking=u32le(n)
+    if n>0 {return answer(se,id,mem.ptr_to_bytes(&out))}
+    step,ok:=history_step(sv,k,expect,next)
+    if !ok || store.commit(&k.s)!=.None {return settle(se,id,.Io)}
+    if !step.forward {return refuse(se,id,.Diverged,"private history only moves forward: pull and retry")}
+    out.held,e=authority.private_move(sv.backing,repo,se.key,expect,next)
+    if e==.None {
+        ref_wrote(se,k,repo,next)
+        server_event(sv,team,.Refs,repo)
+    } else if e!=.Moved {return settle(se,id,e)}
+    return answer(se,id,mem.ptr_to_bytes(&out))
 }

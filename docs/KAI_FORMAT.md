@@ -119,21 +119,244 @@ For the toolchain `00..1f`, the namespace `cache-native-tools` and the name `n`,
 | `amd64`, `linux`, `gnu`, no flags | `51d31b2fe1b40d01249a77dca60464a734545ae1ca1030c4a5b03eb209eea838` |
 | `arm64`, `darwin`, no ABI, no flags | `a95ec527241625cfa6f16906e1689e4a35d2dcf4f10ba77f81aaffe7130b23a7` |
 
-## Wire
+## Authority v2
 
-- UDP, by the [transport](../transport/README.md) of the engine, whose handshake names the protocol
-  `kai/25` (`PROTOCOL`, `kai/link.odin`). Each connection is a stream of it: a message is its length
-  (`u32`) and that many bytes, its kind first.
-- An end that asks for another protocol is refused with `Error.Version`, which says to update. There
-  is no second version to fall back to: every change of a message moves the number.
-- History outlives that refusal: records are the same whatever wire brought them.
-- The default server is `kai.mirai.net.ar`, UDP port 7350, with its key pinned. `KAI_SERVER`
-  (`MIRAI_KAI_SERVER` in Mirai) names another.
+The standalone backing lives under `<root>/state/`. A backing implements get, prefix
+list and compare-and-swap put. A zero expected version creates a document. An empty
+write deletes it. The version is an opaque 32-byte value. Complete a pending catalog
+write before serving a read. The optional `Accounts` resolver and `hub.Extension`
+are host hooks. Extension document kinds start at 16.
 
-## On disk
+Documents start with `KAU2 | kind:u8 | 0:u8 | version:u16le`. All kinds below use
+version 1. Fields follow in order, packed, little endian. IDs are 16 bytes, keys
+(Ed25519), hashes and revisions are 32 bytes. Paths use lowercase hex IDs. Times
+are signed Unix nanoseconds (`i64`), strings are UTF-8 prefixed by their byte count
+(`u16`), lists have a `u16` count unless marked otherwise, flags and enums are bytes.
+Owner is `kind (user=0, team=1), id`. Roles in order are none, reader, writer, admin.
 
-- A workspace keeps its state in `.kai` at its root: `workspace`, `lock`, and `sandbox` or `closing`
-  while they last. No tree holds a `.kai`, at any depth and in any case: snapshots leave it out, and
-  checkouts and exports never write one.
-- A Mirai project also has `.mirai`, the engine's caches, left out at the root in the same way.
-- The standalone `kai` keeps its store in `~/.kai/store` (`KAI_HOME`).
+| Kind and key | Body |
+| --- | --- |
+| 1 · `user/<id>` | id, handle, name, devices[(key, name, added, revoked)] |
+| 2 · `team/<id>` | id, handle, name, maker ID, cache policy, members[(user ID, role)], departed[(user ID, left)], invites[], tokens[(hash, scopes, issuer ID, expiry, label)] |
+| 3 · `repo/<id>` | id, owner, name, visibility (private=0, public=1), team access (inherit=0, explicit only=1), members[(user ID, role)], invites[] |
+| 4 · `catalog` | generation:u64, four u32-counted indexes, pending kind and optional redo data |
+| 5 · `refs/<repo_id>` | Five u16 counts followed by branches, device backups, locks, moves and obliterated objects in [encoder order](../kai/authority/refs.odin). A nonzero private overlay revision, when present, occupies the last 32 bytes. |
+| 6, 7 · `uploads/<repo_id>`, `artifacts/<repo_id>` | [Upload leases](../kai/authority/uploads.odin) and [artifact records](../kai/authority/artifacts.odin) |
+| 8 · `proposal/<repo_id>/<num>` | repo ID, number:u32, status, author ID, title, body, target branch, winner:u16, created, updated, solutions[], comments[] |
+
+`Team.cache_policy` is a byte with `Writers=0` and `Tokens_Only=1`.
+`Token.scopes` is a one-byte bitmask with `Read=1<<0`, `Cache_Read=1<<1` and
+`Cache_Write=1<<2`. A refs move contains the branch name, from revision, to
+revision, device key, time and `Move_Why` byte, in that order. The valid reasons
+are `Publish=0`, `Create=1`, `Obliterate=2` and `Merge=3`.
+
+Audit segments use `audit/<owner_id>/<u32be_hex>`. The owner ID is 32 lowercase
+hex digits. Encode the segment number as four **big-endian** bytes rendered as
+eight lowercase hex digits, starting at `00000000`. Each segment holds plain
+text without a `KAU2` header. Each line is
+`<unix_ns> <device_key_hex> <repo_id_hex_or_-> <message>\n`, with `-` for an
+owner-wide event. Start the next segment when a line would take a nonempty
+segment past 256 KiB.
+
+The catalog indexes are (lowercase handle, owner), (owner, lowercase repo name, repo ID),
+(device key, user ID), and (code hash, scope kind, scope ID). A pending kind of zero
+ends the record. Otherwise read the target ID, expected version and remaining document
+bytes, apply the conditional write idempotently, then clear the pending kind by CAS.
+Handle and per-owner name lookups are case-insensitive. Read the canonical handle
+from the owner document. Transfers require admin rights on both the current
+and destination owners. Revocation retains the device binding and must leave
+at least one active device per account.
+
+A persistent invite is (invite ID, hash, role, issuer ID, expiry, max uses:u16,
+uses:u16, label). Scope kind is repo=0 or team=1. Issue 12 random symbols from
+`23456789ABCDEFGHJKLMNPQRSTUVWXYZ` in three groups of four. Hash the uppercase
+symbols without separators, padded with zeros to 32 bytes, using SHA-256. Return
+the code once. Redemption grants the role and increments uses in one update.
+Reject a repository redemption by an existing or inherited member before
+consuming a use. Public read access alone does not count as membership.
+Zero maximum means unlimited. Remove exhausted or revoked grants and their index entries.
+
+Proposal numbers start at 1, allocated by conditional creation. In
+`proposal/<repo_id>/<num>`, encode `<num>` as unpadded decimal ASCII. The
+document body stores the same number as `u32le`. Solution numbers are one-based
+within a proposal. Status order is open, merged, closed.
+
+- Solution = number:u16, status, author ID, title, head, base, commit ID, created,
+  updated, reviews[], checks[].
+- Review = author ID, verdict (comment, approve, request_changes), revision, body, time.
+  Check = name, status (pending, passed, failed), summary, time.
+- Comment = id:u32, author ID, solution:u16 (0 for general discussion), path, line:u32,
+  revision, body, time.
+
+## Branch selection and public history
+
+A plain branch name resolves locally first. The CLI suffix `@remote` selects
+the server tip explicitly in `diff`, `merge`, `restore` and `switch`. Branch
+mutations use a bare name with `kai branch <name> --remote --remove [--force]`,
+`kai branch <name> --remote --protect` or `kai branch <name> --remote --unprotect`.
+The text listing combines matching names. The JSON report keeps separate
+`branches`, `shared` and `other_devices` fields.
+
+Before a private repository becomes public, the server scans history reachable
+from branches and open solutions over both UDP and HTTP. A later deletion still
+leaves the original file in history. Permanently obliterated objects are excluded.
+There is no `kai access --force` override. The client also checks history before
+uploading a push, backup or proposal to a public repository.
+
+The [15 filename patterns](../kai/secrets.odin) use case-insensitive ASCII glob
+matching. Only the exact basenames `.env.example`, `.env.sample`, `.env.template`
+and `.env.dist` are exempt from `.env.*`. Matching parent directories remain
+blocked. Workspace ignore rules are independent of this check.
+
+## Storage boundaries
+
+The repository store is `<root>/repos/<repo_id>/`. Branches, device backups and
+open solutions retain history there. Readers see branches and open solutions.
+Closing a solution releases its root. A winning solution stays reachable through
+its branch. Transferring ownership changes quota accounting and leaves the path intact.
+
+The isolated store `<root>/repos/<repo_id>/private/` contains ordinary signed commits
+with one shared tip across branches. Only its own sweep follows the overlay root.
+Public history, packs, proposal diffs and commit diffs never follow it. Only actual
+members can read its tip and objects. Anonymous access, a public read grant and
+build tokens confer no overlay access. Private writes require writer access.
+
+Workspace state lives under `.kai/`, outside every tree. The local store defaults
+to `~/.kai/store`. Set `KAI_HOME` to relocate the parent directory. A Told record tracks overlay
+synchronization, rules and conflicts. The tracked `.kaiprivate` patterns themselves are public.
+
+## Wire · kai/29
+
+The [UDP transport](../transport/README.md) authenticates the device with an
+Ed25519 identity claim bound to its transport key and the exact protocol string.
+Reject protocol mismatch. The default UDP port is 7350. Each frame is a u32 length
+followed by a kind byte and payload, at most 1 MiB + 64 KiB including kind.
+[Msg](../kai/wire.odin) defines the byte numbers in declaration order and the
+complete payloads. Extension messages start at 0xc0.
+
+RPCs carry a u32 request ID after the kind. Replies echo it in Ok or Fail
+(refusal byte and detail). Chunk and continuation frames also carry this ID.
+Use the same little-endian integers, IDs and keys as above. `sized(s)` means a
+`u16le` byte length followed by the UTF-8 bytes of `s`. Reply layouts below
+exclude the kind and request ID.
+
+- User registration and pairing bind device keys to principals. Pair codes expire
+  after ten minutes. Repository RPCs name a repo ID. Resolve the current owner
+  and grants on the server. Watch_Repo scopes events to a repository.
+- `Pair_Make` returns 9 raw ASCII bytes (`XXXX-XXXX`). `Invite_Make` returns
+  14 raw ASCII bytes (`XXXX-XXXX-XXXX`). Neither code has a length prefix.
+- `Repo_Read`, `Team_Read` and `Refs_Read` each return one raw `KAU2` document
+  including its header, with no outer length prefix.
+- `Directory` returns `sized(owner_handle)` followed by uncounted member records
+  until EOF. Each record has the following layout.
+
+  ```text
+  id:[16]u8, role:u8, sized(handle), sized(name),
+  (key:[32]u8, sized(device_name))*, zero_key:[32]u8
+  ```
+
+  Only active devices appear. The 32 zero bytes end that member's device list
+  and have no device name. Public readers without membership receive just the
+  owner handle.
+- Private_Graph, Private_Missing, Private_Put, Private_Put_End and Private_Get use
+  the ordinary transfer bodies and the isolated store. Private_Move takes repo,
+  expected revision and next revision. It returns missing count:u32 and held revision.
+- Proposal_List takes repo and after:u32. It returns u32-sized documents in
+  ascending order. Other proposal calls return one document. Large replies send
+  one or more `Proposal_Part` frames before the final `Ok`; each `Proposal_Part`
+  payload after the request ID MUST hold between 1 and `FRAME_FILL` (1,048,576)
+  bytes, and the total concatenated size is bounded by `DOCUMENT_MAX` (4 MiB).
+  Concatenate the parts and the final `Ok` payload in order before decoding.
+  Create takes title, body and target after repo. Read adds number:u32 to repo.
+  Submit, Comment, Review, Merge and
+  Close add solution:u16 after number. Submit adds head and title (0 creates a
+  solution), Comment adds path, line:u32 and body, Review adds verdict and body.
+  Close with 0 closes the proposal.
+- `Web_Token` has no request body. A registered active device receives
+  `sized(one_time_token), sized(http_public_origin)`. Each string has its own
+  `u16le` length. An unset origin still contributes a zero length.
+  The server derives both user ID and device key from the authenticated connection.
+
+## HTTP API v1
+
+`--http IP:port` enables a separate plain HTTP listener. Terminate TLS at a proxy.
+One request per connection, 16 KiB header limit, 1 MiB JSON body limit, Content-Length
+framing. API responses use `Cache-Control: no-store`. JSON IDs are lowercase hex,
+times are Unix milliseconds and enum values lowercase. Errors are `{"error":"…"}`.
+Use 400 for malformed input, 401 for invalid sessions or missing login, 403 for
+forbidden actions, 404 for missing or invisible resources and 409 for conflicts.
+Every mutating API request, including token redemption, requires `X-Kai-Requested: 1`.
+
+A login token is 32 random bytes in lowercase hex. Keep (user ID, device key,
+expiry) in RAM for five minutes and consume atomically once. Exchange for an
+independent 32-byte random session with a seven-day expiry. The server holds up to 4,096 tokens
+and 8,192 sessions, prunes expired entries on insertion and discards both tables
+on restart. Verify the user document and device
+binding on each authenticated request. Delete invalid sessions and answer 401.
+Set `kai_session` with `HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`, adding
+`Secure` for an HTTPS external origin or forwarded HTTPS. Never send the signing
+key to the browser. `GET /auth/login?token=…` sets the cookie and redirects to `/`
+with 302. The SPA handles other paths outside the API and auth namespaces.
+
+Routes below are relative to `/api/v1`. `R` denotes `/repos/:owner/:name` and
+`P` denotes `R/proposals/:number`. URL-encode components and query values.
+
+| Method and path | Contract |
+| --- | --- |
+| GET /health | ok, protocol |
+| POST /auth/redeem · POST /auth/logout | {token} → {user} and cookie · delete session, clear cookie with Max-Age=0 → {ok} |
+| GET /me · GET /repos | authenticated, optional user (id, handle, name, active device names), teams[], repos[] · {repos[]} only. Guests see public repos and no teams. |
+| POST /repos | Authenticated {name, owner?, visibility?} → 201 {repo_id, owner, name, visibility, personal, clone_cmd}. Owner defaults to personal. Team creation requires team admin. Visibility defaults to private or can be public. |
+| GET R | repo_id, owner, name, visibility, personal, role, default_branch, branches[{name, head}], locks_count, open_proposals_count, private_files_count, readme. List rows use numeric branches and open_proposals. |
+| GET R/tree?ref=&path= | ref, rev, path, entries[{name, path, kind, size, private}]. Ref defaults to main. Accept branch or reachable full revision. Only members on named main see merged overlay entries. |
+| GET R/blob?ref=&path= · GET R/raw?ref=&path= | path, size, private, binary, mime, raw_url, optional UTF-8 content up to 512 KiB · bytes with MIME, nosniff and sandbox CSP |
+| GET R/commits?ref=&limit=&before= | ref, commits[{id, short_id, parents, author_handle, author_name, device, timestamp_ms, message, tips}]. Default 50, maximum 200. Exclusive revision cursor. Tips are exact branch matches. |
+| GET R/commits/:rev | Commit plus files[] against first parent, or empty tree for a root |
+| GET R/proposals?status= · POST R/proposals | {proposals[]} filtered by all/open/merged/closed · {title, body, target_branch} → proposal |
+| GET P · GET P/diff | Proposal with solutions, reviews, checks and comments · {files[]} for ?solution=k against its base or ?compare=a,b between two solution revisions |
+| POST P/comments · POST P/reviews | {solution, path, line, body} · {solution, verdict, body}. Reviews require membership. |
+| POST P/merge · POST P/close | {solution} → updated proposal. Merge requires writer, exclusive repository gate, complete history, fast-forward and lock checks. Advance target by CAS, mark winner, close competitors, notify. |
+| GET R/locks · DELETE R/locks?path=&force= | {locks[{path, holder_handle, device, branch, since_ms, own}]} · holding device or admin with force=1 |
+| GET R/access · PATCH R/access | Member grants and admin-only invites · admin sets {visibility} or {transfer} (team handle or personal). Opening access always scans history. Blocked paths return 409. A force field returns 400. |
+| POST R/members · DELETE R/members/:handle | Admin sets {handle, role} or removes a direct grant |
+| POST R/invites · DELETE R/invites/:id | Admin creates {role, days, max_uses, label} → {id, code, url} or revokes by ID |
+| GET /invites/:code · POST /invites/:code/redeem | Public valid, kind, role, label, expires_ms, uses, max_uses without repository identity · authenticated redemption → {ok, role} |
+| GET /events?repo=owner/name | Server-sent events for one visible repository |
+
+`POST /api/v1/repos` accepts a valid repository folder name of up to 64 UTF-8
+bytes. For a team owner, pass its handle. An unknown team returns 404, a
+non-admin gets 403 and a duplicate name under that owner returns 409. The
+response uses the canonical owner handle. Before the first push, the default
+branch is `main` and the branch, root tree and commit lists are empty.
+
+A repo role is `guest` for a public reader without a grant. A personal owner and
+owning team admins have admin rights. Direct grants take precedence over inherited
+roles for other users. Access returns visibility, owner, personal, role and
+members[{handle, name, role, source}]. Only admins receive invites[{id, role,
+label, expires_ms, uses, max_uses}].
+
+Proposal summaries include number, title, body, author_handle, target_branch,
+status, created_ms, updated_ms, winner (0 until merged), solutions_count,
+comments_count, approved_count and changes_requested_count. Count the latest
+non-comment verdict per reviewer and current solution head. Detail adds
+solutions[{number, title, author_handle, head, base, status, created_ms, updated_ms,
+reviews, checks}] and comments[{id, author_handle, solution, path, line, body,
+revision, created_ms}]. Every write to a proposal returns the updated detail.
+
+Diff files carry path, status (added, modified, deleted), binary, old_size, new_size,
+additions, deletions, hunks[{lines[{kind, old, new, text}]}] and raw URLs for
+existing sides. A zero line number means that side has no line. Bound text work
+to 512 KiB per side, 4 MiB and 30,000 lines per response. `truncated` marks omitted previews.
+
+SSE uses `text/event-stream`. Send a blank line after every event or keepalive.
+Keep idle streams alive every 15 seconds. Kinds are `refs`, `locks` and `proposals`. Updates from
+both transports may coalesce. Recheck visibility and login before delivery. Consumers refresh the
+affected view and reconnect after a disconnect. There is no replay cursor.
+
+```text
+event: update
+data: {"kind":"refs","repo_id":"0123456789abcdef0123456789abcdef"}
+
+: keepalive
+
+```

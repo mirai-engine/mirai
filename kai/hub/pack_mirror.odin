@@ -24,17 +24,15 @@ PACKED_ANSWER :: 512<<10 // bytes of an answer past which it offers no more pack
 server_packs :: proc(sv:^Server,now:=time.Time{}) -> (sealed:int,compacted:int,error:kai.Error) {
     if !sv.options.r2_chunks || sv.s3.cfg=={} {return}
     at:=now=={}?time.now():now
-    teams,_:=authority.teams_list(sv.backing)
-    for team in teams {
-        o,e:=authority.team_read(sv.backing,team)
-        if e!=.None {continue}
-        for x in o.repos {
-            if sync.atomic_load(&sv.stopping) {return}
-            if !store_exists(sv,team,x.id) {continue}
-            if pe:=repo_packs(sv,team,x.id,at,&sealed,&compacted);pe!=.None {
-                log.warnf("the packs of repository %s are not up to date in the bucket: %s",id_text(x.id),kai.error_text(pe))
-                error=pe
-            }
+    c,e:=authority.catalog_read(sv.backing)
+    if e!=.None {return 0,0,.Io}
+    for x in c.repos {
+        team:=kai.Team_Id(x.owner.id)
+        if sync.atomic_load(&sv.stopping) {return}
+        if !store_exists(sv,team,x.repo_id) {continue}
+        if pe:=repo_packs(sv,team,x.repo_id,at,&sealed,&compacted);pe!=.None {
+            log.warnf("the packs of repository %s are not up to date in the bucket: %s",id_text(x.repo_id),kai.error_text(pe))
+            error=pe
         }
     }
     if e:=packs_forget(sv);e!=.None {error=e}
@@ -48,16 +46,13 @@ packs_forget :: proc(sv:^Server) -> kai.Error {
     kept:=make(map[Store_Place]bool,context.temp_allocator)
     for x in blobs {
         rest:=strings.trim_prefix(x.name,"repos/")
-        team_name,_:=strings.split_iterator(&rest,"/")
         repo_name,_:=strings.split_iterator(&rest,"/")
         p:Store_Place
-        if !kai.hex_parse(team_name,p.team[:]) || !kai.hex_parse(repo_name,p.repo[:]) {continue}
+        if !kai.hex_parse(repo_name,p.repo[:]) {continue}
         keep,known:=kept[p]
         if !known {
-            o,e:=authority.team_read(sv.backing,p.team)
-            _,listed:=authority.team_repo(&o,p.repo)
-            // A team that does not read now still has its repositories.
-            keep=e==.None?listed:e!=.Missing
+            _,e:=authority.repo_read(sv.backing,p.repo)
+            keep=e!=.Missing
             kept[p]=keep
         }
         if !keep {sv.blobs.delete(sv.blobs.data,x.name) or_return}
@@ -69,15 +64,17 @@ packs_forget :: proc(sv:^Server) -> kai.Error {
 repo_packs :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,now:time.Time,sealed,compacted:^int) -> kai.Error {
     c:=&sv.s3
     prefix:=pack_prefix(c,team,repo,.Data)
+    // Only the public store is eligible for the bucket. Never enumerate
+    // subdirectories or walk private_overlay, even for a member.
     // Held, the repository is not removed; its store is, between two packs, everyone's.
-    k,refusal:=store_take(sv,team,repo)
+    k,refusal:=store_take(sv,team,repo,private_store=false)
     if k==nil {return refusal==.Missing?.None:.Io}
     defer store_done(sv,k)
     if !k.packs_read {
         index:=pack_rebuild_index(c,prefix,sv.allocator) or_return
         packs_set(k,index)
     }
-    refs,e:=authority.refs_read(sv.backing,team,repo,{},true)
+    refs,e:=authority.refs_read(sv.backing,repo,{},true)
     gone:[]store.Hash
     if e==.None {gone,e=authority.refs_obliterated(&refs)}
     if e!=.None {return .Io}

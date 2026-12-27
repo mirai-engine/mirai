@@ -14,15 +14,16 @@ import "mirai:transport"
 ddc_introductions_prefer_local_addresses :: proc(t:^testing.T) {
     public:=net.IP4_Address{192,0,2,1}
     other:=net.IP4_Address{192,0,2,2}
-    team:=authority.Team{id={0=1},members=make([dynamic]authority.Member,context.temp_allocator)}
+    team:=authority.Team{id={0=1},members=make([dynamic]authority.Team_Member,context.temp_allocator)}
     sv:=Server{slots=make([]Slot,3,context.temp_allocator),
                ddc_peers=make(map[int]DDC_Peer,context.temp_allocator)}
+    sv.backing.accounts.lookup=proc(data:rawptr,key:kai.Key) -> (kai.Principal_Id,bool) {return {0=key[0]},false}
     se:=Caller{sv=&sv,c=&kai.Conn{remote={public,7000},node={0=9}},key={0=3}}
     ask:=DDC_Peer{toolchain={0=1}}
     sv.link.meets=make(map[[2]transport.Key]transport.Introduction_Right,context.temp_allocator)
     for &x,i in sv.slots {
         key:=kai.Key{0=u8(i+1)}
-        append(&team.members,authority.Member{key=key,role=.Writer})
+        append(&team.members,authority.Team_Member{user={0=key[0]},role=.Writer})
         x={open=true,watching=true,watch_team=team.id,outbox=new(Outbox,context.temp_allocator),
            c=new(kai.Conn,context.temp_allocator)}
         x.c.peer,x.c.node=key,{0=u8(11+i)}
@@ -55,13 +56,16 @@ ddc_producers_need_a_live_authorized_watch :: proc(t:^testing.T) {
     defer remote.session_close(&b)
     team:=kai.random_id(kai.Team_Id)
     tool:=store.Hash{0=1}
-    testing.expect_value(t,remote.team_create(&a,team,"Studio","Alice","A",sv.operator),kai.Error.None)
+    testing.expect_value(t,test_team(&a,team,"Studio","Alice","A",sv.operator),kai.Error.None)
     testing.expect_value(t,remote.cache_holds(&a,team,tool),kai.Error.Unauthorized)
     testing.expect_value(t,remote.cache_holds(&b,team,tool),kai.Error.Unauthorized)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.repo_create(&a,{id=repo,owner=test_owner(team),name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.watch_repo(&a,repo),kai.Error.None)
+    testing.expect_value(t,remote.cache_holds(&a,team,tool),kai.Error.Unauthorized)
     out:[kai.SOURCES_MAX]kai.Cache_Source
     for role in ([3]kai.Role{.Reader,.Writer,.Reader}) {
-        testing.expect_value(t,remote.member_set(&a,team,
-            {key=b.identity.key,role=role,name="Bob",device="B"}),kai.Error.None)
+        testing.expect_value(t,test_grant(&a,team,&b,role),kai.Error.None)
         if b.held==nil {testing.expect_value(t,remote.watch(&b,team),kai.Error.None)}
         if role==.Reader {
             sync.mutex_lock(&sv.lock)

@@ -29,7 +29,7 @@ What `std/diff`, `kai` and `kai/client` keep of a project's history. Exceeding a
   rename on the other, and content likeness only guesses for files a snapshot saw go and come.
 - Paths must be portable: relative, `/`, no `.` or `..`, no reserved names, no collisions of case or
   between file and folder. Symlinks, special files, other names and empty folders are not versioned:
-  `status`, `commit`, `publish` and `kai.status` say how many and why.
+  `status`, `commit`, `push` and `kai.status` say how many and why.
 
 ## Conflicts
 
@@ -40,7 +40,7 @@ What `std/diff`, `kai` and `kai/client` keep of a project's history. Exceeding a
   and record its hash. Snapshots keep the conflict while the bytes match; an edit that leaves no
   `<<<<<<< ours`, `||||||| base` or `>>>>>>> theirs` line resolves it, one that leaves some is
   recorded in the sides of the conflict, and `kai resolve <file> --mark` takes the file as it is.
-  Conflicted commits can be described, rebased, split and undone; a shared publish refuses them.
+  Conflicted commits can be described, rebased, split and undone; a push refuses them.
 
 ## Drivers and diff
 
@@ -93,7 +93,7 @@ What `std/diff`, `kai` and `kai/client` keep of a project's history. Exceeding a
   committed becomes a commit of the branch first. A merge in conflict waits in `@`, already
   described, and `kai commit` ends it.
 - `kai revert <commit>` takes back what one commit did, in a new one named `Revert: <its message>`;
-  the later ones stay, conflicts wait as in a merge, and `kai publish` shares it like any other. It
+  the later ones stay, conflicts wait as in a merge, and `kai push` shares it like any other. It
   refuses a merge: revert the commits it brought, or `restore` the files of the commit before it.
 - `kai drop <commit>` takes one nobody has yet out of the log and puts the later ones on its parent.
   It refuses a merge, and one a later commit would conflict without, so no closed commit is left in
@@ -205,27 +205,25 @@ and close a connection on demand (no daemon). A failure leaves cause and fix in 
 
 ## Verbs
 
-`mirai kai` prints the forms and `mirai rpc describe kai` the schemas. Each verb is the `kai.*`
-method of its name, except `only`, `wip-push`, `wip-pull`, `watch` and `serve`
-([server.md](server.md)). `kai.team`, `kai.member`, `kai.repo`,
-`kai.invite` and `kai.token` are the parts of `team`. What the names do not say:
+Use `mirai kai` for the CLI forms and `mirai rpc describe kai` for the editor schemas.
+The CLI supports personal projects, optional teams, private overlays and proposals.
 
+- `login` connects a device. `whoami` shows its account. `push` creates a private personal project
+  by default. Use `--team <team>` or `--public` on the first push to change these defaults.
+- `access` manages visibility and transfers. `members` manages project grants and invitations.
 - `status` shows the branch, the commits (`A`/`M`/`D`/`R`/`C`), where the project is against the
   team's branch and what undo and redo would do; it snapshots, `--ignored` does not.
 - `diff` compares text by line and assets by field. `log <path>` lists the commits that touched a
-  file or folder, under the names it had. `log --ops` lists operations and `log --published` the
+  file or folder, under the names it had. `log --ops` lists operations and `log --pushed` the
   [journal](team.md#the-journal) of the shared branches.
-- `heads` lists the backups the server keeps of this device that no branch holds, marking the
-  abandoned; `--retire <id>|all` ends them. `artifacts` lists, records and drops the
-  [builds of a commit](server.md#builds-by-commit). `server-stats <team>` is the last sweep of its
-  stores, for an admin.
-- `wip-push` backs up the uncommitted `@` as a [device head](team.md#uncommitted-work), and
-  `wip-pull <person@device>` merges what another machine sent so into yours.
+- `log --backups` lists device backups. `clean --remote <id|all>` retires them.
+  `artifacts` manages [builds of a commit](server.md#builds-by-commit).
+  `team stats <team>` shows the last sweep of a team's stores.
+- `push --wip` backs up the uncommitted `@` as a [device head](team.md#uncommitted-work).
+  `pull --wip [device]` merges work from another machine.
 - `watch [--once]` prints what moves in the project's [team](sync.md#watch-and-notes), or only the
   first change.
-- `--json` on `status`, `diff`, `log`, `commit`, `branch`, `publish`, `pull`, `heads`, `wip-push`,
-  `wip-pull`, `artifacts`, `clean` and `server-stats` prints one JSON document alone on stdout; the
-  rest goes to stderr. `watch --json` prints one a line for each event.
+- Use `--json` for structured output where indicated. `watch --json` prints one line per event.
 - `commit` closes `@` (or the given files) and backs it up as a device head; `--offline` skips
   the backup. `--amend` adds your changes to the last commit instead, and `-m` describes it again;
   `--amend <commit> -m <text>` only describes an older one (`describe` of `kai.commit`).
@@ -233,8 +231,8 @@ method of its name, except `only`, `wip-push`, `wip-pull`, `watch` and `serve`
   ([branches](#branches)).
 - `switch` goes onto a branch or a commit; `merge` takes one into the branch; `restore` copies files
   into `@`.
-- `publish` commits, uploads and moves the shared branch of the one the workspace is on; `pull`
-  brings the shared commits into `@`; `clone` starts from a team repository in a new folder.
+- `push` commits, uploads and moves the shared branch of the one the workspace is on; `pull`
+  brings the shared commits into `@`; `clone` starts from a repository in a new folder.
 - `kai.job` polls transfers and `kai.cancel` stops them.
 
 ## States
@@ -243,9 +241,9 @@ method of its name, except `only`, `wip-push`, `wip-pull`, `watch` and `serve`
 | --- | --- | --- |
 | No workspace | All except `init` | `mirai kai init` |
 | Different store | All | Pass matching `--store` |
-| Not in a team | `pull`, `lock`, `publish` without `--team` | `mirai kai publish --team <team>` |
+| Unlinked workspace | `pull`, `lock` | `mirai kai push` |
 | Clean on main | `commit` | Edit a file or add a description |
-| Behind main | `publish` (`Stale`) | `mirai kai pull` then publish (or `--retry`) |
-| Open conflict | `publish` | `mirai kai resolve` then publish |
-| Reader role | `lock`, `publish` (`Unauthorized`) | Ask an admin for writer role |
-| Server unreachable | `lock`, `publish` (`Unreachable`) | Local work and cached `pull` go on |
+| Behind main | `push` (`Stale`) | `mirai kai pull` then push (or `--retry`) |
+| Open conflict | `push` | `mirai kai resolve` then push |
+| Reader role | `lock`, `push` (`Unauthorized`) | Ask an admin for writer role |
+| Server unreachable | `lock`, `push` (`Unreachable`) | Local work and cached `pull` go on |

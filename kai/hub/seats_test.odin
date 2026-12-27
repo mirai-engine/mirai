@@ -44,11 +44,11 @@ many_watchers_say_what_a_seat_costs :: proc(t:^testing.T) {
         je:=oe
         if oe==.None && i%TEAM==0 {
             team=kai.random_id(kai.Team_Id)
-            je=remote.team_create(&l,team,fmt.tprintf("studio-%d",i/TEAM),"ana","desk",{})
+            je=test_team(&l,team,fmt.tprintf("studio-%d",i/TEAM),"ana","desk",{})
         } else if oe==.None {
-            secret:[32]u8
-            if secret,je=remote.invite_make(&watchers[i-i%TEAM],team,.Reader,"guest",3600);je==.None {
-                _,je=remote.invite_redeem(&l,team,secret,"guest","laptop")
+            secret:string
+            if secret,je=remote.invite_make(&watchers[i-i%TEAM],test_scope(team),.Reader,3600,1,"guest");je==.None {
+                _,je=remote.invite_redeem(&l,secret,test_handle(&l),"guest","laptop")
             }
         }
         we:=je==.None?remote.watch(&l,team):je
@@ -124,7 +124,7 @@ account_seats_are_shared_and_never_all_watch :: proc(t:^testing.T) {
     watch(t,last,false)
     // A member watches its team from an ordinary seat instead, while there is one.
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(last,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,test_team(last,team,"studio","ana","desk",{}),kai.Error.None)
     testing.expect_value(t,remote.watch(last,team),kai.Error.None)
     remote.session_close(&sessions[8])
     open(t,&sv,&sessions[8],owners[2])

@@ -126,7 +126,7 @@ child_kill :: proc(t:^testing.T,c:^Child,loc:=#caller_location) -> bool {
 // Where the server the machine has a session with says main is.
 @(private="file")
 main_read :: proc(m:^Machine,team:kai.Team_Id,repo:kai.Repo_Id) -> (main:kai.Revision,error:kai.Error) {
-    refs,_:=remote.refs_read(&m.l,team,repo) or_return
+    refs,_:=remote.refs_read(&m.l,repo) or_return
     if len(refs.branches)==1 {main=refs.branches[0].target}
     return main,.None
 }
@@ -169,14 +169,14 @@ work_run :: proc(w:^Work) {
         known:[]kai.Revision
         if w.main!={} {known={w.main}}
         sync.atomic_add(&w.sent,1)
-        e:=remote.push_head(&w.m.l,&w.m.s,w.team,w.repo,revision,known)
+        e:=remote.push_head(&w.m.l,&w.m.s,w.repo,revision,known)
         if e==.Unreachable {return}
         if e!=.None {
             w.failure=fmt.bprintf(w.text[:],"commit %d: its push is refused: %v",w.n,e)
             return
         }
         w.flying=revision
-        m,me:=remote.branch_move(&w.m.l,w.team,w.repo,"main",w.main,revision)
+        m,me:=remote.branch_move(&w.m.l,w.repo,"main",w.main,revision)
         if me==.Unreachable {return}
         if me!=.None || m.held!=revision {
             w.failure=fmt.bprintf(w.text[:],"commit %d: main does not move to a head the server took: %v, %d objects lacking",w.n,me,m.lacking)
@@ -267,8 +267,8 @@ Shot :: struct {
 shot_run :: proc(x:^Shot) {
     defer kai.thread_end()
     defer sync.atomic_store(&x.ended,true)
-    if remote.push(&x.m.l,&x.m.s,x.team,x.repo,x.next,{x.old})!=.None {return}
-    m,e:=remote.branch_move(&x.m.l,x.team,x.repo,"main",x.old,x.next)
+    if remote.push(&x.m.l,&x.m.s,x.repo,x.next,{x.old})!=.None {return}
+    m,e:=remote.branch_move(&x.m.l,x.repo,"main",x.old,x.next)
     x.answered=e==.None && m.held==x.next
 }
 
@@ -292,8 +292,8 @@ a_server_killed_at_a_point_leaves_main_old_or_new :: proc(t:^testing.T) {
     defer store.close(&m.s)
     team,repo,_:=rig_team(t,&m)
     main:=rig_commit(t,&m.s,&m.identity,{{"big.bin",rig_noise(200<<10)}})
-    testing.expect_value(t,remote.push_head(&m.l,&m.s,team,repo,main,nil),kai.Error.None)
-    moved,me:=remote.branch_move(&m.l,team,repo,"main",{},main)
+    testing.expect_value(t,remote.push_head(&m.l,&m.s,repo,main,nil),kai.Error.None)
+    moved,me:=remote.branch_move(&m.l,repo,"main",{},main)
     published:=testing.expect(t,me==.None && moved.held==main,"main is published")
     remote.session_close(&m.l)
     if !child_kill(t,&child) || !published {return}

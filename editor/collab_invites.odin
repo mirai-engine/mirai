@@ -10,7 +10,7 @@ import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:editor/kit"
 import "mirai:kai/remote"
-import "mirai:kai/authority"
+import "mirai:kai/client"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:transport"
@@ -153,7 +153,7 @@ collab_invited_of :: proc(inv:^Collab_Invites,key:vcs.Key) -> ^Collab_Invited {
 // The team and repository of the open project, when its workspace is one of a team.
 @(private)
 collab_link :: proc(s:^Session) -> (link:remote.Link,ok:bool) {
-    if s.kai==nil || s.kai.team==nil || s.kai.team.view.team<0 || s.kai.state==nil {return}
+    if s.kai==nil || s.kai.team==nil || s.kai.team.view.link.repo=={} || s.kai.state==nil {return}
     return s.kai.team.view.link,true
 }
 
@@ -176,18 +176,13 @@ collab_invites_poll :: proc(s:^Session) {
             note:Collab_Note
             if !collab_note_read(x.bytes[:x.length],x.team,x.from,&note) {continue}
             // A note names its sender and repository as the team lists them, or it is dropped.
-            o,_,e:=remote.machine_team(&t.machine,x.team)
-            if e!=.None {continue}
-            listed:=false
-            for m in o.members {
-                if m.key!=x.from {continue}
-                listed=true
-                note.name_len=copy(note.name[:],m.name)
-            }
-            if !listed {continue}
-            for r in o.repos {
-                if r.id==note.repo {note.repo_name_len=copy(note.repo_name[:],r.name)}
-            }
+            repo,e:=remote.machine_repo(&t.machine,note.repo)
+            if e!=.None || kai_repo_team(&t.machine,note.repo)!=x.team {continue}
+            d:=client.repo_directory(&t.machine,note.repo)
+            name,_,role:=collab_device(&d,x.from)
+            if role==.None {continue}
+            note.name_len=copy(note.name[:],name)
+            note.repo_name_len=copy(note.repo_name[:],repo.name)
             append(&notes,note)
         }
         collab_invites_receive(inv,notes[:])
@@ -202,14 +197,14 @@ collab_invites_poll :: proc(s:^Session) {
     inv.moved,inv.link,inv.read=t.moved,link,true
     presence:[KAI_PRESENCE]remote.Presence
     n:=kai_watch_presence(&t.watch,link,presence[:])
-    o,_,_:=remote.machine_team(&t.machine,link.team)
-    collab_members_set(inv,presence[:n],o.members[:],t.machine.identity.key)
+    o:=client.repo_directory(&t.machine,link.repo)
+    collab_members_set(inv,presence[:n],&o,t.machine.identity.key)
 }
 
 // The members to offer a session to: those of presence, as the server lists
 // who has a role of their own in the repository, but self, the online first,
 // with the names members gives them.
-collab_members_set :: proc(inv:^Collab_Invites,presence:[]remote.Presence,members:[]authority.Member,self:vcs.Key) {
+collab_members_set :: proc(inv:^Collab_Invites,presence:[]remote.Presence,members:^remote.Directory,self:vcs.Key) {
     inv.member_count=0
     for online in ([]bool{true,false}) {
         for p in presence {
@@ -217,11 +212,9 @@ collab_members_set :: proc(inv:^Collab_Invites,presence:[]remote.Presence,member
             x:=&inv.members[inv.member_count]
             inv.member_count+=1
             x^={key=p.key,online=online}
-            for &m in members {
-                if m.key!=p.key {continue}
-                x.name_len=copy(x.name[:],m.name)
-                x.device_len=copy(x.device[:],m.device)
-            }
+            name,device,_:=collab_device(members,p.key)
+            x.name_len=copy(x.name[:],name)
+            x.device_len=copy(x.device[:],device)
         }
     }
 }
@@ -230,7 +223,7 @@ collab_members_set :: proc(inv:^Collab_Invites,presence:[]remote.Presence,member
 // "" or why not. A session joins the open project's repository, so one of
 // another team or repository would stand that project on a commit of another.
 collab_invite_fits :: proc(n:^Collab_Note,link:remote.Link,linked:bool) -> string {
-    if linked && link.team==n.team && link.repo==n.repo {return ""}
+    if linked && link.repo==n.repo {return ""}
     repo:=string(n.repo_name[:n.repo_name_len])
     if repo=="" {repo="its repository"}
     return fmt.tprintf("This invitation is to %s: open that project, then accept",repo)
@@ -252,7 +245,7 @@ collab_local_project_find :: proc(s:^Session,t:^remote.Machine,team:vcs.Team_Id,
         local,_,_,_,ok:=vcs.workspace_working_info(&s.store,dir)
         if !ok {return false}
         l,linked:=remote.machine_link_of(t,local)
-        return linked && l.team==team && l.repo==repo
+        return linked && l.server==t.server && l.repo==repo
     }
     if matches(s,t,s.project_root,team,repo) {return s.project_root,true}
     if s.projects!=nil {
@@ -288,7 +281,7 @@ collab_project_join_target :: proc(s:^Session,t:^remote.Machine,team:vcs.Team_Id
         folder:=project.path_absolute(explicit_folder,context.temp_allocator)
         if ka.project_exists(folder) {
             if local,_,_,_,ok:=vcs.workspace_working_info(&s.store,folder);ok {
-                if l,linked:=remote.machine_link_of(t,local);linked && l.team==team && l.repo==repo {
+                if l,linked:=remote.machine_link_of(t,local);linked && l.server==t.server && l.repo==repo {
                     return folder,""
                 }
             }
@@ -297,7 +290,7 @@ collab_project_join_target :: proc(s:^Session,t:^remote.Machine,team:vcs.Team_Id
     }
     if existing,found:=collab_local_project_find(s,t,team,repo,repo_name);found {return existing,""}
     if s.projects!=nil && s.projects.location_length==0 {projects_location_default(s.projects)}
-    if picked:=kai_clone_folder(s,team,repo,repo_name);picked!="" {return "",picked}
+    if picked:=kai_clone_folder(s,repo,repo_name);picked!="" {return "",picked}
     if home,err:=os.user_home_dir(context.temp_allocator);err==nil && repo_name!="" && vcs.repo_name_valid(repo_name) {
         base_dir:=project.path(home,"Mirai",allocator=context.temp_allocator)
         candidate:=project.path(base_dir,repo_name,allocator=context.temp_allocator)
@@ -314,9 +307,9 @@ collab_project_join_target :: proc(s:^Session,t:^remote.Machine,team:vcs.Team_Id
 // The request that sends a note to the member key through the server of
 // link's team, off the frames (kai_requests.odin); its bytes are temporary.
 @(private)
-collab_note_params :: proc(key:vcs.Key,link:remote.Link,kind:Collab_Kind,id:u64) -> Kai_Request_Params {
+collab_note_params :: proc(key:vcs.Key,team:vcs.Team_Id,repo:vcs.Repo_Id,kind:Collab_Kind,id:u64) -> Kai_Request_Params {
     buffer:=make([]u8,COLLAB_NOTE_BYTES,context.temp_allocator)
-    return {kind=.Note,team=link.team,key=key,note=collab_note_bytes(buffer,kind,link.repo,id),offer=kind==.Offer?id:0}
+    return {kind=.Note,team=team,key=key,note=collab_note_bytes(buffer,kind,repo,id),offer=kind==.Offer?id:0}
 }
 
 // Offers the host's session to the member key: "" once the team's server is
@@ -344,7 +337,9 @@ collab_invite_params :: proc(s:^Session,key:vcs.Key) -> (params:Kai_Request_Para
     } else {
         return {},collab_error_text(.No_Random)
     }
-    return collab_note_params(key,link,.Offer,id),""
+    team:=kai_repo_team(&s.kai.team.machine,link.repo)
+    if team=={} {return {},"Direct invitations require a shared team"}
+    return collab_note_params(key,team,link.repo,.Offer,id),""
 }
 
 // An editor of the member key got the invitation id: its row says so.
@@ -382,7 +377,7 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=tr
             repo_name:=string(n.repo_name[:n.repo_name_len])
             local_root,clone_folder:=collab_project_join_target(s,&s.kai.team.machine,n.team,n.repo,repo_name)
             if local_root=="" && clone_folder=="" {return why}
-            if error:=collab_join_link(s,{team=n.team,repo=n.repo},host,"",local_root=local_root,clone_folder=clone_folder,at=at,network=network);error!=.None {
+            if error:=collab_join_link(s,{server=s.kai.team.machine.server,repo=n.repo},host,"",local_root=local_root,clone_folder=clone_folder,at=at,network=network);error!=.None {
                 return collab_error_text(error)
             }
         } else if error:=collab_join(s,host,"",at=at,network=network);error!=.None {
@@ -390,7 +385,7 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=tr
         }
     case .Decline:
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {
-            kai_request_start(s,collab_note_params(n.from,{team=n.team,repo=n.repo},.Decline,n.id),0)
+            kai_request_start(s,collab_note_params(n.from,n.team,n.repo,.Decline,n.id),0)
         }
     case .Ignore:
     }
@@ -482,8 +477,7 @@ share_members_build :: proc(s:^Session,c:^Collab,st:^Collab_State) {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_y=.Center}) {
             if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=ui.tone(ctx,m.online?"success":"text_muted"),radius=3.5}) {}
             name:=string(m.name[:m.name_len])
-            digits:[64]u8
-            if name=="" {name=vcs.hex_text(m.key[:4],digits[:])}
+            if name=="" {name=vcs.hex_text(m.key[:4],m.name[:])}
             device:=string(m.device[:m.device_len])
             if !m.online {device=device==""?"offline":fmt.tprintf("%s, offline",device)}
             share_identity(ctx,name,device,m.online)

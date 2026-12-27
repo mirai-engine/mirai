@@ -139,10 +139,10 @@ live_tree_asset_entries :: proc(s:^store.Store,revision:vcs.Revision,assets_fold
 // Fetches only missing asset objects of revision's tree into s without writing
 // any asset file to disk. Objects already whole in s are reused with 0 fetches.
 @(private)
-live_assets_fetch :: proc(se:^remote.Session,s:^store.Store,team:vcs.Team_Id,repo:vcs.Repo_Id,revision:vcs.Revision,assets_folder:=ASSETS_FOLDER) -> vcs.Error {
+live_assets_fetch :: proc(se:^remote.Session,s:^store.Store,repo:vcs.Repo_Id,revision:vcs.Revision,assets_folder:=ASSETS_FOLDER) -> vcs.Error {
     entries:=live_tree_asset_entries(s,revision,assets_folder,context.temp_allocator) or_return
     if len(entries)==0 {return .None}
-    gone:=remote.obliterated(s,team,repo)
+    gone:=remote.obliterated(s,repo)
     empty:=vcs.empty_address()
     index:=store.read_index(s)
     scratch:=vcs.scratch_make()
@@ -159,7 +159,7 @@ live_assets_fetch :: proc(se:^remote.Session,s:^store.Store,team:vcs.Team_Id,rep
         }
     }
     if len(lacking)==0 {return .None}
-    return remote.fetch_objects(se,s,team,repo,lacking[:],revision)
+    return remote.fetch_objects(se,s,repo,lacking[:],revision)
 }
 
 // Code edits under game/ or editor/ and virtual asset changes under assets/ can
@@ -256,8 +256,8 @@ live_source_files :: proc(s:^store.Store,root:string,changes:[]vcs.Diff,scene:^L
 @(private)
 live_update_build :: proc(se:^remote.Session,job:^Collab_Link) -> (updated:bool,problem:string) {
     old,l,s:=job.previous,job.prepare,job.s
-    if len(remote.obliterated(s,job.team,job.repo))>0 {return}
-    if remote.pull_graph(se,s,job.team,job.repo,l.revision,{old.revision})!=.None {return}
+    if len(remote.obliterated(s,job.repo))>0 {return}
+    if remote.pull_graph(se,s,job.repo,l.revision,{old.revision})!=.None {return}
     changes,ok:=live_source_changes(s,old.revision,l.revision,l.scene.path)
     if !ok {return}
     empty:=vcs.empty_address()
@@ -273,7 +273,7 @@ live_update_build :: proc(se:^remote.Session,job:^Collab_Link) -> (updated:bool,
             if _,e:=append(&objects,change.before.address);e!=nil {return}
         }
     }
-    if len(objects)>0 && remote.fetch_objects(se,s,job.team,job.repo,objects[:],l.revision)!=.None {return}
+    if len(objects)>0 && remote.fetch_objects(se,s,job.repo,objects[:],l.revision)!=.None {return}
     l.timing.prepare_ms=live_stage_ms(l)
     return live_update_sources(job,changes)
 }
@@ -370,7 +370,7 @@ live_export_source :: proc(s:^Session) -> vcs.Tree_Export {
 @(private)
 live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:string) {
     l:=job.prepare
-    s,team,repo,revision:=job.s,job.team,job.repo,l.revision
+    s,repo,revision:=job.s,job.repo,l.revision
     stop,lock:=&job.stop,&l.lock
     previous:=&job.seed
     held:[1]vcs.Revision
@@ -392,10 +392,10 @@ live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:s
     defer if root=="" {live_checkout_release(dir,lock)}
     assets_folder:=project.FOLDER_NAMES[.Assets]
     exclude:=[1]string{assets_folder}
-    if err:=remote.export_revision(se,s,team,repo,revision,dir,stop,&l.files,previous,have,exclude=exclude[:]);err!=.None {
+    if err:=remote.export_revision(se,s,repo,revision,dir,stop,&l.files,previous,have,exclude=exclude[:]);err!=.None {
         return "",fmt.aprintf("Cannot export the host's revision: %s",remote.session_why(se,err))
     }
-    if err:=live_assets_fetch(se,s,team,repo,revision,assets_folder);err!=.None {
+    if err:=live_assets_fetch(se,s,repo,revision,assets_folder);err!=.None {
         return "",fmt.aprintf("Cannot fetch the host's assets: %s",remote.session_why(se,err))
     }
     l.timing.prepare_ms=live_stage_ms(l)
@@ -410,7 +410,7 @@ live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:s
 @(private)
 live_clone_local :: proc(job:^Collab_Link,machine:^remote.Machine) -> string {
     l:=job.prepare
-    if _,err:=ka.project_clone_folder(job.s,machine,job.clone_folder,job.team,job.repo,cancel=&job.stop,fallback=l.revision);err!=.None {
+    if _,err:=ka.project_clone_folder(job.s,machine,job.clone_folder,job.repo,cancel=&job.stop,fallback=l.revision);err!=.None {
         why:=machine.why if machine.why!="" else vcs.error_text(err)
         return fmt.aprintf("Cannot pull the project locally into %s: %s",job.clone_folder,why)
     }

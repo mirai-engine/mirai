@@ -24,10 +24,10 @@ PACK_ENTRY :: 44
 PACK_FOOTER :: 92
 
 pack_prefix :: proc(c:^S3_Client,team:kai.Team_Id,repo:kai.Repo_Id,kind:Pack_Kind) -> string {
-    if team=={} {return ""}
+    if kind==.Ddc && team=={} {return ""}
     if kind==.Ddc {return fmt.tprintf("%s/ddc/%s/",c.cfg.prefix,id_text(team))}
     if repo=={} {return ""}
-    return fmt.tprintf("%s/repos/%s/%s/%s/",c.cfg.prefix,id_text(team),id_text(repo),
+    return fmt.tprintf("%s/repos/%s/%s/",c.cfg.prefix,id_text(repo),
                        kind==.Meta?"meta":"data")
 }
 
@@ -38,11 +38,11 @@ pack_space :: proc(c:^S3_Client,prefix:string) -> (kind:Pack_Kind,error:kai.Erro
     owner,_:=strings.split_iterator(&rest,"/")
     team:kai.Team_Id
     repo:kai.Repo_Id
-    if !kai.hex_parse(owner,team[:]) || team=={} {return {},.Invalid_Argument}
-    if space=="ddc" {kind=.Ddc}
-    else {
-        project,_:=strings.split_iterator(&rest,"/")
-        if space!="repos" || !kai.hex_parse(project,repo[:]) {return {},.Invalid_Argument}
+    if space=="ddc" {
+        if !kai.hex_parse(owner,team[:]) || team=={} {return {},.Invalid_Argument}
+        kind=.Ddc
+    } else {
+        if space!="repos" || !kai.hex_parse(owner,repo[:]) || repo=={} {return {},.Invalid_Argument}
         kind=rest=="meta/"?.Meta:.Data
     }
     if prefix!=pack_prefix(c,team,repo,kind) {return {},.Invalid_Argument}

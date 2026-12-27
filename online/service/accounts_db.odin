@@ -130,7 +130,7 @@ sql_scalar :: proc(db:^sqlite.Db,sql:string,args:..Sql_Value) -> (value:i64,e:au
 
 // Opens accounts.db of the server's folder root, made when there is none, or,
 // to verify it, reads it alone. why: "", or what is wrong with it and what to
-// do: only one of an older version asks for --migrate.
+// do: an older version needs a matching backup.
 @(private)
 accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> (why:string) {
     path:=strings.concatenate({root,"/accounts.db"},context.temp_allocator)
@@ -163,7 +163,7 @@ accounts_open :: proc(a:^Accounts,root:string,verify:=false) -> (why:string) {
     if version!=ACCOUNT_VERSION && (version!=0 || verify) {
         said:=fmt.tprintf("%s is of version %d and this server reads %d: ",path,version,ACCOUNT_VERSION)
         if version>ACCOUNT_VERSION {return strings.concatenate({said,"a newer server wrote it, so run that one"},context.temp_allocator)}
-        return strings.concatenate({said,"stop the server, back the folder up and run kai serve --migrate once"},context.temp_allocator)
+        return strings.concatenate({said,"restore a backup matching this server version"},context.temp_allocator)
     }
     if verify {
         s,se:=sql_prepare(db,"PRAGMA integrity_check")

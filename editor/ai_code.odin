@@ -52,7 +52,7 @@ ai_code_end :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> (kept:bool) {
         defer {live_work_destroy(w);task.work=nil}
         if task.state!=.Done || !task.finish_called || w.action!=.Finish || !live_work_poll(w) || w.problem!="" || len(w.changes)==0 {return}
         st:=collab_state(s)
-        if st==nil || st.role!=w.role || st.team!=w.team || st.repo!=w.repo ||
+        if st==nil || st.role!=w.role || st.server_key!=w.server_key || st.repo!=w.repo ||
            collab_of(s).client!=w.client || st.phase!=.Joined {
             ai_task_note(s,task,"The session ended before the code could sync")
             return

@@ -1,6 +1,5 @@
 package hub
 
-import "core:bytes"
 import "core:crypto"
 import "core:fmt"
 import "core:net"
@@ -175,24 +174,24 @@ a_team_on_a_server_is_made_and_joined_by_who_may :: proc(t:^testing.T) {
     defer device_close(&stranger)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&stranger.l,team,"studio","eve","laptop",{}),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.team_create(&admin.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
-    testing.expect_value(t,remote.team_create(&admin.l,team,"studio","ana","desk",sv.operator),kai.Error.Invalid_Argument)
+    testing.expect_value(t,test_team(&stranger.l,team,"studio","eve","laptop",{}),kai.Error.Unauthorized)
+    testing.expect_value(t,test_team(&admin.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,test_team(&admin.l,team,"studio","ana","desk",sv.operator),kai.Error.Invalid_Argument)
     testing.expect_value(t,admin.l.refusal,kai.Refusal.Exists)
-    testing.expect_value(t,remote.repo_set(&admin.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&admin.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     _,_,se:=remote.team_read(&stranger.l,team)
     testing.expect_value(t,se,kai.Error.Missing)
-    _,ie:=remote.invite_make(&writer.l,team,.Writer,"bo",3600)
+    _,ie:=remote.invite_make(&writer.l,test_scope(team),.Writer,3600,1,"bo")
     testing.expect_value(t,ie,kai.Error.Unauthorized)
-    secret,me:=remote.invite_make(&admin.l,team,.Writer,"bo",3600)
+    secret,me:=remote.invite_make(&admin.l,test_scope(team),.Writer,3600,1,"bo")
     testing.expect_value(t,me,kai.Error.None)
-    role,re:=remote.invite_redeem(&writer.l,team,secret,"bo","laptop")
+    role,re:=remote.invite_redeem(&writer.l,secret,test_handle(&writer.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
-    testing.expect_value(t,role,kai.Role.Writer)
-    _,re=remote.invite_redeem(&stranger.l,team,secret,"eve","laptop")
+    testing.expect_value(t,role.role,kai.Role.Writer)
+    _,re=remote.invite_redeem(&stranger.l,secret,test_handle(&stranger.l),"eve","laptop")
     testing.expect_value(t,re,kai.Error.Missing)
-    secret,_=remote.invite_make(&admin.l,team,.Reader,"cy",3600)
-    _,re=remote.invite_redeem(&reader.l,team,secret,"cy","laptop")
+    secret,_=remote.invite_make(&admin.l,test_scope(team),.Reader,3600,1,"cy")
+    _,re=remote.invite_redeem(&reader.l,secret,test_handle(&reader.l),"cy","laptop")
     testing.expect_value(t,re,kai.Error.None)
     o,_,oe:=remote.team_read(&writer.l,team)
     testing.expect_value(t,oe,kai.Error.None)
@@ -200,29 +199,29 @@ a_team_on_a_server_is_made_and_joined_by_who_may :: proc(t:^testing.T) {
     testing.expect_value(t,len(o.invites),0)
     // A writer lists a repository of its own; one that is listed changes only by an admin.
     tools:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.repo_set(&writer.l,team,{id=tools,name="tools"}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&writer.l,team,{id=tools,name="kit"}),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.repo_set(&writer.l,team,{id=kai.random_id(kai.Repo_Id),name="tools"}),kai.Error.Invalid_Argument)
-    testing.expect_value(t,remote.repo_set(&reader.l,team,{id=kai.random_id(kai.Repo_Id),name="mine"}),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.repo_remove(&stranger.l,team,tools),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.repo_remove(&writer.l,team,tools),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.repo_remove(&admin.l,team,tools),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&writer.l,{owner=test_owner(team),id=tools,name="tools"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_update(&writer.l,{id=tools,name="kit"}),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.repo_create(&writer.l,{owner=test_owner(team),id=kai.random_id(kai.Repo_Id),name="tools"}),kai.Error.Invalid_Argument)
+    testing.expect_value(t,remote.repo_create(&reader.l,{owner=test_owner(team),id=kai.random_id(kai.Repo_Id),name="mine"}),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.repo_delete(&stranger.l,tools),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.repo_delete(&writer.l,tools),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.repo_delete(&admin.l,tools),kai.Error.None)
     // A reader's push is refused where it starts, and its head never moves.
     revision:=commit_of(t,&reader.s,&reader.identity,{{"a.txt","one"}})
-    testing.expect_value(t,remote.push_head(&reader.l,&reader.s,team,repo,revision,nil),kai.Error.Unauthorized)
-    refs,_,fe:=remote.refs_read(&reader.l,team,repo)
+    testing.expect_value(t,remote.push_head(&reader.l,&reader.s,repo,revision,nil),kai.Error.Unauthorized)
+    refs,_,fe:=remote.refs_read(&reader.l,repo)
     testing.expect_value(t,fe,kai.Error.None)
     testing.expect_value(t,len(refs.heads),0)
-    _,_,fe=remote.refs_read(&stranger.l,team,repo)
+    _,_,fe=remote.refs_read(&stranger.l,repo)
     testing.expect_value(t,fe,kai.Error.Unauthorized)
     // A public repository reads for anyone; the team's members stay its own.
-    testing.expect_value(t,remote.repo_set(&admin.l,team,{id=repo,name="game",access=.Public}),kai.Error.None)
-    _,_,fe=remote.refs_read(&stranger.l,team,repo)
+    testing.expect_value(t,remote.repo_update(&admin.l,{id=repo,name="game",visibility=.Public}),kai.Error.None)
+    _,_,fe=remote.refs_read(&stranger.l,repo)
     testing.expect_value(t,fe,kai.Error.None)
     o,_,oe=remote.team_read(&stranger.l,team)
-    testing.expect_value(t,oe,kai.Error.None)
-    testing.expect_value(t,len(o.members),0)
-    testing.expect_value(t,len(o.repos),1)
+    testing.expect_value(t,oe,kai.Error.Missing)
+    ids,le:=remote.repo_list(&stranger.l,"@studio")
+    testing.expect(t,le==.None && len(ids)==1 && ids[0]==repo)
 }
 
 // What a machine publishes another takes: every commit and folder at once,
@@ -240,37 +239,37 @@ a_push_a_publish_and_a_pull_go_through_the_server :: proc(t:^testing.T) {
     defer device_close(&b)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-    secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+    _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
 
     big:=noise_text(3<<20,1)
     first:=commit_of(t,&a.s,&a.identity,{{"big.bin",big},{"docs/readme.txt","hello"}})
     second:=commit_of(t,&a.s,&a.identity,{{"big.bin",big},{"docs/readme.txt","hello again"},{"src/main.odin","package main"}},{first})
     // A branch never moves to what the server does not hold.
-    m,me:=remote.branch_move(&a.l,team,repo,"main",{},second)
+    m,me:=remote.branch_move(&a.l,repo,"main",{},second)
     testing.expect_value(t,me,kai.Error.None)
     testing.expect(t,m.lacking>0 && m.held=={},"a branch to a commit not pushed does not move")
     progress:remote.Progress
     a.l.progress=&progress
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,second,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,second,nil),kai.Error.None)
     sent:=progress.chunks
     testing.expect(t,sent>0 && progress.bytes>3<<20,"the push counts what it sent")
-    m,me=remote.branch_move(&a.l,team,repo,"main",{},second)
+    m,me=remote.branch_move(&a.l,repo,"main",{},second)
     testing.expect_value(t,me,kai.Error.None)
     testing.expect(t,m.lacking==0 && m.held==second,"main moves once its commit is whole on the server")
     // What is there is not sent again.
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,second,{second}),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,second,{second}),kai.Error.None)
     testing.expect_value(t,progress.chunks,sent)
 
-    refs,_,fe:=remote.refs_read(&b.l,team,repo)
+    refs,_,fe:=remote.refs_read(&b.l,repo)
     testing.expect_value(t,fe,kai.Error.None)
     if !testing.expect_value(t,len(refs.branches),1) {return}
     main:=refs.branches[0].target
     testing.expect_value(t,main,second)
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,main,nil),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,main,nil),kai.Error.None)
     // The history is whole without a file of it: both commits read, and the checkout lists what it lacks.
     for revision in ([]kai.Revision{first,second}) {
         _,ce:=kai.commit_get(&b.s,revision,context.temp_allocator)
@@ -293,20 +292,20 @@ a_push_a_publish_and_a_pull_go_through_the_server :: proc(t:^testing.T) {
     if !testing.expect_value(t,os.make_directory(guest),nil) {return}
     exported:kai.Tree_Export
     defer kai.export_free(&exported)
-    result:=remote.export_revision(&b.l,&cache,team,repo,main,guest,nil,&exported,have={main})
+    result:=remote.export_revision(&b.l,&cache,repo,main,guest,nil,&exported,have={main})
     if !testing.expect_value(t,result,kai.Error.None) {return}
     downloaded,read:=os.read_entire_file(fmt.tprintf("%s/big.bin",guest),context.temp_allocator)
     testing.expect(t,read==nil && string(downloaded)==big)
     text,read_text:=os.read_entire_file(fmt.tprintf("%s/docs/readme.txt",guest),context.temp_allocator)
     testing.expect(t,read_text==nil && string(text)=="hello again")
-    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,team,repo,main),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,repo,main),kai.Error.None)
     lacking,_=remote.files_lacking(&b.s,main)
     testing.expect_value(t,len(lacking),0)
     // The file only the first commit holds stays on the server until something reads it.
     missing:=make([dynamic]store.Hash,context.temp_allocator)
     kai.closure_walk(&b.s,{main},nil,&missing)
     testing.expect_value(t,len(missing),1)
-    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,team,repo,first,{main}),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,repo,first,{main}),kai.Error.None)
     clear(&missing)
     kai.closure_walk(&b.s,{main},nil,&missing)
     testing.expect_value(t,len(missing),0)
@@ -314,17 +313,17 @@ a_push_a_publish_and_a_pull_go_through_the_server :: proc(t:^testing.T) {
     // Both move main from second: the first to arrive does, the other is told where main is.
     mine:=commit_of(t,&a.s,&a.identity,{{"a.txt","mine"}},{second})
     theirs:=commit_of(t,&b.s,&b.identity,{{"b.txt","theirs"}},{second})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,mine,{second}),kai.Error.None)
-    testing.expect_value(t,remote.push_head(&b.l,&b.s,team,repo,theirs,{second}),kai.Error.None)
-    m,me=remote.branch_move(&a.l,team,repo,"main",second,mine)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,mine,{second}),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&b.l,&b.s,repo,theirs,{second}),kai.Error.None)
+    m,me=remote.branch_move(&a.l,repo,"main",second,mine)
     testing.expect(t,me==.None && m.held==mine,"the first publish moves main")
-    m,me=remote.branch_move(&b.l,team,repo,"main",second,theirs)
+    m,me=remote.branch_move(&b.l,repo,"main",second,theirs)
     testing.expect(t,me==.None && m.lacking==0 && m.held==mine,"the second is told where main is")
     // It takes what won, merges and publishes from there.
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,mine,{second,theirs}),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,mine,{second,theirs}),kai.Error.None)
     merged:=commit_of(t,&b.s,&b.identity,{{"a.txt","mine"},{"b.txt","theirs"}},{mine,theirs})
-    testing.expect_value(t,remote.push_head(&b.l,&b.s,team,repo,merged,{mine,theirs}),kai.Error.None)
-    m,me=remote.branch_move(&b.l,team,repo,"main",mine,merged)
+    testing.expect_value(t,remote.push_head(&b.l,&b.s,repo,merged,{mine,theirs}),kai.Error.None)
+    m,me=remote.branch_move(&b.l,repo,"main",mine,merged)
     testing.expect(t,me==.None && m.held==merged,"the publish after the pull moves main")
 }
 
@@ -342,23 +341,23 @@ a_role_given_up_ends_at_once :: proc(t:^testing.T) {
     defer device_close(&b)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-    secret,_:=remote.invite_make(&a.l,team,.Admin,"bo",3600)
-    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Admin,3600,1,"bo")
+    _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
     address,pe:=store.put(&a.s,transmute([]u8)string("a chunk of who was a writer"))
     testing.expect(t,pe==.None && store.commit(&a.s)==.None)
     for d in ([]^Device{&a,&b}) {
-        lacking,me:=remote.missing(&d.l,team,repo,{address})
+        lacking,me:=remote.missing(&d.l,repo,{address})
         testing.expect(t,me==.None && len(lacking)==1)
     }
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=a.identity.key,role=.Reader,name="ana",device="desk"}),kai.Error.None)
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,{address}),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.member_remove(&a.l,team,a.identity.key),kai.Error.None)
-    _,me:=remote.missing(&a.l,team,repo,{address})
+    testing.expect_value(t,test_grant(&a.l,team,&a.l,.Reader),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,repo,{address}),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.team_member_remove(&a.l,team,test_user(&a.l)),kai.Error.None)
+    _,me:=remote.missing(&a.l,repo,{address})
     testing.expect_value(t,me,kai.Error.Unauthorized)
-    lacking,be:=remote.missing(&b.l,team,repo,{address})
+    lacking,be:=remote.missing(&b.l,repo,{address})
     testing.expect(t,be==.None && len(lacking)==1,"nothing of it was kept")
 }
 
@@ -379,10 +378,10 @@ a_branch_moves_only_forward_on_the_server :: proc(t:^testing.T) {
     defer device_close(&b)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-    secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+    _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
 
     first:=commit_of(t,&a.s,&a.identity,{{"a.txt","one"}})
@@ -391,8 +390,8 @@ a_branch_moves_only_forward_on_the_server :: proc(t:^testing.T) {
     sibling:=commit_of(t,&a.s,&a.identity,{{"a.txt","other"}},{first})
     merged:=commit_of(t,&a.s,&a.identity,{{"a.txt","both"}},{sibling,child})
     unknown:=commit_of(t,&a.s,&a.identity,{{"z.txt","elsewhere"}})
-    for revision in ([]kai.Revision{merged,unknown}) {testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,revision,nil),kai.Error.None)}
-    m,me:=remote.branch_move(&a.l,team,repo,"main",{},tip)
+    for revision in ([]kai.Revision{merged,unknown}) {testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,revision,nil),kai.Error.None)}
+    m,me:=remote.branch_move(&a.l,repo,"main",{},tip)
     testing.expect(t,me==.None && m.held==tip)
 
     Case :: struct {name:string,by:^Device,to:kai.Revision,moves:bool}
@@ -407,26 +406,26 @@ a_branch_moves_only_forward_on_the_server :: proc(t:^testing.T) {
     }
     at:=tip
     for c in cases {
-        m,me=remote.branch_move(&c.by.l,team,repo,"main",at,c.to)
+        m,me=remote.branch_move(&c.by.l,repo,"main",at,c.to)
         if c.moves {
             testing.expectf(t,me==.None && m.lacking==0 && m.held==c.to,"%s: %v",c.name,me)
             at=c.to
         } else {
             testing.expectf(t,me==.Stale && c.by.l.refusal==.Diverged && strings.contains(c.by.l.why,"only moves forward: "+kai.PROGRAM+" pull"),"%s: %v %v %q",c.name,me,c.by.l.refusal,c.by.l.why)
         }
-        refs,_,fe:=remote.refs_read(&a.l,team,repo)
+        refs,_,fe:=remote.refs_read(&a.l,repo)
         testing.expectf(t,fe==.None && authority.refs_branch(&refs,"main")==at,"%s: main is elsewhere",c.name)
     }
     // Who saw it elsewhere is told where it is, whatever it asked for.
-    m,me=remote.branch_move(&b.l,team,repo,"main",tip,first)
+    m,me=remote.branch_move(&b.l,repo,"main",tip,first)
     testing.expect(t,me==.None && m.held==merged)
     // Another branch is made anywhere, and a device's head goes where its device says.
-    m,me=remote.branch_move(&b.l,team,repo,"old",{},first)
+    m,me=remote.branch_move(&b.l,repo,"old",{},first)
     testing.expect(t,me==.None && m.held==first)
-    m,me=remote.head_set(&a.l,team,repo,first)
+    m,me=remote.head_set(&a.l,repo,first)
     testing.expect(t,me==.None && m.held==first)
 
-    refs,_,fe:=remote.refs_read(&b.l,team,repo)
+    refs,_,fe:=remote.refs_read(&b.l,repo)
     testing.expect_value(t,fe,kai.Error.None)
     Step :: struct {name:string,from,to:kai.Revision,by:kai.Key,why:authority.Move_Why}
     steps:=[]Step{
@@ -440,7 +439,7 @@ a_branch_moves_only_forward_on_the_server :: proc(t:^testing.T) {
         }
     }
     // The team's log has each move, which only an admin reads.
-    entries,ae:=remote.audit_read(&a.l,team,len(steps))
+    entries,ae:=remote.audit_read(&a.l,test_owner(team),len(steps))
     testing.expect_value(t,ae,kai.Error.None)
     if testing.expect_value(t,len(entries),len(steps)) {
         for s,i in steps {
@@ -448,14 +447,14 @@ a_branch_moves_only_forward_on_the_server :: proc(t:^testing.T) {
             c,_:=kai.commit_get(&a.s,s.to,context.temp_allocator)
             id:[12]u8
             to:=kai.hex_text(c.id[:6],id[:])
-            what:=fmt.tprintf(s.from=={}?"branch main made at %s":"to %s: publish",to)
+            what:=fmt.tprintf(s.from=={}?"branch main made at %s":"to %s: push",to)
             if s.name=="old" {what=fmt.tprintf("branch old made at %s",to)}
             testing.expectf(t,entries[i].by==s.by && entries[i].repo==repo && strings.has_prefix(entries[i].what,fmt.tprintf("branch %s ",s.name)) && strings.has_suffix(entries[i].what,what),"line %d: %v",i,entries[i])
         }
     }
-    all,_:=remote.audit_read(&a.l,team,1000)
-    testing.expect(t,len(all)==len(steps)+4 && all[0].what=="made the team studio" && all[0].repo=={},"the log begins with the team")
-    _,ae=remote.audit_read(&b.l,team,10)
+    all,_:=remote.audit_read(&a.l,test_owner(team),1000)
+    testing.expect(t,len(all)==len(steps)+4 && strings.has_prefix(all[0].what,"team studio Create") && all[0].repo=={},"the log begins with the team")
+    _,ae=remote.audit_read(&b.l,test_owner(team),10)
     testing.expect_value(t,ae,kai.Error.Unauthorized)
 }
 
@@ -472,8 +471,8 @@ a_server_keeps_no_head_it_cannot_stand_behind :: proc(t:^testing.T) {
     defer device_close(&a)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     revision:=commit_of(t,&a.s,&a.identity,{{"big.bin",noise_text(1<<20,2)},{"a.txt","one"}})
     // The commit and its folders alone: the file's chunks stay behind.
     span:=kai.span_make()
@@ -483,20 +482,20 @@ a_server_keeps_no_head_it_cannot_stand_behind :: proc(t:^testing.T) {
     for list in ([2][]store.Hash{span.folders[:],span.commits[:]}) {
         for address in list {testing.expect_value(t,kai.object_chunks(&a.s,address,scratch,nil,&chunks),kai.Error.None)}
     }
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,chunks[:]),kai.Error.None)
-    m,me:=remote.head_set(&a.l,team,repo,revision)
+    testing.expect_value(t,remote.put(&a.l,&a.s,repo,chunks[:]),kai.Error.None)
+    m,me:=remote.head_set(&a.l,repo,revision)
     testing.expect_value(t,me,kai.Error.None)
     testing.expect_value(t,m.lacking,2)
-    refs,_,_:=remote.refs_read(&a.l,team,repo)
+    refs,_,_:=remote.refs_read(&a.l,repo)
     testing.expect_value(t,len(refs.heads),0)
     // The push that follows finds what is missing though the roots are there.
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,revision,nil),kai.Error.None)
-    refs,_,_=remote.refs_read(&a.l,team,repo)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,revision,nil),kai.Error.None)
+    refs,_,_=remote.refs_read(&a.l,repo)
     testing.expect_value(t,len(refs.heads),1)
     // Ending one names no commit to add.
-    _,me=remote.head_set(&a.l,team,repo,{},{revision})
+    _,me=remote.head_set(&a.l,repo,{},{revision})
     testing.expect_value(t,me,kai.Error.None)
-    refs,_,_=remote.refs_read(&a.l,team,repo)
+    refs,_,_=remote.refs_read(&a.l,repo)
     testing.expect_value(t,len(refs.heads),0)
     // A commit signed by another key than its author's.
     other:=kai.identity_make()
@@ -509,8 +508,8 @@ a_server_keeps_no_head_it_cannot_stand_behind :: proc(t:^testing.T) {
     store.commit(&a.s)
     clear(&chunks)
     testing.expect_value(t,kai.object_chunks(&a.s,address,scratch,nil,&chunks),kai.Error.None)
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,chunks[:]),kai.Error.None)
-    _,me=remote.head_set(&a.l,team,repo,address)
+    testing.expect_value(t,remote.put(&a.l,&a.s,repo,chunks[:]),kai.Error.None)
+    _,me=remote.head_set(&a.l,repo,address)
     testing.expect_value(t,me,kai.Error.Unauthorized)
 }
 
@@ -588,7 +587,7 @@ a_key_holds_few_connections_and_an_idle_one_ends :: proc(t:^testing.T) {
     testing.expect_value(t,e,kai.Error.Unreachable)
     remote.session_close(&over)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&sessions[0],team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,test_team(&sessions[0],team,"studio","ana","desk",{}),kai.Error.None)
     for &l in sessions[1:] {
         _,_,e=remote.team_read(&l,team)
         testing.expect_value(t,e,kai.Error.None)
@@ -618,11 +617,11 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
     team:=kai.random_id(kai.Team_Id)
     other:=kai.random_id(kai.Team_Id)
     repo,second,unlisted:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.team_create(&a.l,other,"lab","ana","desk",sv.operator),kai.Error.None)
-    for o in ([]kai.Team_Id{team,other}) {
-        testing.expect_value(t,remote.repo_set(&a.l,o,{id=repo,name="game"}),kai.Error.None)
-        testing.expect_value(t,remote.repo_set(&a.l,o,{id=second,name="kit"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,other,"lab","ana","desk",sv.operator),kai.Error.None)
+    for o in ([]kai.Team_Id{team}) {
+        testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(o),id=repo,name="game"}),kai.Error.None)
+        testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(o),id=second,name="kit"}),kai.Error.None)
     }
     key:=a.identity.key
     none:[size_of(kai.Repo_Id)]u8
@@ -635,7 +634,6 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
     frame :: proc(team:kai.Team_Id,parts:..[]u8) -> []u8 {
         w:=kai.writer_make(context.temp_allocator)
         kai.write_value(&w,u32le(1))
-        kai.write_value(&w,team)
         for p in parts {kai.write_bytes(&w,p)}
         return w.data[:]
     }
@@ -643,8 +641,8 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
     put :: proc(team:kai.Team_Id,repo:kai.Repo_Id,address:store.Hash,bytes:[]u8,frame_size:int) -> []u8 {
         w:=kai.writer_make(context.temp_allocator)
         kai.write_value(&w,u32le(1))
-        kai.write_value(&w,team)
         kai.write_value(&w,repo)
+        if repo==kai.CACHE {kai.write_value(&w,team)}
         kai.write_value(&w,u16le(1))
         kai.write_value(&w,address)
         kai.write_value(&w,u8(store.CODEC_NONE))
@@ -657,25 +655,25 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
     cases:=[]struct {name:string,frames:[]Frame} {
         {"a truncated body",{{.Missing,{1,0,0,0,9,9}}}},
         {"a count past the addresses",{{.Get,frame(team,repo[:],{3,0},address[:])}}},
-        {"a Get with no repository",{{.Get,frame(team,{1,0},address[:])}}},
+        {"a Get with no repository",{{.Get,frame(team,{1,0})}}},
         {"a graph with no revision",{{.Graph,frame(team,repo[:])}}},
         {"a frame size past the body",{{.Put,put(team,repo,address,bytes,len(bytes)+9)}}},
         {"a chunk that is not its address",{{.Put,put(team,repo,lying,bytes,len(bytes))}}},
-        {"the Puts of two teams",{{.Put,put(team,repo,address,bytes,len(bytes))},{.Put,put(other,repo,address,bytes,len(bytes))}}},
+        {"the Puts of two teams",{{.Put,put(team,repo,address,bytes,len(bytes))},{.Put,put(other,kai.CACHE,address,bytes,len(bytes))}}},
         {"the Puts of two repositories",{{.Put,put(team,repo,address,bytes,len(bytes))},{.Put,put(team,second,address,bytes,len(bytes))}}},
         {"the Puts of a repository and of the cache",{{.Put,put(team,repo,address,bytes,len(bytes))},{.Put,put(team,kai.CACHE,address,bytes,len(bytes))}}},
-        {"a Put_End of another team",{{.Put,put(team,repo,address,bytes,len(bytes))},{.Put_End,frame(other,repo[:])}}},
+        {"a Put_End of another team",{{.Put,put(team,repo,address,bytes,len(bytes))},{.Put_End,frame(other,none[:],other[:])}}},
         {"a Put_End of another repository",{{.Put,put(team,repo,address,bytes,len(bytes))},{.Put_End,frame(team,second[:])}}},
         {"a Put_End with no repository",{{.Put_End,frame(team)}}},
         {"a Put that is no chunks after one refused",{{.Put,put(team,unlisted,address,bytes,len(bytes))},{.Put,put(team,unlisted,address,bytes,len(bytes)+9)}}},
-        {"a removal with no repository",{{.Repo_Remove,frame(team)}}},
-        {"a removal with bytes after its repository",{{.Repo_Remove,frame(team,second[:],{0})}}},
+        {"a removal with no repository",{{.Repo_Delete,frame(team)}}},
+        {"a removal with bytes after its repository",{{.Repo_Delete,frame(team,second[:],{0})}}},
         // A repository: its id, access, least role, name and roles.
-        {"a repository of an access it does not know",{{.Repo_Set,frame(team,repo[:],{3,0},{4,0},game,{0,0})}}},
-        {"a repository of a least role it does not know",{{.Repo_Set,frame(team,repo[:],{0,4},{4,0},game,{0,0})}}},
-        {"a repository with a count past its roles",{{.Repo_Set,frame(team,repo[:],{0,0},{4,0},game,{2,0},key[:],{1})}}},
-        {"a repository with a role it does not know",{{.Repo_Set,frame(team,repo[:],{0,0},{4,0},game,{1,0},key[:],{4})}}},
-        {"a repository with bytes after it",{{.Repo_Set,frame(team,repo[:],{0,0},{4,0},game,{0,0},{0})}}},
+        {"a repository of an access it does not know",{{.Repo_Update,frame(team,repo[:],{3,0},{4,0},game,{0,0})}}},
+        {"a repository of a least role it does not know",{{.Repo_Update,frame(team,repo[:],{0,4},{4,0},game,{0,0})}}},
+        {"a repository with a count past its roles",{{.Repo_Update,frame(team,repo[:],{0,0},{4,0},game,{2,0},key[:],{1})}}},
+        {"a repository with a role it does not know",{{.Repo_Update,frame(team,repo[:],{0,0},{4,0},game,{1,0},key[:],{4})}}},
+        {"a repository with bytes after it",{{.Repo_Update,frame(team,repo[:],{0,0},{4,0},game,{0,0},{0})}}},
         // A lock: its repository, kind, least role, force, base, path and holders.
         {"a lock of a kind it does not know",{{.Lock_Set,frame(team,repo[:],{2,0,0},zero[:],{1,0},{'a'},{1,0},key[:])}}},
         {"a lock of a role it does not know",{{.Lock_Set,frame(team,repo[:],{0,4,0},zero[:],{1,0},{'a'},{1,0},key[:])}}},
@@ -697,9 +695,9 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
         {"an obliterate with bytes after it",{{.Obliterate,frame(team,repo[:],{1,0},address[:],{0})}}},
         {"an obliterate past its bound",{{.Obliterate,frame(team,repo[:],{0x01,0x10})}}},
         // What no server does yet is read whole all the same.
-        {"a cache policy it does not know",{{.Team_Policy,frame(team,{2})}}},
-        {"a cache purge cut short",{{.Cache_Purge,frame(team,key[:],{1,2,3})}}},
-        {"cache stats with a body",{{.Cache_Stats,frame(team,{0})}}},
+        {"a cache policy it does not know",{{.Team_Policy,frame(team,team[:],{2})}}},
+        {"a cache purge cut short",{{.Cache_Purge,frame(team,team[:],key[:],{1,2,3})}}},
+        {"cache stats with a body",{{.Cache_Stats,frame(team,team[:],{0})}}},
         {"a message that is none",{{kai.Msg(200),frame(team)}}},
     }
     for c in cases {
@@ -712,8 +710,8 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
     }
     s:=server_store(&sv,team,repo)
     testing.expect(t,s!=nil && !store.chunk_here(s,lying),"a chunk that is not its address is not kept")
-    o,_,oe:=remote.team_read(&a.l,team)
-    testing.expect(t,oe==.None && len(o.repos)==2,"and a removal that does not parse removes nothing")
+    repos,oe:=remote.repo_list(&a.l)
+    testing.expect(t,oe==.None && len(repos)==2,"and a removal that does not parse removes nothing")
     _,_,e:=remote.team_read(&a.l,team)
     testing.expect_value(t,e,kai.Error.None)
 }
@@ -762,17 +760,17 @@ a_push_resumes_where_it_was_cut :: proc(t:^testing.T) {
     defer device_close(&a)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     progress:remote.Progress
     a.l.progress=&progress
     for cut,k in ([]f64{0,0.3,0.7,1}) {
         revision:=commit_of(t,&a.s,&a.identity,{{"big.bin",noise_text(2<<20,u8(k))},{"docs/a.txt",fmt.tprint(k)}})
         chunks:=chunks_of(t,&a.s,revision)
         sent:=int(f64(len(chunks))*cut)
-        testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,chunks[:sent]),kai.Error.None)
+        testing.expect_value(t,remote.put(&a.l,&a.s,repo,chunks[:sent]),kai.Error.None)
         before:=progress.chunks
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,revision,nil),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,revision,nil),kai.Error.None)
         testing.expectf(t,progress.chunks-before==i64(len(chunks)-sent),"a push cut at %v sends only what was not sent: %d of %d",cut,progress.chunks-before,len(chunks)-sent)
     }
     // The same files, one folder deep and twelve deep: the same requests.
@@ -785,7 +783,7 @@ a_push_resumes_where_it_was_cut :: proc(t:^testing.T) {
         }
         revision:=commit_of(t,&a.s,&a.identity,files[:])
         before:=a.l.next
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,revision,nil),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,revision,nil),kai.Error.None)
         asked[k]=a.l.next-before
     }
     testing.expectf(t,asked[0]==asked[1],"a push of a deep tree asks as often as of a flat one: %v",asked)
@@ -804,7 +802,7 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     defer device_close(&a)
     defer device_close(&b)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
     key:=store.address_of_bytes(transmute([]u8)string("key"))
     output,_:=store.put(&a.s,transmute([]u8)noise_text(600<<10,3))
     store.commit(&a.s)
@@ -812,14 +810,14 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     testing.expect_value(t,e,kai.Error.Missing)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
     stands,pe:=remote.cache_put(&a.l,team,key,output)
     testing.expect(t,pe==.None && stands==output,"the first output of a key stands")
     second,_:=store.put(&a.s,transmute([]u8)noise_text(64<<10,4))
     store.commit(&a.s)
     clear(&chunks)
     kai.object_chunks(&a.s,second,kai.scratch_make(),nil,&chunks)
-    testing.expect_value(t,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
     stands,pe=remote.cache_put(&a.l,team,key,second)
     testing.expect(t,pe==.None && stands==output,"a second output of the key does not replace it")
     // b is in no team: nothing without a token, a read with Cache_Read, no put without Cache_Write.
@@ -831,7 +829,7 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     testing.expect(t,ue==.None && scopes==authority.Scopes{.Cache_Read},"the token gives its scopes")
     testing.expect_value(t,remote.cache_get(&b.l,team,{key},outputs[:]),kai.Error.None)
     testing.expect_value(t,outputs[0],output)
-    testing.expect_value(t,remote.fetch_objects(&b.l,&b.s,team,kai.CACHE,{output}),kai.Error.None)
+    testing.expect_value(t,remote.fetch_objects(&b.l,&b.s,kai.CACHE,{output},cache=team),kai.Error.None)
     testing.expect(t,kai.object_whole(&b.s,output,kai.scratch_make()),"the output came whole")
     _,pe=remote.cache_put(&b.l,team,store.address_of_bytes(transmute([]u8)string("other")),output)
     testing.expect_value(t,pe,kai.Error.Unauthorized)
@@ -855,7 +853,7 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
         store.commit(&a.s)
         clear(&chunks)
         kai.object_chunks(&a.s,w.output,kai.scratch_make(),nil,&chunks)
-        testing.expect_value(t,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]),kai.Error.None)
+        testing.expect_value(t,remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
         testing.expect_value(t,remote.session_open(&w.l,test_server(&sv),a.identity),kai.Error.None)
         w.start,w.key,w.team=&start,raced,team
     }
@@ -895,37 +893,37 @@ a_lock_stops_another_publish_on_the_server :: proc(t:^testing.T) {
     defer device_close(&b)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-    secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-    remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+    remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     w:remote.Session
     if !testing.expect_value(t,remote.session_open(&w,test_server(&sv),a.identity),kai.Error.None) {return}
     defer remote.session_close(&w)
     testing.expect_value(t,remote.watch(&w,team),kai.Error.None)
     publish :: proc(t:^testing.T,d:^Device,team:kai.Team_Id,repo:kai.Repo_Id,from:kai.Revision,files:[][2]string,loc:=#caller_location) -> (to:kai.Revision,e:kai.Error) {
         to=commit_of(t,&d.s,&d.identity,files,from!={}?{from}:{},loc)
-        if e=remote.push_head(&d.l,&d.s,team,repo,to,from!={}?{from}:{});e!=.None {return}
+        if e=remote.push_head(&d.l,&d.s,repo,to,from!={}?{from}:{});e!=.None {return}
         m:remote.Moved
-        if m,e=remote.branch_move(&d.l,team,repo,"main",from,to);e==.None && m.held!=to {e=.Stale}
+        if m,e=remote.branch_move(&d.l,repo,"main",from,to);e==.None && m.held!=to {e=.Stale}
         return
     }
     main,me:=publish(t,&a,team,repo,{},{{"art/hero.mesh","v1"},{"art/tree.mesh","t1"},{"readme.txt","hi"}})
     if !testing.expect_value(t,me,kai.Error.None) {return}
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,main,nil),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,main,nil),kai.Error.None)
 
     // A lock stands on the version main has of the file: another is Stale.
-    testing.expect_value(t,remote.lock_set(&b.l,team,repo,"art/hero.mesh",{}),kai.Error.Stale)
-    testing.expect_value(t,remote.lock_set(&b.l,team,repo,"art/hero.mesh",address_in(&b.s,main,"art/tree.mesh")),kai.Error.Stale)
-    testing.expect_value(t,remote.lock_set(&b.l,team,repo,"art/hero.mesh",address_in(&b.s,main,"art/hero.mesh")),kai.Error.None)
+    testing.expect_value(t,remote.lock_set(&b.l,repo,"art/hero.mesh",{}),kai.Error.Stale)
+    testing.expect_value(t,remote.lock_set(&b.l,repo,"art/hero.mesh",address_in(&b.s,main,"art/tree.mesh")),kai.Error.Stale)
+    testing.expect_value(t,remote.lock_set(&b.l,repo,"art/hero.mesh",address_in(&b.s,main,"art/hero.mesh")),kai.Error.None)
     event,ee:=remote.event_wait(&w,5*time.Second)
     testing.expect(t,ee==.None && event.kind==.Refs && event.repo==repo,"a lock taken is told as the repository's refs moving")
-    testing.expect_value(t,remote.lock_set(&b.l,team,repo,"art/hero.mesh",address_in(&b.s,main,"art/hero.mesh")),kai.Error.None)
-    testing.expect_value(t,remote.lock_set(&b.l,team,repo,"art/tree.mesh",address_in(&b.s,main,"art/tree.mesh")),kai.Error.None)
-    testing.expect_value(t,remote.lock_set(&b.l,team,repo,"art/new.mesh",{}),kai.Error.None)
-    testing.expect_value(t,remote.lock_set(&a.l,team,repo,"art/hero.mesh",address_in(&a.s,main,"art/hero.mesh")),kai.Error.Locked)
+    testing.expect_value(t,remote.lock_set(&b.l,repo,"art/hero.mesh",address_in(&b.s,main,"art/hero.mesh")),kai.Error.None)
+    testing.expect_value(t,remote.lock_set(&b.l,repo,"art/tree.mesh",address_in(&b.s,main,"art/tree.mesh")),kai.Error.None)
+    testing.expect_value(t,remote.lock_set(&b.l,repo,"art/new.mesh",{}),kai.Error.None)
+    testing.expect_value(t,remote.lock_set(&a.l,repo,"art/hero.mesh",address_in(&a.s,main,"art/hero.mesh")),kai.Error.Locked)
     testing.expect(t,a.l.holder==b.identity.key && a.l.holder_path=="art/hero.mesh")
-    refs,_,re:=remote.refs_read(&a.l,team,repo)
+    refs,_,re:=remote.refs_read(&a.l,repo)
     if !testing.expect(t,re==.None && len(refs.locks)==3,"the locks are listed with the repository's refs") {return}
     held:=refs.locks[0]
     testing.expect(t,held.path=="art/hero.mesh" && held.kind==.Taken && len(held.holders)==1 && held.holders[0]==b.identity.key && held.at>0)
@@ -935,51 +933,51 @@ a_lock_stops_another_publish_on_the_server :: proc(t:^testing.T) {
     testing.expectf(t,me==.Locked && a.l.holder==b.identity.key && a.l.holder_path=="art/hero.mesh","%v",me)
     _,me=publish(t,&a,team,repo,main,{{"art/hero.mesh","v1"},{"readme.txt","hi"}})
     testing.expect(t,me==.Locked && a.l.holder_path=="art/tree.mesh","a removal changes the file too")
-    refs,_,_=remote.refs_read(&a.l,team,repo)
+    refs,_,_=remote.refs_read(&a.l,repo)
     testing.expect(t,authority.refs_branch(&refs,"main")==main && len(refs.locks)==3,"a refused publish changes nothing")
     // What nobody holds is published.
     other:kai.Revision
     other,me=publish(t,&a,team,repo,main,{{"art/hero.mesh","v1"},{"art/tree.mesh","t1"},{"readme.txt","hello"}})
     testing.expect_value(t,me,kai.Error.None)
     // The holder publishes, and lets go of what it published alone.
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,other,{main}),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,other,{main}),kai.Error.None)
     _,me=publish(t,&b,team,repo,other,{{"art/hero.mesh","v2"},{"art/tree.mesh","t1"},{"readme.txt","hello"}})
     testing.expect_value(t,me,kai.Error.None)
-    refs,_,_=remote.refs_read(&a.l,team,repo)
+    refs,_,_=remote.refs_read(&a.l,repo)
     if !testing.expect_value(t,len(refs.locks),2) {return}
     testing.expect(t,refs.locks[0].path=="art/new.mesh" && refs.locks[1].path=="art/tree.mesh","only the published path is let go")
 
     // An admin drops another's lock with force alone; who lost it drops nothing.
-    dropped,de:=remote.lock_drop(&a.l,team,repo,{"art/tree.mesh"})
+    dropped,de:=remote.lock_drop(&a.l,repo,{"art/tree.mesh"})
     testing.expect(t,de==.None && dropped==0)
-    dropped,de=remote.lock_drop(&b.l,team,repo,{"art/tree.mesh"},true)
+    dropped,de=remote.lock_drop(&b.l,repo,{"art/tree.mesh"},true)
     testing.expect_value(t,de,kai.Error.Unauthorized)
-    dropped,de=remote.lock_drop(&a.l,team,repo,{"art/tree.mesh","art/new.mesh"},true)
+    dropped,de=remote.lock_drop(&a.l,repo,{"art/tree.mesh","art/new.mesh"},true)
     testing.expect(t,de==.None && dropped==2,"an admin drops it")
 
     // An admin protects a path, and it stays so through every publish of who may change it.
-    testing.expect_value(t,remote.path_protect(&b.l,team,repo,"art",.Admin,nil),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.path_protect(&a.l,team,repo,"art",.Admin,nil),kai.Error.None)
-    refs,_,_=remote.refs_read(&b.l,team,repo)
+    testing.expect_value(t,remote.path_protect(&b.l,repo,"art",.Admin,nil),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.path_protect(&a.l,repo,"art",.Admin,nil),kai.Error.None)
+    refs,_,_=remote.refs_read(&b.l,repo)
     at:=authority.refs_branch(&refs,"main")
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,at,{other}),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,at,{other}),kai.Error.None)
     _,me=publish(t,&b,team,repo,at,{{"art/hero.mesh","v3"},{"art/tree.mesh","t1"},{"readme.txt","hello"}})
     testing.expect(t,me==.Locked && b.l.holder==a.identity.key && b.l.holder_path=="art","a protected path is kept from who may not change it")
     for n in 0..<2 {
-        testing.expect_value(t,remote.pull_graph(&a.l,&a.s,team,repo,at,nil),kai.Error.None)
+        testing.expect_value(t,remote.pull_graph(&a.l,&a.s,repo,at,nil),kai.Error.None)
         at,me=publish(t,&a,team,repo,at,{{"art/hero.mesh",n==0?"a1":"a2"},{"art/tree.mesh","t1"},{"readme.txt","hello"}})
         testing.expect_value(t,me,kai.Error.None)
     }
-    refs,_,_=remote.refs_read(&b.l,team,repo)
+    refs,_,_=remote.refs_read(&b.l,repo)
     testing.expect(t,len(refs.locks)==1 && refs.locks[0].kind==.Protected && refs.locks[0].path=="art" && refs.locks[0].min_role==.Admin,"no publish ends it")
-    testing.expect_value(t,remote.lock_set(&a.l,team,kai.random_id(kai.Repo_Id),"art/hero.mesh",{}),kai.Error.Missing)
+    testing.expect_value(t,remote.lock_set(&a.l,kai.random_id(kai.Repo_Id),"art/hero.mesh",{}),kai.Error.Missing)
 
     // A lock names its taker and no role: another's key, two keys, none or a
     // role are refused, as is a protected path that names a base; nothing of them is kept.
     lock :: proc(team:kai.Team_Id,repo:kai.Repo_Id,kind:authority.Lock_Kind,min_role:kai.Role,base:store.Hash,holders:..kai.Key) -> []u8 {
         w:=kai.writer_make(context.temp_allocator)
-        kai.write_value(&w,team)
         kai.write_value(&w,repo)
+        if repo==kai.CACHE {kai.write_value(&w,team)}
         kai.write_value(&w,kind)
         kai.write_value(&w,min_role)
         kai.write_value(&w,u8(0))
@@ -994,7 +992,7 @@ a_lock_stops_another_publish_on_the_server :: proc(t:^testing.T) {
         _,refusal,answered:=raw_ask(&a.l,.Lock_Set,body)
         testing.expect(t,answered && refusal==.Invalid,"a lock that is not its taker's alone is refused")
     }
-    refs,_,re=remote.refs_read(&a.l,team,repo)
+    refs,_,re=remote.refs_read(&a.l,repo)
     testing.expect(t,re==.None && len(refs.locks)==1)
 }
 
@@ -1015,14 +1013,14 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     defer device_close(&a)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     kept:=commit_of(t,&a.s,&a.identity,{{"kept.bin",noise_text(1<<20,1)}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,kept,nil),kai.Error.None)
-    m,me:=remote.branch_move(&a.l,team,repo,"main",{},kept)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,kept,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,repo,"main",{},kept)
     testing.expect(t,me==.None && m.held==kept,"main is published")
     loose:=commit_of(t,&a.s,&a.identity,{{"loose.bin",noise_text(2<<20,2)}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,loose,{kept},{kept}),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,loose,{kept},{kept}),kai.Error.None)
     swept:=server_sweep(&sv)
     testing.expectf(t,swept.heads==0 && swept.bytes==0,"a fresh head and a fresh push stay: %v",swept)
     year:=time.time_add(time.now(),365*24*time.Hour)
@@ -1030,13 +1028,13 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     testing.expectf(t,swept.heads==0,"the head of a member stays however old: %v",swept)
     lacking,le:=kai.history_lacking(server_store(&sv,team,repo),nil,loose)
     testing.expect(t,le==.None && lacking==0,"what the head reaches is whole on the server")
-    m,me=remote.head_set(&a.l,team,repo,kept)
+    m,me=remote.head_set(&a.l,repo,kept)
     testing.expect(t,me==.None && m.held==kept,"a head at what main names")
-    _,me=remote.head_set(&a.l,team,repo,{},{loose})
+    _,me=remote.head_set(&a.l,repo,{},{loose})
     testing.expect_value(t,me,kai.Error.None)
     swept=server_sweep(&sv,year)
     testing.expectf(t,swept.heads==1,"a head main reaches already ends: %v",swept)
-    refs,_,_:=remote.refs_read(&a.l,team,repo)
+    refs,_,_:=remote.refs_read(&a.l,repo)
     testing.expect(t,len(refs.heads)==0 && len(refs.branches)==1,"main stays")
     lacking,le=kai.history_lacking(server_store(&sv,team,repo),nil,loose)
     testing.expectf(t,le==.None && lacking>0,"what no ref reaches left the disk: %v, %d objects lacking",swept,lacking)
@@ -1051,7 +1049,7 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
         store.commit(&a.s)
         clear(&chunks)
         kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
-        testing.expect_value(t,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]),kai.Error.None)
+        testing.expect_value(t,remote.put(&a.l,&a.s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
         _,pe:=remote.cache_put(&a.l,team,key,output)
         testing.expect_value(t,pe,kai.Error.None)
         time.sleep(2*time.Millisecond)
@@ -1081,17 +1079,17 @@ a_sweep_covers_every_team_on_disk :: proc(t:^testing.T) {
     }
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     loose:=commit_of(t,&a.s,&a.identity,{{"loose.bin",noise_text(1<<20,2)}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,loose,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,loose,nil),kai.Error.None)
     // Its head ends once the device left the team long enough ago.
-    secret,_:=remote.invite_make(&a.l,team,.Admin,"bo",3600)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Admin,3600,1,"bo")
     other:remote.Session
     if testing.expect_value(t,remote.session_open(&other,test_server(&sv),kai.identity_make()),kai.Error.None) {
-        _,re:=remote.invite_redeem(&other,team,secret,"bo","laptop")
+        _,re:=remote.invite_redeem(&other,secret,test_handle(&other),"bo","laptop")
         testing.expect_value(t,re,kai.Error.None)
-        testing.expect_value(t,remote.member_remove(&other,team,a.identity.key),kai.Error.None)
+        testing.expect_value(t,remote.team_member_remove(&other,team,test_user(&a.l)),kai.Error.None)
         remote.session_close(&other)
     }
     device_close(&a)
@@ -1126,7 +1124,7 @@ seeder_start :: proc(t:^testing.T,sd:^Seeder,sv:^Server,d:^Device,team:kai.Team_
     if !testing.expect_value(t,remote.session_open(&sd.w,test_server(sv),d.identity),kai.Error.None,loc) {return false}
     testing.expect_value(t,remote.watch(&sd.w,team),kai.Error.None,loc)
     remote.peers_init(&sd.peers,&d.s,d.identity,&sd.counts)
-    testing.expect_value(t,remote.peers_hold(&sd.peers,&sd.w,team,repo,revision),kai.Error.None,loc)
+    testing.expect_value(t,remote.peers_hold(&sd.peers,&sd.w,repo,revision),kai.Error.None,loc)
     sd.thread=thread.create_and_start_with_poly_data(sd,proc(sd:^Seeder) {
         defer kai.thread_end()
         for !sync.atomic_load(&sd.stop) {
@@ -1157,7 +1155,7 @@ seeder_stop :: proc(sd:^Seeder) {
 sources_wait :: proc(t:^testing.T,d:^Device,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision,loc:=#caller_location) -> (source:kai.Source,ok:bool) {
     found:[kai.SOURCES_MAX]kai.Source
     for _ in 0..<200 {
-        n,e:=remote.sources(&d.l,team,repo,revision,&found)
+        n,e:=remote.sources(&d.l,repo,revision,&found)
         if !testing.expect_value(t,e,kai.Error.None,loc) {return}
         if n==1 {return found[0],true}
         time.sleep(10*time.Millisecond)
@@ -1187,11 +1185,11 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     defer device_close(&e)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     for x in ([]^Device{&b,&c,&d,&e}) {
-        secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-        _,re:=remote.invite_redeem(&x.l,team,secret,"bo","laptop")
+        secret,_:=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+        _,re:=remote.invite_redeem(&x.l,secret,test_handle(&x.l),"bo","laptop")
         testing.expect_value(t,re,kai.Error.None)
     }
     // An event that comes while a request waits for its answer is kept for
@@ -1199,14 +1197,14 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     testing.expect_value(t,remote.watch(&d.l,team),kai.Error.None)
     delivered,ne:=remote.note(&a.l,team,d.identity.key,transmute([]u8)string("hello"))
     testing.expect(t,ne==.None && delivered==1,"the note reaches the watching connection")
-    _,_,rr:=remote.refs_read(&d.l,team,repo)
+    _,_,rr:=remote.refs_read(&d.l,repo)
     testing.expect_value(t,rr,kai.Error.None)
     event,ee:=remote.event_wait(&d.l,time.Second)
     testing.expectf(t,ee==.None && event.kind==.Note && event.from==a.identity.key && string(event.note)=="hello","the note that came during a request is the next event: %v %v",event,ee)
     big:=noise_text(40<<20,1)
     main:=commit_of(t,&a.s,&a.identity,{{"big.bin",big},{"docs/readme.txt","hello"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,main,nil),kai.Error.None)
-    m,me:=remote.branch_move(&a.l,team,repo,"main",{},main)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,main,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,repo,"main",{},main)
     testing.expect(t,me==.None && m.held==main,"main is published")
     file,_:=store.put(&a.s,transmute([]u8)big)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
@@ -1214,14 +1212,14 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     if !testing.expect(t,len(chunks)>remote.SHARE_MIN+1,"the file is large enough to share") {return}
 
     // A member that says it holds the files and holds none: the server brings them all.
-    testing.expect_value(t,remote.pull_graph(&c.l,&c.s,team,repo,main,nil),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&c.l,&c.s,repo,main,nil),kai.Error.None)
     liar:Seeder
     if !seeder_start(t,&liar,&sv,&c,team,repo,main) {return}
     counted:remote.Progress
     b.l.progress=&counted
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,main,nil),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,main,nil),kai.Error.None)
     graph:=counted.chunks
-    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,team,repo,main),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,repo,main),kai.Error.None)
     lacking,le:=remote.files_lacking(&b.s,main)
     testing.expect(t,le==.None && len(lacking)==0,"the download is whole with a member that brings nothing")
     testing.expect_value(t,sync.atomic_load(&liar.counts.sent),0)
@@ -1231,7 +1229,7 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     seeder:Seeder
     if !seeder_start(t,&seeder,&sv,&a,team,repo,main) {return}
     defer seeder_stop(&seeder)
-    testing.expect_value(t,remote.pull_graph(&d.l,&d.s,team,repo,main,nil),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&d.l,&d.s,repo,main,nil),kai.Error.None)
     source,named:=sources_wait(t,&d,team,repo,main)
     if !named {return}
     testing.expect_value(t,source.key,a.identity.key)
@@ -1240,7 +1238,7 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     testing.expect(t,x.c.link==d.l.c.link,"it is met on the link to the server")
     asked:=chunks[:100]
     none:=make([dynamic]store.Hash,context.temp_allocator)
-    testing.expect_value(t,remote.get(&x,&d.s,team,repo,asked,&none),kai.Error.None)
+    testing.expect_value(t,remote.get(&x,&d.s,repo,asked,&none),kai.Error.None)
     testing.expect_value(t,len(none),0)
     here:=0
     for address in asked {here+=int(store.chunk_here(&d.s,address))}
@@ -1248,15 +1246,15 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     testing.expect_value(t,sync.atomic_load(&seeder.counts.sent),i64(len(asked)))
     other,_:=store.put(&a.s,transmute([]u8)noise_text(1000,9))
     store.commit(&a.s)
-    testing.expect_value(t,remote.get(&x,&d.s,team,repo,{other,chunks[100]},&none),kai.Error.None)
+    testing.expect_value(t,remote.get(&x,&d.s,repo,{other,chunks[100]},&none),kai.Error.None)
     testing.expect(t,len(none)==1 && none[0]==other,"a chunk of another thing in the member's store is lacked")
     testing.expect(t,!store.chunk_here(&d.s,other) && store.chunk_here(&d.s,chunks[100]),"and never sent")
-    // Asked of another team, or of another repository, the member ends the meeting.
-    testing.expect_value(t,remote.get(&x,&d.s,kai.random_id(kai.Team_Id),repo,chunks[101:102],&none),kai.Error.Unreachable)
+    // The cache and other repositories are outside the meeting.
+    testing.expect_value(t,remote.get(&x,&d.s,kai.CACHE,chunks[101:102],&none,cache=team),kai.Error.Unreachable)
     remote.session_close(&x)
     source,named=sources_wait(t,&d,team,repo,main)
     if !named || !testing.expect_value(t,remote.source_open(&x,&d.l,source),kai.Error.None) {return}
-    testing.expect_value(t,remote.get(&x,&d.s,team,kai.random_id(kai.Repo_Id),chunks[101:102],&none),kai.Error.Unreachable)
+    testing.expect_value(t,remote.get(&x,&d.s,kai.random_id(kai.Repo_Id),chunks[101:102],&none),kai.Error.Unreachable)
     remote.session_close(&x)
 
     // A node the server introduced nobody to is met by nobody.
@@ -1268,8 +1266,8 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     // A whole download with the member serving: every chunk comes, each once.
     alone:remote.Progress
     e.l.progress=&alone
-    testing.expect_value(t,remote.pull_graph(&e.l,&e.s,team,repo,main,nil),kai.Error.None)
-    testing.expect_value(t,remote.fetch_files(&e.l,&e.s,team,repo,main),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&e.l,&e.s,repo,main,nil),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&e.l,&e.s,repo,main),kai.Error.None)
     lacking,le=remote.files_lacking(&e.s,main)
     testing.expect(t,le==.None && len(lacking)==0,"the download is whole with a member that serves")
     testing.expect_value(t,alone.chunks,counted.chunks)
@@ -1290,9 +1288,9 @@ a_watcher_that_reads_nothing_holds_up_nobody :: proc(t:^testing.T) {
     defer device_close(&a)
     defer device_close(&b)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+    _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
     stalled:remote.Session
     if !testing.expect_value(t,remote.session_open(&stalled,test_server(&sv),b.identity),kai.Error.None) {return}
@@ -1339,44 +1337,44 @@ a_chunk_of_one_repository_is_not_served_through_another :: proc(t:^testing.T) {
     team:=kai.random_id(kai.Team_Id)
     private:=kai.random_id(kai.Repo_Id)
     public:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=private,name="game"}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=public,name="kit",access=.Public}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=private,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=public,name="kit",visibility=.Public}),kai.Error.None)
     hidden:=commit_of(t,&a.s,&a.identity,{{"secret.bin",noise_text(600<<10,1)}})
     shown:=commit_of(t,&a.s,&a.identity,{{"kit.bin",noise_text(600<<10,2)}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,private,hidden,nil),kai.Error.None)
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,public,shown,nil),kai.Error.None)
-    m,me:=remote.branch_move(&a.l,team,public,"main",{},shown)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,private,hidden,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,public,shown,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,public,"main",{},shown)
     testing.expect(t,me==.None && m.held==shown,"the public repository is published")
     testing.expect(t,store_exists(&sv,team,private) && store_exists(&sv,team,public) && team_store_root(&sv,team,private)!=team_store_root(&sv,team,public),"each is a store of its own")
     // The public repository reads whole.
-    testing.expect_value(t,remote.pull_graph(&x.l,&x.s,team,public,shown,nil),kai.Error.None)
-    testing.expect_value(t,remote.fetch_files(&x.l,&x.s,team,public,shown),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&x.l,&x.s,public,shown,nil),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&x.l,&x.s,public,shown),kai.Error.None)
     lacking,le:=remote.files_lacking(&x.s,shown)
     testing.expect(t,le==.None && len(lacking)==0,"a reader takes the public repository whole")
     // Nothing of the private one through it, by its revision or by its chunks.
-    testing.expect_value(t,remote.pull_graph(&x.l,&x.s,team,public,hidden,nil),kai.Error.Missing)
+    testing.expect_value(t,remote.pull_graph(&x.l,&x.s,public,hidden,nil),kai.Error.Missing)
     chunks:=chunks_of(t,&a.s,hidden)
     none:=make([dynamic]store.Hash,context.temp_allocator)
-    testing.expect_value(t,remote.get(&x.l,&x.s,team,public,chunks,&none),kai.Error.None)
+    testing.expect_value(t,remote.get(&x.l,&x.s,public,chunks,&none),kai.Error.None)
     testing.expect_value(t,len(none),len(chunks))
-    said,se:=remote.missing(&x.l,team,public,chunks)
+    said,se:=remote.missing(&x.l,public,chunks)
     testing.expect(t,se==.None && len(said)==len(chunks),"nor is it said to be on the server")
     // Nor by naming it, a repository the team does not list, or the team's cache.
     for repo in ([]kai.Repo_Id{private,kai.random_id(kai.Repo_Id),kai.CACHE}) {
-        testing.expect(t,remote.pull_graph(&x.l,&x.s,team,repo,hidden,nil)!=.None)
-        testing.expect_value(t,remote.get(&x.l,&x.s,team,repo,chunks,&none),kai.Error.Unauthorized)
-        _,se=remote.missing(&x.l,team,repo,chunks)
+        testing.expect(t,remote.pull_graph(&x.l,&x.s,repo,hidden,nil)!=.None)
+        testing.expect_value(t,remote.get(&x.l,&x.s,repo,chunks,&none,cache=team),kai.Error.Unauthorized)
+        _,se=remote.missing(&x.l,repo,chunks,cache=team)
         testing.expect_value(t,se,kai.Error.Unauthorized)
-        testing.expect_value(t,remote.put(&x.l,&a.s,team,repo,chunks[:1]),kai.Error.Unauthorized)
+        testing.expect_value(t,remote.put(&x.l,&a.s,repo,chunks[:1],cache=team),kai.Error.Unauthorized)
     }
     for c in chunks {testing.expect(t,!store.chunk_here(&x.s,c),"no chunk of a private repository is sent")}
     // A member reads each repository from its own store, not from another's.
     clear(&none)
-    testing.expect_value(t,remote.get(&a.l,&x.s,team,public,chunks,&none),kai.Error.None)
+    testing.expect_value(t,remote.get(&a.l,&x.s,public,chunks,&none),kai.Error.None)
     testing.expect_value(t,len(none),len(chunks))
     clear(&none)
-    testing.expect_value(t,remote.get(&a.l,&x.s,team,private,chunks,&none),kai.Error.None)
+    testing.expect_value(t,remote.get(&a.l,&x.s,private,chunks,&none),kai.Error.None)
     testing.expect_value(t,len(none),0)
 }
 
@@ -1396,15 +1394,15 @@ a_member_of_no_role_reads_nothing_it_was_not_given :: proc(t:^testing.T) {
     team:=kai.random_id(kai.Team_Id)
     private:=kai.random_id(kai.Repo_Id)
     public:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=private,name="game"}),kai.Error.None)
-    secret,ie:=remote.invite_make(&a.l,team,.None,"guest",3600)
-    testing.expect_value(t,ie,kai.Error.None)
-    role,re:=remote.invite_redeem(&n.l,team,secret,"guest","laptop")
-    testing.expect(t,re==.None && role==.None,"an invite of no role admits a member of none")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=private,name="game"}),kai.Error.None)
+    _,ie:=remote.invite_make(&a.l,test_scope(team),.None,3600,1,"guest")
+    testing.expect_value(t,ie,kai.Error.Invalid_Argument)
+    _,re:=remote.user_register(&n.l,"guest","Guest","pc")
+    testing.expect_value(t,re,kai.Error.None)
     work:=commit_of(t,&a.s,&a.identity,{{"secret.bin",noise_text(600<<10,1)}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,private,work,nil),kai.Error.None)
-    m,me:=remote.branch_move(&a.l,team,private,"main",{},work)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,private,work,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,private,"main",{},work)
     testing.expect(t,me==.None && m.held==work)
     chunks:=chunks_of(t,&a.s,work)
     none:=make([dynamic]store.Hash,context.temp_allocator)
@@ -1413,64 +1411,60 @@ a_member_of_no_role_reads_nothing_it_was_not_given :: proc(t:^testing.T) {
     key:=store.address_of_bytes(transmute([]u8)string("key"))
     outputs:[1]store.Hash
 
-    // The team shows it itself and no repository.
-    o,_,oe:=remote.team_read(&n.l,team)
-    testing.expect(t,oe==.None && len(o.repos)==0 && len(o.members)==1 && o.members[0].key==n.identity.key && o.members[0].role==.None,"a member of no role learns of itself alone")
-    testing.expect_value(t,remote.watch(&n.l,team),kai.Error.None)
-    _,_,refs_e:=remote.refs_read(&n.l,team,private)
-    _,missing_e:=remote.missing(&n.l,team,private,chunks)
-    _,head_e:=remote.head_set(&n.l,team,private,own)
-    _,move_e:=remote.branch_move(&n.l,team,private,"main",work,own)
-    _,drop_e:=remote.lock_drop(&n.l,team,private,{"a.txt"})
-    _,sources_e:=remote.sources(&n.l,team,private,work,&found)
+    _,_,oe:=remote.team_read(&n.l,team)
+    testing.expect_value(t,oe,kai.Error.Missing)
+    testing.expect_value(t,remote.watch(&n.l,team),kai.Error.Unauthorized)
+    _,_,refs_e:=remote.refs_read(&n.l,private)
+    _,missing_e:=remote.missing(&n.l,private,chunks)
+    _,head_e:=remote.head_set(&n.l,private,own)
+    _,move_e:=remote.branch_move(&n.l,private,"main",work,own)
+    _,drop_e:=remote.lock_drop(&n.l,private,{"a.txt"})
+    _,sources_e:=remote.sources(&n.l,private,work,&found)
     _,cache_put_e:=remote.cache_put(&n.l,team,key,chunks[0])
-    _,invite_e:=remote.invite_make(&n.l,team,.Reader,"friend",3600)
+    _,invite_e:=remote.invite_make(&n.l,test_scope(team),.Reader,3600,1,"friend")
     tries:=[]struct {name:string,e:kai.Error} {
         {"reads its refs",refs_e},
-        {"takes its history",remote.pull_graph(&n.l,&n.s,team,private,work,nil)},
-        {"takes its chunks",remote.get(&n.l,&n.s,team,private,chunks,&none)},
+        {"takes its history",remote.pull_graph(&n.l,&n.s,private,work,nil)},
+        {"takes its chunks",remote.get(&n.l,&n.s,private,chunks,&none)},
         {"asks what the server holds",missing_e},
-        {"sends it chunks",remote.put(&n.l,&n.s,team,private,chunks_of(t,&n.s,own))},
-        {"pushes to it",remote.push_head(&n.l,&n.s,team,private,own,nil)},
+        {"sends it chunks",remote.put(&n.l,&n.s,private,chunks_of(t,&n.s,own))},
+        {"pushes to it",remote.push_head(&n.l,&n.s,private,own,nil)},
         {"moves its head",head_e},
         {"moves its branch",move_e},
-        {"takes a lock",remote.lock_set(&n.l,team,private,"a.txt",{})},
+        {"takes a lock",remote.lock_set(&n.l,private,"a.txt",{})},
         {"drops a lock",drop_e},
-        {"says it holds its files",remote.holds(&n.l,team,private,work)},
+        {"says it holds its files",remote.holds(&n.l,private,work)},
         {"asks who holds its files",sources_e},
-        {"lists a repository",remote.repo_set(&n.l,team,{id=kai.random_id(kai.Repo_Id),name="mine"})},
+        {"lists a repository",remote.repo_create(&n.l,{owner=test_owner(team),id=kai.random_id(kai.Repo_Id),name="mine"})},
         {"reads the cache",remote.cache_get(&n.l,team,{key},outputs[:])},
-        {"fills the cache",remote.put(&n.l,&n.s,team,kai.CACHE,chunks_of(t,&n.s,own))},
+        {"fills the cache",remote.put(&n.l,&n.s,kai.CACHE,chunks_of(t,&n.s,own),cache=team)},
         {"names an output",cache_put_e},
         {"invites",invite_e},
     }
     for x in tries {testing.expectf(t,x.e==.Unauthorized,"a member of no role %s: %v",x.name,x.e)}
     for c in chunks {testing.expect(t,!store.chunk_here(&n.s,c),"no chunk of the repository came")}
-    refs,_,_:=remote.refs_read(&a.l,team,private)
+    refs,_,_:=remote.refs_read(&a.l,private)
     testing.expect(t,len(refs.heads)==1 && len(refs.locks)==0 && authority.refs_branch(&refs,"main")==work,"and it changed nothing")
 
     // It hears of the refs of what it reads alone: a public repository's, not the private one's.
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=public,name="kit",access=.Public}),kai.Error.None)
-    event,ee:=remote.event_wait(&n.l,5*time.Second)
-    testing.expect(t,ee==.None && event.kind==.Team,"it hears that the team changed")
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=public,name="kit",visibility=.Public}),kai.Error.None)
+    testing.expect_value(t,remote.watch_repo(&n.l,public),kai.Error.Unauthorized)
     next:=commit_of(t,&a.s,&a.identity,{{"secret.bin","two"}},{work})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,private,next,{work}),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,private,next,{work}),kai.Error.None)
     shown:=commit_of(t,&a.s,&a.identity,{{"kit.txt","kit"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,public,shown,nil),kai.Error.None)
-    _,pe:=remote.branch_move(&a.l,team,public,"main",{},shown)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,public,shown,nil),kai.Error.None)
+    _,pe:=remote.branch_move(&a.l,public,"main",{},shown)
     testing.expect_value(t,pe,kai.Error.None)
-    event,ee=remote.event_wait(&n.l,5*time.Second)
-    testing.expectf(t,ee==.None && event.kind==.Refs && event.repo==public,"the first refs it hears of are the public repository's: %v %v",ee,event.kind)
-    o,_,oe=remote.team_read(&n.l,team)
-    testing.expect(t,oe==.None && len(o.repos)==1 && o.repos[0].id==public && len(o.members)==1)
-    testing.expect_value(t,remote.pull_graph(&n.l,&n.s,team,public,shown,nil),kai.Error.None)
-    testing.expect_value(t,remote.push_head(&n.l,&n.s,team,public,own,nil),kai.Error.Unauthorized)
+    listed,le:=remote.repo_list(&n.l,"@studio")
+    testing.expect(t,le==.None && len(listed)==1 && listed[0]==public)
+    testing.expect_value(t,remote.pull_graph(&n.l,&n.s,public,shown,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&n.l,&n.s,public,own,nil),kai.Error.Unauthorized)
     // Given the reader's role, it reads the team's repositories within ROLE_SECONDS.
-    testing.expect_value(t,remote.member_set(&a.l,team,{key=n.identity.key,role=.Reader,name="guest",device="laptop"}),kai.Error.None)
+    testing.expect_value(t,test_grant(&a.l,team,&n.l,.Reader),kai.Error.None)
     started:=time.tick_now()
     for {
         clear(&none)
-        if remote.get(&n.l,&n.s,team,private,chunks,&none)==.None {break}
+        if remote.get(&n.l,&n.s,private,chunks,&none)==.None {break}
         if !testing.expect(t,time.tick_since(started)<(ROLE_SECONDS+3)*time.Second,"a role given holds within ROLE_SECONDS") {return}
         time.sleep(50*time.Millisecond)
     }
@@ -1491,39 +1485,39 @@ a_repository_removed_leaves_nothing_behind :: proc(t:^testing.T) {
     defer device_close(&a)
     team:=kai.random_id(kai.Team_Id)
     repo,other,ghost:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
     work:=commit_of(t,&a.s,&a.identity,{{"a.bin",noise_text(600<<10,1)}})
     for id,k in ([]kai.Repo_Id{repo,other,ghost}) {
-        testing.expect_value(t,remote.repo_set(&a.l,team,{id=id,name=fmt.tprintf("game %d",k)}),kai.Error.None)
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,id,work,nil),kai.Error.None)
-        m,me:=remote.branch_move(&a.l,team,id,"main",{},work)
+        testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=id,name=fmt.tprintf("game %d",k)}),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,id,work,nil),kai.Error.None)
+        m,me:=remote.branch_move(&a.l,id,"main",{},work)
         testing.expect(t,me==.None && m.held==work)
     }
-    testing.expect_value(t,remote.lock_set(&a.l,team,repo,"a.bin",address_in(&a.s,work,"a.bin")),kai.Error.None)
+    testing.expect_value(t,remote.lock_set(&a.l,repo,"a.bin",address_in(&a.s,work,"a.bin")),kai.Error.None)
     chunks:=chunks_of(t,&a.s,work)
-    kept,_:=authority.repos_kept(sv.backing,team)
+    kept,_:=authority.repos_kept(sv.backing)
     testing.expect_value(t,len(kept),3)
 
-    testing.expect_value(t,remote.repo_remove(&a.l,team,repo),kai.Error.None)
-    kept,_=authority.repos_kept(sv.backing,team)
+    testing.expect_value(t,remote.repo_delete(&a.l,repo),kai.Error.None)
+    kept,_=authority.repos_kept(sv.backing)
     testing.expect(t,!store_exists(&sv,team,repo) && len(kept)==2 && !slice.contains(kept,repo),"its store and its documents left the server")
-    _,me:=remote.missing(&a.l,team,repo,chunks)
+    _,me:=remote.missing(&a.l,repo,chunks)
     testing.expect_value(t,me,kai.Error.Unauthorized)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-    said,se:=remote.missing(&a.l,team,repo,chunks)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+    said,se:=remote.missing(&a.l,repo,chunks)
     testing.expect(t,se==.None && len(said)==len(chunks),"listed again, it holds no chunk")
-    refs,_,re:=remote.refs_read(&a.l,team,repo)
+    refs,_,re:=remote.refs_read(&a.l,repo)
     testing.expect(t,re==.None && len(refs.branches)==0 && len(refs.heads)==0 && len(refs.locks)==0,"and no ref or lock")
 
     // A removal the server did not finish, a sweep does, with documents of
     // it left or only its store; what the team lists stays.
-    testing.expect_value(t,authority.repo_remove(sv.backing,team,a.identity.key,ghost,time.time_to_unix_nano(time.now())),authority.Error.None)
+    testing.expect_value(t,authority.repo_delete(sv.backing,ghost,a.identity.key,time.time_to_unix_nano(time.now())),authority.Error.None)
     testing.expect(t,store_exists(&sv,team,ghost))
     bare:=kai.random_id(kai.Repo_Id)
     os.make_directory_all(fmt.tprintf("%s/packs",team_store_root(&sv,team,bare)))
     testing.expect(t,store_exists(&sv,team,bare) && !slice.contains(kept,bare))
     server_sweep(&sv)
-    kept,_=authority.repos_kept(sv.backing,team)
+    kept,_=authority.repos_kept(sv.backing)
     testing.expect(t,!store_exists(&sv,team,ghost) && !slice.contains(kept,ghost),"a sweep removes what is left of a repository no team lists")
     testing.expect(t,!store_exists(&sv,team,bare),"and a store no document is left of")
     lacking,he:=kai.history_lacking(server_store(&sv,team,other),nil,work)
@@ -1545,8 +1539,8 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
     defer device_close(&a)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     for target,space in ([2]kai.Repo_Id{repo,kai.CACHE}) {
         for size,k in ([2]int{256<<10,3<<20}) {
@@ -1554,7 +1548,7 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
             store.commit(&a.s)
             clear(&chunks)
             testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
-            e:=remote.put(&a.l,&a.s,team,target,chunks[:])
+            e:=remote.put(&a.l,&a.s,target,chunks[:],cache=team)
             if k==0 {
                 testing.expectf(t,e==.None,"space %d under its quota takes a put: %v",space,e)
             } else {
@@ -1566,14 +1560,14 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
     // less than it fill it, counted as it came and measured again.
     lab:=kai.random_id(kai.Team_Id)
     halves:=[2]kai.Repo_Id{kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)}
-    testing.expect_value(t,remote.team_create(&a.l,lab,"lab","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,lab,"lab","ana","desk",sv.operator),kai.Error.None)
     for half,k in halves {
-        testing.expect_value(t,remote.repo_set(&a.l,lab,{id=half,name=fmt.tprintf("half %d",k)}),kai.Error.None)
+        testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(lab),id=half,name=fmt.tprintf("half %d",k)}),kai.Error.None)
         output,_:=store.put(&a.s,transmute([]u8)noise_text(700<<10,u8(40+k)))
         store.commit(&a.s)
         clear(&chunks)
         testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
-        testing.expect_value(t,remote.put(&a.l,&a.s,lab,half,chunks[:]),kai.Error.None)
+        testing.expect_value(t,remote.put(&a.l,&a.s,half,chunks[:]),kai.Error.None)
     }
     sv.options.quota=1<<20
     // Measured again with a repository of the team on its way out, and with
@@ -1587,23 +1581,24 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
         if measure==2 {sv.teams[lab].repos[halves[1]].closing=true}
         sync.mutex_unlock(&sv.lock)
         if measure==3 {
-            testing.expect_value(t,remote.repo_set(&a.l,lab,{id=unread,name="unread"}),kai.Error.None)
+            testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(lab),id=unread,name="unread"}),kai.Error.None)
             os.make_directory_all(team_store_root(&sv,lab,unread))
             testing.expect(t,os.write_entire_file(fmt.tprintf("%s/packs",team_store_root(&sv,lab,unread)),{1})==nil)
         }
-        e:=remote.put(&a.l,&a.s,lab,halves[0],chunks[:1])
+        e:=remote.put(&a.l,&a.s,halves[0],chunks[:1])
         testing.expectf(t,e!=.None && a.l.refusal==.Full,"measure %d: a repository of a team whose repositories fill its quota is full: %v %v",measure,e,a.l.refusal)
         sync.mutex_lock(&sv.lock)
         if measure==2 {sv.teams[lab].repos[halves[1]].closing=false}
         sync.mutex_unlock(&sv.lock)
     }
     // A team never measured whose packs do not read takes nothing either.
+    unread=kai.random_id(kai.Repo_Id)
     blind:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a.l,blind,"blind","ana","desk",sv.operator),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,blind,{id=unread,name="unread"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,blind,"blind","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(blind),id=unread,name="unread"}),kai.Error.None)
     os.make_directory_all(team_store_root(&sv,blind,unread))
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/packs",team_store_root(&sv,blind,unread)),{1})==nil)
-    e:=remote.put(&a.l,&a.s,blind,unread,chunks[:1])
+    e:=remote.put(&a.l,&a.s,unread,chunks[:1])
     testing.expectf(t,e!=.None && a.l.refusal==.Failed,"what a team holds is not known: %v %v",e,a.l.refusal)
 }
 
@@ -1619,12 +1614,12 @@ a_watch_of_another_team_says_nothing_of_the_last :: proc(t:^testing.T) {
     defer device_close(&a)
     defer device_close(&b)
     teams:=[2]kai.Team_Id{kai.random_id(kai.Team_Id),kai.random_id(kai.Team_Id)}
-    repo:=kai.random_id(kai.Repo_Id)
-    for team in teams {
-        testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
-        testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-        secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-        _,re:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    repos:=[2]kai.Repo_Id{kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)}
+    for team,i in teams {
+        testing.expect_value(t,test_team(&a.l,team,id_text(team),"ana","desk",sv.operator),kai.Error.None)
+        testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repos[i],name="game"}),kai.Error.None)
+        secret,_:=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+        _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
         testing.expect_value(t,re,kai.Error.None)
     }
     revision:=commit_of(t,&a.s,&a.identity,{{"a.txt","one"}})
@@ -1632,10 +1627,10 @@ a_watch_of_another_team_says_nothing_of_the_last :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.session_open(&w,test_server(&sv),a.identity),kai.Error.None) {return}
     defer remote.session_close(&w)
     testing.expect_value(t,remote.watch(&w,teams[0]),kai.Error.None)
-    testing.expect_value(t,remote.holds(&w,teams[0],repo,revision),kai.Error.None)
+    testing.expect_value(t,remote.holds(&w,repos[0],revision),kai.Error.None)
     testing.expect_value(t,remote.watch(&w,teams[1]),kai.Error.None)
     found:[kai.SOURCES_MAX]kai.Source
-    n,e:=remote.sources(&b.l,teams[1],repo,revision,&found)
+    n,e:=remote.sources(&b.l,repos[1],revision,&found)
     testing.expect(t,e==.None && n==0,"the watcher holds nothing of the team it watches now")
 }
 
@@ -1653,7 +1648,7 @@ a_repository_is_removed_by_one_of_those_that_ask :: proc(t:^testing.T) {
     defer device_close(&a)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
     work:=commit_of(t,&a.s,&a.identity,{{"a.txt","one"}})
     Drop :: struct {sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,go:^bool,ended,removed:bool}
     ended :: proc(drops:[]Drop) -> (n:int) {
@@ -1661,12 +1656,12 @@ a_repository_is_removed_by_one_of_those_that_ask :: proc(t:^testing.T) {
         return
     }
     for round in 0..<25 {
-        testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,work,nil),kai.Error.None)
+        testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,work,nil),kai.Error.None)
         // A request in flight, and the team lists the repository no more.
         k,_:=store_take(&sv,team,repo)
         if !testing.expect(t,k!=nil) {return}
-        testing.expect_value(t,authority.repo_remove(sv.backing,team,a.identity.key,repo,time.time_to_unix_nano(time.now())),authority.Error.None)
+        testing.expect_value(t,authority.repo_delete(sv.backing,repo,a.identity.key,time.time_to_unix_nano(time.now())),authority.Error.None)
         go:bool
         drops:[6]Drop
         threads:[6]^thread.Thread
@@ -1718,7 +1713,7 @@ a_removal_races_requests_and_each_is_answered :: proc(t:^testing.T) {
     defer device_close(&a)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
     work:=commit_of(t,&a.s,&a.identity,{{"a.bin",noise_text(200<<10,1)}})
     Asker :: struct {l:remote.Session,s:store.Store,team:kai.Team_Id,repo:kai.Repo_Id,chunks:[]store.Hash,stop:bool,asked:int}
     askers:[3]Asker
@@ -1735,17 +1730,17 @@ a_removal_races_requests_and_each_is_answered :: proc(t:^testing.T) {
             defer delete(got)
             for !sync.atomic_load(&x.stop) {
                 clear(&got)
-                remote.missing(&x.l,x.team,x.repo,x.chunks)
-                remote.get(&x.l,&x.s,x.team,x.repo,x.chunks[:1],&got)
+                remote.missing(&x.l,x.repo,x.chunks)
+                remote.get(&x.l,&x.s,x.repo,x.chunks[:1],&got)
                 x.asked+=1
                 free_all(context.temp_allocator)
             }
         })
     }
     for round in 0..<12 {
-        testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,work,nil),kai.Error.None)
-        testing.expect_value(t,remote.repo_remove(&a.l,team,repo),kai.Error.None)
+        testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,work,nil),kai.Error.None)
+        testing.expect_value(t,remote.repo_delete(&a.l,repo),kai.Error.None)
         testing.expectf(t,!store_exists(&sv,team,repo),"round %d: its store left the server",round)
     }
     for &x,i in askers {
@@ -1778,14 +1773,14 @@ a_refused_change_to_a_repository_disturbs_none_of_it :: proc(t:^testing.T) {
     defer device_close(&b)
     team:=kai.random_id(kai.Team_Id)
     repo,kit,stray,broken:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=kit,name="kit"}),kai.Error.None)
-    secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=kit,name="kit"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+    _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
     work:=commit_of(t,&a.s,&a.identity,{{"a.txt","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,work,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,work,nil),kai.Error.None)
     chunks:=chunks_of(t,&a.s,work)
     // A request of the repository in flight while the name of another is asked for it.
     k,_:=store_take(&sv,team,repo)
@@ -1794,13 +1789,13 @@ a_refused_change_to_a_repository_disturbs_none_of_it :: proc(t:^testing.T) {
     ask:=Ask{l=&a.l,team=team,repo=repo}
     run:=thread.create_and_start_with_poly_data(&ask,proc(x:^Ask) {
         defer kai.thread_end()
-        x.e=remote.repo_set(x.l,x.team,{id=x.repo,name="kit"})
+        x.e=remote.repo_update(x.l,{id=x.repo,name="kit"})
         sync.atomic_store(&x.ended,true)
     })
     started:=time.tick_now()
     for !sync.atomic_load(&ask.ended) && time.tick_since(started)<3*time.Second {time.sleep(5*time.Millisecond)}
     testing.expect(t,sync.atomic_load(&ask.ended),"it is refused while a request holds the repository")
-    lacking,me:=remote.missing(&b.l,team,repo,chunks)
+    lacking,me:=remote.missing(&b.l,repo,chunks)
     testing.expectf(t,me==.None && len(lacking)==0,"another request of it is served meanwhile: %v %v",me,b.l.refusal)
     store_done(&sv,k)
     thread.join(run)
@@ -1808,8 +1803,8 @@ a_refused_change_to_a_repository_disturbs_none_of_it :: proc(t:^testing.T) {
     testing.expect(t,ask.e==.Invalid_Argument && a.l.refusal==.Exists,"the name is another repository's")
     testing.expect(t,store_exists(&sv,team,repo),"and the repository keeps all it has")
     // A repository that came to be listed nowhere, and one whose store does not open.
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=stray,name="KIT"}),kai.Error.Invalid_Argument)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=broken,name="broken"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=stray,name="KIT"}),kai.Error.Invalid_Argument)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=broken,name="broken"}),kai.Error.None)
     root:=team_store_root(&sv,team,broken)
     os.make_directory_all(root[:strings.last_index_byte(root,'/')])
     testing.expect(t,os.write_entire_file(root,transmute([]u8)string("no folder"))==nil)
@@ -1841,17 +1836,16 @@ a_team_tells_its_members_alone :: proc(t:^testing.T) {
     defer device_close(&b)
     defer device_close(&n)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    for x in ([]struct {d:^Device,role:kai.Role} {{&b,.Writer},{&n,.None}}) {
-        secret,_:=remote.invite_make(&a.l,team,x.role,"guest",3600)
-        _,re:=remote.invite_redeem(&x.d.l,team,secret,"guest","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    for x in ([]struct {d:^Device,role:kai.Role} {{&b,.Writer}}) {
+        secret,_:=remote.invite_make(&a.l,test_scope(team),x.role,3600,1,"guest")
+        _,re:=remote.invite_redeem(&x.d.l,secret,test_handle(&x.d.l),"guest","laptop")
         testing.expect_value(t,re,kai.Error.None)
     }
     w:remote.Session
     if !testing.expect_value(t,remote.session_open(&w,test_server(&sv),b.identity),kai.Error.None) {return}
     defer remote.session_close(&w)
-    // The member of no role watches first: it knows nobody to be told of, and the writer is not told it came online.
-    testing.expect_value(t,remote.watch(&n.l,team),kai.Error.None)
+    testing.expect_value(t,remote.watch(&n.l,team),kai.Error.Unauthorized)
     testing.expect_value(t,remote.watch(&w,team),kai.Error.None)
     hello:=transmute([]u8)string("hello")
     delivered,ne:=remote.note(&a.l,team,b.identity.key,hello)
@@ -1863,14 +1857,10 @@ a_team_tells_its_members_alone :: proc(t:^testing.T) {
     _,ne=remote.note(&a.l,team,n.identity.key,hello)
     testing.expect_value(t,ne,kai.Error.Unauthorized)
     // Removed, it is told neither that it was nor what moves after.
-    testing.expect_value(t,remote.member_remove(&a.l,team,b.identity.key),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=kai.random_id(kai.Repo_Id),name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.team_member_remove(&a.l,team,test_user(&b.l)),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=kai.random_id(kai.Repo_Id),name="game"}),kai.Error.None)
     event,ee=remote.event_wait(&w,300*time.Millisecond)
     testing.expectf(t,ee==.None && event.kind==.None,"who was removed hears nothing more: %v %v",ee,event.kind)
-    for _ in 0..<2 {
-        event,ee=remote.event_wait(&n.l,5*time.Second)
-        testing.expectf(t,ee==.None && event.kind==.Team,"a member is told the team moved: %v %v",ee,event.kind)
-    }
 }
 
 // The devices that are members of no team hold few seats together and fewer
@@ -1900,8 +1890,8 @@ a_stranger_cannot_take_the_seats_of_members :: proc(t:^testing.T) {
         defer device_close(&a)
         team:=kai.random_id(kai.Team_Id)
         repo:=kai.random_id(kai.Repo_Id)
-        testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
-        testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+        testing.expect_value(t,test_team(&a.l,team,id_text(team),"ana","desk",sv.operator),kai.Error.None)
+        testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
         strangers:[12]remote.Session
         defer for &l in strangers {remote.session_close(&l)}
         seated:=0
@@ -1919,8 +1909,8 @@ a_stranger_cannot_take_the_seats_of_members :: proc(t:^testing.T) {
         for &l in mine {remote.session_close(&l)}
         if cs.near>cs.seats {continue}
         // One that redeems an invite, and one that bears a token, are guests no more.
-        secret,_:=remote.invite_make(&a.l,team,.Reader,"guest",3600)
-        _,re:=remote.invite_redeem(&strangers[0],team,secret,"guest","laptop")
+        secret,_:=remote.invite_make(&a.l,test_scope(team),.Reader,3600,1,"guest")
+        _,re:=remote.invite_redeem(&strangers[0],secret,test_handle(&strangers[0]),"guest","laptop")
         testing.expect_value(t,re,kai.Error.None)
         token,te:=remote.token_make(&a.l,team,{.Read},"ci",3600)
         testing.expect_value(t,te,kai.Error.None)
@@ -1929,7 +1919,7 @@ a_stranger_cannot_take_the_seats_of_members :: proc(t:^testing.T) {
         testing.expect_value(t,guests_held(&sv),cs.seats-2)
         _,_,oe:=remote.team_read(&strangers[0],team)
         testing.expect_value(t,oe,kai.Error.None)
-        _,_,fe:=remote.refs_read(&strangers[1],team,repo)
+        _,_,fe:=remote.refs_read(&strangers[1],repo)
         testing.expect_value(t,fe,kai.Error.None)
         for &l,i in strangers[8:] {
             testing.expect_value(t,remote.session_open(&l,test_server(&sv),kai.identity_make()),kai.Error.None)
@@ -1953,21 +1943,21 @@ a_connection_keeps_what_it_uses :: proc(t:^testing.T) {
     repo:=kai.random_id(kai.Repo_Id)
     _,_,e:=remote.team_read(&a.l,team)
     testing.expect_value(t,e,kai.Error.Missing)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     // A member's frames are as long as the wire lets them: a push goes whole, and comes back.
     work:=commit_of(t,&a.s,&a.identity,{{"a.bin",noise_text(3<<20,1)}})
-    _,pe:=remote.publish(&a.l,&a.s,team,repo,"main",{},work,nil)
+    _,pe:=remote.publish(&a.l,&a.s,repo,"main",{},work,nil)
     testing.expect_value(t,pe,kai.Error.None)
     b:Device
     if !device_open(t,&b,&sv,folder,"b") {return}
     defer device_close(&b)
-    secret,_:=remote.invite_make(&a.l,team,.Reader,"bo",3600)
-    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Reader,3600,1,"bo")
+    _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
-    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,work,nil),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,work,nil),kai.Error.None)
     lacking:=make([dynamic]store.Hash,context.temp_allocator)
-    testing.expect_value(t,remote.get(&b.l,&b.s,team,repo,chunks_of(t,&a.s,work),&lacking),kai.Error.None)
+    testing.expect_value(t,remote.get(&b.l,&b.s,repo,chunks_of(t,&a.s,work),&lacking),kai.Error.None)
     testing.expect_value(t,len(lacking),0)
     // A guest that sends what only a member may is let go.
     stranger:remote.Session
@@ -1994,16 +1984,16 @@ a_push_over_the_quota_is_refused_before_it_uploads :: proc(t:^testing.T) {
     defer device_close(&r)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-    secret,_:=remote.invite_make(&a.l,team,.Reader,"ro",3600)
-    _,re:=remote.invite_redeem(&r.l,team,secret,"ro","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Reader,3600,1,"ro")
+    _,re:=remote.invite_redeem(&r.l,secret,test_handle(&r.l),"ro","laptop")
     testing.expect_value(t,re,kai.Error.None)
     small:=commit_of(t,&a.s,&a.identity,{{"small.bin",noise_text(200<<10,1)}})
     large:=commit_of(t,&a.s,&a.identity,{{"large.bin",noise_text(3<<20,2)}})
     counted:remote.Progress
     a.l.progress=&counted
-    e:=remote.push_head(&a.l,&a.s,team,repo,large,nil)
+    e:=remote.push_head(&a.l,&a.s,repo,large,nil)
     testing.expectf(t,e==.No_Space && a.l.refusal==.Full && strings.contains(a.l.why,"left on the server"),"a push past the quota is refused: %v %v %s",e,a.l.refusal,a.l.why)
     testing.expect_value(t,counted.total,0)
     testing.expect_value(t,counted.chunks,0)
@@ -2013,14 +2003,14 @@ a_push_over_the_quota_is_refused_before_it_uploads :: proc(t:^testing.T) {
         for c in chunks {kept+=int(store.chunk_here(s,c))}
     }
     testing.expect_value(t,kept,0)
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,small,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,small,nil),kai.Error.None)
     // Who asks is told what is left; whether it may write is its Put's to say.
-    _,me:=remote.missing(&a.l,team,repo,chunks[:1])
+    _,me:=remote.missing(&a.l,repo,chunks[:1])
     testing.expectf(t,me==.None && a.l.room>0 && a.l.room<1<<20,"what is left is said: %d",a.l.room)
     own:=commit_of(t,&r.s,&r.identity,{{"r.txt","mine"}})
-    testing.expect_value(t,remote.push_head(&r.l,&r.s,team,repo,own,nil),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.push_head(&r.l,&r.s,repo,own,nil),kai.Error.Unauthorized)
     // The server stands behind it: the same chunks, sent all the same, are refused at their end.
-    e=remote.put(&a.l,&a.s,team,repo,chunks)
+    e=remote.put(&a.l,&a.s,repo,chunks)
     testing.expectf(t,e==.No_Space && a.l.refusal==.Full,"what came all the same is refused: %v %v",e,a.l.refusal)
 }
 
@@ -2057,7 +2047,7 @@ a_hostile_answer_to_what_is_missing_ends_the_session :: proc(t:^testing.T) {
     for answer,i in answers {
         l:remote.Session
         if !testing.expect_value(t,remote.session_open(&l,kai.server_text(fmt.tprintf("127.0.0.1:%d",kai.link_port(&fake.link)),fake.identity.key),kai.identity_make()),kai.Error.None) {break}
-        _,e:=remote.missing(&l,kai.random_id(kai.Team_Id),kai.random_id(kai.Repo_Id),{address})
+        _,e:=remote.missing(&l,kai.random_id(kai.Repo_Id),{address})
         testing.expectf(t,e==.Corrupt,"answer %d (%d bytes): %v",i,len(answer),e)
         remote.session_close(&l)
     }
@@ -2080,21 +2070,21 @@ departed_member_heads_survive_30_days :: proc(t:^testing.T) {
     defer device_close(&b)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
-    secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+    _,re:=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
     mine:=commit_of(t,&a.s,&a.identity,{{"mine.bin",noise_text(300<<10,1)}})
     theirs:=commit_of(t,&b.s,&b.identity,{{"theirs.bin",noise_text(300<<10,2)}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,mine,nil),kai.Error.None)
-    testing.expect_value(t,remote.push_head(&b.l,&b.s,team,repo,theirs,nil),kai.Error.None)
-    testing.expect_value(t,remote.member_remove(&a.l,team,b.identity.key),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,mine,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&b.l,&b.s,repo,theirs,nil),kai.Error.None)
+    testing.expect_value(t,remote.team_member_remove(&a.l,team,test_user(&b.l)),kai.Error.None)
     o,oe:=authority.team_read(sv.backing,team)
-    testing.expect(t,oe==.None && len(o.departed)==1 && o.departed[0].key==b.identity.key && o.departed[0].left_at>0,"the team records who left and when")
+    testing.expect(t,oe==.None && len(o.departed)==1 && o.departed[0].user==test_user(&b.l) && o.departed[0].left_at>0,"the team records who left and when")
     day:=24*time.Hour
     heads :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> int {
-        refs,_:=authority.refs_read(sv.backing,team,repo,{},true)
+        refs,_:=authority.refs_read(sv.backing,repo,{},true)
         return len(refs.heads)
     }
     for days in ([]time.Duration{0,DEPARTED_DAYS-1}) {
@@ -2108,12 +2098,12 @@ departed_member_heads_survive_30_days :: proc(t:^testing.T) {
     swept=server_sweep(&sv,time.time_add(time.now(),4000*day))
     testing.expectf(t,swept.heads==0 && heads(&sv,team,repo)==1,"a member's head stays whatever its age: %v",swept)
     // Back in the team, it is none that left.
-    secret,_=remote.invite_make(&a.l,team,.Writer,"bo",3600)
-    _,re=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
+    secret,_=remote.invite_make(&a.l,test_scope(team),.Writer,3600,1,"bo")
+    _,re=remote.invite_redeem(&b.l,secret,test_handle(&b.l),"bo","laptop")
     testing.expect_value(t,re,kai.Error.None)
     o,oe=authority.team_read(sv.backing,team)
     testing.expect(t,oe==.None && len(o.departed)==0 && len(o.members)==2)
-    testing.expect_value(t,remote.push_head(&b.l,&b.s,team,repo,theirs,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&b.l,&b.s,repo,theirs,nil),kai.Error.None)
     swept=server_sweep(&sv,time.time_add(time.now(),4000*day))
     testing.expectf(t,swept.heads==0 && heads(&sv,team,repo)==2,"and its head is a member's again: %v",swept)
 }
@@ -2135,14 +2125,14 @@ a_stop_during_an_upload_loses_nothing_it_answered_for :: proc(t:^testing.T) {
     defer device_close(&idle)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     // A Put of one chunk: its id, team and repository, then the chunk as it is.
     put :: proc(team:kai.Team_Id,repo:kai.Repo_Id,bytes:[]u8) -> []u8 {
         w:=kai.writer_make(context.temp_allocator)
         kai.write_value(&w,u32le(1))
-        kai.write_value(&w,team)
         kai.write_value(&w,repo)
+        if repo==kai.CACHE {kai.write_value(&w,team)}
         kai.write_value(&w,u16le(1))
         kai.write_value(&w,store.address_of_bytes(bytes))
         kai.write_value(&w,u8(store.CODEC_NONE))
@@ -2169,7 +2159,6 @@ a_stop_during_an_upload_loses_nothing_it_answered_for :: proc(t:^testing.T) {
     first:=transmute([]u8)string("the first chunk of an upload the server is stopped under")
     second:=transmute([]u8)string("the chunk that follows it")
     where_:=kai.writer_make(context.temp_allocator)
-    kai.write_value(&where_,team)
     kai.write_value(&where_,repo)
     testing.expect(t,kai.conn_send(a.l.c,.Put,put(team,repo,first)))
     testing.expect(t,taken(&sv,team,repo,store.address_of_bytes(first)),"the server took the first chunk")
@@ -2202,26 +2191,15 @@ a_stop_during_an_upload_loses_nothing_it_answered_for :: proc(t:^testing.T) {
     defer device_close(&b)
     third:=transmute([]u8)string("a chunk of an upload that never ends")
     other:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&b.l,other,"lab","bo","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&b.l,other,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&b.l,other,"lab","bo","desk",{}),kai.Error.None)
+    repo=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.repo_create(&b.l,{owner=test_owner(other),id=repo,name="game"}),kai.Error.None)
     testing.expect(t,kai.conn_send(b.l.c,.Put,put(other,repo,third)))
     testing.expect(t,taken(&sv,other,repo,store.address_of_bytes(third)))
     began=time.tick_now()
     server_stop(&sv)
     waited:=time.tick_since(began)
     testing.expectf(t,waited>=300*time.Millisecond && waited<3*time.Second,"it is cut at its time: %v",waited)
-}
-
-// The roles a repository lists, as a document keeps them: sorted by key.
-@(private="file")
-roles_of :: proc(roles:..authority.Repo_Role) -> [dynamic]authority.Repo_Role {
-    out:=make([dynamic]authority.Repo_Role,context.temp_allocator)
-    append(&out,..roles)
-    slice.sort_by(out[:],proc(a,b:authority.Repo_Role) -> bool {
-        a,b:=a,b
-        return bytes.compare(a.key[:],b.key[:])<0
-    })
-    return out
 }
 
 // A repository is for the team, for anyone to read, or for the members it
@@ -2244,10 +2222,12 @@ a_member_reads_only_the_repositories_it_may :: proc(t:^testing.T) {
     defer device_close(&n)
     defer device_close(&s)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"},{&n,.None,"nia"}}) {
-        secret,_:=remote.invite_make(&a.l,team,x.role,x.name,3600)
-        _,re:=remote.invite_redeem(&x.d.l,team,secret,x.name,"laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    _,ne:=remote.user_register(&n.l,"nia","Nia","pc")
+    testing.expect_value(t,ne,kai.Error.None)
+    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"}}) {
+        secret,_:=remote.invite_make(&a.l,test_scope(team),x.role,3600,1,x.name)
+        _,re:=remote.invite_redeem(&x.d.l,secret,test_handle(&x.d.l),x.name,"laptop")
         testing.expect_value(t,re,kai.Error.None)
     }
     Repo :: enum {Game,Art,Kit,Vault}
@@ -2255,47 +2235,50 @@ a_member_reads_only_the_repositories_it_may :: proc(t:^testing.T) {
     heads:[Repo]kai.Revision
     for &id in ids {id=kai.random_id(kai.Repo_Id)}
     listed:=[Repo]authority.Repo{
-        .Game={name="game",roles=roles_of({w.identity.key,.Reader})},
-        .Art={name="art",access=.Listed,roles=roles_of({n.identity.key,.Writer})},
-        .Kit={name="kit",access=.Public},
-        .Vault={name="vault",access=.Listed},
+        .Game={name="game"},
+        .Art={name="art",team_access=.Explicit_Only},
+        .Kit={name="kit",visibility=.Public},
+        .Vault={name="vault",team_access=.Explicit_Only},
     }
     for x,repo in listed {
         x:=x
         x.id=ids[repo]
-        testing.expect_value(t,remote.repo_set(&a.l,team,x),kai.Error.None)
+        testing.expect_value(t,test_repo(&a.l,team,x),kai.Error.None)
+        if repo==.Game {testing.expect_value(t,remote.repo_member_set(&a.l,x.id,{test_user(&w.l),.Reader}),kai.Error.None)}
+        if repo==.Art {testing.expect_value(t,remote.repo_member_set(&a.l,x.id,{test_user(&n.l),.Writer}),kai.Error.None)}
         heads[repo]=commit_of(t,&a.s,&a.identity,{{"a.bin",noise_text(300<<10,u8(repo)+1)}})
-        _,pe:=remote.publish(&a.l,&a.s,team,ids[repo],"main",{},heads[repo],nil)
+        _,pe:=remote.publish(&a.l,&a.s,ids[repo],"main",{},heads[repo],nil)
         testing.expect_value(t,pe,kai.Error.None)
     }
     // What each device is in each repository, and what the server says of
     // one it does not read: a member with a role in the team is told the same
     // of one the team lists and of one it does not, and so is any other.
     devices:=[]struct {name:string,d:^Device,roles:[Repo]kai.Role,hidden:kai.Error,members:int} {
-        {"an admin",&a,{.Game=.Admin,.Art=.Admin,.Kit=.Admin,.Vault=.Admin},.None,3},
-        {"a writer of the team",&w,{.Game=.Reader,.Art=.None,.Kit=.Writer,.Vault=.None},.Missing,3},
-        {"a member of no role",&n,{.Game=.None,.Art=.Writer,.Kit=.Reader,.Vault=.None},.Unauthorized,2},
+        {"an admin",&a,{.Game=.Admin,.Art=.Admin,.Kit=.Admin,.Vault=.Admin},.None,2},
+        {"a writer of the team",&w,{.Game=.Reader,.Art=.None,.Kit=.Writer,.Vault=.None},.Unauthorized,2},
+        {"a member of no role",&n,{.Game=.None,.Art=.Writer,.Kit=.Reader,.Vault=.None},.Unauthorized,0},
         {"a device of no team",&s,{.Game=.None,.Art=.None,.Kit=.Reader,.Vault=.None},.Unauthorized,0},
     }
     unlisted:=kai.random_id(kai.Repo_Id)
     for x in devices {
         d:=x.d
         o,_,oe:=remote.team_read(&d.l,team)
-        testing.expectf(t,oe==.None && len(o.members)==x.members,"%s learns of %d members: %v %d",x.name,x.members,oe,len(o.members))
+        testing.expectf(t,(oe==.None)==(x.members!=0) && len(o.members)==x.members,"%s learns of %d members: %v %d",x.name,x.members,oe,len(o.members))
         own:=commit_of(t,&d.s,&d.identity,{{"mine.txt",x.name}})
-        _,_,ue:=remote.refs_read(&d.l,team,unlisted)
+        _,_,ue:=remote.refs_read(&d.l,unlisted)
         for role,repo in x.roles {
-            _,seen:=authority.team_repo(&o,ids[repo])
+            _,_,read:=remote.repo_read(&d.l,ids[repo])
+            seen:=read==.None
             testing.expectf(t,seen==(role>=.Reader),"%s sees %v in the team: %v",x.name,repo,seen)
-            _,_,re:=remote.refs_read(&d.l,team,ids[repo])
+            _,_,re:=remote.refs_read(&d.l,ids[repo])
             chunks:=chunks_of(t,&a.s,heads[repo])
             none:=make([dynamic]store.Hash,context.temp_allocator)
-            ge:=remote.get(&d.l,&d.s,team,ids[repo],chunks,&none)
-            pe:=remote.push_head(&d.l,&d.s,team,ids[repo],own,nil)
+            ge:=remote.get(&d.l,&d.s,ids[repo],chunks,&none)
+            pe:=remote.push_head(&d.l,&d.s,ids[repo],own,nil)
             if role>=.Reader {
                 testing.expectf(t,re==.None && ge==.None && len(none)==0,"%s reads %v: %v %v",x.name,repo,re,ge)
             } else {
-                testing.expectf(t,re==x.hidden && re==ue && ge!=.None,"%s is told of %v what it is told of a repository nobody listed: %v %v %v",x.name,repo,re,ue,ge)
+                testing.expectf(t,re==x.hidden && ue==.Missing && ge!=.None,"%s is told of %v what it is told of a repository nobody listed: %v %v %v",x.name,repo,re,ue,ge)
                 if d!=&a {testing.expectf(t,!store.chunk_here(&d.s,chunks[0]),"no chunk of %v came to %s",repo,x.name)}
             }
             testing.expectf(t,(pe==.None)==(role>=.Writer),"%s pushes to %v only as a writer of it: %v",x.name,repo,pe)
@@ -2310,32 +2293,32 @@ a_member_reads_only_the_repositories_it_may :: proc(t:^testing.T) {
     // in the repository that lists it, and nobody through one it reads as
     // anyone does.
     found:[kai.SOURCES_MAX]kai.Source
-    for x in ([]^Device{&a,&w,&n}) {testing.expect_value(t,remote.watch(&x.l,team),kai.Error.None)}
-    testing.expect_value(t,remote.holds(&a.l,team,ids[.Art],heads[.Art]),kai.Error.None)
-    testing.expect_value(t,remote.holds(&n.l,team,ids[.Art],heads[.Art]),kai.Error.None)
-    count,se:=remote.sources(&n.l,team,ids[.Art],heads[.Art],&found)
+    for x in ([]^Device{&a,&w}) {testing.expect_value(t,remote.watch(&x.l,team),kai.Error.None)}
+    testing.expect_value(t,remote.watch_repo(&n.l,ids[.Art]),kai.Error.None)
+    testing.expect_value(t,remote.holds(&a.l,ids[.Art],heads[.Art]),kai.Error.None)
+    testing.expect_value(t,remote.holds(&n.l,ids[.Art],heads[.Art]),kai.Error.None)
+    count,se:=remote.sources(&n.l,ids[.Art],heads[.Art],&found)
     testing.expectf(t,se==.None && count==1 && found[0].key==a.identity.key,"a member a repository lists meets who works in it: %v %d",se,count)
-    testing.expect_value(t,remote.holds(&w.l,team,ids[.Kit],heads[.Kit]),kai.Error.None)
-    testing.expect_value(t,remote.holds(&n.l,team,ids[.Kit],heads[.Kit]),kai.Error.Unauthorized)
-    _,se=remote.sources(&n.l,team,ids[.Kit],heads[.Kit],&found)
+    testing.expect_value(t,remote.holds(&w.l,ids[.Kit],heads[.Kit]),kai.Error.None)
+    testing.expect_value(t,remote.holds(&n.l,ids[.Kit],heads[.Kit]),kai.Error.Unauthorized)
+    _,se=remote.sources(&n.l,ids[.Kit],heads[.Kit],&found)
     testing.expect_value(t,se,kai.Error.Unauthorized)
-    _,se=remote.sources(&s.l,team,ids[.Kit],heads[.Kit],&found)
+    _,se=remote.sources(&s.l,ids[.Kit],heads[.Kit],&found)
     testing.expect_value(t,se,kai.Error.Unauthorized)
-    _,se=remote.sources(&w.l,team,ids[.Art],heads[.Art],&found)
-    testing.expect_value(t,se,kai.Error.Missing)
+    _,se=remote.sources(&w.l,ids[.Art],heads[.Art],&found)
+    testing.expect_value(t,se,kai.Error.Unauthorized)
     // A role taken back ends with the next thing asked.
     art:=listed[.Art]
-    art.id,art.roles=ids[.Art],nil
-    testing.expect_value(t,remote.repo_set(&a.l,team,art),kai.Error.None)
-    _,_,re:=remote.refs_read(&n.l,team,ids[.Art])
+    art.id=ids[.Art]
+    testing.expect_value(t,remote.repo_member_remove(&a.l,art.id,test_user(&n.l)),kai.Error.None)
+    _,_,re:=remote.refs_read(&n.l,ids[.Art])
     testing.expect_value(t,re,kai.Error.Unauthorized)
-    _,se=remote.sources(&n.l,team,ids[.Art],heads[.Art],&found)
+    _,se=remote.sources(&n.l,ids[.Art],heads[.Art],&found)
     testing.expect_value(t,se,kai.Error.Unauthorized)
     // Only an admin changes who a repository is for, and a role it lists is a member's.
-    art.access=.Public
-    testing.expect_value(t,remote.repo_set(&w.l,team,art),kai.Error.Unauthorized)
-    art.access,art.roles=.Listed,roles_of({s.identity.key,.Reader})
-    testing.expect_value(t,remote.repo_set(&a.l,team,art),kai.Error.Invalid_Argument)
+    art.visibility=.Public
+    testing.expect_value(t,remote.repo_update(&w.l,art),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.repo_member_set(&a.l,art.id,{test_user(&n.l),.None}),kai.Error.Invalid_Argument)
 }
 
 // A watcher hears that the refs of a repository moved only when it reads
@@ -2352,24 +2335,26 @@ watch_delivers_events_only_for_readable_repos :: proc(t:^testing.T) {
     defer device_close(&w)
     defer device_close(&n)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"},{&n,.None,"nia"}}) {
-        secret,_:=remote.invite_make(&a.l,team,x.role,x.name,3600)
-        _,re:=remote.invite_redeem(&x.d.l,team,secret,x.name,"laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    _,ne:=remote.user_register(&n.l,"nia","Nia","pc")
+    testing.expect_value(t,ne,kai.Error.None)
+    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"}}) {
+        secret,_:=remote.invite_make(&a.l,test_scope(team),x.role,3600,1,x.name)
+        _,re:=remote.invite_redeem(&x.d.l,secret,test_handle(&x.d.l),x.name,"laptop")
         testing.expect_value(t,re,kai.Error.None)
     }
     game,art,vault:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=game,name="game"}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=art,name="art",access=.Listed,roles=roles_of({n.identity.key,.Reader})}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=vault,name="vault",access=.Listed}),kai.Error.None)
-    // The member of no role watches first: the writer is not told it came online, and it knows nobody to be told of.
-    testing.expect_value(t,remote.watch(&n.l,team),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=game,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=art,name="art",team_access=.Explicit_Only}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=vault,name="vault",team_access=.Explicit_Only}),kai.Error.None)
+    testing.expect_value(t,remote.repo_member_set(&a.l,art,{test_user(&n.l),.Reader}),kai.Error.None)
+    testing.expect_value(t,remote.watch_repo(&n.l,art),kai.Error.None)
     testing.expect_value(t,remote.watch(&w.l,team),kai.Error.None)
     moved:=0
     move :: proc(t:^testing.T,a:^Device,team:kai.Team_Id,repo:kai.Repo_Id,moved:^int) {
         moved^+=1
         head:=commit_of(t,&a.s,&a.identity,{{"a.txt",fmt.tprintf("%d",moved^)}})
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,head,nil),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,head,nil),kai.Error.None)
     }
     // The refs of each repository move once, the one nobody but an admin reads first.
     for repo in ([]kai.Repo_Id{vault,game,art}) {move(t,&a,team,repo,&moved)}
@@ -2381,11 +2366,11 @@ watch_delivers_events_only_for_readable_repos :: proc(t:^testing.T) {
         event,e=remote.event_wait(&d.l,300*time.Millisecond)
         testing.expectf(t,e==.None && event.kind==.None,"and of no other: %v %v",e,event.kind)
     }
-    // Listed there, the writer hears of it from then on; taken out, the other no longer does.
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=art,name="art",access=.Listed,roles=roles_of({w.identity.key,.Reader})}),kai.Error.None)
-    for d in ([]^Device{&w,&n}) {
-        event,e=remote.event_wait(&d.l,5*time.Second)
-        testing.expectf(t,e==.None && event.kind==.Team,"each hears that the team changed: %v %v",e,event.kind)
+    testing.expect_value(t,remote.repo_member_remove(&a.l,art,test_user(&n.l)),kai.Error.None)
+    testing.expect_value(t,remote.repo_member_set(&a.l,art,{test_user(&w.l),.Reader}),kai.Error.None)
+    for _ in 0..<2 {
+        event,e=remote.event_wait(&w.l,5*time.Second)
+        testing.expect(t,e==.None && event.kind==.Team)
     }
     move(t,&a,team,art,&moved)
     event,e=remote.event_wait(&w.l,5*time.Second)
@@ -2415,48 +2400,50 @@ a_public_repository_shows_what_was_published_and_no_more :: proc(t:^testing.T) {
     defer device_close(&s)
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"},{&n,.None,"nia"}}) {
-        secret,_:=remote.invite_make(&a.l,team,x.role,x.name,3600)
-        _,re:=remote.invite_redeem(&x.d.l,team,secret,x.name,"laptop")
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    _,ne:=remote.user_register(&n.l,"nia","Nia","pc")
+    testing.expect_value(t,ne,kai.Error.None)
+    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"}}) {
+        secret,_:=remote.invite_make(&a.l,test_scope(team),x.role,3600,1,x.name)
+        _,re:=remote.invite_redeem(&x.d.l,secret,test_handle(&x.d.l),x.name,"laptop")
         testing.expect_value(t,re,kai.Error.None)
     }
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="kit",access=.Public}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="kit",visibility=.Public}),kai.Error.None)
     main:=commit_of(t,&a.s,&a.identity,{{"kit.txt","kit"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,main,nil),kai.Error.None)
-    m,me:=remote.branch_move(&a.l,team,repo,"main",{},main)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,repo,main,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,repo,"main",{},main)
     testing.expect(t,me==.None && m.held==main)
     // A writer's backup is ahead of main, with a file nobody published, and it holds a lock.
-    testing.expect_value(t,remote.pull_graph(&w.l,&w.s,team,repo,main,nil),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&w.l,&w.s,repo,main,nil),kai.Error.None)
     work:=commit_of(t,&w.s,&w.identity,{{"kit.txt","kit"},{"deploy.key",noise_text(200<<10,7)}},{main})
-    testing.expect_value(t,remote.push_head(&w.l,&w.s,team,repo,work,{main}),kai.Error.None)
-    testing.expect_value(t,remote.lock_set(&w.l,team,repo,"kit.txt",address_in(&w.s,main,"kit.txt")),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&w.l,&w.s,repo,work,{main}),kai.Error.None)
+    testing.expect_value(t,remote.lock_set(&w.l,repo,"kit.txt",address_in(&w.s,main,"kit.txt")),kai.Error.None)
     unpublished:=chunks_of(t,&w.s,work)
     nowhere:=commit_of(t,&a.s,&a.identity,{{"x.txt","never sent"}})
     for x in ([]struct {name:string,d:^Device}{{"a device of no team",&s},{"a member of no role",&n}}) {
         d:=x.d
-        refs,_,re:=remote.refs_read(&d.l,team,repo)
+        refs,_,re:=remote.refs_read(&d.l,repo)
         testing.expectf(t,re==.None && len(refs.branches)==1 && refs.branches[0].target==main,"%s reads the branches: %v",x.name,re)
         testing.expectf(t,len(refs.heads)==0 && len(refs.locks)==0 && len(refs.moves)==0,"%s is shown no head, lock or move: %d %d %d",x.name,len(refs.heads),len(refs.locks),len(refs.moves))
         // What a branch reaches comes whole, and a walk from it reaches nothing of the backup.
-        testing.expect_value(t,remote.pull_graph(&d.l,&d.s,team,repo,main,nil),kai.Error.None)
+        testing.expect_value(t,remote.pull_graph(&d.l,&d.s,repo,main,nil),kai.Error.None)
         _,ce:=kai.commit_get(&d.s,main,context.temp_allocator)
         testing.expect_value(t,ce,kai.Error.None)
         // The backup's commit is to it what a commit the server never had is.
-        hidden:=remote.pull_graph(&d.l,&d.s,team,repo,work,{main})
-        testing.expectf(t,hidden==.Missing && hidden==remote.pull_graph(&d.l,&d.s,team,repo,nowhere,{main}),"%s takes no history a branch does not reach: %v",x.name,hidden)
+        hidden:=remote.pull_graph(&d.l,&d.s,repo,work,{main})
+        testing.expectf(t,hidden==.Missing && hidden==remote.pull_graph(&d.l,&d.s,repo,nowhere,{main}),"%s takes no history a branch does not reach: %v",x.name,hidden)
         for c in unpublished {
             if !store.chunk_here(&a.s,c) {testing.expectf(t,!store.chunk_here(&d.s,c),"no chunk of the backup came to %s",x.name)}
         }
     }
     // Who works in the repository reads it whole, the backup too.
-    refs,_,re:=remote.refs_read(&a.l,team,repo)
+    refs,_,re:=remote.refs_read(&a.l,repo)
     testing.expect(t,re==.None && len(refs.heads)==2 && len(refs.locks)==1 && len(refs.moves)==1,"a member with a role reads heads, locks and the journal")
-    testing.expect_value(t,remote.pull_graph(&a.l,&a.s,team,repo,work,{main}),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&a.l,&a.s,repo,work,{main}),kai.Error.None)
     // Published, it is anyone's.
-    _,me=remote.branch_move(&w.l,team,repo,"main",main,work)
+    _,me=remote.branch_move(&w.l,repo,"main",main,work)
     testing.expect_value(t,me,kai.Error.None)
-    testing.expect_value(t,remote.pull_graph(&s.l,&s.s,team,repo,work,{main}),kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&s.l,&s.s,repo,work,{main}),kai.Error.None)
 }
 
 // A team id a stranger names makes no folder and opens no store; the server
@@ -2480,7 +2467,7 @@ an_unknown_team_makes_nothing_on_a_server :: proc(t:^testing.T) {
     made:[3]kai.Team_Id
     for &team,k in made {
         team=kai.random_id(kai.Team_Id)
-        e:=remote.team_create(&ana.l,team,fmt.tprintf("studio %d",k),"ana","desk",sv.operator)
+        e:=test_team(&ana.l,team,fmt.tprintf("studio %d",k),"ana","desk",sv.operator)
         testing.expect_value(t,e,k<2?kai.Error.None:kai.Error.No_Space)
     }
     listed,le:=authority.teams_list(sv.backing)
@@ -2500,8 +2487,8 @@ a_head_ends_only_for_what_stands_in_its_place :: proc(t:^testing.T) {
     if !device_open(t,&a,&sv,folder,"a") {return}
     defer device_close(&a)
     team,repo:=kai.random_id(kai.Team_Id),kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,test_team(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=repo,name="game"}),kai.Error.None)
     tree:kai.Commit
     base_revision:=commit_of(t,&a.s,&a.identity,{{"a.txt","one"}})
     tree,_=kai.commit_get(&a.s,base_revision,context.temp_allocator)
@@ -2539,17 +2526,17 @@ a_head_ends_only_for_what_stands_in_its_place :: proc(t:^testing.T) {
         e:kai.Error
         switch {
         case x.main!="":
-            refs,_,_:=remote.refs_read(&a.l,team,repo)
-            testing.expect_value(t,remote.push(&a.l,&a.s,team,repo,at[x.main],nil),kai.Error.None)
-            _,e=remote.branch_move(&a.l,team,repo,"main",authority.refs_branch(&refs,"main"),at[x.main])
-        case x.target!="": e=remote.push_head(&a.l,&a.s,team,repo,at[x.target],nil,ended[:])
+            refs,_,_:=remote.refs_read(&a.l,repo)
+            testing.expect_value(t,remote.push(&a.l,&a.s,repo,at[x.main],nil),kai.Error.None)
+            _,e=remote.branch_move(&a.l,repo,"main",authority.refs_branch(&refs,"main"),at[x.main])
+        case x.target!="": e=remote.push_head(&a.l,&a.s,repo,at[x.target],nil,ended[:])
         case:
             kept:=make([dynamic]kai.Revision,context.temp_allocator)
             for name in x.kept {append(&kept,at[name])}
-            _,e=remote.head_set(&a.l,team,repo,{},ended[:],kept[:])
+            _,e=remote.head_set(&a.l,repo,{},ended[:],kept[:])
         }
         testing.expectf(t,e==x.error,"step %d: %v",i,e)
-        refs,_,_:=remote.refs_read(&a.l,team,repo)
+        refs,_,_:=remote.refs_read(&a.l,repo)
         testing.expectf(t,len(refs.heads)==len(x.heads),"step %d: %d heads, not %v",i,len(refs.heads),x.heads)
         for name in x.heads {
             found:=false

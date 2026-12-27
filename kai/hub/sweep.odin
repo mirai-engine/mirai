@@ -2,6 +2,7 @@ package hub
 
 import "core:log"
 import "core:mem"
+import "core:os"
 import "core:sync"
 import "core:time"
 import "mirai:kai"
@@ -91,7 +92,6 @@ gate_leave :: proc(k:^Kept) {sync.rw_mutex_shared_unlock(&k.gate.lock)}
 // What a connection sends to a repository that no ref it wrote names yet.
 @(private)
 Sending :: struct {
-    team:kai.Team_Id,
     repo:kai.Repo_Id,
     renewed:i64, // ns: when it last said so in the repository's Uploads; 0: it sends nothing
 }
@@ -99,7 +99,6 @@ Sending :: struct {
 // The connections of one device that send to one repository.
 @(private)
 Sender :: struct {
-    team:kai.Team_Id,
     repo:kai.Repo_Id,
     key:kai.Key,
 }
@@ -109,20 +108,20 @@ Sender :: struct {
 // keeps what the device sends from then on. False when the server could not
 // write it. The cache has no Uploads: what is sent to it stays store.GRACE.
 @(private)
-upload_goes_on :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id) -> bool {
+upload_goes_on :: proc(se:^Caller,repo:kai.Repo_Id) -> bool {
     if repo==kai.CACHE {return true}
     u:=&se.upload
     now:=time.now()._nsec
-    same:=u.renewed!=0 && u.team==team && u.repo==repo
+    same:=u.renewed!=0 && u.repo==repo
     if same && now-u.renewed<UPLOAD_RENEW_SECONDS*i64(time.Second) {return true}
     // The document keeps UPLOADS_MAX devices: one more sends beside them,
     // and what it sends stays as long as theirs.
-    if e:=authority.upload_renew(se.sv.backing,team,repo,se.key,now);e!=.None && e!=.Too_Large {return false}
+    if e:=authority.upload_renew(se.sv.backing,repo,se.key,now);e!=.None && e!=.Too_Large {return false}
     if !same {
         upload_leave(se)
-        senders(se.sv,{team,repo,se.key},1)
+        senders(se.sv,{repo,se.key},1)
     }
-    u^={team,repo,now}
+    u^={repo,now}
     return true
 }
 
@@ -133,7 +132,7 @@ upload_leave :: proc(se:^Caller) -> (last:bool) {
     u:=se.upload
     if u.renewed==0 {return false}
     se.upload={}
-    return senders(se.sv,{u.team,u.repo,se.key},-1)==0
+    return senders(se.sv,{u.repo,se.key},-1)==0
 }
 
 // How many connections of a device send to a repository, after delta more.
@@ -150,20 +149,20 @@ senders :: proc(sv:^Server,who:Sender,delta:int) -> (count:int) {
 // sweep that marks walks it before it reclaims, and the upload of the
 // caller's device ends once none of its connections sends there.
 @(private)
-ref_wrote :: proc(se:^Caller,k:^Kept,team:kai.Team_Id,repo:kai.Repo_Id,target:kai.Revision) {
+ref_wrote :: proc(se:^Caller,k:^Kept,repo:kai.Repo_Id,target:kai.Revision) {
     sv:=se.sv
     sync.mutex_lock(&sv.lock)
     if k.gate.marking {
         if _,e:=append(&k.gate.late,target);e!=nil {k.gate.lost=true}
     }
     sync.mutex_unlock(&sv.lock)
-    upload_finish(se,team,repo)
+    upload_finish(se,repo)
 }
 
 @(private)
-upload_finish :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id) {
-    if se.upload.team==team && se.upload.repo==repo && upload_leave(se) {
-        authority.upload_end(se.sv.backing,team,repo,se.key)
+upload_finish :: proc(se:^Caller,repo:kai.Repo_Id) {
+    if se.upload.repo==repo && upload_leave(se) {
+        authority.upload_end(se.sv.backing,repo,se.key)
     }
 }
 
@@ -182,7 +181,12 @@ upload_finish :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id) {
 server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     at:=now=={}?time.now():now
     if x:=&sv.options.extension;x.sweep!=nil {x.sweep(x.data,sv,time.to_unix_seconds(at))}
-    teams,_:=authority.teams_list(sv.backing)
+    teams,_:=authority.owners_list(sv.backing)
+    // A deleted repo may have left a partial store or documents at shutdown.
+    kept,_:=authority.repos_kept(sv.backing)
+    for repo in kept {if _,e:=authority.repo_read(sv.backing,repo);e==.Missing {repo_drop(sv,{},repo)}}
+    stores,_:=stores_kept(sv)
+    for p in stores {if p.repo!={} && p.team=={} {repo_drop(sv,{},p.repo)}}
     // What a walk of one store takes is freed before the next, and what the
     // caller keeps in its temp allocator stays.
     scratch:mem.Dynamic_Arena
@@ -195,7 +199,7 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
         if store_exists(sv,id,kai.CACHE) {
             if k,_:=store_take(sv,id,kai.CACHE);k!=nil {
                 context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
-                sweep_cache(sv,server_team(sv,id),k,at,&one)
+                sweep_cache(sv,id,server_team(sv,id),k,at,&one)
                 store_done(sv,k)
                 free_all(context.temp_allocator)
             }
@@ -220,21 +224,25 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
 // Sweeps every repository of the team, each in scratch, which is freed after it.
 @(private)
 sweep_repos :: proc(sv:^Server,id:kai.Team_Id,at:time.Time,swept:^Swept,scratch:mem.Allocator) {
-    o,e:=authority.team_read(sv.backing,id)
+    o,e:=authority.catalog_read(sv.backing)
     if e!=.None {return}
-    for repo in repos_held(sv,id) {
-        if _,listed:=authority.team_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
-    }
     context.temp_allocator=scratch
     for x in o.repos {
+        if kai.Team_Id(x.owner.id)!=id {continue}
         free_all(context.temp_allocator)
         if sync.atomic_load(&sv.stopping) {return}
-        if ended,ae:=authority.artifacts_expire(sv.backing,id,x.id,at._nsec);ae==.None {swept.artifacts+=ended}
-        if !store_exists(sv,id,x.id) {continue}
-        k,_:=store_take(sv,id,x.id)
+        if ended,ae:=authority.artifacts_expire(sv.backing,x.repo_id,at._nsec);ae==.None {swept.artifacts+=ended}
+        if !store_exists(sv,id,x.repo_id) {continue}
+        k,_:=store_take(sv,id,x.repo_id)
         if k==nil {continue}
-        sweep_repo(sv,k,id,x.id,at,swept)
+        sweep_repo(sv,k,id,x.repo_id,at,swept)
         store_done(sv,k)
+        if os.is_dir(team_store_root(sv,id,x.repo_id,true)) {
+            if child,_:=store_take(sv,id,x.repo_id,private_store=true);child!=nil {
+                sweep_repo(sv,child,id,x.repo_id,at,swept)
+                store_done(sv,child)
+            } else {swept_left(swept,.Unreadable)}
+        }
     }
     free_all(context.temp_allocator)
 }
@@ -275,9 +283,11 @@ Mark :: struct {
 sweep_mark :: proc(sv:^Server,m:^Mark,team:kai.Team_Id) -> bool {
     g:=&m.k.gate
     sync.rw_mutex_lock(&g.lock)
-    refs,e:=authority.refs_read(sv.backing,team,m.repo,{},true)
+    refs,e:=authority.refs_kept(sv.backing,m.repo)
     gone:[]store.Hash
-    if e==.None {gone,e=authority.refs_obliterated(&refs)}
+    if e==.None && m.k.parent==nil {gone,e=authority.refs_obliterated(&refs)}
+    solutions:[]kai.Revision
+    if e==.None && m.k.parent==nil {solutions,e=authority.proposal_tips(sv.backing,m.repo)}
     sync.mutex_lock(&sv.lock)
     g.marking=e==.None
     sync.mutex_unlock(&sv.lock)
@@ -286,6 +296,10 @@ sweep_mark :: proc(sv:^Server,m:^Mark,team:kai.Team_Id) -> bool {
     pause(sv,.Sweep_Roots)
     // The branches first: a head they reach already is published.
     m.span=kai.span_make()
+    if m.k.parent!=nil {
+        if refs.private_overlay!={} {kai.span_history(&m.k.s,&m.span,{refs.private_overlay})}
+        return true
+    }
     m.span.obliterated=gone
     // main before them: it is the one that stays.
     by:=make([]kai.Revision,len(refs.heads),context.temp_allocator)
@@ -303,6 +317,7 @@ sweep_mark :: proc(sv:^Server,m:^Mark,team:kai.Team_Id) -> bool {
         if by[i]!={} {append(&published,authority.Published{h,by[i]})}
     }
     m.published=published[:]
+    kai.span_history(&m.k.s,&m.span,solutions)
     for h in refs.heads {kai.span_history(&m.k.s,&m.span,{h.target})}
     return true
 }
@@ -327,7 +342,7 @@ sweep_reclaim :: proc(sv:^Server,m:^Mark,team:kai.Team_Id,at:time.Time,swept:^Sw
     // are still joining the revision advertised on its watch connection.
     hosted:=make([dynamic]kai.Revision,context.temp_allocator)
     for &x in sv.slots {
-        if x.open && x.watching && x.watch_team==team && x.live.repo==m.repo && x.live.revision!={} {
+        if m.k.parent==nil && x.open && x.watching && x.watch_team==team && x.live.repo==m.repo && x.live.revision!={} {
             if _,e:=append(&hosted,x.live.revision);e!=nil {lost=true}
         }
     }
@@ -348,10 +363,12 @@ sweep_reclaim :: proc(sv:^Server,m:^Mark,team:kai.Team_Id,at:time.Time,swept:^Sw
     }
     // The heads that end were marked by this sweep: what only they reached
     // goes at the next one, whether or not their end was written.
-    retired,_:=authority.heads_retire(b,team,m.repo,m.published,at._nsec-DEPARTED_DAYS*24*i64(time.Hour))
-    swept.heads+=retired
+    if m.k.parent==nil {
+        retired,_:=authority.heads_retire(b,m.repo,m.published,at._nsec-DEPARTED_DAYS*24*i64(time.Hour))
+        swept.heads+=retired
+    }
     options:=store.Sweep_Options{now=at,reclaim=reclaim || sv.options.sweep_reclaim,wait=true,whole=true,reserve=reserve_of(sv,&m.k.s)}
-    since,ue:=authority.uploads_since(b,team,m.repo,at._nsec)
+    since,ue:=authority.uploads_since(b,m.repo,at._nsec)
     if ue!=.None {return}
     if since!=0 {options.since=time.Time{_nsec=since}}
     // What was removed for good goes though an upload is under way or another
@@ -402,9 +419,10 @@ sweep_store :: proc(s:^store.Store,live:[]store.Hash,options:store.Sweep_Options
 // store.cache_expiring says, by --cache-ttl and --cache-quota: every
 // key once the server hosts no cache.
 @(private)
-sweep_cache :: proc(sv:^Server,o:^Team_Stores,k:^Kept,at:time.Time,swept:^Swept) {
+sweep_cache :: proc(sv:^Server,team:kai.Team_Id,o:^Team_Stores,k:^Kept,at:time.Time,swept:^Swept) {
     s:=&k.s
-    drop:=sv.options.cache_quota==0
+    _,limit:=owner_limits(sv,team)
+    drop:=limit==0
     sync.rw_mutex_lock(&k.gate.lock)
     defer sync.rw_mutex_unlock(&k.gate.lock)
     refs,e:=store.cache_refs(s,{CACHE_NAMESPACE,SHADER_NAMESPACE})
@@ -412,7 +430,7 @@ sweep_cache :: proc(sv:^Server,o:^Team_Stores,k:^Kept,at:time.Time,swept:^Swept)
     n:=len(refs)
     if !drop {
         ttl:=sv.options.cache_ttl>0?sv.options.cache_ttl:store.CACHE_TTL
-        n=store.cache_expiring(s,refs,at,{ttl=ttl,budget=u64(sv.options.cache_quota)})
+        n=store.cache_expiring(s,refs,at,{ttl=ttl,budget=u64(limit)})
     }
     swept.outputs+=cache_forget(sv,o,s,refs[:n])
     // Only a writable cache needs to protect uploads awaiting a key.

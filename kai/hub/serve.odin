@@ -10,24 +10,21 @@ import "mirai:kai"
 import "mirai:std/base"
 
 SERVE_USAGE :: kai.PROGRAM+" serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
-               "[--public host:port] [--open] [--max-teams N] "+
+               "[--public host:port] [--http address:port] [--http-public url] [--open] [--max-teams N] "+
                "[--r2-endpoint URL --r2-bucket NAME [--r2-region REGION] [--r2-prefix PATH] [--r2-chunks]] "+
                "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
                "[--disk-reserve <bytes>] [--relay-rate <bytes/s>] "+
-               "[--reclaim] | "+kai.PROGRAM+" serve --verify [--root <folder>] | "+
-               kai.PROGRAM+" serve --migrate [--root <folder>]"
+               "[--reclaim] | "+kai.PROGRAM+" serve --verify [--root <folder>]"
 
 // Runs the server until the process is asked to stop (kai.Stop), then stops
 // it clean (server_stop) and ends with 0: what `kai serve` runs, and with the
 // extension of its services a program that has more to serve. Its key and its operator's secret are in the file
 // --key names, <root>/key with none. It prints the name clients reach it by
 // (host:port#key, with --public for the address they dial) and the operator's
-// secret, which `kai team new --operator` takes while the server is not
+// secret, which `kai login --operator` takes while the server is not
 // --open. With --verify it starts no server: it checks what one left under
 // the root (server_verify), a line for each problem, and ends with 1 when
 // there is any. It takes --root and the same storage options as the server.
-// With --migrate it takes the folder of a server of the version before to
-// this one's formats, once (server_migrate).
 // With --r2-chunks what repositories publish is in the bucket too, and large
 // downloads read it from there (pack_mirror.odin).
 // With --reclaim its sweeps take the bytes of what
@@ -43,7 +40,7 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
     cfg.region,_=os.lookup_env(kai.ENV+"R2_REGION",context.temp_allocator)
     cfg.prefix,_=os.lookup_env(kai.ENV+"R2_PREFIX",context.temp_allocator)
     public:string
-    verify,migrate,served:=false,false,false // served: an argument only a running server reads was given
+    verify,served:=false,false // served: an argument only a running server reads was given
     usage :: proc(extension:Extension) -> int {
         fmt.eprintfln("Usage: %s%s%s",SERVE_USAGE,extension.usage!=""?"; and to serve ":"",extension.usage)
         return 2
@@ -59,10 +56,6 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         }
         if args[k]=="--verify" {
             verify=true
-            continue
-        }
-        if args[k]=="--migrate" {
-            migrate=true
             continue
         }
         if args[k]=="--reclaim" {
@@ -91,6 +84,8 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         case "--r2-prefix": cfg.prefix=value
         case "--root": options.root=value
         case "--key": options.key=value
+        case "--http": options.http=value
+        case "--http-public": options.http_public=strings.trim_suffix(value,"/")
         case "--host": options.host=value
         case "--public": public=value
         case "--port":
@@ -99,9 +94,6 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         case "--max-teams":
             options.max_teams,ok=strconv.parse_int(value)
             ok&&=options.max_teams>0
-        case "--max-orgs":
-            fmt.eprintln(kai.PROGRAM+" serve: --max-orgs is --max-teams now")
-            return 2
         case "--quota":
             options.quota,ok=strconv.parse_i64(value)
             ok&&=options.quota>0
@@ -134,15 +126,6 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         }
     }
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
-    if migrate {
-        if served || verify {return usage(extension)}
-        if why:=server_migrate(options.root,extension);why!="" {
-            fmt.eprintfln("%s serve --migrate: %s",kai.PROGRAM,why)
-            return 1
-        }
-        fmt.printfln("%s has the formats of this version",options.root)
-        return 0
-    }
     if verify {
         if served {return usage(extension)}
         problems:=server_verify(options.root,os.to_writer(os.stdout),cfg^,extension)
@@ -167,16 +150,17 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
     defer server_stop(sv)
     if public=="" {public=fmt.tprintf("%s:%d",options.host!=""?options.host:"<this machine's address>",sv.port)}
     secret:[64]u8
+    if options.http!="" {fmt.printfln("Kai HTTP on TCP %d",sv.http_port)}
     fmt.printfln("Kai server on UDP %d, its state under %s",sv.port,options.root)
     fmt.printfln("server: %s",server_name(sv,public))
     if extension.said!=nil {extension.said(extension.data,sv)}
     if options.open {
-        fmt.printfln("Open registration allows one team per device and %d per address daily. "+
-                     "Each team stores up to %s.",OPEN_PER_ADDRESS_DAY,base.bytes_text(sv.options.quota))
+        fmt.printfln("Open registration allows %d accounts per address daily. "+
+                     "Each owner stores up to %s.",OPEN_PER_ADDRESS_DAY,base.bytes_text(sv.options.quota))
     }
     fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
     if !options.open {
-        fmt.println(kai.PROGRAM+" team new <name> --server <server> --operator <operator>")
+        fmt.println(kai.PROGRAM+" login --server <server> --operator <operator>")
     }
     for !kai.stop_asked(&stop,time.Hour) {}
     fmt.println("stopping: nobody more is admitted, and what is in flight ends first")

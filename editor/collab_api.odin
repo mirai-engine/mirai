@@ -8,6 +8,7 @@ import "core:strings"
 import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
+import "mirai:kai/client"
 import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:project"
@@ -223,11 +224,8 @@ api_collab_sessions_result :: proc(s:^Session,r:^Api_Collab_Status) {
 collab_member_names :: proc(s:^Session,key:vcs.Key) -> (name,device:string) {
     link,linked:=collab_link(s)
     if !linked {return}
-    o,_,e:=remote.machine_team(&s.kai.team.machine,link.team)
-    if e!=.None {return}
-    for m in o.members {
-        if m.key==key {return m.name,m.device}
-    }
+    d:=client.repo_directory(&s.kai.team.machine,link.repo)
+    name,device,_=collab_device(&d,key)
     return
 }
 
@@ -250,8 +248,8 @@ api_collab_join :: proc(s:^Session,call:^api.Call) {
     repo_name:=strings.trim_space(base.text_get(params.repository[:]))
     folder:=strings.trim_space(base.text_get(params.folder[:]))
     if team_name!="" || repo_name!="" {
-        if team_name=="" || repo_name=="" {
-            api.call_fail(call,api.INVALID_PARAMS,"give both team and repository when joining another project")
+        if repo_name=="" {
+            api.call_fail(call,api.INVALID_PARAMS,"give a repository when joining another project")
             return
         }
         t,why:=kai_team_of(s)
@@ -259,18 +257,14 @@ api_collab_join :: proc(s:^Session,call:^api.Call) {
             api.call_fail(call,api.SERVER_ERROR,why)
             return
         }
-        team,oe:=ka.team_find(t,team_name)
-        if oe!=.None {
-            api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(oe))
-            return
-        }
-        repo,re:=ka.repo_find(t,team,repo_name)
+        repo,re:=ka.repo_find(t,team_name,repo_name)
+        team:=kai_repo_team(t,repo.id)
         if re!=.None {
             api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(re))
             return
         }
         link,linked:=collab_link(s)
-        same:=linked && link.team==team && link.repo==repo.id
+        same:=linked && link.repo==repo.id
         local_root,clone_folder:string
         if !same {
             local_root,clone_folder=collab_project_join_target(s,t,team,repo.id,repo.name,folder)
@@ -279,7 +273,7 @@ api_collab_join :: proc(s:^Session,call:^api.Call) {
                 return
             }
         }
-        if error:=collab_join_link(s,{team=team,repo=repo.id},host,name,local_root=local_root,clone_folder=clone_folder,same_project=same);error!=.None {
+        if error:=collab_join_link(s,{server=t.server,repo=repo.id},host,name,local_root=local_root,clone_folder=clone_folder,same_project=same);error!=.None {
             api.call_fail(call,api.SERVER_ERROR,collab_error_text(error))
             return
         }

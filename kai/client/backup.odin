@@ -11,8 +11,8 @@ import "mirai:kai/remote"
 import "mirai:store"
 import vcs "mirai:kai"
 
-// What this device keeps of its commits on the team's server before they are
-// published: a head for each line of work no branch holds yet, of whatever
+// What this device keeps of its commits on the server before they are
+// pushed: a head for each line of work no branch holds yet, of whatever
 // workspace, so a commit in one never takes the backup of another's away.
 
 // A commit of the workspace at root that its team's server, as it said last,
@@ -30,8 +30,8 @@ backup_pending :: proc(s:^store.Store,t:^remote.Machine,root:string) -> (l:remot
     if !found || len(lines)==0 {return}
     revision=lines[0]
     if l,ok=remote.machine_link_of(t,repo);!ok {return}
-    if role,_:=remote.machine_role(t,l.team,l.repo);role<.Writer {return l,revision,false}
-    refs,re:=remote.machine_refs(t,l.team,l.repo)
+    if role,_:=remote.machine_role(t,l.repo);role<.Writer {return l,revision,false}
+    refs,re:=remote.machine_refs(t,l.repo)
     if re!=.None {return l,revision,true}
     shared,held:=make([dynamic]vcs.Revision,context.temp_allocator),make([dynamic]vcs.Revision,context.temp_allocator)
     for b in refs.branches {append(&shared,b.target)}
@@ -63,24 +63,30 @@ backup_pending :: proc(s:^store.Store,t:^remote.Machine,root:string) -> (l:remot
     return l,revision,false
 }
 
-// Backs up revision, a commit of the repository of l, on the team's server as
+// Backs up revision, a commit of the repository of l, on the server as
 // a head of this device: the team's machines see it, and main does not
 // move. Every commit goes up so by itself when the server answers (the
 // editor after each, kai commit before it returns); one made with the
 // server away goes with the next. A repository anyone reads takes no commit
-// that adds a path named like a secret, as a publish to it takes none
+// that adds a path named like a secret, as a push to it takes none
 // (secrets_refuse). It reads the store alone, so it runs beside whatever
 // works on the project. within, when not zero, is how long a server that
 // does not answer is waited for (BACKUP_WAIT for a command that has its
 // commit made and someone waiting for it to return).
-backup :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil,within:time.Duration=0) -> (published:Published,error:vcs.Error) {
+backup :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil,within:time.Duration=0) -> (pushed:Pushed,error:vcs.Error) {
     se:remote.Session
-    remote.machine_connect(t,l.team,&se,cancel,within) or_return
+    remote.machine_dial(t,l.server,&se,cancel,within) or_return
     defer remote.session_close(&se)
+    return backup_session(s,t,l,revision,&se,progress)
+}
+
+backup_session :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,revision:vcs.Revision,se:^remote.Session,progress:^remote.Progress=nil) -> (pushed:Pushed,error:vcs.Error) {
+    previous:=se.progress
+    defer se.progress=previous
     counted:remote.Progress
     se.progress=progress!=nil?progress:&counted
-    refs:=refs_sync(t,&se,l) or_return
-    if public_now(t,&se,l) or_return {
+    refs:=refs_sync(t,se,l) or_return
+    if (remote.machine_repo(t,l.repo) or_return).visibility==.Public {
         g:vcs.Graph_Index
         vcs.graph_init(&g,context.temp_allocator)
         held:=make([dynamic]vcs.Revision,context.temp_allocator)
@@ -88,9 +94,9 @@ backup :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,revision:vcs.Revis
         for h in refs.heads {append(&held,h.target)}
         secrets_refuse(s,&g,t,"the backup of the commit",held[:],revision,{}) or_return
     }
-    push_to(s,t,&se,l,&refs,revision) or_return
-    remote.machine_refs_sync(t,&se,l.team,l.repo)
-    return published_of(t,&se,l.team),.None
+    push_to(s,t,se,l,&refs,revision) or_return
+    remote.machine_refs_sync(t,se,l.repo)
+    return pushed_of(se),.None
 }
 
 // The heads of this device whose commits were amended, split or made again here
@@ -111,7 +117,7 @@ heads_replaced :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,refs:^auth
     ops:=make([dynamic]store.Hash,context.temp_allocator)
     shown:=make([dynamic]vcs.Revision,context.temp_allocator)
     for x in remote.machine_links(t) {
-        if x.team!=l.team || x.repo!=l.repo {continue}
+        if x.server!=l.server || x.repo!=l.repo {continue}
         newest,views,e:=vcs.repo_newest(s,x.local)
         if e!=.None {return nil}
         append(&ops,..newest)
@@ -145,7 +151,7 @@ heads_replaced :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,refs:^auth
 // next backup.
 @(private)
 heads_settle :: proc(s:^store.Store,t:^remote.Machine,se:^remote.Session,l:remote.Link,revision:vcs.Revision) {
-    refs,e:=remote.machine_refs(t,l.team,l.repo)
+    refs,e:=remote.machine_refs(t,l.repo)
     if e!=.None {return}
     own:=heads_replaced(s,t,l,&refs,revision)
     if len(own)==0 {return}
@@ -158,8 +164,8 @@ heads_settle :: proc(s:^store.Store,t:^remote.Machine,se:^remote.Session,l:remot
     for h in own {
         if vcs.graph_replaced(&g,s,h,kept) {append(&ended,h)}
     }
-    if len(ended)==0 || remote.machine_refs_end(t,l.team,l.repo,ended[:])!=.None {return}
-    if _,he:=remote.head_set(se,l.team,l.repo,{},ended[:]);he==.None {remote.machine_refs_sync(t,se,l.team,l.repo)}
+    if len(ended)==0 || remote.machine_refs_end(t,l.repo,ended[:])!=.None {return}
+    if _,he:=remote.head_set(se,l.repo,{},ended[:]);he==.None {remote.machine_refs_sync(t,se,l.repo)}
 }
 
 // Where every workspace and branch of this machine of the repository of l
@@ -168,7 +174,7 @@ heads_settle :: proc(s:^store.Store,t:^remote.Machine,se:^remote.Session,l:remot
 lines_stand :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link) -> []vcs.Revision {
     stands:=make([dynamic]vcs.Revision,context.temp_allocator)
     for x in remote.machine_links(t) {
-        if x.team!=l.team || x.repo!=l.repo {continue}
+        if x.server!=l.server || x.repo!=l.repo {continue}
         _,views,e:=vcs.repo_newest(s,x.local)
         if e!=.None {return nil}
         for v in views {
@@ -195,7 +201,7 @@ Backup_End :: enum u8 {
 backup_end :: proc(s:^store.Store,t:^remote.Machine,local:vcs.Repo_Id,tips:[]vcs.Revision) -> Backup_End {
     l,linked:=remote.machine_link_of(t,local)
     if !linked {return .None}
-    if role,_:=remote.machine_role(t,l.team,l.repo);role<.Writer {return .None}
+    if role,_:=remote.machine_role(t,l.repo);role<.Writer {return .None}
     stands:=lines_stand(s,t,l)
     if stands==nil {return .Unsaid}
     g:vcs.Graph_Index
@@ -204,7 +210,7 @@ backup_end :: proc(s:^store.Store,t:^remote.Machine,local:vcs.Repo_Id,tips:[]vcs
         if vcs.graph_extend(&g,s,list)!=.None {return .Unsaid}
     }
     se:remote.Session
-    if remote.machine_connect(t,l.team,&se,within=BACKUP_WAIT)!=.None {return .Unsaid}
+    if remote.machine_dial(t,l.server,&se,within=BACKUP_WAIT)!=.None {return .Unsaid}
     defer remote.session_close(&se)
     refs,re:=refs_sync(t,&se,l)
     if re!=.None {return .Unsaid}
@@ -226,13 +232,13 @@ backup_end :: proc(s:^store.Store,t:^remote.Machine,local:vcs.Repo_Id,tips:[]vcs
         for other in left {newest&&=other==r || !lost[g.lookup[other]] || !vcs.graph_is_ancestor(&g,r,other)}
         if newest {append(&kept,r)}
     }
-    if remote.machine_refs_end(t,l.team,l.repo,ended[:])!=.None {return .Unsaid}
-    if _,he:=remote.head_set(&se,l.team,l.repo,{},ended[:],kept[:]);he!=.None {return .Unsaid}
-    remote.machine_refs_sync(t,&se,l.team,l.repo)
+    if remote.machine_refs_end(t,l.repo,ended[:])!=.None {return .Unsaid}
+    if _,he:=remote.head_set(&se,l.repo,{},ended[:],kept[:]);he!=.None {return .Unsaid}
+    remote.machine_refs_sync(t,&se,l.repo)
     return .Ended
 }
 
-// A head the team's server keeps of this device.
+// A head the server keeps of this device.
 Head_View :: struct {
     commit:string,       // the id of its commit, as it is shown
     revision:vcs.Revision,
@@ -241,12 +247,12 @@ Head_View :: struct {
     abandoned:bool,      // no workspace or branch of this machine goes on with it, or with a later version of its commit, and no backup would send it again
 }
 
-// The heads the team's server keeps of this device in the workspace's
+// The heads the server keeps of this device in the workspace's
 // repository, the oldest backup first, as it says now.
 heads :: proc(p:^Project,t:^remote.Machine,out:^[dynamic]Head_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> vcs.Error {
     l:=project_of(p,t) or_return
     se:remote.Session
-    remote.machine_connect(t,l.team,&se,cancel) or_return
+    remote.machine_dial(t,l.server,&se,cancel) or_return
     defer remote.session_close(&se)
     refs_sync(t,&se,l) or_return
     return heads_view(p,t,&se,l,out,allocator)
@@ -255,7 +261,7 @@ heads :: proc(p:^Project,t:^remote.Machine,out:^[dynamic]Head_View,allocator:=co
 @(private="file")
 heads_view :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,l:remote.Link,out:^[dynamic]Head_View,allocator:runtime.Allocator) -> vcs.Error {
     s:=p.workspace.repo.s
-    list,e:=remote.heads_list(se,l.team,l.repo)
+    list,e:=remote.heads_list(se,l.repo)
     if e!=.None {return remote.machine_said(t,se,e)}
     used:=make([dynamic]vcs.Revision,context.temp_allocator)
     stands:=lines_stand(s,t,l)
@@ -285,7 +291,7 @@ heads_retire :: proc(p:^Project,t:^remote.Machine,text:string,cancel:^bool=nil) 
     l:=project_of(p,t) or_return
     writer(t,l) or_return
     se:remote.Session
-    remote.machine_connect(t,l.team,&se,cancel) or_return
+    remote.machine_dial(t,l.server,&se,cancel) or_return
     defer remote.session_close(&se)
     refs_sync(t,&se,l) or_return
     list:=make([dynamic]Head_View,context.temp_allocator)
@@ -296,14 +302,24 @@ heads_retire :: proc(p:^Project,t:^remote.Machine,text:string,cancel:^bool=nil) 
         if text=="all"?h.abandoned:len(lower)>=COMMIT_TEXT_MIN && (strings.has_prefix(h.commit,lower) || strings.has_prefix(lower,h.commit) || strings.has_prefix(hex(h.revision[:]),lower)) {append(&targets,h.revision)}
     }
     if text!="all" && len(targets)!=1 {
-        t.why=fmt.tprintf("%q names no single head of this device: "+vcs.PROGRAM+" heads lists them",text)
+        t.why=fmt.tprintf("%q names no single head of this device: "+vcs.PROGRAM+" log --backups lists them",text)
         return 0,.Invalid_Argument
     }
     if len(targets)==0 {return 0,.None}
-    remote.machine_refs_end(t,l.team,l.repo,targets[:]) or_return
+    remote.machine_refs_end(t,l.repo,targets[:]) or_return
     e:vcs.Error
-    retired,e=remote.head_retire(&se,l.team,l.repo,targets[:])
+    retired,e=remote.head_retire(&se,l.repo,targets[:])
     if e!=.None {return 0,remote.machine_said(t,&se,e)}
-    remote.machine_refs_sync(t,&se,l.team,l.repo)
+    remote.machine_refs_sync(t,&se,l.repo)
     return
+}
+
+// Only the old working line can have been abandoned. Other workspaces
+// may have been rebased by the same operation and still need their backups.
+@(private)
+backup_abandoned :: proc(w:^vcs.Workspace,t:^remote.Machine,previous:vcs.Revision) {
+    if previous==vcs.repo_working(&w.repo) {return}
+    why:=t.why
+    defer t.why=why
+    backup_end(w.repo.s,t,w.repo.id,{previous})
 }

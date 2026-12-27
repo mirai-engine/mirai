@@ -77,12 +77,13 @@ live_draft_make :: proc(w:^Live_Work) -> string {
                        tree=tree,author=machine.identity.key}
     rev,signed:=vcs.commit_put(s,&commit,&machine.identity)
     if signed!=.None || store.commit(s)!=.None {return "Cannot record the signed proposal"}
-    if w.team!={} {
+    if w.server_key!={} {
         se:remote.Session
-        if remote.machine_connect(&machine,w.team,&se,&w.stop)!=.None {return "Cannot reach the Kai server"}
+        if !live_work_server(w,&machine) {return "The Kai server changed. Rejoin the session."}
+        if remote.machine_connect(&machine,&se,&w.stop)!=.None {return "Cannot reach the Kai server"}
         defer remote.session_close(&se)
-        err:=remote.push(&se,s,w.team,w.repo,rev,{w.revision})
-        if err==.None {err=remote.ephemeral_set(&se,w.team,w.repo,live_ref(rev),rev,3600)}
+        err:=remote.push(&se,s,w.repo,rev,{w.revision})
+        if err==.None {err=remote.ephemeral_set(&se,w.repo,live_ref(rev),rev,3600)}
         if err!=.None {return fmt.tprintf("Cannot share the proposal (%v)",err)}
     }
     w.draft={w.revision,rev}
@@ -104,14 +105,15 @@ live_draft_read :: proc(w:^Live_Work) -> string {
     if e!=.None {return "Unknown base revision"}
     se:remote.Session
     defer remote.session_close(&se)
-    if w.team!={} {
+    if w.server_key!={} {
         machine:remote.Machine
         if remote.machine_open(&machine,s)!=.None {return "Cannot open Kai"}
         defer remote.machine_close(&machine)
-        if remote.machine_connect(&machine,w.team,&se,&w.stop)!=.None {return "Cannot reach Kai"}
-        ref,err:=remote.ephemeral_get(&se,w.team,w.repo,live_ref(d.revision))
+        if !live_work_server(w,&machine) {return "The Kai server changed. Rejoin the session."}
+        if remote.machine_connect(&machine,&se,&w.stop)!=.None {return "Cannot reach Kai"}
+        ref,err:=remote.ephemeral_get(&se,w.repo,live_ref(d.revision))
         if err!=.None || ref.revision!=d.revision || ref.author!=w.author {return "Invalid Kai draft"}
-        if remote.pull_graph(&se,s,w.team,w.repo,d.revision,{d.parent})!=.None {
+        if remote.pull_graph(&se,s,w.repo,d.revision,{d.parent})!=.None {
             return "Cannot fetch the proposed change"
         }
     }
@@ -142,7 +144,7 @@ live_draft_read :: proc(w:^Live_Work) -> string {
         total+=diff.after.size
         objects[i]=diff.after.address
     }
-    if w.team!={} && remote.fetch_objects(&se,s,w.team,w.repo,objects[:len(diffs)],d.revision)!=.None {
+    if w.server_key!={} && remote.fetch_objects(&se,s,w.repo,objects[:len(diffs)],d.revision)!=.None {
         return "Cannot fetch the proposed files"
     }
     if reserve(&w.changes,len(diffs))!=nil {return "Out of memory"}
@@ -185,13 +187,13 @@ live_workspace_read :: proc(w:^Live_Work) -> string {
 // writer or an unavailable server leaves it to the one-hour expiry.
 @(private)
 live_draft_drop :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) {
-    if revision=={} || st.team=={} {return}
+    if revision=={} || st.server_key=={} {return}
     live_drafts_poll(&st.live)
     for &slot in st.live.dropping {
         if slot!=nil {continue}
         w:=new(Live_Work,runtime.heap_allocator())
         if w==nil {return}
-        w.storage,w.team,w.repo,w.draft.revision=&s.store,st.team,st.repo,revision
+        w.storage,w.server_key,w.repo,w.draft.revision=&s.store,st.server_key,st.repo,revision
         if live_work_start(w,.Drop) {slot=w} else {live_work_destroy(w)}
         return
     }

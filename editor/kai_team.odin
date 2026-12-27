@@ -10,6 +10,7 @@ import "core:time"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:kai/client"
 import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:std/base"
@@ -19,7 +20,7 @@ import "mirai:std/base"
 // the editor's store. They are the machine's, not the project's (Kai.team):
 // a launcher with no project opens it too. Its watch (kai_watch.odin) keeps
 // what the views show fresh from the teams' servers, and its job
-// (kai_jobs.odin) moves what a push, a publish or a pull moves. What the views
+// (kai_jobs.odin) moves what a push or a pull moves. What the views
 // show is read into an arena only when the watch says something moved or this
 // editor wrote: a frame that changes nothing reads nothing. Every change of a
 // team (a member, a repository, an invite, a token) is asked of its server
@@ -35,10 +36,11 @@ kai_text_put :: proc(buffer:[]u8,text:string) -> int {
 // What the Kai tab shows: the working copy and the log, or the team.
 Kai_Tab :: enum u8 {Changes,Team}
 
-// A repository of a team, as the Repositories of the launcher list it.
+// Launcher projects include personal repositories and direct invitations.
 Kai_Repository :: struct {
-    team:int,  // of view.teams
-    repo:int, // of its repos
+    owner:string,
+    repo:ka.Repo_View,
+    offline:bool,
 }
 
 // A row of the team views: a name and what follows it.
@@ -86,12 +88,13 @@ Kai_Team_View :: struct {
     lines:[]Kai_Team_Lines,  // of teams
     machine:string,         // "name (device)" of this machine
     default_server:string,  // what a new team's server field starts with (kai.default_server), "" when none
-    publish:string,         // the Changes view's line over Publish
+    push:string,         // the Changes view's line over Push
     teams:[]ka.Team_View,
-    team_names:[]string,     // of teams, for the publish team dropdown
+    team_names:[]string,     // of teams, for the push team dropdown
     servers:[]Kai_Server,   // of teams: their server as the watch found it last
     team:int,                // of teams, the one the open project is in; -1 when none
-    link:remote.Link,       // of the open project, when team>=0
+    role:vcs.Role,
+    link:remote.Link,       // of the open project, including a personal project
     shared:[]ka.Shared_Branch,
     locks:[]ka.Lock_View,   // of the open project's repository
     locks_stale:bool,       // its server did not answer since they were read: they may be out of date
@@ -113,7 +116,7 @@ Kai_Fields :: struct {
     operator:[128]u8,    // the secret of who runs that server, in hex; none on a server open to anyone
     operator_length:int,
     role:vcs.Role,       // of the next invite
-    public:bool,         // the first publish makes the repository public
+    public:bool,         // the first push makes the repository public
     token_label:[vcs.NAME_MAX]u8, // what the next token is for
     token_label_length:int,
     token_scopes:[KAI_SCOPES]bool, // of the next token, by KAI_SCOPE_NAMES
@@ -150,10 +153,9 @@ Kai_Team :: struct {
     secret_copied_at:time.Tick,
     secret_meta:[160]u8,   // what the line under it says
     secret_meta_length:int,
-    publish_team:int,       // of view.teams, where a first publish goes
+    push_team:int,       // of view.teams, where a first push goes
     screen:Kai_Team_Screen, // of the launcher's Team view
     profile_open:bool,     // the profile's fields show, to name this machine again
-    forget:vcs.Team_Id,     // the team whose Forget asks to be confirmed; none: no question
     scroll:[2]f32,
     width:f32,
     watch:Kai_Watch,
@@ -283,22 +285,41 @@ kai_team_read :: proc(s:^Session) {
     t.moved,t.reread=sync.atomic_load(&t.watch.moved),false
     a:=vmem.arena_allocator(&t.arena)
     v:=&t.view
+    kai_machine_reload(&t.machine)
     ids:=remote.machine_team_ids(&t.machine)
     teams:=make([dynamic]ka.Team_View,0,len(ids),a)
     repositories:=make([dynamic]Kai_Repository,a)
     for id in ids {
         o:ka.Team_View
         if ka.team_view(&t.machine,id,&o,a)!=.None {continue}
-        for _,r in o.repos {append(&repositories,Kai_Repository{len(teams),r})}
         append(&teams,o)
     }
-    v.teams,v.repositories=teams[:],repositories[:]
-    v.team_names=make([]string,len(teams),a)
+    v.teams=teams[:]
+    v.team_names=make([]string,len(teams)+1,a)
+    v.team_names[0]="Personal"
     v.servers=make([]Kai_Server,len(teams),a)
     for o,i in teams {
-        v.team_names[i]=o.name
+        v.team_names[i+1]=o.name
         if server,ok:=kai_watch_server(&t.watch,o.id);ok {v.servers[i]=server} else {v.servers[i]={team=o.id}}
     }
+    links:=remote.machine_links(&t.machine)
+    server,_:=kai_watch_server(&t.watch,{})
+    for rid in remote.machine_repo_ids(&t.machine) {
+        r,e:=remote.machine_repo(&t.machine,rid)
+        if e!=.None {continue}
+        listed:=false
+        for o in teams {if r.owner==authority.team_owner(o.id) {listed=true;break}}
+        if listed {continue}
+        owner:=strings.clone(client.owner_handle(&t.machine,&r),a)
+        x:=ka.Repo_View{id=r.id,name=strings.clone(r.name,a),visibility=r.visibility}
+        for l in links {x.linked||=l.server==t.machine.server && l.repo==rid}
+        if _,pushed:=remote.machine_branch(&t.machine,rid,vcs.BRANCH_DEFAULT);pushed {x.main_state=.Coming}
+        append(&repositories,Kai_Repository{owner,x,server.state==.Offline})
+    }
+    for o,i in teams {
+        for r in o.repos {append(&repositories,Kai_Repository{o.name,r,v.servers[i].state==.Offline})}
+    }
+    v.repositories=repositories[:]
     v.machine=fmt.aprintf("%s (%s)",t.machine.name,t.machine.device,allocator=a)
     v.default_server=vcs.default_server(a)
     v.lines=make([]Kai_Team_Lines,len(teams),a)
@@ -339,7 +360,7 @@ kai_team_read :: proc(s:^Session) {
             x.invites[k]={
                 name=fmt.aprintf("%s invite code",ka.role_text(n.role),allocator=a),
                 rest=fmt.aprintf("%dh left",hours,allocator=a),
-                hex=ka.hex(n.hash[:8],a),
+                hex=ka.hex(n.id[:8],a),
             }
         }
         x.tokens=make([]Kai_Pending_Line,len(o.tokens),a)
@@ -360,9 +381,9 @@ kai_team_read :: proc(s:^Session) {
         for m,k in o.members {
             role:=ka.role_text(m.role)
             if m.role==.Admin {x.admins+=1}
-            key:=m.key
+            key:=m.user
             x.members[k]={
-                name=fmt.aprintf("%s (%s)",m.name,m.device,allocator=a),
+                name=fmt.aprintf("%s (%s)",m.name,m.handle,allocator=a),
                 rest=m.you?fmt.aprintf("%s, this machine",role,allocator=a):role,
                 key_hex=ka.hex(key[:8],a),
                 role=m.role,
@@ -371,47 +392,43 @@ kai_team_read :: proc(s:^Session) {
         }
         x.repos=make([]Kai_Line,len(o.repos),a)
         for r,k in o.repos {
-            what:=fmt.aprintf("%s · %s",kai_access_label(r.access),kai_repo_state(r),allocator=a)
+            what:=fmt.aprintf("%s · %s",kai_access_label(r.visibility),kai_repo_state(r),allocator=a)
             if bytes,sized:=r.size.?;sized && r.main_state==.Here {what=fmt.aprintf("%s · %s",what,base.bytes_text(bytes),allocator=a)}
             x.repos[k]={r.name,what}
         }
     }
-    if len(teams)>0 {v.publish=fmt.aprintf("Publish this project to %s:",teams[0].name,allocator=a)}
-    // The watch holds a session to the open project's team; with none, to the
-    // first team, where what members send this device arrives.
     st:=s.kai.state
     link:remote.Link
     root:=""
-    if len(teams)>0 {link.team=teams[0].id}
     defer kai_watch_target(&t.watch,link,root)
     if st==nil {return}
     root=st.project.workspace.root
     l,linked:=remote.machine_link_of(&t.machine,st.project.workspace.repo.id)
-    if !linked {return}
+    if !linked || l.server!=t.machine.server {return}
+    l.server=t.machine.server
     link,v.link=l,l
+    v.role,_=remote.machine_role(&t.machine,l.repo)
+    x,_:=remote.machine_repo(&t.machine,l.repo)
+    v.push=fmt.aprintf("%s/%s, %s",client.owner_handle(&t.machine,&x),x.name,kai_access_label(x.visibility),allocator=a)
     for o,i in teams {
-        if o.id!=l.team {continue}
-        v.team=i
-        for r in o.repos {
-            if r.id==l.repo {v.publish=fmt.aprintf("%s in %s, %s",r.name,o.name,kai_access_label(r.access),allocator=a)}
-        }
+        if x.owner==authority.team_owner(o.id) {v.team=i;break}
     }
     shared:=make([dynamic]ka.Shared_Branch,a)
-    ka.repo_branches(&t.machine,l.team,l.repo,&shared,a)
+    ka.repo_branches(&t.machine,l.repo,&shared,a)
     v.shared=shared[:]
     v.locks,v.locks_stale=kai_watch_locks(&t.watch,l,a)
 }
 
 // Who a repository is for, as its rows say it.
-kai_access_label :: proc(access:authority.Repo_Access) -> string {
-    names:=[authority.Repo_Access]string{.Team="Private",.Public="Public",.Listed="Restricted"}
+kai_access_label :: proc(access:authority.Visibility) -> string {
+    names:=[authority.Visibility]string{.Private="Private",.Public="Public"}
     return names[access]
 }
 
 // Where a repository's main is, as its rows say it, in the temp allocator.
 kai_repo_state :: proc(r:ka.Repo_View) -> string {
     switch r.main_state {
-    case .Unpublished: return "not published yet"
+    case .Unpushed: return "not pushed yet"
     case .Coming: return "main on the server"
     case .Here:
     }
@@ -441,19 +458,30 @@ kai_team_server :: proc(t:^Kai_Team) -> (server:Kai_Server,o:^ka.Team_View,ok:bo
 
 // What this device may do in the open project's repository.
 kai_role :: proc(t:^Kai_Team) -> vcs.Role {
-    if t.view.team<0 {return .None}
-    for r in t.view.teams[t.view.team].repos {
-        if r.id==t.view.link.repo {return r.role}
-    }
-    return .None
+    return t.view.role
 }
 
-// The name kai.switch goes onto a shared branch by: its own, or <name>@team
-// while a branch of this machine has it too, as mirai kai branch lists them.
+kai_repo_team :: proc(t:^remote.Machine,repo:vcs.Repo_Id) -> vcs.Team_Id {
+    x,e:=remote.machine_repo(t,repo)
+    if e!=.None || x.owner.kind!=.Team {return {}}
+    return vcs.Team_Id(x.owner.id)
+}
+
+// Requests and transfers can complete a login on a worker with its own machine.
+kai_machine_reload :: proc(t:^remote.Machine) {
+    next:remote.Machine
+    if remote.machine_open(&next,t.store,t.allocator)==.None {
+        remote.machine_close(t)
+        t^=next
+    }
+}
+
+// The name kai.switch goes onto a shared branch by: its own, or <name>@remote
+// while a local branch has the same name.
 kai_shared_name :: proc(s:^Session,b:^ka.Shared_Branch,buffer:[]u8) -> string {
     if b.by!={} || s.kai.state==nil {return b.name}
     for own in s.kai.state.view.branches {
-        if own.name==b.name {return fmt.bprintf(buffer,"%s%s",b.name,ka.TEAM_SUFFIX)}
+        if own.name==b.name {return fmt.bprintf(buffer,"%s%s",b.name,ka.REMOTE_SUFFIX)}
     }
     return b.name
 }
@@ -471,23 +499,23 @@ kai_lock_of :: proc(s:^Session,path:string) -> (holder:string,mine:bool) {
 // The folder a repository is pulled into: one of the location named after it.
 // If an unrelated folder of that name already exists on disk (including
 // case-insensitive matches on Windows/macOS), picks <name>-2, <name>-3, ...
-kai_clone_folder :: proc(s:^Session,team:vcs.Team_Id,repo:vcs.Repo_Id,name:string) -> string {
+kai_clone_folder :: proc(s:^Session,repo:vcs.Repo_Id,name:string) -> string {
     p:=s.projects
     if p==nil {return ""}
     location:=strings.trim_space(string(p.location[:p.location_length]))
     if location=="" || !vcs.repo_name_valid(name) {return ""}
-    same_repo :: proc(s:^Session,folder:string,team:vcs.Team_Id,repo:vcs.Repo_Id) -> bool {
+    same_repo :: proc(s:^Session,folder:string,repo:vcs.Repo_Id) -> bool {
         if !ka.project_exists(folder) || s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {return false}
         local,_,_,_,ok:=vcs.workspace_working_info(&s.store,folder)
         if !ok {return false}
         l,linked:=remote.machine_link_of(&s.kai.team.machine,local)
-        return linked && l.team==team && l.repo==repo
+        return linked && l.server==s.kai.team.machine.server && l.repo==repo
     }
     candidate:=project.path(location,name,allocator=context.temp_allocator)
-    if !os.exists(candidate) || same_repo(s,candidate,team,repo) {return candidate}
+    if !os.exists(candidate) || same_repo(s,candidate,repo) {return candidate}
     for n in 2..=64 {
         alt:=project.path(location,fmt.tprintf("%s-%d",name,n),allocator=context.temp_allocator)
-        if !os.exists(alt) || same_repo(s,alt,team,repo) {return alt}
+        if !os.exists(alt) || same_repo(s,alt,repo) {return alt}
     }
     return candidate
 }

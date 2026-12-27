@@ -26,6 +26,9 @@ import "mirai:store"
 // s is under the server's lock.
 @(private)
 Kept :: struct {
+    // Only the public store is in Team_Stores. The child shares its parent's
+    // lifetime and quota but has its own packs on disk, graph and sweep gate.
+    overlay,parent:^Kept,
     s:store.Store,   // its opener's while opening, its users' once open
     open:bool,
     opening:bool,    // one request opens it, outside the server's lock: the others wait for it
@@ -63,10 +66,7 @@ Team_Stores :: struct {
 
 // --- Roles and stores ---
 
-// Whether the session may read, or write, the chunks of a repository of team,
-// or of its cache (kai.CACHE): what its role there allows (a member of role
-// None, as a device that is no member, has what a public repository gives
-// anyone and no more), or a token it bears.
+// Repository permissions come from the current user. Cache policy and tokens are team-scoped.
 @(private)
 session_may :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id,write:bool) -> bool {
     x,found:=session_standing(se,team,repo)
@@ -80,7 +80,6 @@ session_may :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id,write:bool) -> 
         }
         return x.role>=.Reader || session_scope(se,team,.Cache_Read) || session_scope(se,team,.Cache_Write)
     }
-    if !x.listed {return false}
     if write {return x.repo_role>=.Writer}
     return x.repo_role>=.Reader || session_scope(se,team,.Read)
 }
@@ -97,11 +96,11 @@ cache_write_why :: proc(se:^Caller,team:kai.Team_Id) -> string {
 
 // Where the store of a repository of team is, or of its cache (kai.CACHE).
 @(private)
-team_store_root :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> string {
+team_store_root :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,private_store:=false) -> string {
     o,r:=team,repo
     team_name,repo_name:[32]u8
-    if repo==kai.CACHE {return strings.concatenate({sv.root,"/orgs/",kai.hex_text(o[:],team_name[:]),"/cache"},context.temp_allocator)}
-    return strings.concatenate({sv.root,"/orgs/",kai.hex_text(o[:],team_name[:]),"/repos/",kai.hex_text(r[:],repo_name[:])},context.temp_allocator)
+    if repo==kai.CACHE {return strings.concatenate({sv.root,"/cache/",kai.hex_text(o[:],team_name[:])},context.temp_allocator)}
+    return strings.concatenate({sv.root,"/repos/",kai.hex_text(r[:],repo_name[:]),private_store?"/private":""},context.temp_allocator)
 }
 
 // The stores of a team, made the first time one is asked for. Under the
@@ -141,35 +140,17 @@ stores_kept :: proc(sv:^Server,allocator:=context.temp_allocator) -> (kept:[]Sto
     }
     places:=make([dynamic]Store_Place,allocator)
     whole=true
-    root:=strings.concatenate({sv.root,"/orgs"},context.temp_allocator)
-    for o in entries(root,&whole) {
-        team:kai.Team_Id
-        if !kai.hex_parse(o.name,team[:]) {continue}
-        if store_exists(sv,team,kai.CACHE) {append(&places,Store_Place{team,kai.CACHE})}
-        for r in entries(strings.concatenate({root,"/",o.name,"/repos"},context.temp_allocator),&whole) {
-            repo:kai.Repo_Id
-            if kai.hex_parse(r.name,repo[:]) && repo!=kai.CACHE {append(&places,Store_Place{team,repo})}
-        }
+    for x in entries(strings.concatenate({sv.root,"/cache"},context.temp_allocator),&whole) {
+        id:kai.Team_Id
+        if kai.hex_parse(x.name,id[:]) && store_exists(sv,id,kai.CACHE) {append(&places,Store_Place{id,kai.CACHE})}
+    }
+    for x in entries(strings.concatenate({sv.root,"/repos"},context.temp_allocator),&whole) {
+        id:kai.Repo_Id
+        if !kai.hex_parse(x.name,id[:]) || id=={} {continue}
+        doc,_:=authority.repo_read(sv.backing,id)
+        append(&places,Store_Place{kai.Team_Id(doc.owner.id),id})
     }
     return places[:],whole
-}
-
-// The repositories of team the server keeps anything of, a store or a document
-// of the authority, whether the team lists them or not: where a sweep looks
-// for what is left of one it lists no more.
-@(private)
-repos_held :: proc(sv:^Server,team:kai.Team_Id) -> []kai.Repo_Id {
-    found:=make([dynamic]kai.Repo_Id,context.temp_allocator)
-    kept,_:=authority.repos_kept(sv.backing,team)
-    append(&found,..kept)
-    o:=team
-    name:[32]u8
-    entries,_:=os.read_all_directory_by_path(strings.concatenate({sv.root,"/orgs/",kai.hex_text(o[:],name[:]),"/repos"},context.temp_allocator),context.temp_allocator)
-    for x in entries {
-        id:kai.Repo_Id
-        if x.type==.Directory && kai.hex_parse(x.name,id[:]) && id!=kai.CACHE && !slice.contains(found[:],id) {append(&found,id)}
-    }
-    return found[:]
 }
 
 // What the server keeps of a repository of team, or of its cache (kai.CACHE),
@@ -192,14 +173,26 @@ kept_of :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> ^Kept {
 // Under the server's lock.
 @(private)
 kept_idle :: proc(sv:^Server,k:^Kept) {
-    if k.of==nil || k.open || k.closing || k.users>0 {return}
+    if k.of==nil || k.open || k.closing || k.users>0 || k.overlay!=nil && k.overlay.open {return}
     delete_key(&k.of.repos,k.repo)
+    overlay_free(sv,k)
     delete(k.proposals)
     kai.graph_destroy(&k.graph)
     shown_destroy(&k.shown,sv.allocator)
     shown_destroy(&k.shown_live,sv.allocator)
     delete(k.packs)
     free(k,sv.allocator)
+}
+
+// No requests hold the parent when it is freed or removed.
+@(private)
+overlay_free :: proc(sv:^Server,k:^Kept) {
+    if child:=k.overlay;child!=nil {
+        if child.open {store.close(&child.s)}
+        kai.graph_destroy(&child.graph)
+        free(child,sv.allocator)
+        k.overlay=nil
+    }
 }
 
 // Gives back what store_take took. Under the server's lock.
@@ -219,13 +212,24 @@ kept_leave :: proc(sv:^Server,k:^Kept) {
 // when its store does not open. Its store opens outside the server's lock:
 // a disk that is slow for one repository holds up no other.
 @(private)
-store_take :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,open:=true) -> (k:^Kept,refusal:kai.Refusal) {
+store_take :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,open:=true,private_store:=false) -> (k:^Kept,refusal:kai.Refusal) {
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
     if k=kept_of(sv,team,repo);k==nil {return nil,.Failed}
     if k.closing {return nil,.Busy}
-    k.users+=1
-    for open && !k.open && !k.closing && refusal==.None {
+    parent:=k
+    if private_store {
+        if repo==kai.CACHE {return nil,.Invalid}
+        if parent.overlay==nil {
+            child,e:=new(Kept,sv.allocator)
+            if e!=nil {kept_idle(sv,parent);return nil,.Failed}
+            child.parent,child.repo=parent,repo
+            parent.overlay=child
+        }
+        k=parent.overlay
+    }
+    parent.users+=1
+    for open && !k.open && !parent.closing && refusal==.None {
         if k.opening {
             sync.cond_wait(&sv.settled,&sv.lock)
             continue
@@ -235,20 +239,20 @@ store_take :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,open:=true) -> (
         refusal=.Missing
         listed:=repo==kai.CACHE
         if !listed {
-            if doc,e:=authority.team_read(sv.backing,team);e==.None {_,listed=authority.team_repo(&doc,repo)}
+            if doc,e:=authority.repo_read(sv.backing,repo);e==.None {listed=kai.Team_Id(doc.owner.id)==team}
         }
         if listed {
             e:store.Error
-            k.s,e=store.open(team_store_root(sv,team,repo),sv.allocator)
+            k.s,e=store.open(team_store_root(sv,team,repo,private_store),sv.allocator)
             refusal=e==.None?.None:.Failed
         }
         sync.mutex_lock(&sv.lock)
         k.opening,k.open=false,refusal==.None
         sync.cond_broadcast(&sv.settled)
     }
-    if refusal==.None && open && k.closing {refusal=.Busy}
+    if refusal==.None && open && parent.closing {refusal=.Busy}
     if refusal!=.None {
-        kept_leave(sv,k)
+        kept_leave(sv,parent)
         return nil,refusal
     }
     return k,.None
@@ -257,7 +261,7 @@ store_take :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,open:=true) -> (
 @(private)
 store_done :: proc(sv:^Server,k:^Kept) {
     sync.mutex_lock(&sv.lock)
-    kept_leave(sv,k)
+    kept_leave(sv,k.parent!=nil?k.parent:k)
     sync.mutex_unlock(&sv.lock)
 }
 
@@ -265,7 +269,7 @@ store_done :: proc(sv:^Server,k:^Kept) {
 @(private)
 refuse_store :: proc(se:^Caller,id:u32,refusal:kai.Refusal) -> bool {
     if refusal==.Busy {return refuse(se,id,.Busy,"that repository is being removed from the server: try again")}
-    if refusal==.Missing {return refuse(se,id,.Missing,"the team does not list that repository: see "+kai.PROGRAM+" team show")}
+    if refusal==.Missing {return refuse(se,id,.Missing,"the repository does not exist")}
     return refuse(se,id,.Failed,"the store does not open on the server: check its disk")
 }
 
@@ -280,7 +284,11 @@ repo_drop :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> bool {
     // once, so the one that closes it is the only one that waits and frees.
     if repo==kai.CACHE {return false}
     sync.mutex_lock(&sv.lock)
-    k:=kept_of(sv,team,repo)
+    k:^Kept
+    if team=={} {
+        for _,o in sv.teams {if k=o.repos[repo];k!=nil {break}}
+    }
+    if k==nil {k=kept_of(sv,team,repo)}
     if k==nil || k.closing {
         sync.mutex_unlock(&sv.lock)
         return false
@@ -291,13 +299,12 @@ repo_drop :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> bool {
     // Nothing holds it and nothing takes it, a request that would list it
     // again neither: its store and its documents go together.
     removed:=false
-    if o,e:=authority.team_read(sv.backing,team);e==.None {
-        if _,listed:=authority.team_repo(&o,repo);!listed {
-            if k.open {store.close(&k.s)}
-            k.open=false
-            os.remove_all(team_store_root(sv,team,repo))
-            removed=!store_exists(sv,team,repo) && authority.repo_forget(sv.backing,team,repo)==.None
-        }
+    if _,e:=authority.repo_read(sv.backing,repo);e==.Missing {
+        if k.open {store.close(&k.s)}
+        k.open=false
+        overlay_free(sv,k)
+        os.remove_all(team_store_root(sv,team,repo))
+        removed=!store_exists(sv,team,repo) && authority.repo_forget(sv.backing,repo)==.None
     }
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
@@ -335,18 +342,21 @@ team_holds :: proc(sv:^Server,team:kai.Team_Id,space:Space) -> (bytes:i64,known:
     if fresh {return}
     repos:[]kai.Repo_Id={kai.CACHE}
     if space==.Repos {
-        doc,e:=authority.team_read(sv.backing,team)
+        doc,e:=authority.catalog_read(sv.backing)
         if e!=.None {return}
         listed:=make([dynamic]kai.Repo_Id,0,len(doc.repos),context.temp_allocator)
-        for r in doc.repos {append(&listed,r.id)}
+        for r in doc.repos {if kai.Team_Id(r.owner.id)==team {append(&listed,r.repo_id)}}
         repos=listed[:]
     }
     measured:i64
     for repo in repos {
-        usage,e:=store.usage_at(team_store_root(sv,team,repo))
-        if e==.Missing {continue}
-        if e!=.None {return}
-        measured+=usage.bytes
+        for overlay in ([2]bool{false,true}) {
+            if overlay && repo==kai.CACHE {continue}
+            usage,e:=store.usage_at(team_store_root(sv,team,repo,overlay))
+            if e==.Missing {continue}
+            if e!=.None {return}
+            measured+=usage.bytes
+        }
     }
     sync.mutex_lock(&sv.lock)
     o.used[space],o.measured[space]=measured,time.tick_now()
@@ -354,11 +364,23 @@ team_holds :: proc(sv:^Server,team:kai.Team_Id,space:Space) -> (bytes:i64,known:
     return measured,true
 }
 
+@(private)
+owner_limits :: proc(sv:^Server,owner:kai.Team_Id) -> (repos,cache:i64) {
+    repos,cache=sv.options.quota,sv.options.cache_quota
+    if x:=&sv.options.extension;x.quota!=nil {
+        r,c:=x.quota(x.data,([16]u8)(owner))
+        if r>=0 {repos=r}
+        if c>=0 {cache=c}
+    }
+    return
+}
+
 // Why a space takes no more; disk: the disk does not, whatever its quota.
 @(private)
-full_why :: proc(sv:^Server,space:Space,disk:=false) -> string {
+full_why :: proc(sv:^Server,team:kai.Team_Id,space:Space,disk:=false) -> string {
     if disk {return disk_why(sv)}
-    if space==.Cache && sv.options.cache_quota==0 {
+    _,cache:=owner_limits(sv,team)
+    if space==.Cache && cache==0 {
         return "this server hosts no build cache; local and direct peer DDC go on"
     }
     if space==.Cache {
@@ -366,12 +388,14 @@ full_why :: proc(sv:^Server,space:Space,disk:=false) -> string {
                "for longest ago. For more room, an admin purges it ("+kai.PROGRAM+" team cache <team> purge) "+
                "and the next sweep frees it, or who runs the server raises --cache-quota"
     }
-    return "the team's space on the server is full: ask who runs it for more, or remove repositories"
+    return "the owner's space on the server is full: ask who runs it for more, or remove repositories"
 }
 
 @(private)
 team_room :: proc(sv:^Server,team:kai.Team_Id,space:Space) -> (room:u64,refusal:kai.Refusal) {
-    quota:=space==.Cache?sv.options.cache_quota:sv.options.quota
+    repos,cache:=owner_limits(sv,team)
+    quota:=space==.Cache?cache:repos
+    if quota==0 {return 0,.Full}
     used,known:=team_holds(sv,team,space)
     if !known {return 0,.Failed}
     used+=server_reserve(sv,team,space,0)
@@ -423,11 +447,12 @@ request_usage :: proc(se:^Caller,id:u32,team:kai.Team_Id,r:^kai.Reader) -> bool 
     sv:=se.sv
     o,e:=authority.team_read(sv.backing,team)
     if e!=.None {return settle(se,id,e)}
-    if _,member:=authority.team_role(&o,se.key);!member {return settle(se,id,.Unauthorized)}
+    if authority.team_role(&o,authority.user_of(sv.backing,se.key))==.None {return settle(se,id,.Unauthorized)}
     repos,a:=team_holds(sv,team,.Repos)
     cache,b:=team_holds(sv,team,.Cache)
     if !a || !b {return settle(se,id,.Io)}
-    usage:=kai.Team_Usage{i64le(repos),i64le(sv.options.quota),i64le(cache),i64le(sv.options.cache_quota)}
+    repo_limit,cache_limit:=owner_limits(sv,team)
+    usage:=kai.Team_Usage{i64le(repos),i64le(repo_limit),i64le(cache),i64le(cache_limit)}
     return answer(se,id,mem.ptr_to_bytes(&usage))
 }
 
@@ -439,17 +464,17 @@ server_wrote :: proc(sv:^Server,team:kai.Team_Id,space:Space,bytes:i64) {
     if o:=sv.teams[team];o!=nil {o.used[space]+=bytes}
 }
 
-HEADS_WHY :: "the repository is full of the backups of other devices: an admin ends those nobody goes on with; a publish needs none"
+HEADS_WHY :: "the repository is full of the backups of other devices: an admin ends those nobody goes on with; a push needs none"
 SHOWN_WHY :: "what that repository shows does not read on the server: who runs it checks it with kai serve --verify"
 GONE_WHY :: "an admin removed a file of it from the repository for good: take that file out, commit, and try again"
 
 // The refs of a repository of team whole, and the objects removed for good from
 // it, sorted, in the temp allocator: none of the cache. Failed when they do not read.
 @(private)
-repo_gone :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> (gone:[]store.Hash,refs:authority.Refs,refusal:kai.Refusal) {
-    if repo==kai.CACHE {return}
+repo_gone :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,private_store:=false) -> (gone:[]store.Hash,refs:authority.Refs,refusal:kai.Refusal) {
+    if repo==kai.CACHE || private_store {return}
     e:authority.Error
-    refs,e=authority.refs_read(sv.backing,team,repo,{},true)
+    refs,e=authority.refs_read(sv.backing,repo,{},true)
     if e==.None {gone,e=authority.refs_obliterated(&refs)}
     if e!=.None && e!=.Missing {return nil,{},.Failed}
     return gone,refs,.None
@@ -458,25 +483,26 @@ repo_gone :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> (gone:[]store
 // Serves a request for the chunks of a repository of a team, or of its cache:
 // which it lacks, those sent to it and those asked of it.
 @(private)
-request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Reader) -> bool {
+request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Reader,private_store:=false,contributor:=false) -> bool {
     sv:=se.sv
     b:=sv.backing
     repo:=kai.read_value(r,kai.Repo_Id)
+    if repo==kai.CACHE {_=kai.read_value(r,kai.Team_Id)}
     space:=repo==kai.CACHE?Space.Cache:Space.Repos
     #partial switch kind {
-    case .Missing:
+    case .Missing,.Private_Missing:
         addresses:=kai.addresses_read(r)
         if !whole(r) {return false}
-        if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that repository: ask an admin of the team for a role in it")}
-        gone,refs,refused:=repo_gone(sv,team,repo)
+        if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"ask an admin of this repository for read access")}
+        gone,refs,refused:=repo_gone(sv,team,repo,private_store)
         if refused!=.None {return refuse(se,id,refused,"the refs of that repository do not read on the server")}
         for a in addresses {
             if kai.hash_listed(gone,a) {return refuse(se,id,.Gone,GONE_WHY)}
         }
-        k,refusal:=store_take(sv,team,repo)
+        k,refusal:=store_take(sv,team,repo,private_store=private_store)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
-        may,read:=shown_of(sv,k,session_shown(se,team,repo),&refs,gone,addresses)
+        may,read:=shown_of(sv,k,private_store?Shown_To.Whole:session_shown(se,team,repo),&refs,gone,addresses)
         if !read {return refuse(se,id,.Failed,SHOWN_WHY)}
         lacking:=make([dynamic]store.Hash,0,len(addresses),context.temp_allocator)
         for a in addresses {
@@ -487,24 +513,26 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         // say, as is a measure that is not known.
         room,full,disk:=upload_room(sv,team,space)
         if full==.Failed {room=max(u64)}
+        if contributor && !session_may(se,team,repo,true) {room=min(room,PUBLIC_UPLOAD_MAX-se.contribution_bytes)}
         if full==.Full && disk && len(lacking)>0 {return refuse(se,id,.Full,disk_why(sv))}
         w:=kai.writer_make(context.temp_allocator)
         kai.write_value(&w,u64le(room))
         kai.addresses_write(&w,lacking[:])
         return answer(se,id,w.data[:])
-    case .Put:
+    case .Put,.Private_Put:
         // Answered by the Put_End that follows: a push sends without waiting.
         if r.short {return false}
         // The Puts that one Put_End answers are of the one store it names.
-        if se.put_open && (team!=se.put_team || repo!=se.put_repo) {return false}
-        se.put_team,se.put_repo,se.put_open=team,repo,true
-        if se.put_refusal==.None && !session_may(se,team,repo,true) {se.put_refusal=.Unauthorized}
-        if se.put_refusal==.None {return put_frame(se,team,repo,space,r)}
+        if se.put_open && (team!=se.put_team || repo!=se.put_repo || private_store!=se.put_private) {return false}
+        se.put_team,se.put_repo,se.put_open,se.put_private=team,repo,true,private_store
+        limited:=!session_may(se,team,repo,true)
+        if limited && (!contributor || private_store || repo==kai.CACHE) {se.put_refusal=.Unauthorized}
+        if se.put_refusal==.None {return put_frame(se,team,repo,space,r,limited)}
         return kai.chunks_skip(r)
-    case .Put_End:
+    case .Put_End,.Private_Put_End:
         // What the Puts before it wrote is made durable; with no Put before
         // it, nothing is.
-        if !whole(r) || se.put_open && (team!=se.put_team || repo!=se.put_repo) {return false}
+        if !whole(r) || se.put_open && (team!=se.put_team || repo!=se.put_repo || private_store!=se.put_private) {return false}
         pause(sv,.Put_End)
         refusal,wrote:=se.put_refusal,se.put_open
         body:struct #packed {chunks:u32le,bytes:u64le}
@@ -512,31 +540,33 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         se.put_chunks,se.put_bytes,se.put_refusal,se.put_open=0,0,.None,false
         if refusal==.None && wrote {
             k:^Kept
-            if k,refusal=store_take(sv,team,repo);k!=nil {
+            if k,refusal=store_take(sv,team,repo,private_store=private_store);k!=nil {
                 if store.commit(&k.s)!=.None {refusal=.Failed}
                 store_done(sv,k)
             }
         }
         #partial switch refusal {
         case .None: return answer(se,id,mem.ptr_to_bytes(&body))
-        case .Unauthorized: return refuse(se,id,refusal,repo==kai.CACHE?cache_write_why(se,team):"this device writes nothing there: ask an admin of the team for the writer role")
-        case .Full: return refuse(se,id,refusal,full_why(sv,space,se.disk_full))
+        case .Unauthorized: return refuse(se,id,refusal,repo==kai.CACHE?cache_write_why(se,team):"ask an admin of this repository for the writer role")
+        case .Full:
+            if contributor && se.contribution_bytes==PUBLIC_UPLOAD_MAX {return refuse(se,id,.Full,"public contributions are limited to 256 MiB per connection")}
+            return refuse(se,id,refusal,full_why(sv,team,space,se.disk_full))
         case .Gone: return refuse(se,id,refusal,GONE_WHY)
         case .Busy,.Missing: return refuse_store(se,id,refusal)
         }
         return refuse(se,id,.Failed,"the server could not keep the chunks: check its disk")
-    case .Get:
+    case .Get,.Private_Get:
         addresses:=kai.addresses_read(r)
         if !whole(r) {return false}
-        if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that repository: ask an admin of the team for a role in it")}
-        if !readers_take(se,id,team,repo,session_shown(se,team,repo),addresses) {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
+        if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"ask an admin of this repository for read access")}
+        if !readers_take(se,id,team,repo,private_store?Shown_To.Whole:session_shown(se,team,repo),addresses,private_store) {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
         return true
     case .Packed:
         // A pack holds what a branch reached and nothing else, so its other
         // chunks tell nobody what is not shown to them.
         addresses:=kai.addresses_read(r)
         if !whole(r) {return false}
-        if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that repository: ask an admin of the team for a role in it")}
+        if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"ask an admin of this repository for read access")}
         if !sv.options.r2_chunks || repo==kai.CACHE {return answer(se,id,{0,0,0,0})}
         gone,refs,refused:=repo_gone(sv,team,repo)
         if refused!=.None {return refuse(se,id,refused,"the refs of that repository do not read on the server")}
@@ -546,21 +576,22 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         may,read:=shown_of(sv,k,session_shown(se,team,repo),&refs,gone,addresses)
         if !read {return refuse(se,id,.Failed,SHOWN_WHY)}
         return packed_answer(se,id,team,repo,k,&may,addresses)
-    case .Graph:
+    case .Graph,.Private_Graph:
         want:=kai.read_value(r,kai.Revision)
         have:=kai.addresses_read(r)
         if !whole(r) {return false}
-        refs,e:=authority.refs_read(b,team,repo,se.key,session_scope(se,team,.Read))
+        refs,e:=authority.refs_read(b,repo,se.key,session_scope(se,team,.Read))
         if e!=.None {return settle(se,id,e)}
-        k,refusal:=store_take(sv,team,repo)
+        k,refusal:=store_take(sv,team,repo,private_store=private_store)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
         s:=&k.s
         // Who writes nothing here takes the history of what is shown to it, and
         // any other commit, asked or had, is to it one the server does not hold.
-        to,hidden:=session_shown(se,team,repo),false
+        to,hidden:=private_store?Shown_To.Whole:session_shown(se,team,repo),false
         if to!=.Whole {
-            branches,live:=shown_tips(sv,k,&refs,to)
+            branches,live,readable:=shown_tips(sv,k,&refs,to)
+            if !readable {return refuse(se,id,.Failed,SHOWN_WHY)}
             tips:=slice.concatenate([][]kai.Revision{branches,live},context.temp_allocator)
             hidden=!tips_reach(sv,k,tips,want)
             known:=make([dynamic]store.Hash,0,len(have),context.temp_allocator)
@@ -614,8 +645,9 @@ folder_destroy :: proc(f:^Folder) {
     f^={}
 }
 
-// The documents --migrate takes to this version, by where they are.
-MIGRATED :: [2]struct {prefix:string,kind:authority.Doc_Kind}{{"org/",.Team},{"refs/",.Refs}}
+DOCUMENTS :: [?]struct {prefix:string,kind:authority.Doc_Kind}{
+    {"user/",.User},{"team/",.Team},{"repo/",.Repo},{"refs/",.Refs},{"uploads/",.Uploads},{"artifacts/",.Artifacts},{"proposal/",.Proposal},{"catalog",.Catalog},
+}
 
 // Whether name is a document's: a folder and the ids its name is made of.
 @(private)
@@ -633,24 +665,19 @@ doc_named :: proc(name:string) -> bool {
 // read. One that is damaged stops nobody else's: its own requests say so.
 @(private)
 folder_documents_why :: proc(f:^Folder) -> string {
-    for x in MIGRATED {
+    if os.is_dir(strings.concatenate({f.root,"/org"},context.temp_allocator)) {return "unsupported legacy authority documents"}
+    for x in DOCUMENTS {
         names,e:=folder_list(f,x.prefix,context.temp_allocator)
         if e!=.None {return "the documents of the server do not list: check its disk"}
         for name in names {
-            if !doc_named(name) {continue}
+            if x.kind!=.Proposal && name!="catalog" && !doc_named(name) {continue}
             file,oe:=os.open(strings.concatenate({f.root,"/",name},context.temp_allocator))
             if oe!=nil {return fmt.tprintf("%s/%s does not open: give this user access to it",f.root,name)}
             head:[authority.DOC_HEAD_BYTES]u8
             n,_:=os.read_full(file,head[:])
             os.close(file)
             held,reads:=authority.doc_version(x.kind,head[:n])
-            if held==0 || held==reads {continue}
-            if held>reads {
-                return fmt.tprintf("%s/%s is of version %d and this server reads %d: a newer server "+
-                                   "wrote it, so run that one",f.root,name,held,reads)
-            }
-            return fmt.tprintf("%s/%s is of version %d and this server reads %d: back the folder up "+
-                               "and run kai serve --migrate once",f.root,name,held,reads)
+            if held!=reads {return fmt.tprintf("%s/%s has unsupported version %d, expected %d",f.root,name,held,reads)}
         }
     }
     return ""
@@ -723,7 +750,7 @@ folder_put :: proc(data:rawptr,name:string,bytes:[]u8,expect:authority.Version) 
     // The folders this write makes, each an entry of the one above it.
     made:=0
     for at:=folder;len(at)>len(f.root) && !os.is_dir(at);at=at[:strings.last_index_byte(at,'/')] {made+=1}
-    if made>0 {os.make_directory_all(folder)}
+    if made>0 || !os.is_dir(folder) {os.make_directory_all(folder)}
     temp:=strings.concatenate({path,".new"},context.temp_allocator)
     file,oe:=os.open(temp,{.Write,.Create,.Trunc},{.Read_User,.Write_User})
     if oe!=nil {return {},.Io}
@@ -754,17 +781,21 @@ server_reserve :: proc(sv:^Server,team:kai.Team_Id,space:Space,bytes:i64) -> i64
     return o.reserved[space]
 }
 
+// Charged before decompression, across every upload on the connection.
+@(private)
+PUBLIC_UPLOAD_MAX :: 256<<20
+
 // Keeps the chunks of one Put. The team's connections write at once: what a
 // Put needs is taken from the room of its quota before it is written, and
 // given back as what it wrote is counted.
 @(private)
-put_frame :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id,space:Space,r:^kai.Reader) -> bool {
+put_frame :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id,space:Space,r:^kai.Reader,limited:bool) -> bool {
     sv:=se.sv
     // An object removed for good is not sent again.
     needed:u64
     {
         gone:[]store.Hash
-        gone,_,se.put_refusal=repo_gone(sv,team,repo)
+        gone,_,se.put_refusal=repo_gone(sv,team,repo,se.put_private)
         peek:=r^
         count:=int(kai.read_value(&peek,u16le))
         for _ in 0..<count {
@@ -774,8 +805,16 @@ put_frame :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id,space:Space,r:^ka
             if kai.hash_listed(gone,address) {se.put_refusal=.Gone}
         }
     }
+    if limited {
+        if needed>PUBLIC_UPLOAD_MAX-se.contribution_bytes {
+            se.put_refusal=.Full
+            se.contribution_bytes=PUBLIC_UPLOAD_MAX
+            return kai.chunks_skip(r)
+        }
+        se.contribution_bytes+=needed
+    }
     k:^Kept
-    if se.put_refusal==.None {k,se.put_refusal=store_take(sv,team,repo)}
+    if se.put_refusal==.None {k,se.put_refusal=store_take(sv,team,repo,private_store=se.put_private)}
     // What is refused is read whole all the same: a body that is no
     // chunks ends its connection whether or not it would be kept.
     if k==nil {return kai.chunks_skip(r)}
@@ -800,7 +839,7 @@ put_frame :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id,space:Space,r:^ka
     }
     defer server_reserve(sv,team,space,-i64(needed))
     gate_enter(k)
-    if !upload_goes_on(se,team,repo) {se.put_refusal=.Failed;return true}
+    if !upload_goes_on(se,repo) {se.put_refusal=.Failed;return true}
     chunks,bytes,e:=kai.chunks_take(&k.s,r,se.raw)
     se.put_chunks+=u32(chunks)
     se.put_bytes+=u64(bytes)
@@ -823,6 +862,7 @@ server_checkpoint :: proc(sv:^Server,dest:string) -> (error:authority.Error) {
     for _,o in sv.teams {
         for _,k in o.repos {
             if k.open && store.commit(&k.s)!=.None {return .Io}
+            if k.overlay!=nil && k.overlay.open && store.commit(&k.overlay.s)!=.None {return .Io}
         }
         if o.cache.open && store.commit(&o.cache.s)!=.None {return .Io}
     }

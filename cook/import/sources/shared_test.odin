@@ -74,24 +74,25 @@ two_machines_of_a_team_share_derived_data_through_its_cache :: proc(t:^testing.T
     defer machine_close(&ana)
     defer machine_close(&ben)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
-    team,oe:=remote.machine_team_create(&ana.machine,server,"studio",sv.operator)
+    if !testing.expect_value(t,remote.machine_login(&ana.machine,server,"ana","Ana","mac",sv.operator),vcs.Error.None) {return}
+    team,oe:=remote.machine_team_create(&ana.machine,"studio","Studio")
     if !testing.expectf(t,oe==.None,"the team is made: %s",ana.machine.why) {return}
     link:remote.Link
     {
         p:ka.Project
         if !testing.expect_value(t,ka.project_create(&p,ana.root,&ana.s),vcs.Error.None) {return}
         je:vcs.Error
-        link,je=ka.project_join(&p,&ana.machine,team,.Team)
+        link,je=ka.project_join(&p,&ana.machine,authority.team_owner(team),.Private)
         ka.project_close(&p)
         if !testing.expectf(t,je==.None,"the project joins the team: %s",ana.machine.why) {return}
     }
-    text,ie:=remote.machine_invite(&ana.machine,team,.Writer,"Ben")
+    text,ie:=remote.machine_invite_make(&ana.machine,{.Team,([16]u8)(team)},.Writer)
     if !testing.expectf(t,ie==.None,"the admin invites: %s",ana.machine.why) {return}
-    if _,e:=remote.machine_join(&ben.machine,text);!testing.expectf(t,e==.None,"Ben joins: %s",ben.machine.why) {return}
+    if _,e:=remote.machine_invite_redeem(&ben.machine,server,text,"ben","Ben","pc");!testing.expectf(t,e==.None,"Ben joins: %s",ben.machine.why) {return}
     {
         p:ka.Project
         if !testing.expect_value(t,ka.project_create(&p,ben.root,&ben.s),vcs.Error.None) {return}
-        le:=ka.project_link(&p,&ben.machine,team,link.repo)
+        le:=ka.project_link(&p,&ben.machine,link.repo)
         ka.project_close(&p)
         if !testing.expect_value(t,le,vcs.Error.None) {return}
     }

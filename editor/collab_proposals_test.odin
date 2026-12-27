@@ -10,6 +10,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:kai/hub"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:project"
 import ka "mirai:cook/kai"
@@ -139,7 +140,7 @@ proposal_deliver :: proc(from,to:^Proposal_End) -> int {
         delete(message)
         count+=1
     }
-    if b.role==.Host && b.team=={} {proposal_load(&to.s)}
+    if b.role==.Host && b.server_key=={} {proposal_load(&to.s)}
     clear(&peer.out)
     peer.head=0
     return count
@@ -653,7 +654,7 @@ a_task_finishes_only_in_its_own_live_session :: proc(t:^testing.T) {
     call.waits=false
     testing.expect(t,live_work_call(s,task,&call) && !call.waits && call.failed)
     c.client=88
-    for name in ([]string{"collab.review","collab.propose","memory.save","kai.publish","ai.task","engine.shutdown","asset.move","asset.delete","scene.open","panel.save","panel.restore","material.program.edit",
+    for name in ([]string{"collab.review","collab.propose","memory.save","kai.push","ai.task","engine.shutdown","asset.move","asset.delete","scene.open","panel.save","panel.restore","material.program.edit",
                           "material.program.create","names.create","names.rename","player.start"}) {
         method.name=name
         call.failed=false
@@ -823,7 +824,7 @@ a_build_restart_confirms_the_writer_and_keeps_queued_work :: proc(t:^testing.T) 
         } else if !testing.expect_value(t,proposal_submit(sender,i==1?.Import:.Code,{change}),"") {return}
         if sender!=s {testing.expect_value(t,proposal_deliver(guest,host),1)}
     }
-    hs.team,hs.repo={0=1},{0=2}
+    hs.server_key,hs.repo={0=1},{0=2}
     if !testing.expect_value(t,len(hs.live.pending),4) {return}
     proposal_checked(t,host,&hs.live.pending[0])
     if !testing.expect_value(t,live_install(s,&hs.live.pending[0]),"") {return}
@@ -898,30 +899,31 @@ merged_source :: proc(t:^testing.T) {testing.expect(t,a>1 && b==2)}
     testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
     testing.expect_value(t,remote.machine_profile_set(&writer,"Ben","Desk"),vcs.Error.None)
     server:=kai_server_text(&sv)
-    team,oe:=remote.machine_team_create(&admin,server,"studio",{})
+    if !testing.expect_value(t,remote.machine_login(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
+    team,oe:=remote.machine_team_create(&admin,"studio","studio")
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:=vcs.random_id(vcs.Repo_Id)
     se,ge:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&admin,team,&se),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&admin,&se),vcs.Error.None) {return}
     defer remote.session_close(&se)
-    if !testing.expect_value(t,remote.repo_set(&se,team,{id=repo,name="game",access=.Team}),vcs.Error.None) {return}
-    secret,ie:=remote.invite_make(&se,team,.Writer,"Ben",3600)
+    if !testing.expect_value(t,remote.repo_create(&se,{owner=authority.team_owner(team),id=repo,name="game"}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&se,{.Team,([16]u8)(team)},.Writer,3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
-    _,je:=remote.machine_join(&writer,remote.invite_text(server,team,secret))
+    _,je:=remote.machine_invite_redeem(&writer,server,secret,"ben","Ben","desk")
     if !testing.expect_value(t,je,vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.machine_connect(&writer,team,&ge),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&writer,&ge),vcs.Error.None) {return}
     defer remote.session_close(&ge)
     rev:=hs.revision
-    if !testing.expect_value(t,remote.push_head(&se,&host.s.store,team,repo,rev,nil),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.pull_graph(&ge,&guest.s.store,team,repo,rev,nil),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.push_head(&se,&host.s.store,repo,rev,nil),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.pull_graph(&ge,&guest.s.store,repo,rev,nil),vcs.Error.None) {return}
     parent,_:=vcs.commit_get(&host.s.store,rev,a)
     files:=make([dynamic]vcs.File,a)
     testing.expect_value(t,vcs.tree_files(&host.s.store,parent.tree,&files,a),vcs.Error.None)
     for f in files {
         if strings.has_prefix(f.path,"assets/") {continue}
-        if !testing.expect_value(t,remote.fetch_objects(&ge,&guest.s.store,team,repo,{f.address},rev),vcs.Error.None) {return}
+        if !testing.expect_value(t,remote.fetch_objects(&ge,&guest.s.store,repo,{f.address},rev),vcs.Error.None) {return}
     }
-    hs.team,gs.team,hs.repo,gs.repo,gs.revision=team,team,repo,repo,rev
+    hs.server_key,gs.server_key,hs.repo,gs.repo,gs.revision=sv.identity.key,sv.identity.key,repo,repo,rev
     hs.peers[1].key=writer.identity.key
     join :: proc(w:^Live_Work) {
         thread.join(w.thread)
@@ -982,14 +984,14 @@ merged_source :: proc(t:^testing.T) {testing.expect(t,a>1 && b==2)}
         if !testing.expect_value(t,len(hs.live.pending),1) {return}
         p:=&hs.live.pending[0]
         ref:=live_ref(p.draft.revision)
-        draft,err:=remote.ephemeral_get(&se,team,repo,ref)
+        draft,err:=remote.ephemeral_get(&se,repo,ref)
         if !testing.expect(t,err==.None && draft.author==writer.identity.key && len(p.message)==LIVE_DRAFT_BYTES) {return}
         invalid:=slice.clone(p.message,a)
         invalid[len(invalid)-1]~=1
         _,why:=live_parse(&host.s,invalid)
         testing.expect(t,why!="")
         testing.expect(t,live_hold(&host.s,hs,1,p.their,invalid[:len(invalid)-1])!="")
-        wrong:=Live_Work{storage=&host.s.store,team=team,repo=repo,draft=p.draft,author=admin.identity.key}
+        wrong:=Live_Work{storage=&host.s.store,server_key=sv.identity.key,repo=repo,draft=p.draft,author=admin.identity.key}
         testing.expect_value(t,live_draft_read(&wrong),"Invalid Kai draft")
         if !testing.expect_value(t,live_validate(&host.s,hs,p),"") {return}
         join(p.work)
@@ -1009,7 +1011,7 @@ merged_source :: proc(t:^testing.T) {testing.expect(t,a>1 && b==2)}
         testing.expect_value(t,proposal_deliver(host,guest),1)
         for w in gs.live.dropping {if w!=nil {join(w)}}
         live_drafts_poll(&gs.live)
-        _,gone:=remote.ephemeral_get(&se,team,repo,ref)
+        _,gone:=remote.ephemeral_get(&se,repo,ref)
         testing.expect_value(t,gone,vcs.Error.Missing)
     }
 }

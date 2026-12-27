@@ -12,6 +12,7 @@ import "mirai:std/blake3"
 import "mirai:store"
 import vcs "mirai:kai"
 import kcache "mirai:kai/cache"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 
 // What a project's imports and cooks share with its team: a miss of cook/cache
@@ -79,10 +80,16 @@ shared_source :: proc(c:^Shared_Cache,machine:^remote.Machine,root:string,option
     opts.toolchain=toolchain_hash()
     if repo,workspace:=vcs.workspace_repo_of(root);workspace {
         if l,linked:=remote.machine_link_of(machine,repo);linked {
-            role,member:=remote.machine_role(machine,l.team)
-            opts.allow_shader_write|=member && role==.Admin
-            kcache.client_open(&c.client,machine,l.team,opts)
-            return source
+            x,e:=remote.machine_repo(machine,l.repo)
+            if e==.None && x.owner.kind==.Team {
+                team:=vcs.Team_Id(x.owner.id)
+                o,_,te:=remote.machine_team(machine,team)
+                if te==.None && authority.team_role(&o,machine.user_id)!=.None {
+                    opts.allow_shader_write|=authority.team_role(&o,machine.user_id)==.Admin
+                    kcache.client_open(&c.client,machine,team,opts)
+                    return source
+                }
+            }
         }
     }
     opts.allow_shader_write=true

@@ -1,7 +1,7 @@
 // What the client of Kai (kai/client) knows of Mirai projects: the structural
 // merge of assets, row by id and field by field (asset.scene_merge), the
 // folders of a project a workspace leaves out (Checkouts), its manifest and
-// the pins a publish asks for (host), and what builds share with a team
+// the pins a push asks for (host), and what builds share with a team
 // (shared.odin). The rest is the client's, named here for who works on
 // projects (client.odin).
 package kai_assets
@@ -67,7 +67,7 @@ State :: struct {
 host :: proc(types:^asset.Types=nil) -> client.Host {
     return {
         data=types,manifest=project.PROJECT_FILE,
-        open=host_open,refresh=host_refresh,close=host_close,title=host_title,publish=install.pin_unpushed,
+        open=host_open,refresh=host_refresh,close=host_close,title=host_title,push=install.pin_unpushed,
         fields=asset_fields,fields_resolve=asset_fields_resolve,detail=asset_detail,
     }
 }

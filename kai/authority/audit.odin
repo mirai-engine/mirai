@@ -9,7 +9,7 @@ import "core:strings"
 import "core:unicode/utf8"
 import "mirai:kai"
 
-// The log of a team: one line for each change of its documents that another
+// The log of a repository owner: one line for each change of its documents that another
 // member sees (the team made, a member, a repository, an invite, a token, a
 // move of a branch, a protected path, a lock taken from or dropped for
 // another), written once the change is and never changed after. A device's
@@ -18,7 +18,7 @@ import "mirai:kai"
 // A line is the time in ns, the key of who did it, the repository it was done
 // in ("-": the team itself) and what was done, a space between each. The lines
 // are documents of the backing as any other, in numbered segments
-// log/<team>/<n>: the last is written again whole with the next line while
+// audit/<owner_id>/<n>: the last is written again whole with the next line while
 // nobody else wrote it, and past AUDIT_SEGMENT the line begins the next, so
 // nothing is appended in place and a segment that is not the last never
 // changes.
@@ -36,10 +36,10 @@ Audit_Entry :: struct {
 
 // The name of segment n of the log of team, in buffer (DOC_NAME bytes).
 @(private)
-audit_doc :: proc(team:kai.Team_Id,n:u32,buffer:[]u8) -> string {
+audit_doc :: proc(team:[16]u8,n:u32,buffer:[]u8) -> string {
     id:=team
     number:=transmute([4]u8)u32be(n)
-    at:=copy(buffer,"log/")
+    at:=copy(buffer,"audit/")
     at+=len(kai.hex_text(id[:],buffer[at:]))
     at+=copy(buffer[at:],"/")
     return string(buffer[:at+len(kai.hex_text(number[:],buffer[at:]))])
@@ -47,7 +47,7 @@ audit_doc :: proc(team:kai.Team_Id,n:u32,buffer:[]u8) -> string {
 
 // The numbers of the segments of the log of team, ascending, in allocator.
 @(private)
-audit_segments :: proc(b:Backing,team:kai.Team_Id,allocator:runtime.Allocator) -> (numbers:[]u32,error:Error) {
+audit_segments :: proc(b:Backing,team:[16]u8,allocator:runtime.Allocator) -> (numbers:[]u32,error:Error) {
     buffer:[DOC_NAME]u8
     prefix:=audit_doc(team,0,buffer[:])
     prefix=prefix[:len(prefix)-2*size_of(u32)]
@@ -66,7 +66,7 @@ audit_segments :: proc(b:Backing,team:kai.Team_Id,allocator:runtime.Allocator) -
 // names one: what a write of a document ends with, so its error is the
 // write's.
 @(private)
-audit :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,now:i64,allocator:runtime.Allocator,format:string,args:..any) -> Error {
+audit :: proc(b:Backing,team:[16]u8,repo:kai.Repo_Id,who:kai.Key,now:i64,allocator:runtime.Allocator,format:string,args:..any) -> Error {
     k,r:=who,repo
     key_text:[2*size_of(kai.Key)]u8
     repo_text:[2*size_of(kai.Repo_Id)]u8
@@ -97,7 +97,7 @@ audit :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,now:i64,al
 
 // What a write of a document ends with: its error, or its line of the log.
 @(private)
-logged :: proc(e:Error,b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,now:i64,allocator:runtime.Allocator,format:string,args:..any) -> Error {
+logged :: proc(e:Error,b:Backing,team:[16]u8,repo:kai.Repo_Id,who:kai.Key,now:i64,allocator:runtime.Allocator,format:string,args:..any) -> Error {
     if e!=.None {return e}
     return audit(b,team,repo,who,now,allocator,format,..args)
 }
@@ -112,36 +112,11 @@ short :: proc(id:[]u8) -> (text:[12]u8) {
 // What a line of the log calls a role and who a repository is for.
 @(private)
 ROLE_WORDS :: [kai.Role]string{.None="none",.Reader="reader",.Writer="writer",.Admin="admin"}
-@(private)
-ACCESS_WORDS :: [Repo_Access]string{.Team="the team",.Public="anyone to read",.Listed="those it lists"}
-@(private)
-POLICY_WORDS :: [Cache_Policy]string{.Writers="its writers and tokens",.Tokens_Only="tokens alone"}
-
-// The roles a repository lists that differ from those it listed, as a line of
-// the log says them after who it is for: each member whose role there
-// changed, and each it lists no more.
-@(private)
-roles_changed :: proc(o:^Team,was,now:[]Repo_Role,allocator:runtime.Allocator) -> string {
-    b:=strings.builder_make(allocator)
-    say :: proc(b:^strings.Builder,o:^Team,key:kai.Key,what:string) {
-        key:=key
-        if at,found:=place(o.members[:],key);found {fmt.sbprintf(b,"; %s@%s (%s) %s",o.members[at].name,o.members[at].device,short(key[:]),what)}
-    }
-    words:=ROLE_WORDS
-    for x in now {
-        if at,found:=place(was,x.key);!found || was[at].role!=x.role {say(&b,o,x.key,words[x.role])}
-    }
-    for x in was {
-        if _,found:=place(now,x.key);!found {say(&b,o,x.key,"by its role in the team")}
-    }
-    return strings.to_string(b)
-}
-
 // The last lines of the log of team, oldest first, in allocator: at most limit
 // of them and AUDIT_READ_MAX bytes. An admin's.
-audit_read :: proc(b:Backing,team:kai.Team_Id,actor:kai.Key,limit:int,allocator:=context.temp_allocator) -> (text:[]u8,error:Error) {
-    o,_:=team_load(b,team,allocator) or_return
-    if !is_admin(&o,actor) {return nil,.Unauthorized}
+audit_read :: proc(b:Backing,owner:Owner,actor:kai.Key,limit:int,allocator:=context.temp_allocator) -> (text:[]u8,error:Error) {
+    if owner_role(b,owner,user_of(b,actor))!=.Admin {return nil,.Unauthorized}
+    team:=owner.id
     if limit<=0 {return nil,.Invalid_Argument}
     numbers:=audit_segments(b,team,allocator) or_return
     parts:=make([dynamic][]u8,allocator)

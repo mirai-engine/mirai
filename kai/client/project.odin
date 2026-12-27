@@ -276,20 +276,18 @@ revision_find :: proc(w:^vcs.Workspace,text:string) -> (revision:vcs.Revision,er
     return revision,.None
 }
 
-// The team of the repository repo, as its server said last.
+// Cached authors and devices for the linked repository.
 @(private)
-repo_team :: proc(t:^remote.Machine,repo:vcs.Repo_Id) -> (o:authority.Team,listed:bool) {
+project_directory :: proc(t:^remote.Machine,repo:vcs.Repo_Id) -> (o:remote.Directory,listed:bool) {
     if t==nil {return}
     l:=remote.machine_link_of(t,repo) or_return
-    e:vcs.Error
-    o,_,e=remote.machine_team(t,l.team)
-    return o,e==.None
+    return repo_directory(t,l.repo),true
 }
 
 // Who wrote a commit, in the temp allocator: person@device as the team o (nil:
 // none) or this machine names the device, else the start of its key.
 @(private)
-author_text :: proc(t:^remote.Machine,o:^authority.Team,author:vcs.Key) -> string {
+author_text :: proc(t:^remote.Machine,o:^remote.Directory,author:vcs.Key) -> string {
     if o!=nil {return member_text(o,author)}
     if t!=nil && author==t.identity.key && t.name!="" {return fmt.tprintf("%s@%s",t.name,t.device)}
     key:=author
@@ -306,7 +304,7 @@ log :: proc(w:^vcs.Workspace,t:^remote.Machine,limit:int,out:^[dynamic]Log_Row,a
     r:=&w.repo
     list:=visible(w) or_return
     working:=vcs.repo_working(r)
-    o,listed:=repo_team(t,r.id)
+    o,listed:=project_directory(t,r.id)
     marks:=make([dynamic]Branch_View,context.temp_allocator)
     branches(w,&marks,allocator) or_return
     through:=make(map[vcs.Revision]vcs.Revision,allocator=context.temp_allocator)
@@ -458,7 +456,7 @@ Undone :: struct {
     steps:int,      // operations taken back, or done again
     last:string,    // what the last of them had done, in allocator
     changes:bool,   // the working copy holds changes, which an undo leaves
-    published:bool, // an undo took from the view a commit a shared branch of the project's team names
+    pushed:bool, // an undo took from the view a commit a shared branch of the project's team names
 }
 
 // Takes back the newest steps operations of the repository after a snapshot,
@@ -468,7 +466,7 @@ Undone :: struct {
 // no operation of the person's: they stay, but with to. changed gets the
 // files that changed, in allocator. Fewer steps than asked are taken
 // when the log ends first; Invalid_Argument when there is none.
-// published says a commit this took out is what the team's server holds as a
+// pushed says a commit this took out is what the server holds as a
 // shared branch, as it said last (t nil: not looked at): a pull brings it again.
 undo :: proc(w:^vcs.Workspace,t:^remote.Machine,steps:int,to:string,changed:^[dynamic]string,allocator:=context.temp_allocator) -> (undone:Undone,error:vcs.Error) {
     r:=&w.repo
@@ -476,7 +474,7 @@ undo :: proc(w:^vcs.Workspace,t:^remote.Machine,steps:int,to:string,changed:^[dy
     shared:=make([dynamic]vcs.Revision,context.temp_allocator)
     if t!=nil {
         if l,linked:=remote.machine_link_of(t,r.id);linked {
-            if refs,e:=remote.machine_refs(t,l.team,l.repo);e==.None {
+            if refs,e:=remote.machine_refs(t,l.repo);e==.None {
                 g:=graph_of(r.s,r.view.heads[:])
                 for b in refs.branches {
                     if vcs.graph_reaches(&g,r.view.heads[:],b.target) {append(&shared,b.target)}
@@ -487,10 +485,12 @@ undo :: proc(w:^vcs.Workspace,t:^remote.Machine,steps:int,to:string,changed:^[dy
     before:=w.state.tree
     target:store.Hash
     if to!="" {target=op_find(r,to) or_return}
+    previous:=vcs.repo_working(r)
     undone=op_walk(w,steps,false,allocator,target) or_return
+    if t!=nil {backup_abandoned(w,t,previous)}
     if len(shared)>0 {
         g:=graph_of(r.s,r.view.heads[:])
-        for target in shared {undone.published||=!vcs.graph_reaches(&g,r.view.heads[:],target)}
+        for target in shared {undone.pushed||=!vcs.graph_reaches(&g,r.view.heads[:],target)}
     }
     return undone,files_changed(w,before,changed,allocator)
 }

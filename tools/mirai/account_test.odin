@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 import wire "mirai:net"
@@ -106,9 +107,9 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(accepted,"Accepted @alice Alice") &&
                    strings.contains(accepted,"Online"))
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&a,team,"Studio","Alice","PC",sv.operator),
+    testing.expect_value(t,remote.team_create(&a,team,"studio","Studio"),
                          kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a,team,{id={0=1},name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_create(&a,{owner=authority.team_owner(team),id={0=1},name="game"}),kai.Error.None)
     bytes:=transmute([]u8)string("game")
     digest:=store.address_of_bytes(bytes)
     manifest:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=reg.user,created_at=1,
@@ -132,7 +133,7 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     invites,_:=run(t,server,other,true,true,"invites")
     testing.expect(t,strings.contains(invites,fmt.tprintf("token=%s",token)))
     _,_,oe:=remote.team_read(&b,team)
-    _,_,re:=remote.refs_read(&b,team,{0=1})
+    _,_,re:=remote.refs_read(&b,{0=1})
     testing.expect_value(t,oe,kai.Error.Missing)
     testing.expect_value(t,re,kai.Error.Unauthorized)
     run(t,server,other,true,true,"block","@alice")

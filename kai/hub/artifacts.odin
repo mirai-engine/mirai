@@ -24,9 +24,9 @@ request_artifact :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.
     x.platform=kai.read_sized(r)
     x.label=kai.read_sized(r)
     if !whole(r) {return false}
-    standing,_:=session_standing(se,team,repo)
+    standing,found:=session_standing(se,team,repo)
     scoped:=session_scope(se,team,.Cache_Write) || kind==.Artifact_List && session_scope(se,team,.Read)
-    if !standing.listed || standing.repo_role<.Reader && !scoped {
+    if !found || standing.repo_role<.Reader && !scoped {
         return settle(se,id,standing.role>=.Reader || scoped?.Missing:.Unauthorized)
     }
     // Held, so the repository is not removed while its document is written.
@@ -39,13 +39,13 @@ request_artifact :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.
         if _,e:=kai.commit_get(&k.s,x.commit,context.temp_allocator);e!=.None {
             return refuse(se,id,.Missing,"the server has no such commit: push it before its builds")
         }
-        return settle(se,id,authority.artifact_set(b,team,repo,se.key,x,now,scoped))
+        return settle(se,id,authority.artifact_set(b,repo,se.key,x,now,scoped))
     case .Artifact_Drop:
-        dropped,e:=authority.artifact_drop(b,team,repo,se.key,x.commit,x.platform,x.label,scoped)
+        dropped,e:=authority.artifact_drop(b,repo,se.key,x.commit,x.platform,x.label,scoped)
         n:=u16le(dropped)
         return settle(se,id,e,mem.ptr_to_bytes(&n))
     case .Artifact_List:
-        found,e:=authority.artifact_list(b,team,repo,se.key,x.commit,x.platform,x.label,now,scoped)
+        found,e:=authority.artifact_list(b,repo,se.key,x.commit,x.platform,x.label,now,scoped)
         if e!=.None {return settle(se,id,e)}
         bytes,be:=authority.artifacts_bytes(&found)
         return settle(se,id,be,bytes)

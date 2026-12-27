@@ -67,7 +67,7 @@ every_deleting_method_of_the_editor_asks_the_user_with_both_agents :: proc(t:^te
         tool,_:=strings.replace_all(x.method,".","_",context.temp_allocator)
         by_tool:=parse(fmt.tprintf(APPROVAL,""))
         testing.expectf(t,ai_permission_deletes(by_tool,fmt.tprintf("mirai.%s",tool))==x.asks,"Codex and the tool of %s",x.method)
-        called:=parse(fmt.tprintf(APPROVAL,fmt.tprintf(`,"rawInput":{{"server":"mirai","tool":"call","arguments":{{"method":"%s","params":{{"remove":"look@team"}}}}}}`,x.method)))
+        called:=parse(fmt.tprintf(APPROVAL,fmt.tprintf(`,"rawInput":{{"server":"mirai","tool":"call","arguments":{{"method":"%s","params":{{"remove":"look","remote":true}}}}}}`,x.method)))
         testing.expectf(t,ai_permission_deletes(called,"mirai.call")==x.asks,"Codex and a call of %s",x.method)
         batched:=parse(fmt.tprintf(APPROVAL,fmt.tprintf(`,"rawInput":{{"arguments":{{"method":"batch","params":{{"calls":[{{"method":"scene.inspect"}},{{"method":"%s"}}]}}}}}}`,x.method)))
         testing.expectf(t,ai_permission_deletes(batched,"mirai.call")==x.asks,"Codex and a batch with %s",x.method)

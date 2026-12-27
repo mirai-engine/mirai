@@ -33,7 +33,7 @@ a_large_download_reads_the_bucket :: proc(t:^testing.T) {
     files:=make([][2]string,400,context.temp_allocator)
     for &f,i in files {f={fmt.tprintf("d/%03d.txt",i),fmt.tprintf("a file of its own, %d",i)}}
     revision:=rig_commit(t,&a.s,&a.identity,files)
-    _,pe:=remote.publish(&a.l,&a.s,team,repo,"main",{},revision,nil)
+    _,pe:=remote.publish(&a.l,&a.s,repo,"main",{},revision,nil)
     testing.expect_value(t,pe,kai.Error.None)
     counts :: proc(m:^Mock_S3) -> (gets,bytes,objects:int) {
         sync.mutex_lock(&m.lock)
@@ -45,12 +45,12 @@ a_large_download_reads_the_bucket :: proc(t:^testing.T) {
         b:Machine
         if !machine_open(t,&b,rig_name(sv),folder,name) {return}
         defer machine_close(&b)
-        testing.expect_value(t,remote.member_set(&a.l,team,{key=b.identity.key,role=.Reader,name="Ben",device=name}),kai.Error.None,loc)
+        testing.expect_value(t,test_grant(&a.l,team,&b.l,.Reader),kai.Error.None,loc)
         progress:remote.Progress
         b.l.progress=&progress
-        testing.expect_value(t,remote.pull_graph(&b.l,&b.s,team,repo,revision,nil),kai.Error.None,loc)
+        testing.expect_value(t,remote.pull_graph(&b.l,&b.s,repo,revision,nil),kai.Error.None,loc)
         gets,read,_:=counts(m)
-        testing.expect_value(t,remote.fetch_files(&b.l,&b.s,team,repo,revision),kai.Error.None,loc)
+        testing.expect_value(t,remote.fetch_files(&b.l,&b.s,repo,revision),kai.Error.None,loc)
         lacking,e:=remote.files_lacking(&b.s,revision)
         testing.expect(t,e==.None && len(lacking)==0,"the download is whole",loc=loc)
         reads,bytes,_=counts(m)
@@ -97,13 +97,12 @@ a_large_download_reads_the_bucket :: proc(t:^testing.T) {
     text:=transmute([]u8)files[399][1]
     chunk:=store.address_of_bytes(text)
     testing.expect(t,chunk in server_kept(&sv,team,repo).packs,"its bytes are there")
-    _,oe:=remote.obliterate(&a.l,team,repo,{entry.address})
+    _,oe:=remote.obliterate(&a.l,repo,{entry.address})
     testing.expect_value(t,oe,kai.Error.None)
     offered :: proc(t:^testing.T,sv:^Server,a:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,chunk:store.Hash) -> int {
         w:=kai.writer_make(context.temp_allocator)
         id:=u32le(9000)
         kai.write_value(&w,id)
-        kai.write_value(&w,team)
         kai.write_value(&w,repo)
         kai.addresses_write(&w,{chunk})
         testing.expect(t,kai.conn_send(a.l.c,.Packed,w.data[:]))
@@ -120,7 +119,7 @@ a_large_download_reads_the_bucket :: proc(t:^testing.T) {
     for name,data in m.objects {testing.expectf(t,!strings.contains(string(data),string(text)),"%s holds what was removed",name)}
     sync.mutex_unlock(&m.lock)
 
-    testing.expect_value(t,remote.repo_remove(&a.l,team,repo),kai.Error.None)
+    testing.expect_value(t,remote.repo_delete(&a.l,repo),kai.Error.None)
     _,_,se=server_packs(&sv)
     _,_,left:=counts(&m)
     testing.expect(t,se==.None && left==0,"a repository that went leaves nothing")

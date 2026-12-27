@@ -39,7 +39,7 @@ RECEIVE_SLICE :: 200*time.Millisecond // how often a waiting connection looks at
 ROLE_SECONDS :: 2            // a session reads its role and its tokens in a team again after this long
 OUTBOX_BYTES :: 64<<10       // events that wait for a watcher beyond what its connection holds, past which it is let go
 TEAMS_DEFAULT :: 64
-QUOTA :: 5<<30         // bytes of the repositories of one team
+QUOTA :: 5<<30         // bytes of the repositories of one owner
 CACHE_QUOTA :: 1<<30   // and of its hosted cache, as kai serve starts a server
 DISK_RESERVE :: 4<<30  // bytes of the disk uploads never take, as kai serve starts a server
 DISK_SAID_MINUTES :: 10 // the log says at most this often that the disk is at its reserve
@@ -54,11 +54,12 @@ Server_Options :: struct {
     extension:Extension, // what the program that runs it adds (extension.odin)
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
+    http,http_public:string, // optional TCP address and external browser origin
     host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
     port:int,     // UDP; 0: kai.KAI_PORT; -1: one the system chooses
-    open:bool,    // anyone may make a team, else only who holds the operator's secret (open.odin)
+    open:bool,    // allow registration without the operator secret (open.odin)
     max_teams:int, // 0: TEAMS_DEFAULT
-    quota:i64,       // bytes the repositories of one team hold together; 0: QUOTA
+    quota:i64,       // bytes the repositories of one owner hold together; 0: QUOTA
     cache_quota:i64, // bytes the hosted build cache of one team holds; 0: none is hosted
     disk_reserve:i64, // free bytes of the disk under which no upload or cache output is taken; 0: none
     reserve:i64,      // bytes a store larger than this keeps for its own sweeps (reserve_of); 0: store.RESERVE
@@ -90,10 +91,9 @@ Server :: struct {
     folder:Folder,
     backing:authority.Backing,
     link:kai.Link,
-    port:int,
-    members_lock:sync.Mutex, // of the two that follow
-    members:map[kai.Key]struct{}, // the devices that are members of a team, as last read (server_member)
-    members_read:time.Tick,
+    port,http_port:int,
+    http:^HTTP_Server,
+    web:Web_Auth,
     lock:sync.Mutex,        // of what follows
     slots:[]Slot,
     ddc_peers:map[int]DDC_Peer, // watching slot, under lock
@@ -105,6 +105,7 @@ Server :: struct {
     stopping:bool,          // atomic
     accept:^thread.Thread,
     sweeper:^thread.Thread, // with options.sweeps
+    pairs:Pairs,
     open:Open_Ledger,       // the free teams an open server's addresses made
     allocator:runtime.Allocator,
 }
@@ -112,6 +113,9 @@ Server :: struct {
 // Opens the server's state under options.root and starts listening.
 server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.allocator) -> (why:string,ok:bool) {
     sv^={options=options,allocator=allocator}
+    if options.http_public!="" && !http_origin_valid(options.http_public) {
+        return "--http-public takes an http:// or https:// origin",false
+    }
     if options.quota<0 || options.cache_quota<0 || options.disk_reserve<0 {
         return "invalid --quota, --cache-quota or --disk-reserve",false
     }
@@ -142,7 +146,6 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if why:=folder_documents_why(&sv.folder);why!="" {return fail(sv,why)}
     sv.teams=make(map[kai.Team_Id]^Team_Stores,allocator)
     sv.senders=make(map[Sender]int,allocator)
-    sv.members=make(map[kai.Key]struct{},allocator)
     if sv.backing.accounts.lookup!=nil && sv.options.accounts==0 {sv.options.accounts=ACCOUNT_SEATS}
     if sv.options.accounts<0 ||
        sv.options.connections>((1<<16)-kai.LINK_UNUSED_MAX)/2-sv.options.accounts {
@@ -162,6 +165,8 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     }
     sv.port=kai.link_port(&sv.link)
     if !kai.link_serve(&sv.link,sv.identity,capacity,int(sv.options.relay_rate)) {return fail(sv,"memory ran out")}
+    // Publish the optional subscription table before any UDP worker runs.
+    if options.http!="" {sv.http=new(HTTP_Server,sv.allocator)}
     sv.accept=thread.create_and_start_with_poly_data(sv,server_accept_run,server_context(sv))
     if sv.accept==nil {
         sync.atomic_store(&sv.stopping,true)
@@ -172,6 +177,12 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         if why:=x.start(x.data,sv,address);why!="" {
             server_stop(sv)
             return why,false
+        }
+    }
+    if options.http!="" {
+        if !http_start(sv) {
+            server_stop(sv)
+            return "cannot listen on --http (expected IP:port)",false
         }
     }
     if sv.options.sweeps {
@@ -229,6 +240,7 @@ server_stop :: proc(sv:^Server) {
     sync.atomic_store(&sv.stopping,true)
     sync.mutex_unlock(&sv.lock)
     pause_stop(sv)
+    if sv.http!=nil {http_stop(sv)}
     if x:=&sv.options.extension;x.stop!=nil {x.stop(x.data,sv)}
     kai.link_accept_end(&sv.link)
     thread.join(sv.accept)
@@ -267,6 +279,7 @@ server_free :: proc(sv:^Server) {
     for _,o in sv.teams {
         for _,k in o.repos {
             if k.open {store.close(&k.s)}
+            overlay_free(sv,k)
             delete(k.proposals)
             kai.graph_destroy(&k.graph)
             shown_destroy(&k.shown,sv.allocator)
@@ -283,10 +296,13 @@ server_free :: proc(sv:^Server) {
     delete(sv.senders)
     if x:=&sv.options.extension;x.close!=nil {x.close(x.data,sv)}
     sv.s3={}
-    delete(sv.members)
     delete(sv.slots,sv.allocator)
     delete(sv.threads,sv.allocator)
     delete(sv.open.made)
+    delete(sv.pairs.entries)
+    delete(sv.web.tokens)
+    delete(sv.web.sessions)
+    free(sv.http,sv.allocator)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
     crypto.zero_explicit(&sv.operator,32)
@@ -375,6 +391,8 @@ Caller :: struct {
     key:kai.Key,
     tokens:[TOKENS_PER_SESSION]Session_Token,
     standing:Standing,   // what it is in the team and the repository it asked of last
+    contribution_bytes:u64, // raw bytes of public contributions across all Puts on this connection
+    put_private:bool,
     put_open:bool,       // a Put came since the last Put_End
     put_team:kai.Team_Id,  // the team of those Puts
     put_repo:kai.Repo_Id, // and their repository, or the team's cache
@@ -404,7 +422,7 @@ server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     member:=server_member(sv,c.peer)
     sync.mutex_lock(&sv.lock)
     // Check and install under the same lock as revoke's slot scan.
-    user,revoked:=authority.resolve(sv.backing.accounts,c.peer)
+    user,revoked:=authority.device_lookup(sv.backing,c.peer)
     same,guests,near,regular:=0,0,0,0
     from:=rate_ip(kai.ip_of(sv.slots[slot].address))
     for x in sv.slots {
@@ -467,36 +485,19 @@ server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     }
 }
 
-// Whether key is a member of a team of this server, asked as a connection
-// proves it: the members of every team are read again at most every
-// ROLE_SECONDS, so a crowd of keys the server never saw costs it one reading
-// of its teams.
+// A native user may use a regular seat. External account-only connections
+// remain subject to the host's account capacity.
 @(private)
 server_member :: proc(sv:^Server,key:kai.Key) -> bool {
-    sync.mutex_lock(&sv.members_lock)
-    defer sync.mutex_unlock(&sv.members_lock)
-    if sv.members_read=={} || time.tick_since(sv.members_read)>ROLE_SECONDS*time.Second {
-        clear(&sv.members)
-        teams,_:=authority.teams_list(sv.backing)
-        for team in teams {
-            if o,e:=authority.team_read(sv.backing,team);e==.None {
-                for m in o.members {sv.members[m.key]={}}
-            }
-        }
-        sv.members_read=time.tick_now()
-    }
-    return key in sv.members
+    c,e:=authority.catalog_read(sv.backing)
+    if e!=.None {return false}
+    for x in c.devices {if x.key==key {return true}}
+    return false
 }
 
-// Gives a guest's connection a member's seat: its device is a member of a
-// team, whose next connections are a member's at once, or bears a token of one.
+// A registered device or token bearer no longer occupies a guest slot.
 @(private)
-caller_admit :: proc(se:^Caller,member:bool) {
-    if member {
-        sync.mutex_lock(&se.sv.members_lock)
-        se.sv.members[se.key]={}
-        sync.mutex_unlock(&se.sv.members_lock)
-    }
+caller_admit :: proc(se:^Caller) {
     if !se.guest {return}
     se.guest=false
     sync.mutex_lock(&se.sv.lock)
@@ -570,32 +571,79 @@ whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     sv:=se.sv
-    sync.rw_mutex_shared_lock(&sv.fence)
-    defer sync.rw_mutex_shared_unlock(&sv.fence)
-    membership:=kind==.Team_Create || kind==.Member_Set || kind==.Member_Remove ||
-                kind==.Invite_Redeem
-    if membership {sync.mutex_lock(&sv.membership_lock)}
-    defer {if membership {sync.mutex_unlock(&sv.membership_lock)}}
+    // A transfer reassigns a live store between quota owners. No request or
+    // sweep can open a second copy while it moves.
+    exclusive:=kind==.Repo_Transfer
+    if exclusive {sync.rw_mutex_lock(&sv.fence)} else {sync.rw_mutex_shared_lock(&sv.fence)}
+    defer {
+        if exclusive {sync.rw_mutex_unlock(&sv.fence)} else {sync.rw_mutex_shared_unlock(&sv.fence)}
+    }
     if sync.atomic_load(&se.c.closed) {return false}
+    user,revoked:=authority.device_lookup(sv.backing,se.key)
+    if revoked {return false}
     if u8(kind)>=kai.MSG_EXTENSION {
         x:=&sv.options.extension
         return x.request!=nil && x.request(x.data,se,kind,id,r)
     }
-    team:=kai.read_value(r,kai.Team_Id)
+    se.standing={}
     #partial switch kind {
-    case .Team_Create,.Team_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
-         .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,
-         .Refs_Read,.Head_Set,.Head_Retire,.Branch_Move,.Branch_Protect,.Lock_Set,.Lock_Drop,.Holds,.Sources,.Audit_Read,.Obliterate:
-        return request_refs(se,kind,id,team,r)
-    case .Missing,.Put,.Put_End,.Get,.Packed,.Graph,.Cache_Get,.Cache_Put:
+    case .User_Profile,.User_Find,.Directory,.Token_Repos,.User_Register,.User_Read,.User_Device_Revoke,.Web_Token,.Pair_Make,.Pair_Redeem,
+         .Team_Create,.Team_Read,.Team_Member_Set,.Team_Member_Remove,
+         .Repo_Create,.Repo_Read,.Repo_Update,.Repo_Transfer,.Repo_Delete,.Repo_List,.Repo_Member_Set,.Repo_Member_Remove,
+         .Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,.Audit_Read:
+        sync.mutex_lock(&sv.membership_lock)
+        defer sync.mutex_unlock(&sv.membership_lock)
+        return request_authority(se,kind,id,r)
+    case .Team_Usage: return request_usage(se,id,kai.read_value(r,kai.Team_Id),r)
+    case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,kai.read_value(r,kai.Team_Id),r)
+    case .Cache_Get,.Cache_Put,.Cache_Holds,.Cache_Sources,.Team_Policy,.Cache_Purge,.Cache_Stats:
+        if (kind==.Cache_Get || kind==.Cache_Put) && !caller_chunks(se) {return false}
+        return request_cache(se,kind,id,kai.read_value(r,kai.Team_Id),r)
+    case .Sweep_Stats: return request_sweep_stats(se,id,kai.read_value(r,kai.Team_Id),r)
+    }
+    // Repo requests all start with the repo. The storage owner is derived
+    // here, never accepted as a claim from the caller.
+    peek:=r^
+    repo:=kai.read_value(&peek,kai.Repo_Id)
+    if peek.short {return false}
+    team:kai.Team_Id
+    doc:authority.Repo
+    if repo==kai.CACHE {
+        if kind!=.Missing && kind!=.Get && kind!=.Put && kind!=.Put_End {return settle(se,id,.Invalid_Argument)}
+        team=kai.read_value(&peek,kai.Team_Id)
+        if peek.short || team=={} {return false}
+    } else {
+        e:authority.Error
+        doc,e=authority.repo_read(sv.backing,repo)
+        if e!=.None {
+            #partial switch kind {
+            case .Put,.Put_End,.Missing,.Get,.Packed,.Graph:
+                if e!=.Missing && kind!=.Put && kind!=.Put_End {return settle(se,id,e)}
+            case: return settle(se,id,e)
+            }
+        } else {team=kai.Team_Id(doc.owner.id)}
+    }
+    #partial switch kind {
+    case .Private_Graph,.Private_Missing,.Private_Put,.Private_Put_End,.Private_Get,.Private_Move:
+        write:=kind==.Private_Put || kind==.Private_Put_End || kind==.Private_Move
+        if !authority.repo_is_member(sv.backing,&doc,user) || write && authority.repo_role(sv.backing,&doc,user)<.Writer {
+            // Put frames have no reply of their own. Report refusal at Put_End.
+            if kind!=.Private_Put && kind!=.Private_Put_End {return settle(se,id,.Unauthorized)}
+            se.put_refusal=.Unauthorized
+        }
+        if kind==.Private_Move {return request_private_move(se,id,team,r)}
         if !caller_chunks(se) {return false}
-        if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,team,r)}
-        return request_storage(se,kind,id,team,r)
-    case .Team_Usage: return request_usage(se,id,team,r)
-    case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,team,r)
-    case .Cache_Holds,.Cache_Sources,.Team_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,team,r)
+        return request_storage(se,kind,id,team,r,true)
+    case .Proposal_List,.Proposal_Read,.Proposal_Create,.Proposal_Submit,.Proposal_Comment,.Proposal_Review,.Proposal_Merge,.Proposal_Close:
+        return request_proposal(se,kind,id,team,r)
+    case .Watch_Repo: return request_admit(se,kind,id,team,r)
+    case .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,
+         .Refs_Read,.Head_Set,.Head_Retire,.Branch_Move,.Branch_Protect,.Lock_Set,.Lock_Drop,.Holds,.Sources,.Obliterate:
+        return request_refs(se,kind,id,team,r)
+    case .Missing,.Put,.Put_End,.Get,.Packed,.Graph:
+        if !caller_chunks(se) {return false}
+        return request_storage(se,kind,id,team,r,contributor=repo!={} && doc.visibility==.Public && user!={})
     case .Artifact_Set,.Artifact_List,.Artifact_Drop: return request_artifact(se,kind,id,team,r)
-    case .Sweep_Stats: return request_sweep_stats(se,id,team,r)
     case .Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,team,r)
     case .Presence: return request_presence(se,id,team,r)
     }

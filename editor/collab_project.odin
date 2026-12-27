@@ -9,7 +9,7 @@ import "core:thread"
 import "core:time"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
-import "mirai:kai/authority"
+import "mirai:kai/client"
 import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:std/base"
@@ -86,7 +86,7 @@ Collab_Link :: struct {
     previous:^Live_Open, // borrowed until this job joins, before the window releases the old project
     engine,runs,build_root:string, // borrowed from the editor that is joining
     clone_folder:string, // owned (heap): when non-empty, pull the repository locally here before joining
-    team:vcs.Team_Id,
+    server_key:vcs.Key,
     repo:vcs.Repo_Id,
     host:bool,
     node:transport.Key,  // the public key of this end's session
@@ -166,9 +166,14 @@ collab_link_run :: proc(link:^Collab_Link) {
         collab_link_say(link,.Failed,"The Kai device changed. Host the session again.")
         return
     }
+    _,key,valid:=vcs.server_parse(machine.server)
+    if !valid || key!=link.server_key {
+        collab_link_say(link,.Failed,"Log in to this repository's server before sharing")
+        return
+    }
     se:remote.Session
     defer remote.session_close(&se)
-    if e:=remote.machine_connect(&machine,link.team,&se,&link.stop);e!=.None {
+    if e:=remote.machine_connect(&machine,&se,&link.stop);e!=.None {
         collab_link_say(link,.Failed,fmt.tprintf("the team's server: %s",machine.why!=""?machine.why:remote.session_why(&se,e)))
         return
     }
@@ -193,9 +198,12 @@ collab_link_run :: proc(link:^Collab_Link) {
 // there, then hears the server until the session ends.
 @(private)
 collab_link_host :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Session) {
-    if e:=remote.watch(se,link.team);e!=.None {
-        collab_link_say(link,.Failed,fmt.tprintf("the team's server: %s",remote.session_why(se,e)))
-        return
+    team:=kai_repo_team(machine,link.repo)
+    if team=={} || remote.watch(se,team)!=.None {
+        if e:=remote.watch_repo(se,link.repo);e!=.None {
+            collab_link_say(link,.Failed,remote.session_why(se,e))
+            return
+        }
     }
     revision:=link.revision
     if why:=collab_link_open(link,machine,se,revision);why!="" {
@@ -245,17 +253,19 @@ collab_link_host :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
             if at>=0 {link.guests[at]={key=g.key,role=g.role,node=g.node}}
             link.roles_moved+=1
             sync.mutex_unlock(&link.lock)
-        case .Team:
-            o,_,oe:=remote.team_read(se,link.team)
+        case .Team,.Refs:
+            if event.kind==.Refs && event.repo!=link.repo {continue}
+            o,oe:=remote.machine_directory_refresh(machine,se,client.repo_scope(link.repo))
             if oe!=.None {
                 collab_link_say(link,.Failed,remote.session_why(se,oe))
                 return
             }
             sync.mutex_lock(&link.lock)
             for &x in link.guests[:link.guest_count] {
-                x.role=authority.team_repo_peer(&o,link.repo,x.key)?authority.team_repo_role(&o,link.repo,x.key):.None
+                _,_,x.role=collab_device(&o,x.key)
             }
-            link.writes=authority.team_repo_role(&o,link.repo,machine.identity.key)>=.Writer
+            _,_,role:=collab_device(&o,machine.identity.key)
+            link.writes=role>=.Writer
             link.roles_moved+=1
             sync.mutex_unlock(&link.lock)
         }
@@ -267,10 +277,10 @@ collab_link_host :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
 // or why not.
 @(private)
 collab_link_open :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Session,revision:vcs.Revision) -> string {
-    if _,e:=ka.backup(link.s,machine,{team=link.team,repo=link.repo},revision,cancel=&link.stop);e!=.None {
+    if _,e:=ka.backup(link.s,machine,{server=machine.server,repo=link.repo},revision,cancel=&link.stop);e!=.None {
         return fmt.tprintf("the working copy did not go up to the team's server: %s",machine.why!=""?machine.why:vcs.error_text(e))
     }
-    if e:=remote.live_open(se,link.team,link.repo,revision,link.node);e!=.None {
+    if e:=remote.live_open(se,link.repo,revision,link.node);e!=.None {
         return fmt.tprintf("the team's server did not open the session: %s",remote.session_why(se,e))
     }
     sync.mutex_lock(&link.lock)
@@ -289,14 +299,14 @@ collab_link_find :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
         if why!="" {collab_link_say(link,.Failed,why);return}
     } else {
         e:vcs.Error
-        list,e=remote.live_list(se,link.team,link.repo)
+        list,e=remote.live_list(se,link.repo)
         if e!=.None {
             collab_link_say(link,.Failed,e==.Unauthorized?"the live sessions of a repository are for the members of its team with a role in it: ask an admin for one":fmt.tprintf("the team's server: %s",remote.session_why(se,e)))
             return
         }
     }
-    o:authority.Team
-    if link.prepare.host=={} {o,_,_=remote.team_read(se,link.team)}
+    o:remote.Directory
+    if link.prepare.host=={} {o,_=remote.machine_directory_refresh(machine,se,client.repo_scope(link.repo))}
     who:=string(link.who[:link.who_length])
     found:=-1
     matches:=0
@@ -329,11 +339,11 @@ collab_link_find :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
 // both stay connected.
 @(private)
 collab_link_guest :: proc(link:^Collab_Link,se:^remote.Session) {
-    if e:=remote.watch(se,link.team);e!=.None {
+    if e:=remote.watch_repo(se,link.repo);e!=.None {
         collab_link_say(link,.Failed,fmt.tprintf("the team's server: %s",remote.session_why(se,e)))
         return
     }
-    peer,je:=remote.live_join(se,link.team,link.repo,link.host_key,link.node)
+    peer,je:=remote.live_join(se,link.repo,link.host_key,link.node)
     if je!=.None {
         collab_link_say(link,.Failed,fmt.tprintf("the session could not be joined: %s",remote.session_why(se,je)))
         return
@@ -349,7 +359,7 @@ collab_link_guest :: proc(link:^Collab_Link,se:^remote.Session) {
         if e!=.None {return}
         // The server forgets whom it introduced to a host whose watch was restored.
         if event.lost || event.kind==.Sessions && event.repo==link.repo {
-            _,_=remote.live_join(se,link.team,link.repo,link.host_key,link.node)
+            _,_=remote.live_join(se,link.repo,link.host_key,link.node)
         }
     }
 }
@@ -357,17 +367,23 @@ collab_link_guest :: proc(link:^Collab_Link,se:^remote.Session) {
 // Whether the member key is who names: "" anyone, a name, person@device or
 // at least 4 hex digits that begin its key.
 @(private)
-collab_member_named :: proc(o:^authority.Team,key:vcs.Key,who:string) -> bool {
+collab_member_named :: proc(o:^remote.Directory,key:vcs.Key,who:string) -> bool {
     if who=="" {return true}
     digits:[64]u8
     k:=key
     hex:=vcs.hex_text(k[:],digits[:])
     if len(who)>=4 && strings.has_prefix(hex,strings.to_lower(who,context.temp_allocator)) {return true}
+    name,device,role:=collab_device(o,key)
+    return role!=.None && (who==name || who==fmt.tprintf("%s@%s",name,device))
+}
+
+collab_device :: proc(o:^remote.Directory,key:vcs.Key) -> (name,device:string,role:vcs.Role) {
     for m in o.members {
-        if m.key!=key {continue}
-        if who==m.name || who==fmt.tprintf("%s@%s",m.name,m.device) {return true}
+        for d in m.user.devices {
+            if d.key==key && !d.revoked {return m.user.name,d.name,m.role}
+        }
     }
-    return false
+    return
 }
 
 // The host's net.Host admits the keys the server introduced, of a guest of a
@@ -405,7 +421,7 @@ collab_guest_of :: proc(link:^Collab_Link,node:transport.Key) -> (key:vcs.Key,ro
 @(private)
 collab_link_begin :: proc(s:^Session,st:^Collab_State,host:bool) -> bool {
     link:=st.link
-    link^={s=&s.store,team=st.team,repo=st.repo,host=host,node=st.pair.public}
+    link^={s=&s.store,server_key=st.server_key,repo=st.repo,host=host,node=st.pair.public}
     link.revision,link.host_key=st.revision,st.host_key
     return collab_link_start(link)
 }

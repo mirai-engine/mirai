@@ -26,7 +26,7 @@ merge :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string,
     r:=&w.repo
     snapshot_said(w,t) or_return
     target:vcs.Revision
-    taken.from=strings.clone(strings.trim_suffix(name,TEAM_SUFFIX),context.temp_allocator)
+    taken.from=strings.clone(strings.trim_suffix(name,REMOTE_SUFFIX),context.temp_allocator)
     if b:=vcs.view_branch(&r.view,name);b!=nil {
         target=vcs.branch_stands(r,b) or_return
         if target=={} {

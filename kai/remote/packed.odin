@@ -46,12 +46,11 @@ Range_Pass :: struct {
 // Brings those of addresses the server's bucket has into s. What it did not
 // bring is the caller's to ask of the server, as when it fails.
 @(private)
-packed_get :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,addresses:[]store.Hash) -> kai.Error {
+packed_get :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.Hash) -> kai.Error {
     for at:=0;at<len(addresses) && !l.unpacked;at+=kai.WANT_MAX {
         // Asked a part at a time, a URL is read soon after it is signed.
         asked:=addresses[at:min(len(addresses),at+kai.WANT_MAX)]
-        w:=body_make(team)
-        kai.write_value(&w,repo)
+        w:=body_make(repo)
         kai.addresses_write(&w,asked)
         answer:=send(l,.Packed,&w) or_return
         jobs,e:=packed_jobs(answer,asked)

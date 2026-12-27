@@ -8,11 +8,11 @@ import "mirai:store"
 import vcs "mirai:kai"
 
 // What of the machine's store can be brought again is a cache: the files of
-// the published versions no workspace stands on, and of the one a partial
+// the pushed versions no workspace stands on, and of the one a partial
 // workspace stands on those its list leaves out. A clean keeps it under a
-// bound, the versions least lately published first, and nothing else: only a
+// bound, the versions least lately pushed first, and nothing else: only a
 // file that main or a protected branch of a team's repository reaches, which
-// no publish takes away, and that its server says now that it holds. Commits
+// no push takes away, and that its server says now that it holds. Commits
 // and folders stay, so the log, a status and a merge need no server; a
 // restore or a switch brings the files again (files_ensure).
 
@@ -54,7 +54,7 @@ clean :: proc(s:^store.Store,t:^remote.Machine,now:i64,cache:=store.MACHINE_CACH
 Fetched :: struct {
     address:store.Hash,
     size:i64,
-    at:i64,     // ns: when the newest published commit that holds it was written
+    at:i64,     // ns: when the newest pushed commit that holds it was written
     repo:int,   // of the groups
 }
 
@@ -66,9 +66,9 @@ cache_over :: proc(s:^store.Store,t:^remote.Machine,cache_max:i64,cleaned:^Clean
     files:=make([dynamic]Fetched,context.temp_allocator)
     done:=make([dynamic]remote.Link,context.temp_allocator)
     next: for l in remote.machine_links(t) {
-        for x in done {if x.team==l.team && x.repo==l.repo {continue next}}
+        for x in done {if x.server==l.server && x.repo==l.repo {continue next}}
         append(&done,l)
-        group:=remote.machine_tombstones(t,l.team,l.repo)
+        group:=remote.machine_tombstones(t,l.repo)
         group.objects=nil
         first:=len(files)
         if !fetched_files(s,t,l,group.locals,len(groups),&files) {
@@ -113,9 +113,9 @@ cache_over :: proc(s:^store.Store,t:^remote.Machine,cache_max:i64,cleaned:^Clean
 @(private="file")
 fetched_files :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,locals:[]vcs.Repo_Id,group:int,out:^[dynamic]Fetched) -> bool {
     se:remote.Session
-    if team_connect(t,l.team,&se)!=.None {return false}
+    if repo_connect(t,l,&se)!=.None {return false}
     defer remote.session_close(&se)
-    refs,e:=remote.machine_refs_sync(t,&se,l.team,l.repo)
+    refs,e:=remote.machine_refs_sync(t,&se,l.repo)
     if e!=.None {return false}
     lasting:=make([dynamic]vcs.Revision,context.temp_allocator)
     for b in refs.branches {
@@ -155,7 +155,7 @@ fetched_files :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,locals:[]vc
     }
     asked:=make([]store.Hash,len(out)-first,context.temp_allocator)
     for f,i in out[first:] {asked[i]=f.address}
-    lacking,me:=remote.missing(&se,l.team,l.repo,asked)
+    lacking,me:=remote.missing(&se,l.repo,asked)
     if me!=.None {return false}
     // They come in the order asked.
     kept:=first

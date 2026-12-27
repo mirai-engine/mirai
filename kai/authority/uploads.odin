@@ -63,9 +63,9 @@ upload_live :: proc(u:Upload,now:i64) -> bool {
 
 // A repository with no document has no upload under way.
 @(private)
-uploads_load :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,allocator:runtime.Allocator) -> (uploads:Uploads,version:Version,error:Error) {
+uploads_load :: proc(b:Backing,repo:kai.Repo_Id,allocator:runtime.Allocator) -> (uploads:Uploads,version:Version,error:Error) {
     name:[DOC_NAME]u8
-    body,held,e:=load(b,repo_doc("uploads",team,repo,name[:]),.Uploads,allocator)
+    body,held,e:=load(b,repo_doc("uploads",repo,name[:]),.Uploads,allocator)
     if e==.Missing {return {uploads=make([dynamic]Upload,allocator)},{},.None}
     if e!=.None {return {},{},e}
     uploads=uploads_decode(body,allocator) or_return
@@ -74,11 +74,11 @@ uploads_load :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,allocator:runti
 
 // The last upload to end takes the document with it.
 @(private)
-uploads_save :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,uploads:^Uploads,expect:Version,allocator:runtime.Allocator) -> Error {
+uploads_save :: proc(b:Backing,repo:kai.Repo_Id,uploads:^Uploads,expect:Version,allocator:runtime.Allocator) -> Error {
     name:[DOC_NAME]u8
     w:=uploads_encode(uploads,allocator)
     if len(uploads.uploads)==0 {clear(&w.data)}
-    return save(b,repo_doc("uploads",team,repo,name[:]),&w,expect)
+    return save(b,repo_doc("uploads",repo,name[:]),&w,expect)
 }
 
 // --- What a server calls, in allocator, which the caller frees at once.
@@ -86,29 +86,29 @@ uploads_save :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,uploads:^Upload
 // Notes that the device key sends objects to a repository at now (ns): its
 // upload begins, or goes on from when it began; one past its time begins
 // again. Too_Large when the document keeps as many as it may.
-upload_renew :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,key:kai.Key,now:i64,allocator:=context.temp_allocator) -> Error {
+upload_renew :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,now:i64,allocator:=context.temp_allocator) -> Error {
     if key=={} {return .Invalid_Argument}
     for _ in 0..<UPDATE_TRIES {
-        uploads,version:=uploads_load(b,team,repo,allocator) or_return
+        uploads,version:=uploads_load(b,repo,allocator) or_return
         at,found:=place(uploads.uploads[:],key)
         switch {
         case found && upload_live(uploads.uploads[at],now): uploads.uploads[at].renewed=max(uploads.uploads[at].renewed,now)
         case found: uploads.uploads[at]={key,now,now}
         case: insert(&uploads.uploads,at,Upload{key,now,now},UPLOADS_MAX) or_return
         }
-        if e:=uploads_save(b,team,repo,&uploads,version,allocator);e!=.Conflict {return e}
+        if e:=uploads_save(b,repo,&uploads,version,allocator);e!=.Conflict {return e}
     }
     return .Busy
 }
 
 // Ends the upload of the device key: a ref names what it sent.
-upload_end :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,key:kai.Key,allocator:=context.temp_allocator) -> Error {
+upload_end :: proc(b:Backing,repo:kai.Repo_Id,key:kai.Key,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
-        uploads,version:=uploads_load(b,team,repo,allocator) or_return
+        uploads,version:=uploads_load(b,repo,allocator) or_return
         at,found:=place(uploads.uploads[:],key)
         if !found {return .None}
         ordered_remove(&uploads.uploads,at)
-        if e:=uploads_save(b,team,repo,&uploads,version,allocator);e!=.Conflict {return e}
+        if e:=uploads_save(b,repo,&uploads,version,allocator);e!=.Conflict {return e}
     }
     return .Busy
 }
@@ -116,9 +116,9 @@ upload_end :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,key:kai.Key,alloc
 // When (ns) the oldest upload of a repository that still goes on at now
 // began: what was written since then a sweep keeps. 0 with none. Those past
 // their time leave the document.
-uploads_since :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,now:i64,allocator:=context.temp_allocator) -> (since:i64,error:Error) {
+uploads_since :: proc(b:Backing,repo:kai.Repo_Id,now:i64,allocator:=context.temp_allocator) -> (since:i64,error:Error) {
     for _ in 0..<UPDATE_TRIES {
-        uploads,version:=uploads_load(b,team,repo,allocator) or_return
+        uploads,version:=uploads_load(b,repo,allocator) or_return
         since=0
         ended:=0
         #reverse for u,i in uploads.uploads {
@@ -130,7 +130,7 @@ uploads_since :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,now:i64,alloca
             ended+=1
         }
         if ended==0 {return since,.None}
-        if e:=uploads_save(b,team,repo,&uploads,version,allocator);e!=.Conflict {return since,e}
+        if e:=uploads_save(b,repo,&uploads,version,allocator);e!=.Conflict {return since,e}
     }
     return 0,.Busy
 }

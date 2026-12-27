@@ -136,6 +136,7 @@ live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
     context.allocator=runtime.heap_allocator()
     if l.library.handle!=nil {application.project_library_unload(&l.library,l.allocator)}
     live_build_release(l)
+    delete(l.link.server)
     delete(l.cloned_root)
     l.cloned_root=""
     if next!=nil {
@@ -169,6 +170,7 @@ live_prepare :: proc(
     if e!=nil {return .Working}
     l.started,l.stage=started,started
     l.link,l.at,l.network=link,at,network
+    l.link.server=strings.clone(link.server,runtime.heap_allocator())
     l.host,l.revision,l.kept=host,revision,kept
     l.allocator=s.libraries.allocator
     l.in_place=s.live!=nil && s.live.lock.held && s.live.root==s.project_root &&
@@ -181,7 +183,8 @@ live_prepare :: proc(
     l.name=c.name
     job,err:=new(Collab_Link)
     if err!=nil {live_dispose(l);return .Working}
-    job.s,job.team,job.repo,job.prepare=&s.store,link.team,link.repo,l
+    _,job.server_key,_=vcs.server_parse(link.server)
+    job.s,job.repo,job.prepare=&s.store,link.repo,l
     job.previous=s.live
     if job.previous==nil && same_project {
         job.seed=live_export_source(s)

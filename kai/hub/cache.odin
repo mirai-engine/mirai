@@ -95,7 +95,7 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Rea
             }
         }
         if _,why,disk:=upload_room(sv,team,.Cache);why!=.None {
-            return refuse(se,id,why,why==.Full?full_why(sv,.Cache,disk):"the server could not measure the cache: check its disk")
+            return refuse(se,id,why,why==.Full?full_why(sv,team,.Cache,disk):"the server could not measure the cache: check its disk")
         }
         k,refusal:=store_take(sv,team,kai.CACHE)
         if k==nil {return refuse_store(se,id,refusal)}

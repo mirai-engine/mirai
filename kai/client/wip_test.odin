@@ -20,18 +20,18 @@ teamed_second :: proc(t:^testing.T,y:^Teamed_Solo,b:^Solo) -> bool {
     if !testing.expect_value(t,e,store.Error.None) {return false}
     if !testing.expect_value(t,remote.machine_open(&b.m,&b.s),vcs.Error.None) {return false}
     remote.machine_profile_set(&b.m,"Bo","desk")
-    invite,ie:=remote.machine_invite(&y.x.m,y.link.team,.Writer,"Bo")
+    invite,ie:=remote.machine_invite_make(&y.x.m,team_scope(y.team),.Writer,label="Bo")
     testing.expect_value(t,ie,vcs.Error.None)
-    if _,je:=remote.machine_join(&b.m,invite);!testing.expectf(t,je==.None,"join: %s",b.m.why) {return false}
+    if _,je:=test_join(&b.m,y.x.m.server,invite);!testing.expectf(t,je==.None,"join: %s",b.m.why) {return false}
     b.root=strings.concatenate({folder,"/game"},context.temp_allocator)
-    _,ce:=project_clone_folder(&b.s,&b.m,b.root,y.link.team,y.link.repo)
+    _,ce:=project_clone_folder(&b.s,&b.m,b.root,y.link.repo)
     if !testing.expectf(t,ce==.None,"clone: %s",b.m.why) {return false}
     return testing.expect_value(t,project_open(&b.p,b.root,&b.s),vcs.Error.None)
 }
 
-@(private="file")
+@(private)
 kept_refs :: proc(y:^Teamed_Solo) -> authority.Refs {
-    refs,_:=authority.refs_kept(y.sv.backing,y.link.team,y.link.repo)
+    refs,_:=authority.refs_kept(y.sv.backing,y.link.repo)
     return refs
 }
 
@@ -110,7 +110,7 @@ uncommitted_work_goes_to_another_machine_and_an_undo_takes_it_back :: proc(t:^te
     testing.expect(t,e==.None && read_text(b.root,"a.txt")==OTHER && len(b.p.workspace.state.conflicts)==0)
 
     // Its commit takes the place of the backup, and work over a commit nobody
-    // published is not torn from it.
+    // pushed is not torn from it.
     committed:=solo_commit(t,a,"committed")
     l,line,pending:=backup_pending(&a.s,&a.m,a.root)
     testing.expect(t,pending && line==committed)
@@ -123,9 +123,9 @@ uncommitted_work_goes_to_another_machine_and_an_undo_takes_it_back :: proc(t:^te
     before:=vcs.repo_working(&b.p.workspace.repo)
     _,e=wip_pull(&b.p,&b.m,"Ana@laptop",nil)
     testing.expectf(t,e==.Stale && strings.contains(b.m.why,"pull") && vcs.repo_working(&b.p.workspace.repo)==before,"%v %s",e,b.m.why)
-    _,_,e=publish(&a.p,&a.m,{closing="published"},nil)
+    _,_,e=push(&a.p,&a.m,{closing="pushed"},nil)
     refs=kept_refs(&y)
-    testing.expectf(t,e==.None && len(refs.heads)==0,"what is published is backed up by its branch: %v %d",e,len(refs.heads))
+    testing.expectf(t,e==.None && len(refs.heads)==0,"what is pushed is backed up by its branch: %v %d",e,len(refs.heads))
 }
 
 // A name of a branch finds no uncommitted work and none of a branch hides a
@@ -153,9 +153,9 @@ uncommitted_work_is_no_branch_and_no_commit :: proc(t:^testing.T) {
     testing.expectf(t,e==.None,"its commits: %s",b.m.why)
     // A branch another program named as the machine is.
     se:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&a.m,l.team,&se),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&a.m,&se),vcs.Error.None) {return}
     defer remote.session_close(&se)
-    _,e=remote.branch_move(&se,l.team,l.repo,"Ana@laptop",{},y.first)
+    _,e=remote.branch_move(&se,l.repo,"Ana@laptop",{},y.first)
     testing.expect_value(t,e,vcs.Error.None)
     write(t,a.root,"a.txt","ANA\n")
     _,_,e=wip_push(&a.p,&a.m)
@@ -187,8 +187,8 @@ a_push_of_no_changes_ends_the_older_ones :: proc(t:^testing.T) {
         refs:=kept_refs(&y)
         testing.expect_value(t,len(refs.heads),1)
         for ended in ([]int{1,0}) {
-            revision,published,pe:=wip_push(&x.p,&x.m)
-            testing.expectf(t,pe==.None && revision=={} && published.ended==ended,"committed %v: %d ended, %v %s",committed,published.ended,pe,x.m.why)
+            revision,pushed,pe:=wip_push(&x.p,&x.m)
+            testing.expectf(t,pe==.None && revision=={} && pushed.ended==ended,"committed %v: %d ended, %v %s",committed,pushed.ended,pe,x.m.why)
         }
         refs=kept_refs(&y)
         testing.expectf(t,committed?len(refs.heads)==1 && refs.heads[0].target==made:len(refs.heads)==0,"committed %v: %d heads",committed,len(refs.heads))
@@ -207,26 +207,26 @@ uncommitted_work_of_a_merge_comes_to_a_partial_workspace :: proc(t:^testing.T) {
     LINES :: "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
     for path in ([]string{"in/a.txt","out/b.txt"}) {write(t,a.root,path,LINES)}
     write(t,a.root,"out/a.txt","1\n2\n3\n4\n5\n6\nseven\n8\n9\n") // the bytes of no other file, which a store would share
-    base,_,e:=publish(&a.p,&a.m,{closing="files"},nil)
-    testing.expectf(t,e==.None,"publish: %s",a.m.why)
+    base,_,e:=push(&a.p,&a.m,{closing="files"},nil)
+    testing.expectf(t,e==.None,"push: %s",a.m.why)
     edited :: proc(line,by:string) -> string {
         text,_:=strings.replace(LINES,line,by,1,context.temp_allocator)
         return text
     }
-    // Two commits apart, both published, and the working copy merges them.
+    // Two commits apart, both pushed, and the working copy merges them.
     other:=solo_commit_of(t,a,"out/a.txt","one\n2\n3\n4\n5\n6\nseven\n8\n9\n")
-    _,_,e=publish(&a.p,&a.m,{},nil)
-    testing.expectf(t,e==.None,"publish: %s",a.m.why)
+    _,_,e=push(&a.p,&a.m,{},nil)
+    testing.expectf(t,e==.None,"push: %s",a.m.why)
     testing.expect_value(t,branch_new(&a.p,&a.m,"side"),vcs.Error.None)
     _,e=working_new(&a.p.workspace,{base},"",nil)
     testing.expect_value(t,e,vcs.Error.None)
     mine:=solo_commit_of(t,a,"out/a.txt","1\n2\n3\n4\n5\n6\nseven\n8\nnine\n")
-    // The other machine takes their merge as it was published, so it has the
+    // The other machine takes their merge as it was pushed, so it has the
     // files of neither side of it nor of where they part.
     _,e=working_new(&a.p.workspace,{other,mine},"",nil)
     testing.expect_value(t,e,vcs.Error.None)
-    _,_,e=publish(&a.p,&a.m,{closing="merged"},nil)
-    testing.expectf(t,e==.None,"publish: %s",a.m.why)
+    _,_,e=push(&a.p,&a.m,{closing="merged"},nil)
+    testing.expectf(t,e==.None,"push: %s",a.m.why)
     b:Solo
     defer solo_close(&b)
     if !teamed_second(t,&y,&b) {return}
@@ -293,7 +293,7 @@ watcher_run :: proc(w:^Watcher) {
     },w,&w.cancel)
 }
 
-// A watch tells what another machine publishes and backs up as it does, ends at
+// A watch tells what another machine pushes and backs up as it does, ends at
 // the first with once, and without it when it is told to.
 @(test)
 a_watch_tells_what_moves :: proc(t:^testing.T) {
@@ -313,14 +313,14 @@ a_watch_tells_what_moves :: proc(t:^testing.T) {
         for i:=0;i<50 && !(sync.atomic_load(&w.branch)>0 && (once || sync.atomic_load(&w.backup)>0));i+=1 {
             write(t,a.root,"a.txt",strings.repeat("x",i+1+int(once)*100,context.temp_allocator))
             e:vcs.Error
-            if i%2==0 {_,_,e=publish(&a.p,&a.m,{closing="moved"},nil)} else if !once {_,_,e=wip_push(&a.p,&a.m)}
+            if i%2==0 {_,_,e=push(&a.p,&a.m,{closing="moved"},nil)} else if !once {_,_,e=wip_push(&a.p,&a.m)}
             testing.expectf(t,e==.None,"%d: %s",i,a.m.why)
             for _ in 0..<20 {
                 if once?thread.is_done(worker):sync.atomic_load(i%2==0?&w.branch:&w.backup)>0 {break}
                 time.sleep(20*time.Millisecond)
             }
         }
-        testing.expectf(t,sync.atomic_load(&w.branch)>0,"once %v: a publish is told",once)
+        testing.expectf(t,sync.atomic_load(&w.branch)>0,"once %v: a push is told",once)
         if !once {
             testing.expect(t,sync.atomic_load(&w.backup)>0,"a backup is told")
             sync.atomic_store(&w.cancel,true)
@@ -356,9 +356,9 @@ uncommitted_code_of_a_nexus_change_goes_as_work :: proc(t:^testing.T) {
     _,e:=snapshot_authored(&a.p.workspace,nil,{code})
     testing.expect_value(t,e,vcs.Error.None)
     for _ in 0..<2 {
-        revision,published,pe:=wip_push(&a.p,&a.m)
+        revision,pushed,pe:=wip_push(&a.p,&a.m)
         refs:=kept_refs(&y)
-        testing.expectf(t,pe==.None && revision!={} && published.ended==0 && len(refs.heads)==1,"push: %v %v %d %s",pe,published,len(refs.heads),a.m.why)
+        testing.expectf(t,pe==.None && revision!={} && pushed.ended==0 && len(refs.heads)==1,"push: %v %v %d %s",pe,pushed,len(refs.heads),a.m.why)
     }
     for up_to_date in ([]bool{false,true}) {
         pulled,pe:=wip_pull(&b.p,&b.m,wip_name(&a.p,&a.m),nil)
@@ -419,7 +419,7 @@ uncommitted_work_is_found_by_the_key_of_its_machine :: proc(t:^testing.T) {
     // The working copy goes on elsewhere with nothing in it: the older backup is of other changes.
     _,e=working_new(&a.p.workspace,{y.first},"",nil)
     testing.expect_value(t,e,vcs.Error.None)
-    published:Published
-    revision,published,e=wip_push(&a.p,&a.m)
-    testing.expectf(t,e==.None && revision=={} && published.ended==0 && published.left==1,"%v %v",e,published)
+    pushed:Pushed
+    revision,pushed,e=wip_push(&a.p,&a.m)
+    testing.expectf(t,e==.None && revision=={} && pushed.ended==0 && pushed.left==1,"%v %v",e,pushed)
 }

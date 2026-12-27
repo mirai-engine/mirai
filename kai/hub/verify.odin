@@ -85,7 +85,7 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
     mem.dynamic_arena_init(&scratch,sv.allocator,sv.allocator)
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
-    // A server writes its first document when its first team is made: until
+    // A server writes its first document on the first registration. Until
     // then its folder holds its key, and nothing to check.
     held:=false
     for part in ([2]string{"state",KEY_FILE}) {held||=os.exists(strings.concatenate({root,"/",part},context.temp_allocator))}
@@ -109,29 +109,48 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
         }
         append(places,Verify_Place{{team,repo},objects})
     }
-    listed,e:=authority.teams_list(sv.backing)
-    if e!=.None {problem(&v,"the teams of the server do not list: %s",authority.error_text(e))}
-    stores,whole:=stores_kept(sv)
-    if !whole {problem(&v,"the stores of the server do not list")}
-    teams:=make([dynamic]kai.Team_Id,context.temp_allocator)
-    append(&teams,..listed)
-    for s in stores {
-        if !slice.contains(teams[:],s.team) {append(&teams,s.team)}
-    }
-    for team in teams {
-        // A team whose document is gone or does not decode still has all that is kept of it checked.
-        o,oe:=authority.team_read(sv.backing,team)
-        if oe!=.None {problem(&v,"team %s: its document does not read: %s",id_text(team),authority.error_text(oe))}
-        for r in o.repos {add(&places,team,r.id,true)}
-        kept,ke:=authority.repos_kept(sv.backing,team)
-        if ke!=.None {problem(&v,"team %s: the documents of its repositories do not list: %s",id_text(team),authority.error_text(ke))}
-        // What the team does not list it took out, unless nothing says what it lists.
-        for r in kept {add(&places,team,r,oe!=.None)}
-        for s in stores {
-            if s.team==team && s.repo!=kai.CACHE {add(&places,team,s.repo,oe!=.None)}
+    catalog,e:=authority.catalog_read(sv.backing)
+    if e!=.None {problem(&v,"catalog: %s",authority.error_text(e))}
+    devices:=make(map[kai.Key]kai.Principal_Id,context.temp_allocator)
+    invites:=make(map[[32]u8]authority.Invite_Scope,context.temp_allocator)
+    for h in catalog.handles {
+        team:=kai.Team_Id(h.owner.id)
+        if h.owner.kind==.User {
+            u,ue:=authority.user_read(sv.backing,kai.Principal_Id(team))
+            if ue!=.None || !strings.equal_fold(u.handle,h.handle_lower) {problem(&v,"user %s: inconsistent catalog entry (%v)",h.handle_lower,ue)}
+            for d in u.devices {devices[d.key]=u.id}
+        } else {
+            o,oe:=authority.team_read(sv.backing,team)
+            if oe!=.None {problem(&v,"team %s: its document does not read: %s",id_text(team),authority.error_text(oe))}
+            else if !strings.equal_fold(o.handle,h.handle_lower) {problem(&v,"team %s: inconsistent catalog entry",id_text(team))}
+            for i in o.invites {invites[i.hash]={.Team,h.owner.id}}
         }
         add(&places,team,kai.CACHE,true)
     }
+    for r in catalog.repos {
+        x,re:=authority.repo_read(sv.backing,r.repo_id)
+        if re!=.None || x.owner!=r.owner || !strings.equal_fold(x.name,r.name_lower) {problem(&v,"repo %s: inconsistent catalog entry (%v)",id_text(r.repo_id),re)}
+        for i in x.invites {invites[i.hash]={.Repo,([16]u8)(r.repo_id)}}
+        add(&places,kai.Team_Id(r.owner.id),r.repo_id,true)
+    }
+    for d in catalog.devices {
+        if devices[d.key]!=d.user_id {problem(&v,"catalog: inconsistent device of user %s",id_text(d.user_id))}
+        delete_key(&devices,d.key)
+    }
+    for i in catalog.invites {
+        if invites[i.code_hash]!=(authority.Invite_Scope{i.scope_kind,i.scope_id}) {problem(&v,"catalog: inconsistent invite for %s",id_text(i.scope_id))}
+        delete_key(&invites,i.code_hash)
+    }
+    if len(devices)+len(invites)>0 {problem(&v,"catalog: %d devices and %d invites missing",len(devices),len(invites))}
+    kept,ke:=authority.repos_kept(sv.backing)
+    if ke!=.None {problem(&v,"repository documents do not list: %v",ke)}
+    for r in kept {
+        x,re:=authority.repo_read(sv.backing,r)
+        add(&places,kai.Team_Id(x.owner.id),r,re!=.Missing)
+    }
+    stores,whole:=stores_kept(sv)
+    if !whole {problem(&v,"the stores of the server do not list")}
+    for p in stores {add(&places,p.team,p.repo,p.team!={})}
     for p in places {
         free_all(context.temp_allocator)
         verify_store(&v,p)
@@ -152,19 +171,36 @@ verify_store :: proc(v:^Verify,p:Verify_Place) {
     team,repo:=p.team,p.repo
     what:=repo==kai.CACHE?fmt.tprintf("team %s cache",id_text(team)):fmt.tprintf("team %s repository %s",id_text(team),id_text(repo))
     refs:authority.Refs
+    solutions:[]kai.Revision
     if repo!=kai.CACHE {
         e:authority.Error
-        if refs,e=authority.refs_kept(sv.backing,team,repo);e!=.None {problem(v,"%s: its refs do not read: %s",what,authority.error_text(e))}
-        if _,ue:=authority.uploads_kept(sv.backing,team,repo);ue!=.None {problem(v,"%s: its uploads do not read: %s",what,authority.error_text(ue))}
-        if _,ae:=authority.artifacts_kept(sv.backing,team,repo);ae!=.None {problem(v,"%s: its artifacts do not read: %s",what,authority.error_text(ae))}
+        if refs,e=authority.refs_kept(sv.backing,repo);e!=.None {problem(v,"%s: its refs do not read: %s",what,authority.error_text(e))}
+        if _,ue:=authority.uploads_kept(sv.backing,repo);ue!=.None {problem(v,"%s: its uploads do not read: %s",what,authority.error_text(ue))}
+        if _,ae:=authority.artifacts_kept(sv.backing,repo);ae!=.None {problem(v,"%s: its artifacts do not read: %s",what,authority.error_text(ae))}
+        pe:authority.Error
+        if solutions,pe=authority.proposal_tips(sv.backing,repo);pe!=.None {problem(v,"%s: its proposals do not read: %s",what,authority.error_text(pe))}
         if e!=.None || !p.objects {return}
+    }
+    if repo!=kai.CACHE {
+        root:=team_store_root(sv,team,repo,true)
+        if os.is_dir(root) {
+            verify_objects(v,p,root,fmt.tprintf("%s private",what),authority.Refs{private_overlay=refs.private_overlay})
+        } else if refs.private_overlay!={} {problem(v,"%s: private store is gone",what)}
+        refs.private_overlay={}
     }
     // A store nothing was written to is not made, and then no ref names anything.
     if !store_exists(sv,team,repo) {
-        if len(refs.branches)+len(refs.heads)>0 {problem(v,"%s: its refs name objects and its store is gone",what)}
+        if len(refs.branches)+len(refs.heads)+len(solutions)>0 {problem(v,"%s: its refs name objects and its store is gone",what)}
         return
     }
-    s,se:=store.open(team_store_root(sv,team,repo),sv.allocator)
+    verify_objects(v,p,team_store_root(sv,team,repo),what,refs,solutions)
+}
+
+@(private)
+verify_objects :: proc(v:^Verify,p:Verify_Place,root,what:string,roots:authority.Refs,solutions:[]kai.Revision=nil) {
+    team,repo:=p.team,p.repo
+    refs:=roots
+    s,se:=store.open(root,v.sv.allocator)
     if se!=.None {
         problem(v,"%s: its store does not open: %s",what,store.error_text(se))
         return
@@ -175,6 +211,8 @@ verify_store :: proc(v:^Verify,p:Verify_Place) {
     span:=kai.span_make()
     oe:authority.Error
     if span.obliterated,oe=authority.refs_obliterated(&refs);oe!=.None {problem(v,"%s: %s",what,authority.error_text(oe))}
+    if refs.private_overlay!={} {verify_ref(v,&c,&span,what,"overlay",refs.private_overlay)}
+    for tip in solutions {verify_ref(v,&c,&span,what,"open solution",tip)}
     for b in refs.branches {verify_ref(v,&c,&span,what,b.name,b.target)}
     for h in refs.heads {verify_ref(v,&c,&span,what,fmt.tprintf("head %s",id_text(h.key)),h.target)}
     if repo==kai.CACHE {

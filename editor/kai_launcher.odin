@@ -36,7 +36,7 @@ projects_location_build :: proc(s:^Session) {
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(LAUNCHER_ROW_HEIGHT),gap=12,align_y=.Center}) {
         location:=strings.trim_space(string(p.location[:p.location_length]))
         ui.icon(ctx,ui.icon_user(u8(User_Icon.Folder)),ui.tone(ctx,"text_muted"),16)
-        launcher_identity(ctx,"Team project folder",projects_path_shown(p,location),
+        launcher_identity(ctx,"Project download folder",projects_path_shown(p,location),
                           title_size=ui.metric(ctx,"font"))
         if launcher_button(ctx,ui.id(ctx,"projects_location"),{label="Change",variant="field",
            height=30,disabled=busy,tip=location}).clicked {
@@ -45,20 +45,20 @@ projects_location_build :: proc(s:^Session) {
     }
 }
 
-// Publishes a local team-linked project to main from the Launcher, as a job.
-kai_launcher_publish :: proc(s:^Session,folder:string) {
-    if message:=kai_job_start(s,{kind=.Publish_Folder,folder=folder});message!="" {notify(s,message)}
+// Pushes a local team-linked project to main from the Launcher, as a job.
+kai_launcher_push :: proc(s:^Session,folder:string) {
+    if message:=kai_job_start(s,{kind=.Push_Folder,folder=folder});message!="" {notify(s,message)}
 }
 
 // Launcher notifications omit addresses, commit IDs and paths. Keep the full job reply for RPC.
 @(private)
 projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
     if s.projects==nil || !s.projects.shown {return ""}
-    if j.kind!=.Clone && j.kind!=.Publish_Folder && j.kind!=.Pull_Folder {return ""}
+    if j.kind!=.Clone && j.kind!=.Push_Folder && j.kind!=.Pull_Folder {return ""}
     switch sync.atomic_load(&j.state) {
     case .Done:
         if j.kind==.Clone {return fmt.tprintf("%s is ready to open",string(j.name[:j.name_length]))}
-        if j.kind==.Publish_Folder {return "Changes published to the team"}
+        if j.kind==.Push_Folder {return "Changes pushed to the team"}
         if j.conflicts>0 {
             return j.offline?"Offline. Open the project to resolve conflicts in your local copy.":
                              "Open the project to resolve conflicts in the downloaded changes."
@@ -67,10 +67,10 @@ projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
         return "Project is up to date"
     case .Failed:
         switch j.reason {
-        case .Stale: return "Pull the latest team changes before publishing."
+        case .Stale: return "Pull the latest team changes before pushing."
         case .Offline: return "Can't reach the team. Check your connection and try again."
         case .Unauthorized: return "This device needs access. Contact a team administrator."
-        case .Conflicts: return "Open the project to resolve conflicts before publishing."
+        case .Conflicts: return "Open the project to resolve conflicts before pushing."
         case .None,.Locked,.Other:
         }
     case .Idle,.Running,.Ended,.Cancelled:
@@ -79,11 +79,11 @@ projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
 }
 
 // A local workspace can be outside the default download folder or have another name.
-projects_repository_local :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View) -> ^Projects_Row {
+projects_repository_local :: proc(s:^Session,x:^ka.Repo_View) -> ^Projects_Row {
     p:=s.projects
     if p==nil || !x.linked {return nil}
     for &row in p.rows[:p.local_count] {
-        if row.link.team==o.id && row.link.repo==x.id && !row.missing {return &row}
+        if row.link.repo==x.id && !row.missing {return &row}
     }
     return nil
 }
@@ -91,49 +91,46 @@ projects_repository_local :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View) ->
 projects_team_rows :: proc(s:^Session,needle:string) -> (shown:bool) {
     if s.kai==nil || s.kai.team==nil {return}
     ctx,t:=s.gui.ctx,s.kai.team
-    for &o,oi in t.view.teams {
-        for &x,ri in o.repos {
-            if !projects_unpulled(s,&o,&x) {continue}
-            if needle!="" && !base.contains_fold(x.name,needle) &&
-               !base.contains_fold(o.name,needle) {continue}
-            shown=true
-            ui.id_push(ctx,ui.id(ctx,"team_repo",oi*1024+ri))
-            projects_repository_card(s,&o,&x,t.view.servers[oi].state==.Offline)
-            ui.id_pop(ctx)
-        }
+    for &r,i in t.view.repositories {
+        if !projects_unpulled(s,&r.repo) {continue}
+        if needle!="" && !base.contains_fold(r.repo.name,needle) &&
+           !base.contains_fold(r.owner,needle) {continue}
+        shown=true
+        ui.id_push(ctx,ui.id(ctx,"remote_repo",i))
+        projects_repository_card(s,r.owner,&r.repo,r.offline)
+        ui.id_pop(ctx)
     }
     return
 }
 
 @(private="file")
-projects_unpulled :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View) -> bool {
-    return projects_repository_local(s,o,x)==nil || projects_pulling(s.kai.team,o,x)
+projects_unpulled :: proc(s:^Session,x:^ka.Repo_View) -> bool {
+    return projects_repository_local(s,x)==nil || projects_pulling(s.kai.team,x)
 }
 
 // Whether the job pulls a repository into a folder, or failed or was cancelled at it.
 @(private="file")
-projects_pulling :: proc(t:^Kai_Team,o:^ka.Team_View,x:^ka.Repo_View) -> bool {
+projects_pulling :: proc(t:^Kai_Team,x:^ka.Repo_View) -> bool {
     j:=&t.job
-    return j.kind==.Clone && sync.atomic_load(&j.state)!=.Done && j.team==o.id && j.repo==x.id
+    return j.kind==.Clone && sync.atomic_load(&j.state)!=.Done && j.repo==x.id
 }
 
-// How many repositories of the teams this machine has not pulled.
+// How many repositories this machine has not pulled.
 projects_unpulled_count :: proc(s:^Session) -> int {
     if s.kai==nil || s.kai.team==nil {return 0}
     t:=s.kai.team
     n:=0
-    for r in t.view.repositories {
-        o:=&t.view.teams[r.team]
-        if projects_unpulled(s,o,&o.repos[r.repo]) {n+=1}
+    for &r in t.view.repositories {
+        if projects_unpulled(s,&r.repo) {n+=1}
     }
     return n
 }
 
 // Pull of a repository into the folder of the location, or Open once it is
 // pulled there; disabled, it says why on hover.
-kai_repo_pull_button :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View,id:ui.Id,height:f32) {
+kai_repo_pull_button :: proc(s:^Session,x:^ka.Repo_View,id:ui.Id,height:f32) {
     ctx:=s.gui.ctx
-    if row:=projects_repository_local(s,o,x);row!=nil {
+    if row:=projects_repository_local(s,x);row!=nil {
         folder:=base.text_get(row.path[:])
         if launcher_button(ctx,id,{label="Open",variant="field",height=height,
            tip=fmt.tprintf("Open %s",folder)}).clicked {
@@ -141,32 +138,32 @@ kai_repo_pull_button :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View,id:ui.Id
         }
         return
     }
-    folder:=kai_clone_folder(s,o.id,x.id,x.name)
+    folder:=kai_clone_folder(s,x.id,x.name)
     why:=""
     switch {
-    case x.main_state==.Unpublished: why="This project hasn't been published yet"
-    case folder=="": why="Choose a team project folder in Settings"
+    case x.main_state==.Unpushed: why="This project hasn't been pushed yet"
+    case folder=="": why="Choose a project folder in Settings"
     case kai_job_busy(&s.kai.team.job): why="Wait for the current transfer or cancel it"
     case s.projects!=nil && (projects_opening(s.projects) || s.projects.next): why="A project is opening"
     }
     tip:=why if why!="" else fmt.tprintf("Download to %s",folder)
     if launcher_icon_button(ctx,id,.Import,"Download",size=height,tip=tip,disabled=why!="").clicked {
-        kai_ask(s,"kai.clone",`{{"team":%s,"repository":%s,"folder":%s}}`,kai_quote(team_hex(o.id)),kai_quote(x.name),kai_quote(folder))
+        kai_ask(s,"kai.clone",`{{"repository":%s,"folder":%s}}`,kai_quote(ka.hex(x.id[:])),kai_quote(folder))
     }
 }
 
-// One team project with its download progress and recovery actions.
+// One remote project with its download progress and recovery actions.
 @(private="file")
-projects_repository_card :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View,offline:bool) {
+projects_repository_card :: proc(s:^Session,owner:string,x:^ka.Repo_View,offline:bool) {
     ctx,t:=s.gui.ctx,s.kai.team
     j:=&t.job
-    pulling:=projects_pulling(t,o,x)
+    pulling:=projects_pulling(t,x)
     running,failed:=pulling && kai_job_busy(j),pulling && !kai_job_busy(j)
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding={0,0,0,5}}) {
         launcher_cover(ctx,1.7,1,{},.Cube,fluid=true)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(29),align_y=.Center,padding={0,9,0,0}}) {
             projects_card_title(ctx,x.name)
-            if !running {kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),28)}
+            if !running {kai_repo_pull_button(s,x,ui.id(ctx,"repository_pull"),28)}
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(pulling?28:23),align_y=.Center,gap=7}) {
             if running {
@@ -186,11 +183,11 @@ projects_repository_card :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View,offl
                 }
             } else {
                 if ui.box(ctx,{width=ui.FIT,height=ui.fixed(22),padding={3,0,3,0},gap=4,align_y=.Center}) {
-                    projects_team_label(ctx,o.name,LAUNCHER_BODY)
+                    projects_team_label(ctx,owner,LAUNCHER_BODY)
                 }
                 detail:=""
                 if offline {detail="Offline"}
-                else if x.main_state==.Unpublished {detail="Not published yet"}
+                else if x.main_state==.Unpushed {detail="Not pushed yet"}
                 else if bytes,sized:=x.size.?;sized {detail=base.bytes_text(bytes)}
                 projects_card_detail(ctx,detail,true)
             }
@@ -198,9 +195,9 @@ projects_repository_card :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View,offl
     }
 }
 
-// Whether the job publishes or pulls the project of folder, no editor holding it.
+// Whether the job pushes or pulls the project of folder, no editor holding it.
 kai_job_on_folder :: proc(s:^Session,folder:string) -> bool {
     if s.kai==nil || s.kai.team==nil {return false}
     j:=&s.kai.team.job
-    return (j.kind==.Publish_Folder || j.kind==.Pull_Folder) && kai_job_busy(j) && project.path_same(string(j.folder[:j.folder_length]),folder)
+    return (j.kind==.Push_Folder || j.kind==.Pull_Folder) && kai_job_busy(j) && project.path_same(string(j.folder[:j.folder_length]),folder)
 }

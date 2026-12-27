@@ -20,11 +20,11 @@ Artifact_View :: struct {
     keep_count,keep_days:u16, // 0: any number, and for ever
 }
 
-// Asks the team's server of the workspace's repository.
+// Asks the server of the workspace's repository.
 @(private="file")
 project_connect :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,cancel:^bool) -> (l:remote.Link,error:vcs.Error) {
     l=project_of(p,t) or_return
-    return l,team_connect(t,l.team,se,cancel)
+    return l,repo_connect(t,l,se,cancel)
 }
 
 // The builds recorded of the commit text names ("": of every commit) for
@@ -35,9 +35,9 @@ artifacts :: proc(p:^Project,t:^remote.Machine,commit,platform,label:string,out:
     se:remote.Session
     l:=project_connect(p,t,&se,cancel) or_return
     defer remote.session_close(&se)
-    records,e:=remote.artifact_list(&se,l.team,l.repo,of,platform,label,context.temp_allocator)
+    records,e:=remote.artifact_list(&se,l.repo,of,platform,label,context.temp_allocator)
     if e!=.None {return remote.machine_said(t,&se,e)}
-    o,_,_:=remote.machine_team(t,l.team)
+    o:=repo_directory(t,l.repo)
     for &x in records {
         v:=Artifact_View{revision=x.commit,size=x.size,at=x.created_at,keep_count=x.keep_count,keep_days=x.keep_days,digest=hex(x.digest[:],allocator)}
         v.commit,_=move_commit(p.workspace.repo.s,x.commit,allocator)
@@ -51,7 +51,7 @@ artifacts :: proc(p:^Project,t:^remote.Machine,commit,platform,label:string,out:
 
 // Records the file at path as the build of the commit text names, in place of
 // the one of its platform and label: its digest and size, never its bytes.
-// The server has the commit first (a publish or a backup sends it).
+// The server has the commit first (a push or a backup sends it).
 // keep_count, keep_days: how many of its platform and label stay, and how long (0: all, for ever).
 artifact_record :: proc(p:^Project,t:^remote.Machine,commit,path,platform,label:string,keep_count,keep_days:u16,cancel:^bool=nil) -> (made:authority.Artifact_Record,error:vcs.Error) {
     made={platform=platform,label=label,keep_count=keep_count,keep_days=keep_days}
@@ -64,7 +64,7 @@ artifact_record :: proc(p:^Project,t:^remote.Machine,commit,path,platform,label:
     se:remote.Session
     l:=project_connect(p,t,&se,cancel) or_return
     defer remote.session_close(&se)
-    e:=remote.artifact_set(&se,l.team,l.repo,made)
+    e:=remote.artifact_set(&se,l.repo,made)
     return made,remote.machine_said(t,&se,e)
 }
 
@@ -76,7 +76,7 @@ artifact_drop :: proc(p:^Project,t:^remote.Machine,commit,platform,label:string,
     defer remote.session_close(&se)
     e:vcs.Error
     n:int
-    n,e=remote.artifact_drop(&se,l.team,l.repo,of,platform,label)
+    n,e=remote.artifact_drop(&se,l.repo,of,platform,label)
     return n>0,remote.machine_said(t,&se,e)
 }
 
@@ -102,7 +102,7 @@ file_digest :: proc(path:string) -> (digest:[32]u8,size:i64,ok:bool) {
 // at is zero when the server swept none since it started.
 server_stats :: proc(t:^remote.Machine,team:vcs.Team_Id,cancel:^bool=nil) -> (stats:vcs.Sweep_Stats,error:vcs.Error) {
     se:remote.Session
-    team_connect(t,team,&se,cancel) or_return
+    remote.machine_connect(t,&se,cancel) or_return
     defer remote.session_close(&se)
     e:vcs.Error
     stats,e=remote.sweep_stats(&se,team)

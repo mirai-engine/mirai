@@ -20,6 +20,7 @@ Read_Job :: struct {
     id:u32,
     team:kai.Team_Id,
     repo:kai.Repo_Id,
+    private_store:bool,
     to:Shown_To,            // whom they are given to
     addresses:[]store.Hash, // the queue's
 }
@@ -42,7 +43,7 @@ Readers :: struct {
 // Queues a Get the caller may make: false when memory ran out. It never waits,
 // for the caller holds the server's fence: readers_wait made room before.
 @(private)
-readers_take :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,to:Shown_To,addresses:[]store.Hash) -> bool {
+readers_take :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,to:Shown_To,addresses:[]store.Hash,private_store:=false) -> bool {
     if se.readers==nil {
         rd,e:=new(Readers)
         if e!=nil {return false}
@@ -69,7 +70,7 @@ readers_take :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,to:Show
         delete(own)
         return false
     }
-    rd.queue[(rd.first+rd.count)%READS_MAX]={id,team,repo,to,own}
+    rd.queue[(rd.first+rd.count)%READS_MAX]={id,team,repo,private_store,to,own}
     rd.count+=1
     sync.cond_signal(&rd.ready)
     return true
@@ -146,14 +147,14 @@ read_serve :: proc(rd:^Readers,out:^kai.Chunk_Out,job:Read_Job) -> bool {
         e:kai.Error
         if out^,e=kai.chunk_out_make(rd.c,.Chunks,nil);e!=.None {return false}
     }
-    k,refusal:=store_take(sv,job.team,job.repo)
+    k,refusal:=store_take(sv,job.team,job.repo,private_store=job.private_store)
     if k==nil {
         se:=Caller{sv=sv,c=rd.c}
         return refuse_store(&se,job.id,refusal)
     }
     defer store_done(sv,k)
     pause(sv,.Read_Serve)
-    gone,refs,refused:=repo_gone(sv,job.team,job.repo)
+    gone,refs,refused:=repo_gone(sv,job.team,job.repo,job.private_store)
     may:map[store.Hash]struct{}
     read:=refused==.None
     if read && (job.to!=.Whole || len(gone)>0) {may,read=shown_of(sv,k,job.to,&refs,gone,job.addresses)}

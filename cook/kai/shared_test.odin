@@ -9,6 +9,7 @@ import "core:time"
 import "mirai:asset"
 import "mirai:cook/cache"
 import "mirai:kai/hub"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:std/blake3"
@@ -123,11 +124,12 @@ shaders_are_shared_by_who_is_trusted_through_the_hosted_cache :: proc(t:^testing
         if !testing.expect(t,error==.None && remote.machine_open(&x,&stores[i])==.None) {return}
         testing.expect_value(t,remote.machine_profile_set(&x,name,"desk"),vcs.Error.None)
     }
-    team,te:=remote.machine_team_create(&machines[0],server,"studio",sv.operator)
+    testing.expect_value(t,remote.machine_login(&machines[0],server,"admin","Admin","desk",sv.operator),vcs.Error.None)
+    team,te:=remote.machine_team_create(&machines[0],"studio","Studio")
     if !testing.expect_value(t,te,vcs.Error.None) {return}
     for &x in machines[1:3] {
-        invite,_:=remote.machine_invite(&machines[0],team,.Writer,x.name)
-        if _,e:=remote.machine_join(&x,invite);!testing.expect_value(t,e,vcs.Error.None) {return}
+        invite,_:=remote.machine_invite_make(&machines[0],{.Team,([16]u8)(team)},.Writer)
+        if _,e:=remote.machine_invite_redeem(&x,server,invite,x.name,x.name,x.device);!testing.expect_value(t,e,vcs.Error.None) {return}
     }
     // Each a workspace of the team's repository.
     link:remote.Link
@@ -139,7 +141,13 @@ shaders_are_shared_by_who_is_trusted_through_the_hosted_cache :: proc(t:^testing
         p:Project
         if !testing.expect_value(t,project_create(&p,roots[i],&stores[i]),vcs.Error.None) {return}
         e:vcs.Error
-        if i==0 {link,e=project_join(&p,&machines[i],team,.Team)} else {e=project_link(&p,&machines[i],team,link.repo)}
+        if i==0 {link,e=project_join(&p,&machines[i],authority.team_owner(team),.Private)} else {
+            se:remote.Session
+            if !testing.expect_value(t,remote.machine_connect(&machines[i],&se),vcs.Error.None) {return}
+            defer remote.session_close(&se)
+            if !testing.expect_value(t,remote.machine_refresh(&machines[i],&se),vcs.Error.None) {return}
+            e=project_link(&p,&machines[i],link.repo)
+        }
         project_close(&p)
         if !testing.expect_value(t,e,vcs.Error.None) {return}
     }
@@ -165,7 +173,7 @@ shaders_are_shared_by_who_is_trusted_through_the_hosted_cache :: proc(t:^testing
     }
     // A build token, on a machine that is no member.
     se:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&machines[0],team,&se),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&machines[0],&se),vcs.Error.None) {return}
     secret,ke:=remote.token_make(&se,team,{.Cache_Read,.Cache_Write},"ci",3600)
     remote.session_close(&se)
     testing.expect_value(t,ke,vcs.Error.None)
@@ -173,7 +181,7 @@ shaders_are_shared_by_who_is_trusted_through_the_hosted_cache :: proc(t:^testing
         builder:Shared_Cache
         builder.s=&stores[3]
         for &key,b in builder.keys {key=builder_hash(b)}
-        text:=remote.invite_text(server,team,secret,remote.TOKEN_MARK)
+        text:=remote.token_text(server,team,secret,remote.TOKEN_MARK)
         if !testing.expect(t,kcache.client_open_token(&builder.client,&machines[3],text,{toolchain=toolchain_hash(),metered=true,allow_shader_write=true})) {return}
         give(t,&builder,&stores[3],{kept=shared_kept,user=&builder},"by-token",code)
         _,given:=shared_close(&builder)
@@ -202,7 +210,7 @@ shaders_are_shared_by_who_is_trusted_through_the_hosted_cache :: proc(t:^testing
     testing.expect_value(t,hub.server_sweep(&sv).incomplete,0)
     id:=team
     name:[2*len(vcs.Team_Id)]u8
-    room,missing:=os.stat(fmt.tprintf("%s/server/orgs/%s/cache/reserve",folder,vcs.hex_text(id[:],name[:])),context.temp_allocator)
+    room,missing:=os.stat(fmt.tprintf("%s/server/cache/%s/reserve",folder,vcs.hex_text(id[:],name[:])),context.temp_allocator)
     testing.expect(t,missing==nil && room.size==1<<10)
 }
 

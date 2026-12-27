@@ -40,7 +40,9 @@ cache_client_recovers_after_outage :: proc(t:^testing.T) {
     admin:remote.Session
     if !testing.expect_value(t,remote.session_open(&admin,server,kai.identity_make()),kai.Error.None) {return}
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&admin,team,"studio","ana","desk",{}),kai.Error.None)
+    _,registered:=remote.user_register(&admin,"ana","Ana","desk")
+    testing.expect_value(t,registered,kai.Error.None)
+    testing.expect_value(t,remote.team_create(&admin,team,"studio","Studio"),kai.Error.None)
     secret,te:=remote.token_make(&admin,team,{.Cache_Read,.Cache_Write},"ci",3600)
     remote.session_close(&admin)
     if !testing.expect_value(t,te,kai.Error.None) {return}
@@ -48,7 +50,7 @@ cache_client_recovers_after_outage :: proc(t:^testing.T) {
     mem.arena_init(&giver,make([]u8,1<<20))
     defer delete(giver.data)
     c:Client
-    if !testing.expect(t,client_open_token(&c,&machine,remote.invite_text(server,team,secret,remote.TOKEN_MARK)),"the token reads") {return}
+    if !testing.expect(t,client_open_token(&c,&machine,remote.token_text(server,team,secret,remote.TOKEN_MARK)),"the token reads") {return}
     defer client_close(&c)
 
     output :: proc(s:^store.Store,seed:u8) -> store.Hash {
@@ -113,7 +115,7 @@ hosted_dial_outlasts_peer_budget :: proc(t:^testing.T) {
     server:=kai.server_text(fmt.tprintf("127.0.0.1:%d",kai.link_port(&h.link)),h.identity.key)
     machine:=remote.Machine{identity=kai.identity_make(),allocator=context.allocator}
     c:Client
-    token:=remote.invite_text(server,{0=1},{0=2},remote.TOKEN_MARK)
+    token:=remote.token_text(server,{0=1},{0=2},remote.TOKEN_MARK)
     if !testing.expect(t,client_open_token(&c,&machine,token,{toolchain={0=1},metered=true})) {
         return
     }
@@ -158,11 +160,12 @@ direct_ddc_hits_before_hosted_and_rebuild :: proc(t:^testing.T) {
         if !testing.expect_value(t,remote.machine_open(&x,&stores[i]),kai.Error.None) {return}
         testing.expect_value(t,remote.machine_profile_set(&x,name,"desk"),kai.Error.None)
     }
-    team,oe:=remote.machine_team_create(&machines[0],server,"studio",sv.operator)
+    testing.expect_value(t,remote.machine_login(&machines[0],server,"admin","Admin","desk",sv.operator),kai.Error.None)
+    team,oe:=remote.machine_team_create(&machines[0],"studio","Studio")
     if !testing.expect_value(t,oe,kai.Error.None) {return}
     for &x in machines[1:] {
-        invite,_:=remote.machine_invite(&machines[0],team,.Writer,x.name)
-        _,e:=remote.machine_join(&x,invite)
+        invite,_:=remote.machine_invite_make(&machines[0],{.Team,([16]u8)(team)},.Writer)
+        _,e:=remote.machine_invite_redeem(&x,server,invite,x.name,x.name,x.device)
         if !testing.expect_value(t,e,kai.Error.None) {return}
     }
     tool:=store.Hash{0=1}
@@ -232,7 +235,7 @@ direct_ddc_hits_before_hosted_and_rebuild :: proc(t:^testing.T) {
     defer remote.session_close(&x)
     testing.expect_value(t,remote.cache_get(&x,team,keys[:1],out[:1]),kai.Error.None)
     lacking:=make([dynamic]store.Hash,context.temp_allocator)
-    testing.expect(t,remote.get(&x,&stores[1],team,kai.CACHE,{private},&lacking)!=.None)
+    testing.expect(t,remote.get(&x,&stores[1],kai.CACHE,{private},&lacking,cache=team)!=.None)
     testing.expect(t,!store.chunk_here(&stores[1],private))
     client_close(&producer)
     open=false
@@ -318,13 +321,15 @@ a_client_leaves_a_slow_server_and_comes_back :: proc(t:^testing.T) {
     admin:remote.Session
     if !testing.expect_value(t,remote.session_open(&admin,server,kai.identity_make()),kai.Error.None) {return}
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&admin,team,"studio","ana","desk",{}),kai.Error.None)
+    _,registered:=remote.user_register(&admin,"ana","Ana","desk")
+    testing.expect_value(t,registered,kai.Error.None)
+    testing.expect_value(t,remote.team_create(&admin,team,"studio","Studio"),kai.Error.None)
     secret,te:=remote.token_make(&admin,team,{.Cache_Read,.Cache_Write},"ci",3600)
     remote.session_close(&admin)
     if !testing.expect_value(t,te,kai.Error.None) {return}
     c:Client
     COOLDOWN :: 300*time.Millisecond
-    if !testing.expect(t,client_open_token(&c,&machine,remote.invite_text(server,team,secret,remote.TOKEN_MARK),{slow_after=1,slow_calls=2,slow_cooldown=COOLDOWN})) {return}
+    if !testing.expect(t,client_open_token(&c,&machine,remote.token_text(server,team,secret,remote.TOKEN_MARK),{slow_after=1,slow_calls=2,slow_cooldown=COOLDOWN})) {return}
     defer client_close(&c)
     output,_:=store.put(&s,{1,2,3})
     testing.expect_value(t,store.ref_set(&s,"cache-meshes","local",output),store.Error.None)
@@ -447,11 +452,13 @@ the_server_gives_only_what_a_space_takes :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.session_open(&admin,server,kai.identity_make()),kai.Error.None) {return}
     defer remote.session_close(&admin)
     team:=kai.random_id(kai.Team_Id)
-    testing.expect_value(t,remote.team_create(&admin,team,"studio","ana","desk",{}),kai.Error.None)
+    _,registered:=remote.user_register(&admin,"ana","Ana","desk")
+    testing.expect_value(t,registered,kai.Error.None)
+    testing.expect_value(t,remote.team_create(&admin,team,"studio","Studio"),kai.Error.None)
     secret,te:=remote.token_make(&admin,team,{.Cache_Read,.Cache_Write},"ci",3600)
     if !testing.expect_value(t,te,kai.Error.None) {return}
     c:Client
-    if !testing.expect(t,client_open_token(&c,&machine,remote.invite_text(server,team,secret,remote.TOKEN_MARK),{allow_shader_write=true,slow_after=-1})) {return}
+    if !testing.expect(t,client_open_token(&c,&machine,remote.token_text(server,team,secret,remote.TOKEN_MARK),{allow_shader_write=true,slow_after=-1})) {return}
     defer client_close(&c)
     put :: proc(s:^store.Store,bytes:string,meta:string="") -> store.Hash {
         p,_:=store.put_begin(s)
@@ -488,7 +495,7 @@ the_server_gives_only_what_a_space_takes :: proc(t:^testing.T) {
         k:=store.Hash{0=99,1=u8(i)}
         chunks:=make([dynamic]store.Hash,context.temp_allocator)
         kai.object_chunks(&s,x.output,kai.scratch_make(),nil,&chunks)
-        testing.expect_value(t,remote.put(&admin,&s,team,kai.CACHE,chunks[:]),kai.Error.None)
+        testing.expect_value(t,remote.put(&admin,&s,kai.CACHE,chunks[:],cache=team),kai.Error.None)
         for shared in ([]bool{false,true}) {
             _,pe:=remote.cache_put(&admin,team,k,x.output,shader=shared)
             testing.expect_value(t,pe,kai.Error.None)

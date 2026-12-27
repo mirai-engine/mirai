@@ -50,11 +50,11 @@ s3_release_redirect :: proc(t:^testing.T) {
         before,heads:=m.gets,m.heads
         sync.mutex_unlock(&m.lock)
         play_request(t,&sv,path,"",416,"Range: bytes=99-\r\n")
-        socket,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.http.port})
+        socket,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,sv.play_http.port})
         if !testing.expect(t,e==nil) {return}
         defer net.close(socket)
         net.set_option(socket,.Receive_Timeout,3*time.Second)
-        request:=fmt.tprintf("GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n",path,sv.http.port)
+        request:=fmt.tprintf("GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n",path,sv.play_http.port)
         testing.expect(t,hub.http_send(socket,transmute([]u8)request))
         buf:[4096]u8
         n:=0

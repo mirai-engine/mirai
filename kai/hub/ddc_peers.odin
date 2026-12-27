@@ -25,9 +25,9 @@ ddc_peers_drop :: proc(sv:^Server,slot:int) {
 }
 
 @(private)
-ddc_writer :: proc(o:^authority.Team,key:kai.Key,p:DDC_Peer) -> bool {
-    role,member:=authority.team_role(o,key)
-    if !member {return false}
+ddc_writer :: proc(o:^authority.Team,key:kai.Principal_Id,p:DDC_Peer) -> bool {
+    role:=authority.team_role(o,key)
+    if role==.None {return false}
     if role>=.Writer && o.cache_policy!=.Tokens_Only {return true}
     if p.token!={} {
         for t in o.tokens {
@@ -45,7 +45,7 @@ ddc_prune :: proc(sv:^Server,team:kai.Team_Id,o:^authority.Team) {
     for &x,i in sv.slots {
         if x.watch_team!=team {continue}
         if p,ok:=sv.ddc_peers[i];ok {
-            if !x.watching || x.c==nil || !ddc_writer(o,x.c.peer,p) {ddc_peers_drop(sv,i)}
+            if !x.watching || x.c==nil || !ddc_writer(o,authority.user_of(sv.backing,x.c.peer),p) {ddc_peers_drop(sv,i)}
         }
     }
 }
@@ -92,7 +92,7 @@ request_ddc :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Reade
         }
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
-        allowed:=x.watching && x.watch_team==team && ddc_writer(&o,se.key,p)
+        allowed:=x.watching && x.watch_repo=={} && x.watch_team==team && ddc_writer(&o,authority.user_of(sv.backing,se.key),p)
         if allowed {
             if p.toolchain=={} {
                 ddc_peers_drop(sv,se.slot)

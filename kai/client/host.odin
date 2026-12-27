@@ -12,7 +12,7 @@ import vcs "mirai:kai"
 
 // What the program whose projects these are adds to the client. All of it may
 // be left zero: then files merge as text, a repository is named as its folder
-// and a publish asks nobody.
+// and a push asks nobody.
 Host :: struct {
     data:rawptr, // goes to the procedures that take it; it outlives the projects opened with it
     // Makes what a workspace at root reads while it is open: the drivers that
@@ -24,7 +24,7 @@ Host :: struct {
     close:proc(state:rawptr),
     title:proc(data:rawptr,root:string) -> string, // what the project at root calls itself; "": its folder's name
     manifest:string, // the file a workspace that holds only some paths holds too; "": none
-    publish:proc(root:string) -> (why:string), // what keeps the project from being published; "": nothing
+    push:proc(root:string) -> (why:string), // what keeps the project from being pushed; "": nothing
     // The fields in conflict of a file, into out, and the file with those whose
     // paths are in theirs taken from the other side: fielded false, and
     // Invalid_Argument, for one that resolves whole.
@@ -55,7 +55,6 @@ TOKEN_ENV :: vcs.ENV_KAI+"TOKEN"
 @(private) HOW_RESOLVE :: vcs.PROGRAM+" resolve"+(" or in the Kai tab" when IN_MIRAI else "")
 @(private) SANDBOX_BEGIN :: "mirai session start --sandbox" when IN_MIRAI else "a program that makes them"
 @(private) SANDBOX_END :: "mirai session stop" when IN_MIRAI else "the program that made it"
-@(private) OR_PUBLISH :: " (or Publish in the editor's Kai tab)" when IN_MIRAI else ""
 
 @(private)
 host_open :: proc(p:^Project,root:string,host:Host,allocator:runtime.Allocator) -> (options:vcs.Workspace_Options,error:vcs.Error) {
@@ -73,8 +72,8 @@ host_refresh :: proc(p:^Project) {
 }
 
 @(private)
-publish_refused :: proc(p:^Project) -> (why:string) {
-    return p.host.publish==nil?"":p.host.publish(p.workspace.root)
+push_refused :: proc(p:^Project) -> (why:string) {
+    return p.host.push==nil?"":p.host.push(p.workspace.root)
 }
 
 // path of the folder at root, in the temp allocator.

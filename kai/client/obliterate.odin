@@ -29,21 +29,21 @@ Obliterated :: struct {
 // Removes path (a file or a folder) from a repository of team for good. A
 // path main still holds is refused unless options.tip. Its reasons go to
 // t.why.
-obliterate :: proc(t:^remote.Machine,team:vcs.Team_Id,repo:vcs.Repo_Id,path:string,options:Obliterate_Options) -> (done:Obliterated,error:vcs.Error) {
+obliterate :: proc(t:^remote.Machine,repo:vcs.Repo_Id,path:string,options:Obliterate_Options) -> (done:Obliterated,error:vcs.Error) {
     s:=t.store
     // Nothing goes to main for who may not remove what it took out.
-    if role,_:=remote.machine_role(t,team,repo);role<.Admin {
+    if role,_:=remote.machine_role(t,repo);role<.Admin {
         t.why="only an admin of the repository removes a file for good: ask one"
         return {},.Unauthorized
     }
     se:remote.Session
-    remote.machine_connect(t,team,&se) or_return
+    remote.machine_connect(t,&se) or_return
     defer remote.session_close(&se)
-    before:=len(remote.obliterated(s,team,repo))
-    refs:=remote.machine_refs_sync(t,&se,team,repo) or_return
+    before:=len(remote.obliterated(s,repo))
+    refs:=remote.machine_refs_sync(t,&se,repo) or_return
     main:=authority.refs_branch(&refs,vcs.BRANCH_DEFAULT)
     if main=={} {
-        t.why="nobody published main yet: there is nothing to remove"
+        t.why="nobody pushed main yet: there is nothing to remove"
         return {},.Missing
     }
     span:=vcs.span_make()
@@ -94,18 +94,18 @@ obliterate :: proc(t:^remote.Machine,team:vcs.Team_Id,repo:vcs.Repo_Id,path:stri
         next.tree=vcs.tree_build(s,files[:kept]) or_return
         done.tip=vcs.commit_put(s,&next,&t.identity) or_return
         if e:=store.commit(s);e!=.None {return {},vcs.store_error(e)}
-        m,e:=remote.publish(&se,s,team,repo,vcs.BRANCH_DEFAULT,main,done.tip,refs_targets(&refs))
+        m,e:=remote.publish(&se,s,repo,vcs.BRANCH_DEFAULT,main,done.tip,refs_targets(&refs))
         if e!=.None {return {},remote.machine_said(t,&se,e)}
         if m.held!=done.tip {
-            t.why="someone published main meanwhile: run it again"
+            t.why="someone pushed main meanwhile: run it again"
             return {},.Stale
         }
     }
-    added,e:=remote.obliterate(&se,team,repo,gone)
+    added,e:=remote.obliterate(&se,repo,gone)
     if e!=.None {return {},remote.machine_said(t,&se,e)}
     done.objects=added
-    remote.machine_refs_sync(t,&se,team,repo)
-    gone_reclaim(t,team,repo,before)
+    remote.machine_refs_sync(t,&se,repo)
+    gone_reclaim(t,repo,before)
     return
 }
 
@@ -133,15 +133,15 @@ path_files :: proc(s:^store.Store,root:store.Hash,path:string,out:^[dynamic]stor
 // as its server said last: a checkout leaves them off the disk.
 @(private)
 gone_take :: proc(t:^remote.Machine,w:^vcs.Workspace,l:remote.Link) -> vcs.Error {
-    return vcs.workspace_obliterated(w,remote.obliterated(t.store,l.team,l.repo))
+    return vcs.workspace_obliterated(w,remote.obliterated(t.store,l.repo))
 }
 
 // Takes off the machine's store at once the files its server removed for
 // good from a repository of team since it said before of them, when any of
 // them is here: those no other repository of the store reaches.
 @(private)
-gone_reclaim :: proc(t:^remote.Machine,team:vcs.Team_Id,repo:vcs.Repo_Id,before:int) {
-    g:=remote.machine_tombstones(t,team,repo)
+gone_reclaim :: proc(t:^remote.Machine,repo:vcs.Repo_Id,before:int) {
+    g:=remote.machine_tombstones(t,repo)
     if len(g.objects)<=before {return}
     here:=false
     for o in g.objects {here||=store.chunk_here(t.store,o)}

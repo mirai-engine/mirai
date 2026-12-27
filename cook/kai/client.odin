@@ -3,7 +3,6 @@ package kai_assets
 import "mirai:asset"
 import "mirai:cook/cache"
 import vcs "mirai:kai"
-import "mirai:kai/authority"
 import "mirai:kai/client"
 import "mirai:kai/remote"
 import "mirai:store"
@@ -24,10 +23,6 @@ project_open :: proc(p:^Project,root:string,s:^store.Store,types:^asset.Types=ni
 
 project_title :: proc(root:string) -> string {return client.project_title(root,host())}
 
-project_join_repo :: proc(repo:vcs.Repo_Id,root:string,t:^remote.Machine,team:vcs.Team_Id,access:authority.Repo_Access) -> (l:remote.Link,error:vcs.Error) {
-    return client.project_join_repo(repo,root,t,team,access,host())
-}
-
 project_pull_folder :: proc(s:^store.Store,t:^remote.Machine,root:string,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil) -> (pulled:Pulled,error:vcs.Error) {
     return client.project_pull_folder(s,t,root,host(types),progress,cancel)
 }
@@ -36,12 +31,12 @@ project_set_aside :: proc(s:^store.Store,t:^remote.Machine,root:string,types:^as
     return client.project_set_aside(s,t,root,host(types))
 }
 
-project_publish_folder :: proc(s:^store.Store,t:^remote.Machine,root:string,types:^asset.Types=nil,allocator:=context.temp_allocator,progress:^remote.Progress=nil,cancel:^bool=nil) -> (commit:string,published:client.Published,error:vcs.Error) {
-    return client.project_publish_folder(s,t,root,host(types),allocator,progress,cancel)
+project_push_folder :: proc(s:^store.Store,t:^remote.Machine,root:string,types:^asset.Types=nil,allocator:=context.temp_allocator,progress:^remote.Progress=nil,cancel:^bool=nil) -> (commit:string,pushed:client.Pushed,error:vcs.Error) {
+    return client.project_push_folder(s,t,root,host(types),allocator,progress,cancel)
 }
 
-project_clone_folder :: proc(s:^store.Store,t:^remote.Machine,root:string,team:vcs.Team_Id,repo:vcs.Repo_Id,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil,only:[]string=nil,fallback:vcs.Revision={}) -> (pulled:Pulled,error:vcs.Error) {
-    return client.project_clone_folder(s,t,root,team,repo,host(types),progress,cancel,only,fallback)
+project_clone_folder :: proc(s:^store.Store,t:^remote.Machine,root:string,repo:vcs.Repo_Id,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil,only:[]string=nil,fallback:vcs.Revision={}) -> (pulled:Pulled,error:vcs.Error) {
+    return client.project_clone_folder(s,t,root,repo,host(types),progress,cancel,only,fallback)
 }
 
 project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,why:^string=nil,types:^asset.Types=nil,allocator:=context.allocator,branch:="",t:^remote.Machine=nil) -> vcs.Error {
@@ -90,7 +85,6 @@ clean :: proc(s:^store.Store,t:^remote.Machine,now:i64,engine_root:string,cache_
     return client.clean(s,t,now,cache.machine_policy(engine_root),cache_max)
 }
 
-Access_Change :: client.Access_Change
 Branch_View :: client.Branch_View
 CACHE_MAX :: client.CACHE_MAX
 COMMIT_TEXT :: client.COMMIT_TEXT
@@ -108,7 +102,6 @@ Detail_Text :: client.Detail_Text
 Field_Conflict :: client.Field_Conflict
 Field_Kind :: client.Field_Kind
 File_Detail :: client.File_Detail
-Invite_View :: client.Invite_View
 Lock_View :: client.Lock_View
 Log_Row :: client.Log_Row
 Move_View :: client.Move_View
@@ -121,15 +114,13 @@ Resolve_Whole :: client.Resolve_Whole
 Set_Aside :: client.Set_Aside
 Shared_Branch :: client.Shared_Branch
 Switch_Plan :: client.Switch_Plan
-TEAM_SUFFIX :: client.TEAM_SUFFIX
+REMOTE_SUFFIX :: client.REMOTE_SUFFIX
 TOKEN_ENV :: client.TOKEN_ENV
 Team_View :: client.Team_View
 Token_View :: client.Token_View
 Undone :: client.Undone
 Workspace_Sync :: client.Workspace_Sync
 
-access_of :: client.access_of
-access_text :: client.access_text
 amend :: client.amend
 backup :: client.backup
 backup_pending :: client.backup_pending
@@ -158,12 +149,10 @@ lock :: client.lock
 lock_at :: client.lock_at
 locks_repo :: client.locks_repo
 log :: client.log
-member_find :: client.member_find
 member_text :: client.member_text
 merge :: client.merge
 moves :: client.moves
 path_protect :: client.path_protect
-pending_find :: client.pending_find
 project_close :: client.project_close
 project_exists :: client.project_exists
 project_forget :: client.project_forget
@@ -172,11 +161,10 @@ project_link :: client.project_link
 project_of :: client.project_of
 project_sync_state :: client.project_sync_state
 protected_text :: client.protected_text
-publish :: client.publish
-publish_text :: client.publish_text
+push :: client.push
+push_text :: client.push_text
 pull :: client.pull
 redo :: client.redo
-repo_access_set :: client.repo_access_set
 repo_branches :: client.repo_branches
 repo_find :: client.repo_find
 restore :: client.restore

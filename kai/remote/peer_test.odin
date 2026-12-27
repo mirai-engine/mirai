@@ -75,15 +75,15 @@ a_member_ends_a_meeting_at_a_hostile_frame :: proc(t:^testing.T) {
     many:=make([]u8,2+(kai.WANT_MAX+1)*size_of(store.Hash),context.temp_allocator)
     many[0],many[1]=u8((kai.WANT_MAX+1)&0xff),u8((kai.WANT_MAX+1)>>8)
     cases:=[]struct {name:string,kind:kai.Msg,body:[]u8,serves:bool} {
-        {"a message that is no Get",.Graph,body(id,team[:],repo[:],revision[:],{0,0}),false},
+        {"a message that is no Get",.Graph,body(id,repo[:],revision[:],{0,0}),false},
         {"a Get with no id",.Get,{1,0},false},
         {"a Get cut short of its team",.Get,body(id,team[:9]),false},
         {"a Get of another team",.Get,body(id,other[:],repo[:],{0,0}),false},
-        {"a Get of another repository",.Get,body(id,team[:],elsewhere[:],{0,0}),false},
-        {"a Get with a count past its addresses",.Get,body(id,team[:],repo[:],{2,0},served[:]),false},
-        {"a Get of more than one asks",.Get,body(id,team[:],repo[:],many),false},
-        {"a Get with bytes after it",.Get,body(id,team[:],repo[:],{1,0},served[:],{0}),false},
-        {"a Get read whole",.Get,body(id,team[:],repo[:],{2,0},served[:],private[:]),true},
+        {"a Get of another repository",.Get,body(id,elsewhere[:],{0,0}),false},
+        {"a Get with a count past its addresses",.Get,body(id,repo[:],{2,0},served[:]),false},
+        {"a Get of more than one asks",.Get,body(id,repo[:],many),false},
+        {"a Get with bytes after it",.Get,body(id,repo[:],{1,0},served[:],{0}),false},
+        {"a Get read whole",.Get,body(id,repo[:],{2,0},served[:],private[:]),true},
     }
     buffer:=make([]u8,kai.FRAME_MAX)
     defer delete(buffer)
@@ -155,7 +155,7 @@ ddc_rejects_corrupt_unsolicited_and_over_budget_chunks :: proc(t:^testing.T) {
         defer session_close(&l)
         l.ddc=&DDC_Receive{remaining=tc.bytes,requested=make(map[store.Hash]u32,context.temp_allocator)}
         lacking:=make([dynamic]store.Hash,context.temp_allocator)
-        e:=get(&l,&s,{0=1},kai.CACHE,{wanted},&lacking)
+        e:=get(&l,&s,kai.CACHE,{wanted},&lacking,{0=1})
         valid:=tc.address==wanted && tc.bytes==3 && !tc.corrupt
         testing.expect_value(t,e,valid?kai.Error.None:kai.Error.Corrupt)
         testing.expect_value(t,store.chunk_here(&s,wanted),valid)

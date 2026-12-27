@@ -22,7 +22,7 @@ Live_Work :: struct {
     storage:^store.Store,
     source,engine,runs,scratch,assets:string,
     ready:bool,
-    team:vcs.Team_Id,
+    server_key:vcs.Key,
     repo:vcs.Repo_Id,
     draft:Live_Draft,
     author:vcs.Key,
@@ -59,7 +59,7 @@ live_work_create :: proc(s:^Session,st:^Collab_State) -> (w:^Live_Work,why:strin
     if w==nil {return nil,"Cannot allocate the task workspace"}
     w.storage,w.source,w.engine=&s.store,s.project_root,s.engine_root
     w.assets=live_assets_prefix(s)
-    w.team,w.repo=st.team,st.repo
+    w.server_key,w.repo=st.server_key,st.repo
     runs,err:=strings.clone(engine_folder_here(s))
     if err!=nil {free(w);return nil,"Cannot allocate the build path"}
     w.runs=runs
@@ -111,6 +111,12 @@ live_work_destroy :: proc(w:^Live_Work) {
 }
 
 @(private)
+live_work_server :: proc(w:^Live_Work,machine:^remote.Machine) -> bool {
+    _,key,valid:=vcs.server_parse(machine.server)
+    return valid && key==w.server_key
+}
+
+@(private)
 live_work_run :: proc(w:^Live_Work) {
     defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
     defer sync.atomic_store(&w.done,true)
@@ -122,9 +128,10 @@ live_work_run :: proc(w:^Live_Work) {
         if remote.machine_open(&machine,w.storage)!=.None {return}
         defer remote.machine_close(&machine)
         se:remote.Session
-        if remote.machine_connect(&machine,w.team,&se,&w.stop)!=.None {return}
+        if !live_work_server(w,&machine) {return}
+        if remote.machine_connect(&machine,&se,&w.stop)!=.None {return}
         defer remote.session_close(&se)
-        _=remote.ephemeral_drop(&se,w.team,w.repo,live_ref(w.draft.revision))
+        _=remote.ephemeral_drop(&se,w.repo,live_ref(w.draft.revision))
     case .Prepare,.Validate:
         data,err:=os.user_data_dir(context.temp_allocator)
         if err!=nil || !os.is_absolute_path(data) {w.problem=strings.clone("Cannot locate the task folder");return}
@@ -134,7 +141,7 @@ live_work_run :: proc(w:^Live_Work) {
         root:=live_checkout_new(parent,&w.lock)
         if root=="" {w.problem=strings.clone("Cannot create a private task folder");return}
         w.stage.folder=root
-        gone:=remote.obliterated(w.storage,w.team,w.repo)
+        gone:=remote.obliterated(w.storage,w.repo)
         names:=project.FOLDER_NAMES
         only:=[]string{project.PROJECT_FILE,names[.Game],names[.Editor],names[.Shaders],names[.Plugins]}
         exclude:=[]string{names[.Assets],w.assets}
@@ -209,7 +216,7 @@ live_work_call :: proc(s:^Session,task:^Ai_Task,call:^api.Call) -> bool {
     w:=task.work
     c:=collab_of(s)
     if c==nil || c.client!=w.client || c.state==nil || c.state.role!=w.role ||
-       c.state.team!=w.team || c.state.repo!=w.repo || s.live_return {
+       c.state.server_key!=w.server_key || c.state.repo!=w.repo || s.live_return {
         api.call_fail(call,api.NOT_NOW,"The live session ended before this task finished")
         return true
     }

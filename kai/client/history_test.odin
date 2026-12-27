@@ -13,12 +13,13 @@ import "mirai:kai/remote"
 import "mirai:store"
 
 // A machine in a team of its own server, with a project whose main is
-// published at one commit.
+// pushed at one commit.
 @(private)
 Teamed_Solo :: struct {
     x:Solo,
     sv:hub.Server,
     link:remote.Link,
+    team:vcs.Team_Id,
     first:vcs.Revision,
 }
 
@@ -29,12 +30,13 @@ teamed_open :: proc(t:^testing.T,y:^Teamed_Solo,name:string) -> bool {
     why,ok:=hub.server_start(&y.sv,{root=strings.concatenate({x.root,"-server"},context.temp_allocator),host="127.0.0.1",port=-1,open=true,cache_quota=hub.CACHE_QUOTA})
     if !testing.expectf(t,ok,"the server starts: %s",why) {return false}
     remote.machine_profile_set(&x.m,"Ana","laptop")
-    team,e:=remote.machine_team_create(&x.m,hub.server_name(&y.sv,fmt.tprintf("127.0.0.1:%d",y.sv.port)),"studio",y.sv.operator)
+    team,e:=test_team(&x.m,hub.server_name(&y.sv,fmt.tprintf("127.0.0.1:%d",y.sv.port)),"studio",y.sv.operator)
     if !testing.expectf(t,e==.None,"team: %s",x.m.why) {return false}
-    y.link,e=project_join(&x.p,&x.m,team,.Team)
+    y.team=team
+    y.link,e=project_join(&x.p,&x.m,authority.team_owner(team),.Private)
     if !testing.expectf(t,e==.None,"join: %s",x.m.why) {return false}
-    y.first,_,e=publish(&x.p,&x.m,{},nil)
-    return testing.expectf(t,e==.None,"publish: %s",x.m.why)
+    y.first,_,e=push(&x.p,&x.m,{},nil)
+    return testing.expectf(t,e==.None,"push: %s",x.m.why)
 }
 
 @(private)
@@ -73,8 +75,8 @@ a_long_history_is_told_whole :: proc(t:^testing.T) {
     testing.expect_value(t,e,vcs.Error.None)
     state:=project_sync_state(&x.s,&x.m,x.root)
     testing.expectf(t,state.sync==.Ahead,"%v",state.sync)
-    _,_,pe:=publish(&x.p,&x.m,{},nil)
-    testing.expectf(t,pe==.None,"publish: %s",x.m.why)
+    _,_,pe:=push(&x.p,&x.m,{},nil)
+    testing.expectf(t,pe==.None,"push: %s",x.m.why)
     _,line,pending:=backup_pending(&x.s,&x.m,x.root)
     testing.expectf(t,!pending,"main holds every line: %s",hex(line[:4]))
     // On no branch, where main was: a pull takes main, and nothing here is lost by it.
@@ -94,7 +96,7 @@ a_long_history_is_told_whole :: proc(t:^testing.T) {
 }
 
 // A device with more lines than its server keeps heads for: the newest are
-// kept, backups come to an end, and a publish neither waits for room nor takes
+// kept, backups come to an end, and a push neither waits for room nor takes
 // any.
 @(test)
 more_lines_than_a_device_keeps_come_to_rest :: proc(t:^testing.T) {
@@ -103,14 +105,14 @@ more_lines_than_a_device_keeps_come_to_rest :: proc(t:^testing.T) {
     if !teamed_open(t,&y,"kai-many-lines") {return}
     x:=&y.x
     heads :: proc(y:^Teamed_Solo) -> []authority.Head {
-        refs,_:=authority.refs_kept(y.sv.backing,y.link.team,y.link.repo)
+        refs,_:=authority.refs_kept(y.sv.backing,y.link.repo)
         return refs.heads[:]
     }
     // What another folder of the device backed up first.
     OTHERS :: 10
     se:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&x.m,y.link.team,&se),vcs.Error.None) {return}
-    for _ in 0..<OTHERS {testing.expect_value(t,remote.push_head(&se,&x.s,y.link.team,y.link.repo,line_make(t,x,y.first,1),{y.first}),vcs.Error.None)}
+    if !testing.expect_value(t,remote.machine_connect(&x.m,&se),vcs.Error.None) {return}
+    for _ in 0..<OTHERS {testing.expect_value(t,remote.push_head(&se,&x.s,y.link.repo,line_make(t,x,y.first,1),{y.first}),vcs.Error.None)}
     remote.session_close(&se)
     LINES :: authority.HEADS_DEVICE_MAX+6
     made:[LINES]vcs.Revision
@@ -121,7 +123,7 @@ more_lines_than_a_device_keeps_come_to_rest :: proc(t:^testing.T) {
         testing.expectf(t,e==.None,"line %d: %v %s",i,e,x.m.why)
     }
     sent:=0
-    remote.machine_renew(&x.m)
+    teams_sync(&x.m)
     for ;sent<=2*LINES;sent+=1 {
         l,line:=backup_pending(&x.s,&x.m,x.root) or_break
         _,e:=backup(&x.s,&x.m,l,line)
@@ -136,12 +138,12 @@ more_lines_than_a_device_keeps_come_to_rest :: proc(t:^testing.T) {
         testing.expect(t,found,"a newest line is kept")
     }
 
-    // The publish of a new line, with every head taken.
+    // The push of a new line, with every head taken.
     solo_switch(t,x,"main")
     write(t,x.root,"more.txt","more\n")
-    revision,published,e:=publish(&x.p,&x.m,{closing="more"},nil)
-    testing.expectf(t,e==.None && published.branch=="main","publish: %s",x.m.why)
-    refs,_:=authority.refs_kept(y.sv.backing,y.link.team,y.link.repo)
+    revision,pushed,e:=push(&x.p,&x.m,{closing="more"},nil)
+    testing.expectf(t,e==.None && pushed.branch=="main","push: %s",x.m.why)
+    refs,_:=authority.refs_kept(y.sv.backing,y.link.repo)
     testing.expect(t,authority.refs_branch(&refs,"main")==revision && len(refs.heads)==authority.HEADS_DEVICE_MAX,"no line went for it")
     _,_,pending:=backup_pending(&x.s,&x.m,x.root)
     testing.expect(t,!pending)
@@ -210,8 +212,8 @@ a_protected_branch_stays_when_main_takes_it_in :: proc(t:^testing.T) {
         branch_new(&x.p,&x.m,name)
         write(t,x.root,fmt.tprintf("%s.txt",name),name)
         solo_commit(t,x,name)
-        _,_,e:=publish(&x.p,&x.m,{},nil)
-        testing.expectf(t,e==.None,"publish %s: %s",name,x.m.why)
+        _,_,e:=push(&x.p,&x.m,{},nil)
+        testing.expectf(t,e==.None,"push %s: %s",name,x.m.why)
     }
     solo_switch(t,x,"main")
     testing.expect_value(t,branch_protect(&x.p,&x.m,"here",true),vcs.Error.None)
@@ -223,8 +225,8 @@ a_protected_branch_stays_when_main_takes_it_in :: proc(t:^testing.T) {
         _,e:=merge(&x.p,&x.m,name,nil)
         testing.expectf(t,e==.None,"merge %s: %s",name,x.m.why)
     }
-    _,_,pe:=publish(&x.p,&x.m,{},nil)
-    testing.expectf(t,pe==.None,"publish: %s",x.m.why)
+    _,_,pe:=push(&x.p,&x.m,{},nil)
+    testing.expectf(t,pe==.None,"push: %s",x.m.why)
     report,re:=branch_report(&x.p,&x.m)
     testing.expect_value(t,re,vcs.Error.None)
     testing.expectf(t,len(report.branches)==2 && report.branches[0].name=="here" && report.branches[0].protected && report.branches[1].name=="main" && report.branches[1].current,"%v",report.branches)
@@ -248,8 +250,8 @@ an_abandoned_head_is_told_and_retired :: proc(t:^testing.T) {
     x:=&y.x
     lost:=line_make(t,x,y.first,2)
     se:remote.Session
-    if !testing.expect_value(t,remote.machine_connect(&x.m,y.link.team,&se),vcs.Error.None) {return}
-    testing.expect_value(t,remote.push_head(&se,&x.s,y.link.team,y.link.repo,lost,{y.first}),vcs.Error.None)
+    if !testing.expect_value(t,remote.machine_connect(&x.m,&se),vcs.Error.None) {return}
+    testing.expect_value(t,remote.push_head(&se,&x.s,y.link.repo,lost,{y.first}),vcs.Error.None)
     remote.session_close(&se)
     write(t,x.root,"live.txt","live\n")
     live:=solo_commit(t,x,"live")
@@ -268,8 +270,8 @@ an_abandoned_head_is_told_and_retired :: proc(t:^testing.T) {
     }
 }
 
-// A clean gives up the published files past its bound that no workspace stands
-// on, oldest first, once the server says it holds them. What nobody published
+// A clean gives up the pushed files past its bound that no workspace stands
+// on, oldest first, once the server says it holds them. What nobody pushed
 // stays whole, and what went comes again when it is asked for.
 @(test)
 a_clean_gives_up_what_the_server_holds :: proc(t:^testing.T) {
@@ -299,8 +301,8 @@ a_clean_gives_up_what_the_server_holds :: proc(t:^testing.T) {
     for &v,i in versions {
         write(t,x.root,"big.bin",body(u64(i)+1))
         e:vcs.Error
-        v,_,e=publish(&x.p,&x.m,{closing=fmt.tprintf("v%d",i)},nil)
-        testing.expectf(t,e==.None,"publish: %s",x.m.why)
+        v,_,e=push(&x.p,&x.m,{closing=fmt.tprintf("v%d",i)},nil)
+        testing.expectf(t,e==.None,"push: %s",x.m.why)
     }
     branch_new(&x.p,&x.m,"mine")
     write(t,x.root,"mine.bin",body(100))
@@ -318,7 +320,7 @@ a_clean_gives_up_what_the_server_holds :: proc(t:^testing.T) {
         for v,i in versions {testing.expectf(t,here(x,v,"big.bin")==c.files[i],"max %d: version %d %v",c.max,i,cleaned)}
         testing.expectf(t,cleaned.evicted==c.evicted,"max %d: %v",c.max,cleaned)
     }
-    testing.expect(t,here(x,mine,"mine.bin"),"what nobody published stays")
+    testing.expect(t,here(x,mine,"mine.bin"),"what nobody pushed stays")
     if !testing.expectf(t,files_ensure(&x.p,&x.m,versions[0])==.None && here(x,versions[0],"big.bin"),"it comes again: %s",x.m.why) {return}
     testing.expect_value(t,restore(&x.p.workspace,versions[0],{"big.bin"},nil),vcs.Error.None)
     testing.expect(t,read_text(x.root,"big.bin")==body(1))
@@ -344,8 +346,8 @@ a_clean_gives_up_what_a_partial_workspace_leaves_out :: proc(t:^testing.T) {
         return entry.address!={},e==.None
     }
     for path in ([]string{"assets/hero.txt","levels/one.txt","levels/two.txt"}) {write(t,x.root,path,strings.repeat(path,4000,context.temp_allocator))}
-    _,_,e:=publish(&x.p,&x.m,{closing="files"},nil)
-    testing.expectf(t,e==.None,"publish: %s",x.m.why)
+    _,_,e:=push(&x.p,&x.m,{closing="files"},nil)
+    testing.expectf(t,e==.None,"push: %s",x.m.why)
     write(t,x.root,"levels/mine.txt",strings.repeat("nobody else's",4000,context.temp_allocator))
     solo_commit(t,x,"mine")
     now:=time.now()._nsec+2*i64(store.GRACE)
@@ -368,18 +370,18 @@ a_clean_gives_up_what_a_partial_workspace_leaves_out :: proc(t:^testing.T) {
     status,se:=vcs.workspace_status(&x.p.workspace,context.temp_allocator)
     testing.expectf(t,se==.None && len(status.changes)==0,"nothing changed: %v",status.changes)
     write(t,x.root,"assets/hero.txt","edited\n")
-    _,_,e=publish(&x.p,&x.m,{closing="without them"},nil)
-    testing.expectf(t,e==.None,"a publish goes on without them: %s",x.m.why)
+    _,_,e=push(&x.p,&x.m,{closing="without them"},nil)
+    testing.expectf(t,e==.None,"a push goes on without them: %s",x.m.why)
     // The list of what is not versioned stays whatever the workspace's list
     // says: the one on disk, and the one the working copy changes.
-    write(t,x.root,vcs.IGNORE_FILE,"*.published\n")
-    published,_,pe:=publish(&x.p,&x.m,{closing="a list"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",x.m.why)
+    write(t,x.root,vcs.IGNORE_FILE,"*.pushed\n")
+    pushed,_,pe:=push(&x.p,&x.m,{closing="a list"},nil)
+    testing.expectf(t,pe==.None,"push: %s",x.m.why)
     write(t,x.root,vcs.IGNORE_FILE,"*.edited\n")
     snapshot(&x.p.workspace)
     cleaned,ce:=clean(&x.s,&x.m,now,cache_max=0)
     testing.expectf(t,ce==.None && cleaned.unasked==0,"%v %v",ce,cleaned)
-    for revision in ([]vcs.Revision{published,vcs.repo_working(&x.p.workspace.repo)}) {
+    for revision in ([]vcs.Revision{pushed,vcs.repo_working(&x.p.workspace.repo)}) {
         c,_:=vcs.commit_get(&x.s,revision,context.temp_allocator)
         entry,_:=vcs.tree_entry(&x.s,c.tree,vcs.IGNORE_FILE)
         o,oe:=store.object_open(&x.s,entry.address)
@@ -400,8 +402,8 @@ a_clean_with_the_server_away_gives_up_nothing :: proc(t:^testing.T) {
     if !teamed_open(t,&y,"kai-clean-away") {return}
     x:=&y.x
     write(t,x.root,"a.txt","two\n")
-    _,_,e:=publish(&x.p,&x.m,{closing="two"},nil)
-    testing.expectf(t,e==.None,"publish: %s",x.m.why)
+    _,_,e:=push(&x.p,&x.m,{closing="two"},nil)
+    testing.expectf(t,e==.None,"push: %s",x.m.why)
     hub.server_stop(&y.sv)
     stopped=true
     cleaned,ce:=clean(&x.s,&x.m,time.now()._nsec,cache_max=0)
@@ -427,38 +429,38 @@ a_token_that_reads_clones_and_pulls :: proc(t:^testing.T) {
     defer remote.machine_close(&m)
     token :: proc(t:^testing.T,y:^Teamed_Solo,scopes:authority.Scopes) -> string {
         l:remote.Session
-        if remote.machine_connect(&y.x.m,y.link.team,&l)!=.None {return ""}
+        if remote.machine_connect(&y.x.m,&l)!=.None {return ""}
         defer remote.session_close(&l)
-        secret,e:=remote.token_make(&l,y.link.team,scopes,"deploy",3600)
+        secret,e:=remote.token_make(&l,y.team,scopes,"deploy",3600)
         testing.expect_value(t,e,vcs.Error.None)
-        server,_:=remote.machine_server(&y.x.m,y.link.team)
-        return remote.invite_text(server,y.link.team,secret,remote.TOKEN_MARK)
+        server,_:=remote.machine_server(&y.x.m,y.team)
+        return remote.token_text(server,y.team,secret,remote.TOKEN_MARK)
     }
     reads:=token(t,&y,{.Read})
     _,e:=token_take(&m,"kait-nothing")
     testing.expect(t,e==.Invalid_Argument && strings.contains(m.why,"no token"))
     team,te:=token_take(&m,reads)
-    if !testing.expectf(t,te==.None && team==y.link.team,"token: %v %s",te,m.why) {return}
-    repo,re:=repo_find(&m,team,"game")
+    if !testing.expectf(t,te==.None && team==y.team,"token: %v %s",te,m.why) {return}
+    repo,re:=repo_find(&m,"studio","game")
     if !testing.expectf(t,re==.None && repo.id==y.link.repo,"%s",m.why) {return}
 
     root:=strings.concatenate({folder,"/game"},context.temp_allocator)
     os.unset_env(TOKEN_ENV)
-    _,e=project_clone_folder(&s,&m,root,team,repo.id)
+    _,e=project_clone_folder(&s,&m,root,repo.id)
     testing.expect(t,e!=.None,"without its token it is nobody")
     os.remove_all(root)
     os.set_env(TOKEN_ENV,reads)
     defer os.unset_env(TOKEN_ENV)
-    _,e=project_clone_folder(&s,&m,root,team,repo.id)
+    _,e=project_clone_folder(&s,&m,root,repo.id)
     if !testing.expectf(t,e==.None,"clone: %v %s",e,m.why) {return}
     testing.expect(t,read_text(root,"a.txt")==read_text(x.root,"a.txt"))
     write(t,x.root,"a.txt","newer\n")
-    _,_,e=publish(&x.p,&x.m,{closing="newer"},nil)
-    testing.expectf(t,e==.None,"publish: %s",x.m.why)
+    _,_,e=push(&x.p,&x.m,{closing="newer"},nil)
+    testing.expectf(t,e==.None,"push: %s",x.m.why)
     _,e=project_pull_folder(&s,&m,root)
     testing.expectf(t,e==.None && read_text(root,"a.txt")=="newer\n","pull: %v %s",e,m.why)
     write(t,root,"a.txt","by nobody\n")
-    _,_,e=project_publish_folder(&s,&m,root)
+    _,_,e=project_push_folder(&s,&m,root)
     testing.expectf(t,e==.Unauthorized,"it reads alone: %v %s",e,m.why)
 }
 
@@ -497,10 +499,10 @@ a_commit_lists_its_builds :: proc(t:^testing.T) {
     }
     testing.expect_value(t,len(listed(t,x,"","","")),2)
 
-    stats,e:=server_stats(&x.m,y.link.team)
+    stats,e:=server_stats(&x.m,y.team)
     testing.expect(t,e==.None && stats.at==0)
     hub.server_sweep(&y.sv,time.now())
-    stats,e=server_stats(&x.m,y.link.team)
+    stats,e=server_stats(&x.m,y.team)
     report:=server_stats_report(stats)
     testing.expectf(t,e==.None && report.at>0 && report.stores>0 && report.reason=="","%v %v",e,report)
 }
@@ -519,7 +521,7 @@ a_report_reads_as_json :: proc(t:^testing.T) {
     testing.expect_value(t,je,vcs.Error.None)
     read:Status_Report
     testing.expectf(t,json.unmarshal_string(text,&read,allocator=context.temp_allocator)==nil,"%s",text)
-    testing.expectf(t,read.branch=="main" && read.sync=="ahead" && read.shared=="main" && read.can_publish && read.working.author=="Ana@laptop" && len(read.files)==1 && read.files[0].path=="a.txt" && read.files[0].change=="modified","%s",text)
+    testing.expectf(t,read.branch=="main" && read.sync=="ahead" && read.shared=="main" && read.can_push && read.working.author=="Ana@laptop" && len(read.files)==1 && read.files[0].path=="a.txt" && read.files[0].change=="modified","%s",text)
     rows:=make([dynamic]Changed,context.temp_allocator)
     working:=vcs.repo_working(&x.p.workspace.repo)
     changes(&x.p.workspace,working,&rows)
@@ -528,9 +530,9 @@ a_report_reads_as_json :: proc(t:^testing.T) {
     file:=file_detail_report(rows[0],&d,true)
     testing.expectf(t,file.kind=="text" && file.added==1 && file.removed==5 && len(file.rows)==6 && file.rows[0].change=="removed","%v",file)
 
-    revision,published,pe:=publish(&x.p,&x.m,{closing="second"},nil)
+    revision,pushed,pe:=push(&x.p,&x.m,{closing="second"},nil)
     testing.expect_value(t,pe,vcs.Error.None)
-    sent:=sent_report(&x.p,revision,published)
+    sent:=sent_report(&x.p,revision,pushed)
     testing.expectf(t,sent.commit==solo_text(x,revision) && sent.branch=="main" && sent.chunks>0,"%v",sent)
     logged,le:=log_report(&x.p,&x.m,0)
     testing.expect_value(t,le,vcs.Error.None)
@@ -543,4 +545,44 @@ a_report_reads_as_json :: proc(t:^testing.T) {
     pulled,ue:=pull(&x.p,&x.m,"",nil)
     report:=pull_report(&x.p,pulled)
     testing.expectf(t,ue==.None && report.up_to_date && report.branch=="main" && report.commit!="","%v",report)
+}
+
+@(test)
+first_push_registers_a_personal_account :: proc(t:^testing.T) {
+    x:Solo
+    if !solo_open(t,&x,"kai-first-push") {return}
+    defer solo_close(&x)
+    sv:hub.Server
+    why,ok:=hub.server_start(&sv,{root=fmt.tprintf("%s-hub",x.root),host="127.0.0.1",port=-1,open=true})
+    if !testing.expect(t,ok,why) {return}
+    defer hub.server_stop(&sv)
+    server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    old,set:=os.lookup_env(vcs.SERVER_ENV,context.temp_allocator)
+    if !testing.expect(t,os.set_env(vcs.SERVER_ENV,server)==nil) {return}
+    defer if set {os.set_env(vcs.SERVER_ENV,old)} else {os.unset_env(vcs.SERVER_ENV)}
+    local,_:=status_report(&x.p,&x.m)
+    testing.expect(t,local.server=="" && local.owner=="" && len(local.repo_id)==32)
+    _,_,e:=push(&x.p,&x.m,{public=true},nil)
+    if !testing.expectf(t,e==.None,"%v %s",e,x.m.why) {return}
+    testing.expect(t,x.m.user_id!={} && x.m.server==server && x.m.name!="" && x.m.handle!="" && x.m.device!="")
+    repo,re:=repo_find(&x.m,"","game")
+    testing.expect(t,re==.None && repo.owner==authority.user_owner(x.m.user_id) && repo.visibility==.Public)
+}
+
+@(test)
+abandoned_backups_end_on_drop_and_undo :: proc(t:^testing.T) {
+    y:Teamed_Solo
+    defer teamed_close(&y)
+    if !teamed_open(t,&y,"kai-end-backups") {return}
+    x:=&y.x
+    for remove in ([2]bool{true,false}) {
+        write(t,x.root,"draft.txt","temporary")
+        revision:=solo_commit(t,x,"temporary")
+        _,e:=backup(&x.s,&x.m,y.link,revision)
+        testing.expect_value(t,e,vcs.Error.None)
+        testing.expect_value(t,len(kept_refs(&y).heads),1)
+        if remove {_,e=drop(&x.p,&x.m,solo_text(x,revision),nil)} else {_,e=undo(&x.p.workspace,&x.m,1,"",nil)}
+        testing.expect_value(t,e,vcs.Error.None)
+        testing.expect_value(t,len(kept_refs(&y).heads),0)
+    }
 }

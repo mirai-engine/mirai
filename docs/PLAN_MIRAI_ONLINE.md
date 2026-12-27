@@ -75,7 +75,7 @@ authorizes no purchase or outage.
 - Do not delete the Oracle instance, boot backup or billing card until an independent encrypted
   application backup is stored off Oracle and verified on OVH.
 - **Before migrating or republishing.** Team documents of the deployed node (v3) have no upgrade to
-  the current version (v6; `--migrate` takes only v5). While the old node answers, use its v3
+  Authority v2 (`kai/29`). While the old node answers, use its v3
   client: `mirai kai team list` on every machine, `mirai kai team show <team>` for each team,
   and compare with the server's inventory. Run `mirai kai clone <team> <repository> <folder>` for
   every repository without a local copy. Verify complete copies and published heads with their
@@ -93,7 +93,7 @@ authorizes no purchase or outage.
   3. Set `--quota`, `--cache-quota` and `--disk-reserve` for a 40 GB disk before enabling writes
      (`restore --max-quota-gb N --max-cache-quota-gb N` budgets the first two), and check the room
      left under concurrent clones.
-  4. From Argentina test a clone, pull, publish, locks, UDP discovery and a live edit. Check what
+  4. From Argentina test a clone, pull, push, locks, UDP discovery and a live edit. Check what
      the editor and Eco depend on.
   5. Freeze writes, republish the last changes, verify, switch the endpoint and allow writes. Keep
      one writer and the server key. Incompatible clients must get an instruction to update.

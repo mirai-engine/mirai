@@ -19,14 +19,14 @@ WATCH_GRACE :: 24*time.Hour
 // live sessions and who comes and goes. After an outage it tells reconnected
 // and what moved meanwhile. The texts of a report last until told returns. It
 // takes no lock of any workspace.
-watch :: proc(t:^remote.Machine,l:remote.Link,once:bool,told:proc(user:rawptr,x:Watch_Report),user:rawptr=nil,cancel:^bool=nil) -> vcs.Error {
+watch :: proc(t:^remote.Machine,l:remote.Link,once:bool,told:proc(user:rawptr,x:Watch_Report),user:rawptr=nil,cancel:^bool=nil,root:="") -> vcs.Error {
     outer:=context.temp_allocator
     scratch:virtual.Arena // it lasts, and the temp allocator holds what the caller gave it
     defer virtual.arena_destroy(&scratch)
     e:vcs.Error
     {
         context.temp_allocator=virtual.arena_allocator(&scratch)
-        e=watch_run(t,l,once,told,user,cancel)
+        e=watch_run(t,l,once,told,user,cancel,root)
         if e!=.None {t.why=strings.clone(t.why,outer)}
     }
     if cancel!=nil && sync.atomic_load(cancel) {return .None}
@@ -34,15 +34,17 @@ watch :: proc(t:^remote.Machine,l:remote.Link,once:bool,told:proc(user:rawptr,x:
 }
 
 @(private="file")
-watch_run :: proc(t:^remote.Machine,l:remote.Link,once:bool,told:proc(user:rawptr,x:Watch_Report),user:rawptr,cancel:^bool) -> vcs.Error {
+watch_run :: proc(t:^remote.Machine,l:remote.Link,once:bool,told:proc(user:rawptr,x:Watch_Report),user:rawptr,cancel:^bool,root:string) -> vcs.Error {
     se:remote.Session
-    team_connect(t,l.team,&se,cancel) or_return
+    repo_connect(t,l,&se,cancel) or_return
     defer remote.session_close(&se)
-    if e:=remote.watch(&se,l.team);e!=.None {return remote.machine_said(t,&se,e)}
+    if e:=remote.watch_repo(&se,l.repo);e!=.None {return remote.machine_said(t,&se,e)}
     // What came first is what the first reading holds.
     stands:=Watched{list=make([dynamic]Watched_Ref)}
     defer watched_free(&stands)
     if refs,e:=refs_sync(t,&se,l);e==.None {watched_read(&stands,&refs) or_return} else {return e}
+    last:=time.tick_now()
+    if watch_backup(t,&se,l,root,told,user) && once {return .None}
     for {
         free_all(context.temp_allocator)
         event,e:=remote.event_wait(&se,remote.RECEIVE_SLICE,WATCH_GRACE)
@@ -58,7 +60,7 @@ watch_run :: proc(t:^remote.Machine,l:remote.Link,once:bool,told:proc(user:rawpt
         case .Refs:
             if event.repo==l.repo && !event.lost {moved=watch_refs(t,&se,l,&stands,told,user,now) or_return}
         case .Team:
-            if server,ne:=remote.machine_server(t,l.team);ne==.None {remote.machine_team_refresh(t,&se,l.team,server)}
+            remote.machine_repo_refresh(t,&se,l.repo)
             told(user,{event="team",at=now})
             moved+=1
         case .Sessions:
@@ -67,9 +69,13 @@ watch_run :: proc(t:^remote.Machine,l:remote.Link,once:bool,told:proc(user:rawpt
                 moved+=1
             }
         case .Presence:
-            o:=team_naming(t,&se,l.team,{event.from})
+            o:=repo_naming(t,&se,l.repo,{event.from})
             told(user,{event="presence",name=member_text(&o,event.from),at=now})
             moved+=1
+        }
+        if event.lost || time.tick_since(last)>=time.Second {
+            last=time.tick_now()
+            if watch_backup(t,&se,l,root,told,user) {moved+=1}
         }
         if once && moved>0 {return .None}
     }
@@ -120,7 +126,7 @@ watch_refs :: proc(t:^remote.Machine,se:^remote.Session,l:remote.Link,w:^Watched
     refs,e:=refs_sync(t,se,l)
     if e==.Unreachable {return 0,.None}
     if e!=.None {return 0,e}
-    o,_,_:=remote.machine_team(t,l.team)
+    o:=repo_directory(t,l.repo)
     held :: proc(w:^Watched,x:Watched_Ref) -> bool {
         for y in w.list {if y==x {return true}}
         return false
@@ -168,6 +174,24 @@ locks_digest :: proc(refs:^authority.Refs) -> (digest:u64) {
         at:=transmute([8]u8)x.at
         digest=hash.fnv64a(at[:],digest)
         for &k in x.holders {digest=hash.fnv64a(k[:],digest)}
+    }
+    return
+}
+
+@(private)
+watch_backup :: proc(t:^remote.Machine,se:^remote.Session,l:remote.Link,root:string,told:proc(user:rawptr,x:Watch_Report),user:rawptr) -> (sent:bool) {
+    if root=="" {return}
+    why:=t.why
+    defer t.why=why
+    previous:vcs.Revision
+    for _ in 0..<authority.HEADS_DEVICE_MAX {
+        link,at,pending:=backup_pending(t.store,t,root)
+        if !pending || link!=l || at==previous {break}
+        previous=at
+        if _,e:=backup_session(t.store,t,l,at,se);e!=.None {break}
+        commit,_:=move_commit(t.store,at)
+        told(user,{event="backed_up",commit=commit,revision=revision_text(at),at=time.now()._nsec/NS_PER_MS})
+        sent=true
     }
     return
 }

@@ -39,19 +39,19 @@ class Recovery(unittest.TestCase):
         self.password.write_text("test secret\n")
         self.files = {
             "key": b"secret-identity!" * 4,
-            "state/org/one": b"authority",
-            "state/refs/one/game": b"head",
+            "state/team/one": b"authority",
+            "state/refs/game": b"head",
             "state/releases/game": b"release",
             "releases/another": b"another head",
             "releases/objects/package": b"package",
-            "orgs/one/repos/game/pack": os.urandom(kai.BLOCK + 200),
+            "repos/game/pack": os.urandom(kai.BLOCK + 200),
             "config": b"settings",
         }
         for name, data in self.files.items():
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        (self.root / "orgs/one/cache").mkdir()
+        (self.root / "cache/one").mkdir(parents=True)
         self.backup()
 
     def backup(self, **kwargs):
@@ -177,7 +177,7 @@ class Recovery(unittest.TestCase):
         self.assertIn("--dest", self.restore(ok=False))
         self.assertEqual(path.read_text(), "keep")
 
-    def test_headroom_counts_both_limits_and_what_teams_hold(self):
+    def test_headroom_counts_both_limits_and_what_owners_hold(self):
         def left(files, quota, cache_quota, free=10**15):
             sizes = {name: {"size": size * kai.GB} for name, size in files.items()}
             output = io.StringIO()
@@ -187,17 +187,23 @@ class Recovery(unittest.TestCase):
                 kai.headroom({"files": sizes}, quota, cache_quota, self.base)
             return output.getvalue()
 
-        teams = {"state/org/one": 0, "state/org/two": 0}
-        self.assertIn("2 team(s) leave 28.00 GB", left(teams, 5, 1))
-        self.assertIn("--quota 5000000000 --cache-quota 0 for 2 team(s) leave 30.00 GB",
-                      left(teams, 5, 0))
-        # What a team holds of its limit is not counted twice; past it, it stays.
-        self.assertIn("leave 28.00 GB", left(teams | {"orgs/one/repos/a/pack": 3}, 5, 1))
-        self.assertIn("leave 26.00 GB", left(teams | {"orgs/one/repos/a/pack": 7}, 5, 1))
-        self.assertIn("leave 23.00 GB", left(teams | {"releases/objects/x": 5}, 5, 1))
+        user, team, repo = "11" * 16, "22" * 16, "33" * 16
+        doc = f"state/repo/{repo}"
+        path = self.base / doc
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"KAU2\x03\0\x01\0" + bytes.fromhex(repo) + b"\0" + bytes.fromhex(user))
+        owners = {f"state/user/{user}": 0, f"state/team/{team}": 0, doc: 0}
+        self.assertIn("2 owner(s) leave 28.00 GB", left(owners, 5, 1))
+        self.assertIn("--quota 5000000000 --cache-quota 0 for 2 owner(s) leave 30.00 GB",
+                      left(owners, 5, 0))
+        # Each owner's repository and cache limits are independent, even over quota.
+        pack = f"repos/{repo}/pack"
+        self.assertIn("leave 28.00 GB", left(owners | {pack: 3, f"cache/{team}/pack": 1}, 5, 1))
+        self.assertIn("leave 26.00 GB", left(owners | {pack: 7}, 5, 1))
+        self.assertIn("leave 23.00 GB", left(owners | {"releases/objects/x": 5}, 5, 1))
         for limits in ((5, 1, 16 * kai.GB), (18, 0, 10**15)):
             with self.assertRaisesRegex(ValueError, "reserve"):
-                left(teams, *limits)
+                left(owners, *limits)
 
     def test_compare_all_authority_documents(self):
         after = self.base / "after"
@@ -211,11 +217,11 @@ class Recovery(unittest.TestCase):
             doc["files"][name]["sha256"] = "3" * 64
             after.write_text(json.dumps(doc))
             self.assertIn(name, self.cli(*args, ok=False))
-        doc["files"]["state/refs/one/game"]["sha256"] = "0" * 64
-        doc["files"]["state/org/two"] = doc["files"].pop("state/org/one")
+        doc["files"]["state/refs/game"]["sha256"] = "0" * 64
+        doc["files"]["state/team/two"] = doc["files"].pop("state/team/one")
         after.write_text(json.dumps(doc))
         output = self.cli(*args, ok=False)
-        for part in ("state/refs/one/game", "0" * 64, "state/org/one", "state/org/two"):
+        for part in ("state/refs/game", "0" * 64, "state/team/one", "state/team/two"):
             self.assertIn(part, output)
 
     def test_rejects_unsafe_members_and_wrong_file_hash(self):
