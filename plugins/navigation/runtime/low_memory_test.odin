@@ -32,7 +32,7 @@ Scratch_World :: struct {
 navigation_scratch_without_memory_reports_it_and_leaves_its_part :: proc(t:^testing.T) {
     owner:=context.allocator
     limit:=Memory_Limit{owner=owner}
-    Call :: enum {Seen,Avoid}
+    Call :: enum {Seen,Avoid,School}
     for call in Call {
         problems:core.Problems
         builds:Navigation_Builds
@@ -40,6 +40,15 @@ navigation_scratch_without_memory_reports_it_and_leaves_its_part :: proc(t:^test
         w:Scratch_World
         if !test_world_init(t,&w) {return}
         for i in 0..<3 {append(&agents.near,Near{entity=core.Entity(i+1),position={f32(i),0,0},radius=0.5,height=2})}
+        if call==.School {
+            for &near,i in agents.near {
+                near.entity=core.create(&w.entities)
+                near.path_row,near.flies=i+1,true
+                core.add(&w.paths,near.entity,Nav_Path{state=.Moving,velocity={1,0,0}})
+            }
+            test_world_settle(&w)
+            testing.expect(t,agents_scratch_ready(&agents,3) && core.table_edit_reserve(&w.paths,3))
+        }
         done,refused:=false,false
         for served in 0..<8 {
             problems={}
@@ -53,6 +62,10 @@ navigation_scratch_without_memory_reports_it_and_leaves_its_part :: proc(t:^test
             case .Avoid:
                 agents_avoid(nil,&agents,&w.paths,nil,1.0/60,&problems)
                 done=len(agents.grid.items)>=len(agents.near)
+            case .School:
+                for &near in agents.near {near.avoids,near.school=true,true}
+                agents_avoid(nil,&agents,&w.paths,nil,1.0/60,&problems)
+                done=len(agents.schools)==2
             }
             context.allocator=owner
             limit.remaining=max(int)

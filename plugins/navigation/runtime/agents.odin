@@ -70,6 +70,7 @@ Nav_Agent :: struct {
     avoid:Nav_Areas,                 // areas it never walks
     reach:f32 `mirai:"min=0,unit=m"`, // how near the end counts as there
     avoidance:bool,                  // steps aside from the other agents
+    school:bool,                     // cell steering for ambient flight and swimming with avoidance
     manual:Nav_Link_Kinds,           // kinds of links the game crosses for it
     seated:bool,                     // navigation may drive it while a seat controls it
     class:[32]u8 `mirai:"text"`,     // optional class name
@@ -222,6 +223,8 @@ Navigation_Agents :: struct {
     tallest:f32,           // vertical reach of a ground query in a mixed crowd
     volume_grid:bool,
     near:[dynamic]Near,
+    school_index:map[[4]i32]i32, // 3D cell and navigation class
+    schools:[dynamic]School_Cell,
     widest_ground:f32,     // m, the widest radius of the agents of the tick that crowd others (held_ahead)
     widest_still:f32,      // m, and of what never steps aside: the other characters and the obstacles
 }
@@ -281,7 +284,8 @@ Near :: struct {
     entity:core.Entity,
     position,velocity,wanted:mm.Vec3,
     radius,height:f32,
-    avoids,flies,crowd:bool,
+    avoids,flies,crowd,school:bool,
+    cell:i32, // school aggregate index plus one
     path_row,route_slot:int, // index plus one
     excluded:Nav_Areas, // the areas an agent that walks keeps out of
 }
@@ -309,6 +313,8 @@ navigation_agents_free :: proc(a:^Navigation_Agents) {
     delete(a.refs)
     spatial.grid_destroy(&a.grid)
     delete(a.near)
+    delete(a.school_index)
+    delete(a.schools)
     a^={}
 }
 
@@ -602,7 +608,11 @@ navigation_agents :: proc(
         motion,_:=core.get(motions,e)
         // A flier plans and steps aside by the center of its capsule; its feet are the origin of its entity.
         center:=pose.position+{0,height*0.5,0}
-        append(&a.near,Near{entity=e,position=center,velocity=motion.linear,radius=radius,height=height,avoids=agent.avoidance,flies=flies || swims,excluded=agent_avoids(agent,can_swim),path_row=walking.row+1,route_slot=slot+1})
+        append(&a.near,Near{
+            entity=e,position=center,velocity=motion.linear,radius=radius,height=height,
+            avoids=agent.avoidance,flies=flies || swims,school=agent.school,
+            excluded=agent_avoids(agent,can_swim),path_row=walking.row+1,route_slot=slot+1,
+        })
         if p.target!=core.NONE && p.state==.Failed {
             // A follower tries again: its target may come where it can go.
             r.time+=time.dt
@@ -1559,6 +1569,69 @@ Avoid_Tick :: struct {
 }
 
 @(private)
+School_Cell :: struct {
+    position,direction:mm.Vec3,
+    count:i32,
+}
+
+@(private)
+school_reserve :: proc(a:^Navigation_Agents,count:int) -> bool {
+    return reserve(&a.school_index,2*count)==nil && reserve(&a.schools,count)==nil
+}
+
+// Reduce in path order. Workers only read the finished means, never the map.
+@(private)
+school_collect :: proc(a:^Navigation_Agents,paths:[]Nav_Path) -> bool {
+    clear(&a.school_index)
+    clear(&a.schools)
+    if !school_reserve(a,len(a.near)) {return false}
+    for &near in a.near {
+        if !near.school {continue}
+        xyz:=spatial.grid_cell(&a.grid,near.position)
+        key:=[4]i32{xyz.x,xyz.y,xyz.z,i32(paths[near.path_row-1].class)}
+        _,index,added,err:=map_entry(&a.school_index,key)
+        if err!=nil {return false}
+        if added {
+            append(&a.schools,School_Cell{})
+            index^=i32(len(a.schools))
+        }
+        near.cell=index^
+        cell:=&a.schools[near.cell-1]
+        cell.position+=near.position
+        cell.direction+=linalg.normalize0(near.velocity)
+        cell.count+=1
+    }
+    for &cell in a.schools {
+        cell.position/=f32(cell.count)
+        cell.direction/=f32(cell.count)
+    }
+    return true
+}
+
+@(private)
+school_velocity :: proc "contextless" (near:^Near,cell:School_Cell) -> mm.Vec3 {
+    speed:=linalg.length(near.wanted)
+    if cell.count<2 || !(speed>0) {return near.wanted}
+    // Give the route priority over a school heading away from it.
+    heading:=near.wanted/speed
+    alignment:=max(0,linalg.dot(heading,cell.direction))*0.8
+    heading+=(cell.direction-heading)*alignment
+    // Pull the outskirts inward and push the core out. A packed cell fills
+    // half its width on either side of the mean.
+    offset:=cell.position-near.position
+    distance:=linalg.length(offset)
+    spacing:=min(NAV_AGENT_CELL*0.5,near_sphere(near^)*math.sqrt(f32(cell.count)))
+    gain :: f32(0.1) // fraction of requested speed per metre
+    if distance>1e-5 {
+        heading+=offset*((distance-spacing)*gain/distance)
+    } else {
+        rng:=mm.rng_make(u64(near.entity))
+        heading+=mm.random_unit_vec3(&rng)*(spacing*gain)
+    }
+    return heading*(speed/max(1,linalg.length(heading)))
+}
+
+@(private)
 agents_avoid :: proc(
     n:^Navigation,a:^Navigation_Agents,paths:^core.Table(Nav_Path),
     sources:^scene.Simulation_Sources,dt:f32,problems:^core.Problems,system:^jobs.Job_System=nil,
@@ -1574,7 +1647,9 @@ agents_avoid :: proc(
     tick:=Avoid_Tick{n=n,a=a,paths=paths.values[:],dt=dt}
     a.widest_ground,a.widest_still=0,0
     a.bounds,a.volume_grid,a.tallest=mm.AABB_EMPTY,false,0
+    schooling,needs_grid:=false,false
     for &near in a.near {
+        near.cell=0
         a.volume_grid|=near.flies
         a.tallest=max(a.tallest,near.height)
         if near.path_row==0 && near.avoids {
@@ -1588,16 +1663,31 @@ agents_avoid :: proc(
             near.avoids&=near.crowd && p.state!=.Crossing &&
                 !(reach>0 && scene.sources_distance(sources,near.position,near.position)>reach)
         }
+        near.school&=near.flies && near.avoids && near.path_row!=0
+        if near.school {
+            // A bad sample must not contaminate the velocities of the whole cell.
+            if !(linalg.length2(near.position)<max(f32) && linalg.length2(near.velocity)<max(f32)) {
+                near.school,near.avoids=false,false
+            } else {schooling=true}
+        } else if near.avoids || near.crowd && !near.flies {needs_grid=true}
         tick.fastest=max(tick.fastest,linalg.length(near.velocity))
         tick.widest=max(tick.widest,near_sphere(near))
         if near.crowd {a.widest_ground=max(a.widest_ground,near.radius)}
         if near.route_slot==0 {a.widest_still=max(a.widest_still,near.radius)}
     }
-    for near,i in a.near {
-        point:=near.position
-        if !a.volume_grid {point.y=NAV_AGENT_CELL*0.5}
-        if _,ok:=spatial.grid_insert(&a.grid,{point,point},u64(i));ok {
-            a.bounds=mm.aabb_add_point(a.bounds,point)
+    if schooling && !school_collect(a,tick.paths) {
+        core.report(problems,core.NONE,"navigation.memory","No memory for school avoidance")
+        for &near in a.near {
+            if near.school {near.avoids,near.cell=false,0}
+        }
+    }
+    if !schooling || needs_grid {
+        for near,i in a.near {
+            point:=near.position
+            if !a.volume_grid {point.y=NAV_AGENT_CELL*0.5}
+            if _,ok:=spatial.grid_insert(&a.grid,{point,point},u64(i));ok {
+                a.bounds=mm.aabb_add_point(a.bounds,point)
+            }
         }
     }
     if count<2 {return}
@@ -1616,6 +1706,10 @@ avoid_range :: proc(tick:^Avoid_Tick,first,last,worker:int) {
         near:=&a.near[i]
         if !near.avoids || near.path_row==0 {continue}
         p:=&tick.paths[near.path_row-1]
+        if near.cell!=0 {
+            p.velocity=school_velocity(near,a.schools[near.cell-1])
+            continue
+        }
         speed:=linalg.length(near.wanted)
         top:=max(speed,linalg.length(near.velocity))
         count:=agent_neighbors(a,&scratch,i,p.target,top,
@@ -1726,12 +1820,12 @@ agent_neighbors :: proc(
         if near.flies {
             scratch.air[j]={
                 position=other.position,velocity=other.velocity,
-                radius=near_sphere(other^),ignores=!other.avoids,
+                radius=near_sphere(other^),ignores=!other.avoids || other.cell!=0,
             }
         } else {
             scratch.ground[j]={
                 position=other.position.xz,velocity=other.velocity.xz,
-                radius=other.radius,ignores=!other.avoids,
+                radius=other.radius,ignores=!other.avoids || other.cell!=0,
             }
         }
     }

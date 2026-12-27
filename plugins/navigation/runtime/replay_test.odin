@@ -298,3 +298,53 @@ a_bake_that_opens_late_loads_in_the_same_tick_live_and_in_replay :: proc(t:^test
     }
     testing.expect_value(t,f.problems.count,0)
 }
+
+@(test)
+swimming_schools_rebuild_their_cells_after_rollback :: proc(t:^testing.T) {
+    f:=nav_fixture(t,2)
+    f.lockstep=true
+    f.nav_settings.classes[1].space=.Water
+    f.nav_settings.classes[1].height=0.9
+    nav_test_box(f,{5,-0.5,2},{8,0.5,4})
+    bounds:=core.create(&f.entities)
+    core.add(&f.transforms,bounds,core.Transform{{5,5,2},1,{1,1,1}})
+    core.add(&f.volumes,bounds,volume.box({5,5,2}))
+    core.add(&f.fluids,bounds,phys.FLUID_DEFAULT)
+    nav_test_step(f)
+    nav_test_settled(t,f)
+    for z in ([2]f32{2.25,3.75}) {
+        fish:=volume_agent(f,{2.2,4,z},.Water)
+        nav_test_settle(f)
+        core.edit(&f.agents,fish).school=true
+        nav_move_to(&f.nav_requests,fish,{8,4,z})
+    }
+    for _ in 0..<5 {agents_test_step(f)}
+    nav_test_settle(f)
+    f.sync_check.on=true
+    tick:=f.tick
+    info:=test_world_info(&f.w)
+    stage:=new(Nav_World)
+    defer free(stage)
+    if !test_world_init(t,stage) {return}
+    defer test_world_destroy(stage)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,info,1)) {return}
+    defer core.prediction_destroy(&history)
+    if !testing.expect(t,core.prediction_save(&history,0,test_world_ref(&f.w))) {return}
+    // The fixture calls steps directly, so it must mark the physics storage written.
+    for &revision in f.storage_revisions {revision+=1}
+    agents_test_step(f)
+    nav_test_settle(f)
+    if !testing.expect(t,len(f.run.schools)==1 && f.run.schools[0].count==2) {return}
+    velocity:=f.paths.values[0].velocity
+    testing.expect(t,velocity.z!=0)
+    expected:=core.world_state_hash(&f.w,info)
+    f.run.schools[0].direction={0,-1,0}
+    if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(&f.w),stage)) {return}
+    f.tick=tick
+    agents_test_step(f,replay=true)
+    nav_test_settle(f)
+    testing.expect_value(t,core.world_state_hash(&f.w,info),expected)
+    testing.expect_value(t,f.paths.values[0].velocity,velocity)
+    testing.expect_value(t,f.problems.count,0)
+}

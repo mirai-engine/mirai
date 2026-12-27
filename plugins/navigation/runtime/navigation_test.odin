@@ -2955,3 +2955,97 @@ swimmers_avoid_the_same_collisions_without_steady_allocations :: proc(t:^testing
         testing.expect_value(t,f.paths.values[i].velocity,expected)
     }
 }
+
+@(test)
+school_means_are_local_to_a_volume_cell_and_class :: proc(t:^testing.T) {
+    f:=nav_fixture(t)
+    wanted:=mm.Vec3{2,0,0}
+    for _ in 0..<3 {core.add(&f.paths,core.create(&f.entities),Nav_Path{})}
+    nav_test_settle(f)
+    Case :: enum {Close,Far,Coincident,Layer,Class,Crossing,Disabled,Orca,Ground,Invalid}
+    for c in Case {
+        clear(&f.run.near)
+        for e,i in f.paths.entities {
+            f.paths.values[i]={state=.Moving,velocity=wanted}
+            append(&f.run.near,Near{
+                entity=e,path_row=i+1,position={-1,0.3+0.2*f32(i),1},velocity=wanted,
+                radius=0.2,height=0.4,flies=true,avoids=true,school=true,
+            })
+        }
+        other:=&f.run.near[1]
+        other.velocity={2,0,2}
+        // The third is an unmarked ORCA swimmer in the same cell.
+        f.run.near[2].school=false
+        switch c {
+        case .Close:
+        case .Far: other.position.y=1.7
+        case .Coincident: other.position=f.run.near[0].position
+        case .Layer: other.position.y=-0.1
+        case .Class: f.paths.values[1].class=1
+        case .Crossing: f.paths.values[1].state=.Crossing
+        case .Disabled: other.avoids=false
+        case .Orca: other.school=false
+        case .Ground: other.flies=false
+        case .Invalid: other.velocity.y=math.nan_f32()
+        }
+        agents_avoid(&f.nav,&f.run,&f.paths,nil,1.0/60,&f.problems)
+        v,w:=f.paths.values[0].velocity,f.paths.values[1].velocity
+        testing.expect(t,linalg.length(v)<=2.00001)
+        #partial switch c {
+        case .Close: testing.expect(t,v.y<0 && w.y>0 && v.z>0)
+        case .Far: testing.expect(t,v.y>0 && w.y<0 && v.z>0)
+        case .Coincident: testing.expect(t,v!=w)
+        case: testing.expectf(t,v==wanted,"%v changed the singleton heading to %v",c,v)
+        }
+        scratch:Avoid_Scratch
+        count:=agent_neighbors(&f.run,&scratch,2,core.NONE,2,4)
+        testing.expect(t,count>=1)
+        found:=false
+        for item in scratch.air[:count] {
+            if item.position==f.run.near[0].position {found=true;testing.expect(t,item.ignores)}
+        }
+        testing.expect(t,found)
+    }
+    testing.expect_value(t,f.problems.count,0)
+}
+
+@(test)
+school_steering_matches_one_and_four_workers_without_steady_allocations :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    COUNT :: 512
+    expected:[COUNT]mm.Vec3
+    for threads in ([2]int{0,3}) {
+        f:=nav_fixture(t,threads)
+        if !testing.expect_value(t,jobs.worker_count(&f.app.jobs),threads+1) {return}
+        for _ in 0..<COUNT {core.add(&f.paths,core.create(&f.entities),Nav_Path{state=.Moving})}
+        nav_test_settle(f)
+        if !testing.expect(t,agents_scratch_ready(&f.run,COUNT) &&
+            school_reserve(&f.run,COUNT) && core.table_edit_reserve(&f.paths,COUNT)) {return}
+        rng:=mm.rng_make(71)
+        for e,i in f.paths.entities {
+            append(&f.run.near,Near{
+                entity=e,position=mm.random_in_sphere(&rng)*4,velocity=mm.random_unit_vec3(&rng),
+                radius=0.2,height=0.4,flies=true,avoids=true,school=true,path_row=i+1,
+            })
+        }
+        before:=tracker.total_allocation_count
+        for _ in 0..<5 {
+            for &path in f.paths.values {path.velocity={2,0,0}}
+            agents_avoid(&f.nav,&f.run,&f.paths,nil,1.0/60,&f.problems,&f.app.jobs)
+            for &near,i in f.run.near {
+                near.velocity=f.paths.values[i].velocity
+                near.position+=near.velocity/60
+            }
+        }
+        testing.expect_value(t,tracker.total_allocation_count,before)
+        testing.expect(t,len(f.run.schools)>1 && len(f.run.schools)<COUNT)
+        testing.expect_value(t,f.run.grid.item_count,0)
+        for n,i in f.run.near {
+            if threads==0 {expected[i]=n.position} else {testing.expect_value(t,n.position,expected[i])}
+        }
+        testing.expect_value(t,f.problems.count,0)
+    }
+}

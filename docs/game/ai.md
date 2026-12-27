@@ -22,15 +22,15 @@ Components on one entity: `core.Transform`, a physics `Character` with a capsule
 team), `behavior.Mind_Agent{mind=behavior.mind_name("zombie")}` and an `anim.Animation` to be seen.
 The capsule selects the navigation class. `navigation.agent_class` reports missing sizes.
 
-- A crowd walker is a `nav.Nav_Agent` with a `Walk` and no `Character`: navigation moves it on the
-  navmesh around players and agents, across links, and writes its `core.Motion`, which motion
-  matching animates. It walks only, without collision: a `Character` makes it push and be pushed.
+- With `Walk` and no `Character`, a crowd agent walks the mesh and links without collision.
+  Navigation steers around others and writes `core.Motion` for motion matching.
+- Set `Nav_Agent.school` with `avoidance` for ambient swimmers or fliers. They steer by class
+  within 2 m cells and can overlap. Leave it off for individual avoidance.
 - The navmesh builds itself from the world's static collision (a `Nav_Bounds` limits it). A mover
   that blocks ways is a `Nav_Obstacle`, a costlier or forbidden zone a `Nav_Area`: each a `Box` or
   `Sphere` `Volume` on its entity ([regions](world/regions.md)). Jumps, ladders, doors: `Nav_Link`s.
-- `Navigation_Settings.resident` defaults to 128 m per simulation source in Play. Zero or no
-  sources allows all tiles. Loaded tiles stay out to 160 m by default. Set `resident_remove`
-  above the load distance to change that limit. A baked `.navmesh` follows the scene ID.
+- In Play, `Navigation_Settings.resident` loads within 128 m of sources (zero or none allows
+  all). Keep `resident_remove` (160 m) larger. A baked `.navmesh` follows the scene ID.
 - Perception: `Perceiver.notices` is a `Teams` mask; the subject has a `Perceivable` with a team
   and a collider, so the sight ray reaches it. Sight is a cone along the body's -Z.
 

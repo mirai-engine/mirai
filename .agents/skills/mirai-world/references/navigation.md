@@ -42,6 +42,11 @@ drop limits.
   last request can finish preparation with less than eight left. The rest wait in queue order.
 - Flying and swimming agents avoid the nearest neighbors in three dimensions. Walkers use
   horizontal distance and ignore bodies beyond their vertical reach.
+- `Nav_Agent.school` opts ambient swimmers and fliers with avoidance into cell steering. Each
+  tick reduces positions and unit headings in path order per 2 m cube and class. Workers read
+  those means without neighbor queries. Overlaps are possible. ORCA agents take full responsibility
+  for avoiding school members. Compare `bench_school_3d` with `-define:NAV_SCHOOL_BENCH=1` (ORCA)
+  or `-define:NAV_SCHOOL_BENCH=2` (schools).
 - `nav_wander` picks its goal when its search begins, from the entity and the tick, so a rollback
   picks the same. With nothing free around, or far, the agent stays where it is.
 - If the path does not arrive, `Arrived_Partial`; if something stops it, `navigation.blocked` after
