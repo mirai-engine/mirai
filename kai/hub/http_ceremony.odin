@@ -91,8 +91,9 @@ web_start :: proc(q:^HTTP_Request,login:bool,now:i64) -> HTTP_Response {
     crypto.rand_bytes(x.challenge[:])
     if login {
         h.challenges[id]=x
-        Options :: struct {challenge,rpId,userVerification:string,allowCredentials:[]string,timeout:int}
-        return http_json(struct {challenge_id:string,publicKey:Options}{id_text(id),{web_b64(x.challenge[:]),rp,"required",{},300000}})
+        Options :: struct {challenge,rpId,userVerification:string,allowCredentials,hints:[]string,timeout:int}
+        opts:=Options{challenge=web_b64(x.challenge[:]),rpId=rp,userVerification="required",hints={"client-device"},timeout=300000}
+        return http_json(struct {challenge_id:string,publicKey:Options}{id_text(id),opts})
     }
     input:struct {intent,handle,name,passkey_name,recovery_code,invite_code,operator:string}
     if !web_body(q,&input) {return http_error(400)}
@@ -148,10 +149,11 @@ web_start :: proc(q:^HTTP_Request,login:bool,now:i64) -> HTTP_Response {
         authenticatorSelection:struct {residentKey,userVerification:string,requireResidentKey:bool},
         attestation:string,timeout:int,
         excludeCredentials:[]Descriptor,
+        hints:[]string,
     }
     opts:=Options{challenge=web_b64(x.challenge[:]),rp={rp,"Kai"},user={web_b64(x.user[:]),u.handle,u.name},
                   pubKeyCredParams={{"public-key",-7},{"public-key",-8},{"public-key",-257}},
-                  authenticatorSelection={"required","required",true},attestation="none",timeout=300000}
+                  authenticatorSelection={"required","required",true},attestation="none",hints={"client-device"},timeout=300000}
     if x.intent==.Add_Passkey {
         opts.excludeCredentials=make([]Descriptor,len(u.passkeys),context.temp_allocator)
         for p,i in u.passkeys {opts.excludeCredentials[i]={"public-key",web_b64(p.id)}}

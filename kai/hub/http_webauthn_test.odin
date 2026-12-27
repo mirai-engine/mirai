@@ -44,8 +44,10 @@ test_auth_body :: proc(h:^HTTP_Test,k:^Test_Key,start:string,wrong:="",count:u32
     create:=start!=""
     path:=create?AUTH+"register/start":AUTH+"login/start"
     text:=web_test_call(h,path,"POST",create?start:"{}")
-    x:struct {challenge_id:string,publicKey:struct {challenge:string}}
+    x:struct {challenge_id:string,publicKey:struct {challenge:string,hints:[]string}}
     testing.expect(h.t,json.unmarshal(transmute([]u8)text,&x,allocator=context.temp_allocator)==nil && len(x.publicKey.challenge)==43,text)
+    testing.expect(h.t,len(x.publicKey.hints)==1 && x.publicKey.hints[0]=="client-device",text)
+    testing.expect(h.t,!strings.contains(text,"authenticatorAttachment"),text)
     origin:=wrong=="origin"?"https://example.org":"https://kai.test"
     challenge:=wrong=="challenge"?"AAAA":x.publicKey.challenge
     client:=fmt.tprintf(`{{"type":"webauthn.%s","challenge":"%s","origin":"%s","crossOrigin":false}}`,create?"create":"get",challenge,origin)
