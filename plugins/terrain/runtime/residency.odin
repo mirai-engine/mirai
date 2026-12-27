@@ -327,7 +327,7 @@ node_held :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i:int) -
     n:=slot_at(&owner.nodes,i)
     if n.want || n.open || n.cut || n.visible || n.can || n.resident {return true}
     c:=slot_at(place.chunks,i)
-    return c.resident || c.visible || c.shown || c.mesh!={} || c.working || c.paging || c.urgent
+    return c.resident || c.visible || c.shown || c.mesh!={} || c.working || c.urgent
 }
 
 // Looks at node i in this evaluation (pass): measures it the first time.

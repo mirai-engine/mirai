@@ -521,7 +521,7 @@ a_volume_lets_go_of_the_blocks_far_from_its_viewers_and_reading_them_again_keeps
         // At most the 4 by 2 by 4 chunks within reach of it, of 128.
         testing.expectf(t,resident_chunks>0 && resident_chunks<=32,"only the chunks near the viewer are resident: %d",resident_chunks)
         testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE_VALUES/4,"only the blocks they read are in memory")
-        testing.expect(t,w.data.stats.pages_read>0,"the chunks farther from the viewer read their blocks in jobs")
+        testing.expect(t,w.data.stats.pages_read>0,"what collides reads its blocks in jobs")
         hit,ok:=phys.raycast({&w.state},near+{0,20,0},{0,-1,0})
         testing.expectf(t,ok && abs(hit.point.y)<1e-3,"the top of the box: %v",hit.point)
         hit,ok=phys.raycast({&w.state},{50,20,50},{0,-1,0})
@@ -1064,13 +1064,15 @@ a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing
 }
 
 // Two 64-cell roots share their halo. The larger spans five blocks and the last sample.
+// Each job reads the blocks of its own: both run at once when what they read fits
+// together in the budget, else in turn, and the source they show holds none.
 @(test)
-volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.T) {
+volume_roots_build_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{323,325}
     pipeline_source(t,root,.Volume,{129,9,9},16,id)
     ONE :: (5*BLOCK+1)*9*9
-    BOTH :: 129*9*9
+    BOTH :: 2*ONE // each reads the block they share
     Case :: struct {samples:u32,jump,near:bool}
     for c in ([]Case{{BOTH,false,false},{ONE,false,false},{BOTH,true,false},{ONE,true,false},{BOTH,false,true}}) {
         counter:=Terrain_Test_Allocator{owner=runtime.heap_allocator()}
@@ -1091,19 +1093,19 @@ volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.
         source_place(&w,view.position)
         pipeline_owner(&w,id,solid=false)
         terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
-        // Near the surface the first view reads near chunks synchronously and finishes distant roots across frames.
+        // Near the surface the first view waits for near chunks and finishes distant roots across frames.
         if c.near {
             for call in 0..<16 {
                 work_wait(&v.data)
                 if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
-                // The call that opens the view waits for what is near, not for the pages of the distant root.
-                reading:=0
-                for slot in v.data.work {if slot.kind==.Page && !slot.urgent {reading+=1}}
-                if call==0 {testing.expectf(t,reading>0,"the first call waited for every page")}
+                // The call that opens the view waits for what is near, not for the distant root.
+                building:=0
+                for slot in v.data.work {if slot.kind==.Build && !slot.urgent {building+=1}}
+                if call==0 {testing.expectf(t,building>0,"the first call waited for every root")}
                 if !work_busy(&v.data) && len(v.resident.sources)>0 && len(v.resident.sources[0].pending)==0 {break}
             }
             testing.expect_value(t,w.problems.count,0)
-            testing.expect_value(t,v.data.stats.pages_read,u64(9))
+            testing.expect_value(t,v.data.stats.pages_read,0)
             continue
         }
         // This source arrives while the camera is already moving.
@@ -1114,21 +1116,16 @@ volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.
         source:=&v.resident.sources[0]
         roots:=test_rows(&source.chunks)[source.quad.first[source.quad.depth]:]
         if !testing.expect_value(t,len(roots),2) {return}
-        pages:=0
-        for slot in v.data.work {if slot.kind==.Page {pages+=1}}
-        testing.expect_value(t,pages,c.samples==ONE?5:9)
         for chunk in roots {testing.expect(t,chunk.reach>URGENT_REACH && chunk.urgent)}
-        // Reclaim while both roots still have page jobs. Their blocks must stay pinned.
-        source_let_go(&v.data.entries[0])
+        testing.expect(t,roots[0].working)
+        testing.expect_value(t,roots[1].working,c.samples!=ONE)
         view.cut=c.jump
         for call in 0..<16 {
-            testing.expect(t,pages_room(&v.data)>=0)
-            work_wait(&v.data)
+            for slot in v.data.work {work_await(&v.data,&app.jobs,&slot.counter)}
             test_visual(&v,&w,&app,settings,view)
-            if call==0 && !c.jump {
-                testing.expect(t,roots[0].working)
-                testing.expect_value(t,roots[1].working,c.samples!=ONE)
-            }
+            read:=0
+            for slot in v.data.work {read+=slot.samples}
+            testing.expectf(t,read<=int(c.samples) && source_cost(&v.data.entries[0].source)==0,"call %d: the jobs read %d samples of %d",call,read,c.samples)
             view.cut=false
             if !work_busy(&v.data) && len(source.pending)==0 {break}
         }
@@ -1178,6 +1175,10 @@ streamed_volume_roots_reuse_blocks_without_exceeding_sample_budget :: proc(t:^te
     testing.expect(t,core.problem_find(&w.problems,owner,"terrain.budget")==nil,"roots should reuse the sample budget")
     testing.expect_value(t,w.problems.count,0)
     testing.expectf(t,int(w.data.samples)<int(settings.samples),"samples settled well below budget: %d of %d",w.data.samples,settings.samples)
+    // Nothing collides: the ground of the editor is asked of the blocks the chunks about the viewer read.
+    s:=&w.data.entries[0].source
+    point,_,met:=source_ray(s,{3,20,3},{0,-1,0})
+    testing.expectf(t,met && abs(point.y)<1e-3 && int(w.data.samples)==source_cost(s),"the ground under the viewer: %v, %v, %d samples of %d",met,point,w.data.samples,source_cost(s))
 }
 
 // With no workers in Edit every build finishes before the next is queued.
@@ -1281,7 +1282,7 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
         for stop in c.stops {
             view.position={f32(stop)*c.apart,4,0}
             source_place(&w,view.position)
-            covers,shows:=-1,-1
+            covers,shows,waiting:=-1,-1,0
             for n in 1..=c.calls {
                 call(t,&c,&w,&fixed,&v,&app,settings,view)
                 testing.expectf(t,int(data.samples)<=int(data.settings.samples),"%s, at %d: %d samples of %d",c.name,stop,data.samples,data.settings.samples)
@@ -1289,15 +1290,17 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
                 owner:=&resident.owners[stop]
                 source:=resident_source_find(resident,owner.source,owner.entity)
                 at:=chunk_index(&data_find(data,owner.source).source,{4,1,4})
-                if covers<0 && slot_at(&owner.nodes,at).covered {covers=n}
+                if covers<0 && slot_at(&owner.nodes,at).covered {
+                    covers=n
+                    waiting=len(resident_source_find(resident,resident.owners[0].source,resident.owners[0].entity).pending)
+                }
                 if slot_at(&owner.nodes,at).visible && slot_at(&source.chunks,at).shown {shows=n;break}
             }
             testing.expectf(t,covers>0 && covers<=c.covers,"%s: source %d covers the viewer in call %d, not in %d",c.name,stop,covers,c.covers)
+            if c.samples==0 {testing.expectf(t,waiting>0,"%s: the far roots still wait",c.name)}
             testing.expectf(t,shows>0,"%s: the chunk under the viewer of source %d never shows in %d calls: %v",c.name,stop,c.calls,resident.stats.pending)
         }
         if c.samples==0 {
-            waiting:=resident_source_find(resident,big,resident.owners[0].entity)
-            testing.expectf(t,len(waiting.pending)>0,"%s: the far roots still wait",c.name)
             testing.expectf(t,app.building>0,"%s: a capture waits for them",c.name)
             continue
         }
@@ -1317,11 +1320,12 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
 }
 
 // What a still view costs does not follow how much of the world waits to be
-// built nor how far it reaches: while the roots of streamed Volumes page and
-// build, the levels are not chosen again for each page or piece that comes,
-// the directory of a piece that waits for a slot is looked at once, and a
-// Volume the simulation does not reach collides without being looked at. Once
-// all is built a call allocates nothing.
+// built nor how far it reaches: while the roots of streamed Volumes
+// build, the levels are not chosen again for each piece that comes,
+// the directory of a piece that waits for a slot is looked at once, a Volume the
+// simulation does not reach collides without being looked at, and of one it
+// does only the chunks that may collide are. Once all is built a call
+// allocates nothing.
 @(test)
 a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
@@ -1338,7 +1342,7 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
     defer terrain_test_world_free(&w)
     fixed:Terrain_Resident;defer terrain_resident_free(&fixed)
     v:Terrain_Visual;defer terrain_visual_free(&v)
-    settings:=Terrain_Settings{resident_distance=30,collision_distance=30}
+    settings:=Terrain_Settings{resident_distance=30,collision_distance=20}
     view:=core.VIEW_DEFAULT
     view.position,view.size={0,20,0},{1280,720}
     source_place(&w,view.position)
@@ -1367,9 +1371,9 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
             if chunk.surface!=0 && chunk.surface==data_version(data_find(&v.data,source.id),int(index)) {directories+=1}
         }}
     }
-    testing.expect(t,settled && v.data.stats.pages_read>64 && v.resident.stats.built>16)
+    testing.expect(t,settled && v.data.stats.pages_read==0 && v.resident.stats.built>16)
     testing.expectf(t,waited>0 && directories>0,"pieces wait for a slot with their directory known: %d, %d",waited,directories)
-    testing.expectf(t,v.resident.stats.visual.chosen-chosen<=2,"%d evaluations of levels for %d pages and %d pieces",v.resident.stats.visual.chosen-chosen,v.data.stats.pages_read,v.resident.stats.built)
+    testing.expectf(t,v.resident.stats.visual.chosen-chosen<=2,"%d evaluations of levels for %d pieces",v.resident.stats.visual.chosen-chosen,v.resident.stats.built)
     if !testing.expect_value(t,len(fixed.sources),2) {return}
     for &source in fixed.sources {
         world,_:=core.get(&w.worlds,source.owner)
@@ -1394,6 +1398,18 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
     }
     testing.expect_value(t,v.resident.lod_pass,pass)
     testing.expect_value(t,counter.requests,calls)
+    for fixed.looks {terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)}
+    looked:=0
+    for &source in fixed.sources {
+        s:=&data_find(&w.data,source.id).source
+        for ground,i in test_rows(&source.grounds)[:source.quad.first[1]] {
+            if ground.seen!=fixed.pass {continue}
+            looked+=1
+            low,high:=node_box(s,&source.quad,s.coarse.ranges,i)
+            for axis in 0..<3 {testing.expectf(t,max(low[axis]-view.position[axis],view.position[axis]-high[axis])<=settings.collision_distance*LOD_HYSTERESIS,"chunk %d, %v to %v, cannot collide",i,low,high)}
+        }
+    }
+    testing.expect(t,looked>0)
     testing.expect_value(t,w.problems.count,0)
 }
 

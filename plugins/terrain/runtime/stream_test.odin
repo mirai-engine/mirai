@@ -147,10 +147,82 @@ roots_that_no_call_waits_for_are_built_in_the_background_a_few_at_a_time :: proc
     }
 }
 
-// Two Volumes side by side settle: a page of one that comes back for a piece
-// of the other changes none. One that comes wakes the pieces whose build reads
-// it, on both sides of the edge they share, and no other that waits; the pages
-// something stopped reading go without those anything else reads.
+// The jobs of a Volume read copies of their own: a dig while they run waits for
+// none, and what shows once they end holds it.
+@(test)
+a_dig_waits_for_no_build_of_a_volume :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{381,2}
+    stream_source(t,root,id,{129,65,129},30)
+    s:=new(Stream);defer free(s)
+    defer stream_free(s,1)
+    if !stream_init(t,s,root,1,{resident_distance=40,samples=32<<20,chunks=65536}) {return}
+    stream_owner(s,id)
+    s.view.cut=true
+    stream_call(t,s,{2000,0,0})
+    s.view.cut=false
+    s.v.resident.looked=true
+    gate:Work_Gate
+    work_gate_close(&gate,&s.app.jobs)
+    defer work_gate_open(&gate)
+    at:=[3]f32{-28,-2,-28}
+    stream_call(t,s,at)
+    running :: proc(data:^Terrain_Data) -> (count:int) {
+        for slot in data.work {count+=int(slot.kind==.Build && work_pending(slot))}
+        return
+    }
+    before,waited:=running(&s.v.data),s.v.resident.stats.visual.waited
+    dig(&s.w.terrain_requests,{kind=.Carve,center=at,radius=5,amount=1})
+    stream_call(t,s,at)
+    testing.expect_value(t,s.w.data.stats.edits,1)
+    testing.expectf(t,before>0 && running(&s.v.data)>=before && s.v.resident.stats.visual.waited==waited,"%d jobs of %d go on, %d waits",running(&s.v.data),before,s.v.resident.stats.visual.waited-waited)
+    work_gate_open(&gate)
+    stream_settle(t,s,at)
+    entry,source:=&s.v.data.entries[0],&s.v.resident.sources[0]
+    cursor:=0
+    for chunk,i in slot_next(&source.chunks,&cursor) {testing.expectf(t,!chunk.visible || chunk.edits==data_edits(entry,i),"piece %d shows what was before the dig",i)}
+    testing.expect_value(t,s.w.problems.count,0)
+}
+
+// A page of a Heightfield beside another has its levels chosen again as it first
+// comes, for what was built without it, and not as it comes back unchanged.
+@(test)
+a_page_that_comes_back_chooses_no_levels_again :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    left,right:=base.Asset_Id{382,3},base.Asset_Id{382,4}
+    for id in ([2]base.Asset_Id{left,right}) {
+        source:Source;testing.expect(t,source_make(&source,.Heightfield,{129,1,129},1,32));defer source_destroy(&source)
+        for z in 0..<129 {for x in 0..<129 {source_set(&source,{x,0,z},f32((x*7+z*3)%5)*0.3)}}
+        source.revision=1
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        testing.expect_value(t,source_save(&source,fmt.tprintf("%s/%v.terrain",root,id[1]),id,&types),asset.Error.None)
+    }
+    s:=new(Stream);defer free(s)
+    defer stream_free(s,1)
+    if !stream_init(t,s,root,1,{resident_distance=400,samples=32<<20,chunks=65536}) {return}
+    stream_owner(s,left);stream_owner(s,right,{128,0,0})
+    at:=[3]f32{-40,4,-40}
+    stream_settle(t,s,at)
+    data,resident:=&s.v.data,&s.v.resident
+    entry:=data_find(data,left)
+    g:=&entry.source.field
+    if !testing.expect(t,g.pages[0].values!=nil && pages_shared(resident,left)) {return}
+    for returning in ([2]bool{false,true}) {
+        data.samples-=u32(len(g.pages[0].values))
+        testing.expect(t,grid_page_leave(g,0,entry.source.allocator))
+        g.blocks[0].returning=returning
+        slot:=work_slot(data,false,false)
+        if !testing.expect(t,slot!=nil && work_page(data,slot,entry,.Field,0,.Render)) {return}
+        chosen,read:=resident.stats.visual.chosen,data.stats.pages_read
+        stream_settle(t,s,at)
+        testing.expect_value(t,data.stats.pages_read,read+1)
+        testing.expectf(t,(resident.stats.visual.chosen==chosen)==returning,"returning %v: the levels are chosen %d times",returning,resident.stats.visual.chosen-chosen)
+    }
+}
+
+// Two terrains side by side settle. A page that comes wakes the chunks of its
+// source whose build reads it and no other that waits; the pages something
+// stopped reading go without those anything else reads.
 @(test)
 a_page_that_comes_or_goes_reaches_only_the_pieces_that_read_it :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
@@ -171,24 +243,20 @@ a_page_that_comes_or_goes_reaches_only_the_pieces_that_read_it :: proc(t:^testin
             cursor:=0
             for chunk,_ in slot_next(&source.chunks,&cursor) {chunk.waits=coming_stamp(data,e)}
         }
-        pages_wake(resident,data,left,low,high)
-        woken,beside:=0,0
+        pages_wake(resident,entry,low,high)
+        woken:=0
         for &source in resident.sources {
-            offset:=[3]int{source.id==left?0:-128,0,0}
             e:=data_find(data,source.id)
             for chunk,i in test_rows(&source.chunks) {
                 a,b:=piece_pages_region(&e.source,&source.quad,i)
-                reads:=true
-                // Across the side the halo that goes past the source itself.
-                if source.id==right {a.x-=a.x==0?VOLUME_HALO:0}
-                for axis in 0..<3 {reads&&=a[axis]<=high[axis]+offset[axis] && b[axis]>=low[axis]+offset[axis]}
-                testing.expectf(t,!reads || chunk.waits==0,"page %v: piece %d of %v reads it and sleeps",page,i,source.id)
-                if chunk.waits!=0 {continue}
-                if source.id==left {woken+=1;testing.expectf(t,reads,"page %v wakes piece %d",page,i)} else {beside+=1}
+                reads:=source.id==left && i<source.quad.first[1]
+                for axis in 0..<3 {reads&&=a[axis]<=high[axis] && b[axis]>=low[axis]}
+                if slot_at(&source.chunks,i)==nil {continue}
+                testing.expectf(t,reads==(chunk.waits==0),"page %v: piece %d of %v",page,i,source.id)
+                woken+=int(chunk.waits==0)
             }
         }
-        testing.expectf(t,woken>0 && woken<=8*(entry.quad.depth+1),"page %v wakes %d pieces",page,woken)
-        testing.expectf(t,(beside>0)==(low.x+VOLUME_HALO>=128 || high.x+VOLUME_HALO>=128),"page %v wakes %d pieces past the side",page,beside)
+        testing.expectf(t,woken>0 && woken<=8,"page %v wakes %d chunks",page,woken)
     }
     for &source in resident.sources {cursor:=0;for chunk,_ in slot_next(&source.chunks,&cursor) {chunk.waits=0}}
     // Everything is in memory: only what the resident chunks read stays, whichever region is let go first.

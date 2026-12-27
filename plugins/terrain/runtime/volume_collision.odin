@@ -213,7 +213,8 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     // What a point of the simulation reaches: a body only the ground about it.
     mark :: proc(s:^Source,q:^Quad,grounds:^Slots(Ground_Piece),place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
         far:=near
-        if point==.Source {far=max(far,place.stream?scene.RESIDENT_KEEP*reach:0,place.distance*LOD_HYSTERESIS)}
+        // A chunk past what may collide opens nothing that does.
+        if point==.Source {far=max(far,place.distance>0?place.distance*LOD_HYSTERESIS:place.stream?scene.RESIDENT_KEEP*reach:0)}
         low:=(p-origin-far)/place.width
         high:=(p-origin+far)/place.width
         // Not a number, or out of the terrain: no chunk.
@@ -285,6 +286,11 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
         ground.wanted=volume_ground_key(resident,data,owner,s,source,q,i)
         // A node with chunks the simulation keeps under it.
         open:=i>=chunks && (!place.stream || .Open in marks^)
+        // One past what collides is built ahead as it will be once it comes.
+        if !within && looks && i>=chunks && !open {
+            low,high:=node_box(s,q,s.coarse.ranges,i)
+            open=scene.box_near(&place.near,low,high)<=scene.RESIDENT_ADMIT
+        }
         if open {for child in quad_children(q,i) {if child>=0 && !slots_hold(grounds,child) {return}}}
         far:=f32(0)
         if within && (open || .Under in marks^ || owner.held) {

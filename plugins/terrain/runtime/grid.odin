@@ -30,7 +30,6 @@ Page :: struct($T:typeid) {
     fill:T,
     values:[]T,
     altered:bool, // written since its source was read from its file (Source.origin)
-    returning:bool, // the block of a streamed Volume left without a dependent build
     kept:bool,    // scratch of source_pages_leave: a resident chunk reads it
 }
 
@@ -194,7 +193,7 @@ grid_at :: #force_inline proc "contextless" (g:^Grid($T),slot:int) -> ^Page(T) {
     if g.directory!=nil && g.blocks[slot].size!=0 {
         if block:=intrinsics.atomic_load(&g.cache.blocks[slot/SLOT_COUNT]);block!=nil {
             page:=&block[slot%SLOT_COUNT]
-            if page.values!=nil || page.returning {return page}
+            if page.values!=nil {return page}
         }
     }
     return &g.pages[slot]
@@ -281,9 +280,7 @@ grid_block :: proc "contextless" (g:^Grid($T),id:int) -> Page_Block {
     if !g.paged {return {}}
     slot:=grid_slot(g,id)
     if slot<0 {return {}}
-    block:=g.blocks[slot]
-    if g.directory!=nil {block.returning=grid_at(g,slot).returning}
-    return block
+    return g.blocks[slot]
 }
 
 // How many pages from page coordinates q along x read one value without
@@ -665,7 +662,6 @@ grid_duplicate :: proc(dst,src:^Grid($T),allocator:runtime.Allocator) -> bool {
     for _,i in src.pages {
         page:=grid_at(src,i)
         next.pages[i]=page_share(page^)
-        if src.directory!=nil {next.blocks[i].returning=page.returning}
     }
     grid_destroy(dst,allocator)
     dst^=next

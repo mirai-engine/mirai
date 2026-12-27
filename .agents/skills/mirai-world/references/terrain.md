@@ -104,21 +104,22 @@ a few at a time (`WORK_COVERS_SHARE`), so no wait of the main thread runs one.
 
 One order covers every terrain (`pieces_order`): what is near a viewer goes before the distant roots
 of any source. Past `Terrain_Settings.samples` the pages of the farthest idle sources leave first,
-and never those a piece is reading or building from (`pages_reclaim`). While a Volume covers nothing
-somewhere its detail leaves it half of the samples, unless that piece is blocked (`piece_blocked`):
-no room until a page moves, or more than the whole budget. A blocked piece holds back no other, nor
-`App.building`, which counts whatever still comes, with a job or without.
+and never those a piece is reading or building from (`pages_reclaim`). The builds of Volumes that
+run together read at most as many samples again. A blocked piece (`piece_blocked`: no room until a
+page moves, or more than the whole budget) holds back no other, nor `App.building`, which counts
+whatever still comes, with a job or without.
 
 A streamed world keeps thousands of pieces waiting, so no call looks at them all again. A page or a
 piece of a streamed Volume that arrives does not choose the levels again (`levels_follow`), a piece
 without a free slot is passed over, and nothing under a root all air or all solid is looked at
 until the simulation is beside it. Only what changed is made or looked at again:
 
-- A page that ends wakes the pieces whose build reads it (`pages_wake`), on both sides of an edge.
+- A page of a Heightfield that ends wakes the chunks whose build reads it (`pages_wake`).
 - What stops reading pages names their region (`pages_let_go`), and `pages_leave` looks only there.
   Whatever brings pages no piece asked for sets `Data_Source.whole`: the next look is at all.
-- A page of a Volume that comes back changes no mesh: builds wait for the pages they read. One that
-  goes on without them says so (`region_pages_tell`).
+- A page of a Volume that comes changes no mesh: each build reads its own (`work_views_own`). Out of
+  Play the source keeps those of the resident chunks (`pages_adopt`), as its ground is asked of
+  them.
 - Draws follow the pieces that changed (`visual_draws`). All are made again when their terrain
   moves, is edited or shows other materials (`visual_assets_changed`).
 - Slots build in the buffers of their last build, within `WORK_ROOM` together.
@@ -129,9 +130,10 @@ Counters and jobs:
   `wait_ns`).
 - A job reads its source through views of its own, never through the table of the sources. A change
   waits for the readers of that source alone (`work_wait`, `visual_follow`).
-- A collision job that outlives its tick reads its pages into private copies of the region it needs
-  (`work_solid`, `grid_part`) and its result enters the world only in the tick that needs it, so
-  when it ends decides nothing.
+- The build of a piece of a Volume, and a collision job that outlives its tick, read their pages
+  into private copies of the region they need (`work_views_own`, `grid_part`), so no edit waits for
+  them. What collides enters the world only in the tick that needs it: when its job ends decides
+  nothing.
 - Every move of a Volume to come is built ahead (`volume_ahead`): those that wait for their turn and
   what the motion of a source brings within `collision_distance` next (`VOLUME_LEAD`). Results wait
   in `Terrain_Resident.built`. A tick waits only for what had no time, as the first or a teleport.

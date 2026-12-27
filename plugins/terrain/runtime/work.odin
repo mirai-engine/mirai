@@ -15,7 +15,8 @@ import phys "plugins:physics/runtime"
 // its grids are, not its place in the table of the sources: the table grows
 // and moves under it. Whatever changes or frees a source (an edit, a reading
 // of its file, a copy of the World over it) waits for the jobs that read
-// that one. Each keeps
+// that one: those of a Volume read copies of their own (work_views_own), but
+// for a collider that a call waits for. Each keeps
 // the epoch of the data, the id of the source, the chunk or page and the change it
 // read; a result whose chunk changed meanwhile is let go. A piece that shows
 // is taken once its job ended, nearest first within PUBLISH_VERTICES and
@@ -53,8 +54,9 @@ Work_Slot :: struct {
     id:base.Asset_Id,  // of its source
     views:[WORK_VIEWS]Source, // what its job reads: its source, then the ground its Volume joins or the sources across its sides. They share the grids of the live ones
     reading:[WORK_VIEWS]base.Asset_Id, // the live source of each; none: no view
-    private:bool,      // Solid: views are copies that read their own pages (work_solid): nothing waits for its job
-    regions:[WORK_VIEWS][2][3]int, // Solid: the samples of each view a private one reads
+    private:bool,      // of a Volume: views are copies that read their own pages (work_views_own), and nothing waits for its job but what writes a ground it joins
+    regions:[WORK_VIEWS][2][3]int, // private: the samples its job reads of each view that is a copy, those reading does not name
+    samples:int,       // Build of a Volume: what its job reads, of Terrain_Settings.samples (terrain_schedule)
     owner:core.Entity, // Build: the terrain whose piece it is
     index:int,        // of the chunk or node, or the id of the page in its grid
     version:u32,      // Build: the change of the chunk or node it read; Ground, Solid: the edits of its node (data_edits)
@@ -309,7 +311,8 @@ work_start :: proc(data:^Terrain_Data,slot:^Work_Slot,waited:bool) {
 }
 
 // The build of a chunk or a node, from its source as it is now; a node of a
-// Heightfield takes a copy of its border.
+// Heightfield takes a copy of its border, and a piece of a Volume reads its
+// own pages. False without memory for them.
 @(private)
 work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,covers,urgent:bool,phase:core.Phase,limits:host.Assets_Limits,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[SIDES]Edge_Read={},waited:=false) -> bool {
     // Before the slot is taken: without room for the border it stays free.
@@ -325,6 +328,10 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     // What a call waits for shows without its levels, and is built again with them (Resident_Chunk.bare).
     slot.patient=!key.preview && piece_levels(&entry.source,&entry.quad,index) && !urgent
     work_views(data,slot,entry,join,key.join,edges)
+    if entry.source.kind==.Volume {
+        low,high:=piece_pages_region(&entry.source,&entry.quad,index)
+        work_views_own(slot,entry,{low,high},edges) or_return
+    }
     work_start(data,slot,waited)
     return true
 }
@@ -355,6 +362,49 @@ work_views :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,join:^T
     }
 }
 
+// Makes the views of a slot of a Volume copies of its own, whose pages over
+// region, and those the piece reads across the edges, its job reads
+// (work_views_read): neither an edit nor a World copied over this one waits
+// for it. The ground it joins stays that of the World. False without memory
+// for the copies, with the slot free.
+@(private)
+work_views_own :: proc(slot:^Work_Slot,entry:^Data_Source,region:[2][3]int,edges:[SIDES]Edge_Read) -> bool {
+    context.allocator=runtime.heap_allocator()
+    slot.private,slot.reads,slot.regions=true,slot.join.ground!=nil,{}
+    slot.views[0],slot.reading[0],slot.regions[0]={},{},region
+    held:=source_clone(&slot.views[0],&entry.source,region=region)
+    for edge,k in edges {
+        if edge.s==nil {continue}
+        slot.views[1+k],slot.reading[1+k]={},{}
+        // A side the piece does not reach is still open there: nothing of it is read.
+        beside:=edge
+        from,to,reached:=edge_region(&entry.source,&beside,k,region[0],region[1])
+        slot.regions[1+k]={from,to} if reached else {{},-1}
+        held=held && source_clone(&slot.views[1+k],edge.s,region=reached?{from,to}:{})
+    }
+    if !held {work_views_free(slot);slot.kind=.None}
+    return held
+}
+
+// Reads the pages of the views of a slot that are copies of its own; what its job does first.
+@(private)
+work_views_read :: proc(slot:^Work_Slot) -> bool {
+    if !slot.private {return true}
+    for &view,k in slot.views {
+        region:=slot.regions[k]
+        if slot.reading[k]!={} || view.field.size=={} || region[1].x<0 {continue}
+        source_region_read(&view,region[0],region[1]) or_return
+    }
+    return true
+}
+
+// Lets go of the views of a slot, with those that are copies of its own.
+@(private)
+work_views_free :: proc(slot:^Work_Slot) {
+    if slot.private {for &view,k in slot.views {if slot.reading[k]=={} {source_destroy(&view)}}}
+    slot.views,slot.reading,slot.private,slot.join={},{},false,{}
+}
+
 // The reading of what chunk index of a Heightfield collides with
 // (chunk_ground_build), in a slot kept for it: grounds_update takes it in
 // the call that needs it.
@@ -372,11 +422,10 @@ work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:
 // (volume_ground_build) and of its tree at scale, in a slot kept for the
 // ground: volumes_update takes it. now: the call that asks waits for it, a
 // job of the frame; else it reads ahead in the background.
-// private: the job reads the pages of region, and those the piece reads across
-// the edges, into copies of the sources that are its own. It may outlive the tick: which pages the World holds, which
-// its ground is read from (ground_probe), does not follow when it ends, and
-// neither an edit nor a World copied over this one waits for it. False
-// without memory for the copy.
+// private: the job reads the pages of region into copies of its own
+// (work_views_own). It may outlive the tick: which pages the World holds,
+// which its ground is read from (ground_probe), does not follow when it ends.
+// False without memory for the copies.
 @(private)
 work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,now:bool,scale:[3]f32,phase:core.Phase,join:^Terrain_Join,private:=false,region:=[2][3]int{},edges:=[SIDES]Edge_Read{}) -> bool {
     slot.owner=owner
@@ -385,35 +434,15 @@ work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     slot.due,slot.asked,slot.scale=0,0,scale
     work_views(data,slot,entry,join,key,edges)
     slot.join.coarse=index>=entry.quad.first[1]
-    if private {
-        context.allocator=runtime.heap_allocator()
-        slot.private,slot.reads,slot.views,slot.regions=true,false,{},{}
-        slot.regions[0]=region
-        held:=source_clone(&slot.views[0],&entry.source,region=region)
-        for edge,k in edges {
-            if !held || edge.s==nil {continue}
-            // A side the piece does not reach is still open there: nothing of it is read.
-            beside:=edge
-            from,to,reached:=edge_region(&entry.source,&beside,k,region[0],region[1])
-            slot.regions[1+k]={from,to} if reached else {{},-1}
-            held=source_clone(&slot.views[1+k],edge.s,region=reached?{from,to}:{})
-        }
-        if !held {work_views_free(slot);slot.kind,slot.private,slot.reading,slot.join=.None,false,{},{};return false}
-    }
+    if private {work_views_own(slot,entry,region,edges) or_return}
     work_start(data,slot,now)
     return true
-}
-
-// Lets go of the copies a private job reads.
-@(private)
-work_views_free :: proc(slot:^Work_Slot) {
-    if slot.private {for &view in slot.views {source_destroy(&view)}}
 }
 
 // The reading of page index of a grid of a source from its block. False
 // without memory for its values.
 @(private)
-work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase,covers:=false,urgent:=false,waited:=false) -> bool {
+work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase,urgent:=false,waited:=false) -> bool {
     s:=&entry.source
     if slot.read.block==nil && !page_reader_init(&slot.read,slot.allocator) {return false}
     block:Page_Block
@@ -427,7 +456,7 @@ work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Gri
     made:bool
     if slot.page,made=shared_make(u8,count*size,s.allocator);!made {return false}
     slot.band=field_limit(s.info)
-    slot.kind,slot.covers,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Page,covers,urgent,false,true,phase,data.epoch
+    slot.kind,slot.covers,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Page,urgent,urgent,false,true,phase,data.epoch
     slot.id,slot.reading,slot.index,slot.grid,slot.block,slot.file,slot.ok=entry.id,{0=entry.id},index,grid,block,s.file,false
     work_start(data,slot,waited)
     return true
@@ -463,7 +492,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
     switch slot.kind {
     case .None:
     case .Build:
-        if !slot.reads {
+        if slot.patient && !slot.reads {
             zone:=work_zone(slot.system,worker,"terrain levels")
             work_render(slot,true)
             base.profile_end(zone)
@@ -472,7 +501,9 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
         s:=&slot.views[0]
         q:=quad_of(s)
         zone:=work_zone(slot.system,worker,slot.index<q.first[1]?"terrain chunk build":"terrain node build")
-        if slot.index<q.first[1] {
+        if !work_views_read(slot) {
+            slot.ok=false
+        } else if slot.index<q.first[1] {
             slot.ok=chunk_build(s,chunk_coord(s,slot.index),&slot.mesh,slot.key.lod,slot.join)
         } else {
             slot.ok=node_build(s,&q,slot.index,slot.key.lod,&slot.border,&slot.mesh,slot.join,slot.key.tiles,slot.key.preview)
@@ -489,9 +520,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
         base.profile_end(zone)
     case .Solid:
         zone:=work_zone(slot.system,worker,"terrain volume ground build")
-        read:=true
-        if slot.private {for &view,k in slot.views {if slot.regions[k][1].x>=0 && view.field.size!={} {read&&=source_region_read(&view,slot.regions[k][0],slot.regions[k][1])}}}
-        if !read {slot.ok=false;base.profile_end(zone);break}
+        if !work_views_read(slot) {slot.ok=false;base.profile_end(zone);break}
         q:=quad_of(&slot.views[0])
         slot.ok=volume_ground_build(&slot.views[0],&q,slot.index,&slot.mesh,slot.join)
         base.profile_end(zone)
@@ -540,8 +569,7 @@ work_release :: proc(data:^Terrain_Data,slot:^Work_Slot) {
     shared_free(slot.page)
     slot.page=nil
     work_views_free(slot)
-    slot.kind,slot.private,slot.reading,slot.file=.None,false,{},""
-    slot.join={}
+    slot.kind,slot.samples,slot.file=.None,0,""
 }
 
 // A piece stays with the phase that requested it. Its levels read only the

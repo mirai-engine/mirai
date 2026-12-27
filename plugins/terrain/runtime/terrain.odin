@@ -284,7 +284,7 @@ Terrain_Resident :: struct {
     room:Collider_Room,
     cut:bool,               // what the owners show is to be chosen again: the cuts or what is built changed
     order:[dynamic]Pending_Piece, // the pieces of every source a call schedules, by what comes first
-    turn:bool,              // a piece waits for others to give back blocks: those after it take none in this call
+    turn:bool,              // a piece waits for others to give back pages: those after it take none in this call
     splits:[dynamic]Split,  // the nodes an evaluation looks at: the order of the budget and of the colliders
     places:[dynamic]Lod_Place, // of each owner: what resident_lod sees it from, empty outside it, whose sources may go after it
     lod_pass:u32,           // the evaluations of levels so far: the one that last looked at a node (Owner_Node.visit)
@@ -353,7 +353,7 @@ Terrain_Pending :: struct {
     pages:u32,   // its pages, read in jobs
     blocked:u32, // room for its pages in Terrain_Settings.samples: in no call until a page comes or goes, or in none (piece_blocked)
     slots:u32,   // a free slot: half stay for what cannot wait, and background builds share the workers (work_slot)
-    turn:u32,    // a piece of a Volume waiting for room for its blocks
+    turn:u32,    // a piece of a Volume, until the jobs that run leave room for the blocks it reads
 }
 Resident_Chunk :: struct {
     mesh:base.Asset_Id,
@@ -368,7 +368,6 @@ Resident_Chunk :: struct {
     covers:bool,            // a node that would cover where nothing shows: before any chunk
     shown:bool,             // what it built is published: a mesh, or none for an empty chunk
     bare:bool,              // its mesh shows without its levels (piece_levels): built in a call that waited for it, it is built again with them
-    paging:bool,            // a Volume node holds its blocks until its build starts
     working:bool,           // a job builds it
     maps:Piece_Maps,        // the textures of the maps of its mesh (surface.odin)
     shape:Piece_Shape,
@@ -421,7 +420,6 @@ Resident_Source :: struct {
     pending:[dynamic]u32,    // nodes whose mesh may show something else than what is wanted
     staged:[dynamic]u32,     // nodes whose next build waits to show
     near:f32,                // the nearest of its roots (piece_near), at the last evaluation
-    covering:bool,           // a Volume: near a viewer a piece where nothing shows is still to be built then: its detail waits
     override:render.Material_Values, // of its layers
     override_info:Source_Info,         // the layers it was made from
     override_assets:[2]u64,            // and the revision and structure of the assets
@@ -570,11 +568,11 @@ terrain_data_reset :: proc(data:^Terrain_Data) {
     data.epoch=epoch
 }
 // The copy holds the pages src holds, so it lets go of what its jobs made of
-// others; a collision job with a copy of its own goes on (work_solid).
+// others; a collision job with copies of its own goes on (work_views_own).
 terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
     if dst==src {return true}
     for slot in dst.work {
-        if slot.kind==.None || slot.private {continue}
+        if slot.kind==.None || slot.kind==.Solid && slot.private {continue}
         work_await(dst,dst.jobs,&slot.counter)
         work_release(dst,slot)
     }

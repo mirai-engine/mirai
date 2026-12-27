@@ -194,7 +194,7 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         cursor=0
         for chunk,i in slot_next(&adopted.chunks,&cursor) {
             again:=chunk.dirty || chunk.working || chunk.next.ready
-            chunk.next,chunk.listed,chunk.paging,chunk.working,chunk.waits,chunk.group={},false,false,false,0,0
+            chunk.next,chunk.listed,chunk.working,chunk.waits,chunk.group={},false,false,0,0
             chunk.dirty=false
             for id in held(chunk) {hold(shares,id)}
             if chunk.mesh!={} {resident.stats.meshes+=1}

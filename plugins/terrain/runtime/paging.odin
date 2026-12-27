@@ -173,15 +173,12 @@ source_page_region :: proc "contextless" (s:^Source,grid:Grid_Kind,index:int) ->
 // A page whose values are in its block, into memory: false when the block
 // cannot be read or does not hold valid values, or without memory.
 @(private)
-grid_page_read :: proc(g:^Grid($T),id:int,file:string,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator) -> bool {
+grid_page_read :: proc(g:^Grid($T),id:int,file:string,room:^Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator) -> bool {
     if !grid_absent(g,id) {return true}
     _,count:=grid_page_extent(g,id)
-    read:Page_Reader
-    read_ok:=page_reader_init(&read,context.temp_allocator)
-    defer page_reader_destroy(&read,context.temp_allocator)
     values,made:=shared_make(T,count,allocator)
-    if !read_ok || !made {shared_free(values);return false}
-    if !page_load(grid_block(g,id),file,&read,mem.slice_to_bytes(values)) || !page_valid(values,valid) {shared_free(values);return false}
+    if !made || room.block==nil && !page_reader_init(room,context.temp_allocator) {shared_free(values);return false}
+    if !page_load(grid_block(g,id),file,room,mem.slice_to_bytes(values)) || !page_valid(values,valid) {shared_free(values);return false}
     if !grid_page_install(g,id,values) {shared_free(values);return false}
     return true
 }
@@ -219,7 +216,7 @@ grid_page_install :: proc(g:^Grid($T),id:int,values:[]T) -> bool {
 // given, the chunks that read it (data_pages_arrived).
 source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> bool {
     if !source_paged(s) {return true}
-    read :: proc(g:^Grid($T),low,high:[3]int,file:string,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,entry:^Data_Source,limit:f32=0) -> bool {
+    read :: proc(g:^Grid($T),low,high:[3]int,file:string,room:^Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,entry:^Data_Source,limit:f32=0) -> bool {
         if !g.paged {return true}
         from,to:=grid_pages(g,low,high)
         for pz in from.z..=to.z {for py in from.y..=to.y {for px:=from.x;px<=to.x; {
@@ -233,7 +230,7 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
             id:=grid_page_id(g,{px-1,py,pz})
             if !grid_absent(g,id) {continue}
             returning:=grid_block(g,id).returning
-            if !grid_page_read(g,id,file,valid,allocator) {return false}
+            if !grid_page_read(g,id,file,room,valid,allocator) {return false}
             when T==f32 {
                 if limit>0 && !values_within(grid_at(g,slot).values,limit) {
                     shared_free(grid_at(g,slot).values)
@@ -248,20 +245,22 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
         }}}
         return true
     }
-    return read(&s.field,low,high,s.file,value_finite,s.allocator,entry,field_limit(s.info)) && read(&s.weights,low,high,s.file,weights_full,s.allocator,entry) && read(&s.holes,low,high,s.file,hole_valid,s.allocator,entry) && read(&s.paint,low,high,s.file,paint_valid,s.allocator,entry)
+    room:Page_Reader // of every page it reads
+    defer page_reader_destroy(&room,context.temp_allocator)
+    return read(&s.field,low,high,s.file,&room,value_finite,s.allocator,entry,field_limit(s.info)) && read(&s.weights,low,high,s.file,&room,weights_full,s.allocator,entry) && read(&s.holes,low,high,s.file,&room,hole_valid,s.allocator,entry) && read(&s.paint,low,high,s.file,&room,paint_valid,s.allocator,entry)
 }
 
-// A page makes the ground queryable again. A first arrival also updates meshes
-// that may have sampled this source across a join. Reading the same block back
-// leaves those meshes valid where none was built without it: else two Volumes
-// side by side would build each other again for ever, each page that comes
-// for one a change for the other. Actual edits call data_mark.
+// A page makes the ground queryable again. A first arrival of a Heightfield
+// also updates meshes that may have sampled this source across a join, and
+// tells so. Reading the same block back leaves those meshes valid where none
+// was built without it, and every piece of a Volume reads its own
+// (work_views_own). Actual edits call data_mark.
 @(private)
-data_pages_arrived :: proc(entry:^Data_Source,low,high:[3]int,returning:bool) {
+data_pages_arrived :: proc(entry:^Data_Source,low,high:[3]int,returning:bool) -> (meshes:bool) {
     entry.change+=1
     data_ground_mark(entry,low,high)
-    if returning {return}
     s:=&entry.source
+    if returning || s.kind==.Volume {return false}
     halo:=chunk_halo(s)
     cells:=int(s.chunk_cells)
     counts:=chunk_counts(s)
@@ -273,6 +272,30 @@ data_pages_arrived :: proc(entry:^Data_Source,low,high:[3]int,returning:bool) {
         if index<0 || !ok || a.x>high.x || a.y>high.y || a.z>high.z || b.x<low.x || b.y<low.y || b.z<low.z {continue}
         data_mark_chunk(entry,index)
     }}}
+    return true
+}
+
+// The ground of the editor is asked of the pages about its viewers, and only
+// the build of a chunk of a Volume read them, for itself (from): those the
+// source lacks take the values it read, as far as the budget has room.
+@(private)
+pages_adopt :: proc(data:^Terrain_Data,entry:^Data_Source,from:^Source,low,high:[3]int) {
+    adopt :: proc(data:^Terrain_Data,g,from:^Grid($T),low,high:[3]int) -> (taken:int) {
+        if !g.paged {return}
+        first,last:=grid_pages(g,low,high)
+        for z in first.z..=last.z {for y in first.y..=last.y {for x in first.x..=last.x {
+            id:=grid_page_id(g,{x,y,z})
+            if !grid_absent(g,id) || grid_block(from,id).hash!=grid_block(g,id).hash {continue}
+            values:=grid_page(from,id).values
+            if values==nil || len(values)>pages_room(data) || !grid_page_install(g,id,values) {continue}
+            shared_hold(values)
+            data.samples+=u32(len(values))
+            taken+=1
+        }}}
+        return
+    }
+    s:=&entry.source
+    if adopt(data,&s.field,&from.field,low,high)+adopt(data,&s.weights,&from.weights,low,high)+adopt(data,&s.holes,&from.holes,low,high)+adopt(data,&s.paint,&from.paint,low,high)>0 {data_pages_arrived(entry,low,high,true)}
 }
 
 // A page of a grid read by pages, rewritten without coming into memory: a
@@ -355,8 +378,8 @@ grid_page_leave :: proc(g:^Grid($T),slot:int,allocator:runtime.Allocator) -> boo
 // Lets go of the pages of the grids of a paged source over an inclusive
 // region of samples that region_pages_mark did not mark, and forgets the
 // marks there; returns how many left and the samples they held: it stops at
-// need. returning: nothing is built without them while they are away, so they
-// change no mesh as they come back (data_pages_arrived).
+// need. returning: nothing is built without them while they are away, so those
+// of a Heightfield change no mesh as they come back (data_pages_arrived).
 @(private)
 source_pages_leave :: proc(s:^Source,need:=max(int),returning:=false,low:=[3]int{},high:=[3]int{max(int),max(int),max(int)}) -> (left,freed:int) {
     if !source_paged(s) {return}
@@ -371,7 +394,7 @@ source_pages_leave :: proc(s:^Source,need:=max(int),returning:=false,low:=[3]int
             if kept || freed^>=need {return}
             n:=len(page.values)
             if grid_page_leave(g,slot,allocator) {
-                if g.directory!=nil {page.returning=returning} else {g.blocks[slot].returning=returning}
+                if g.directory==nil {g.blocks[slot].returning=returning}
                 left^+=1;freed^+=n
             }
         }
@@ -418,27 +441,16 @@ piece_let_go :: proc "contextless" (entry:^Data_Source,index:int) {pages_let_go(
 @(private)
 source_let_go :: proc "contextless" (entry:^Data_Source) {pages_let_go(entry,{},entry.source.field.size-1)}
 
-// A job that read a page of source id ended: the pieces that wait for it look
-// again, those whose build reads its samples, low to high, and no other. What
-// a terrain beside that source reads across their side is some of them.
+// A job that read a page of a Heightfield ended: its chunks that wait for it
+// look again, those whose build reads its samples, low to high, and no other.
 @(private)
-pages_wake :: proc(resident:^Terrain_Resident,data:^Terrain_Data,id:base.Asset_Id,low,high:[3]int) {
-    wake :: proc(source:^Resident_Source,s:^Source,low,high:[3]int) {
-        q:=&source.quad
-        for depth in 0..=q.depth {
-            from,to:=pieces_reading(s,q,depth,low,high)
-            for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {
-                if chunk:=slot_at(&source.chunks,quad_index3(q,depth,{x,y,z}));chunk!=nil {chunk.waits=0}
-            }}}
-        }
-    }
+pages_wake :: proc(resident:^Terrain_Resident,entry:^Data_Source,low,high:[3]int) {
+    from,to:=pieces_reading(&entry.source,&entry.quad,0,low,high)
     for &source in resident.sources {
-        entry:=data_find(data,source.id)
-        if entry==nil || source.chunks.count!=len(entry.dirty) {continue}
-        if source.id==id {wake(&source,&entry.source,low,high)}
-        owner:=resident_owner_find(resident,source.owner,source.id)
-        if owner==nil {continue}
-        for side in owner.sides {if side.owner>=0 && side.source==id {wake(&source,&entry.source,low+side.offset,high+side.offset)}}
+        if source.id!=entry.id || source.chunks.count!=len(entry.dirty) {continue}
+        for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {
+            if chunk:=slot_at(&source.chunks,quad_index3(&source.quad,0,{x,y,z}));chunk!=nil {chunk.waits=0}
+        }}}
     }
 }
 
@@ -447,18 +459,14 @@ ground_reads :: #force_inline proc "contextless" (resident:^Terrain_Resident,gro
     return ground!=nil && ground.seen==resident.covered && .Reads in ground.marks
 }
 
-// A whole Volume can have readers in either cut. The simulation has no visual slots.
+// The pages of a whole Volume that what it collides with is about to read,
+// and those of its resident chunks, which the ground is asked of. The
+// simulation has no visual slots.
 @(private)
 volume_pages_mark :: proc(resident:^Terrain_Resident,source:^Resident_Source,s:^Source,keep_chunks:bool) {
     q:=&source.quad
-    if owner:=resident_owner_find(resident,source.owner,source.id);owner!=nil {
-        for at in owner.visit {
-            i:=int(at)
-            chunk:=slot_at(&source.chunks,i)
-            if chunk.working || chunk.paging || keep_chunks && i<q.first[1] && chunk.resident {
-                region_pages_mark(s,piece_pages_region(s,q,i))
-            }
-        }
+    if owner:=resident_owner_find(resident,source.owner,source.id);keep_chunks && owner!=nil {
+        for at in owner.visit {if i:=int(at);i<q.first[1] && slot_at(&source.chunks,i).resident {region_pages_mark(s,piece_pages_region(s,q,i))}}
     }
     cursor:=0
     for ground,i in slot_next(&source.grounds,&cursor) {
@@ -479,22 +487,6 @@ region_pages_mark :: proc(s:^Source,low,high:[3]int) {
         }}}
     }
     mark(&s.field,low,high);mark(&s.weights,low,high);mark(&s.holes,low,high);mark(&s.paint,low,high)
-}
-
-// A build goes on without the pages it lacks over a region: they tell as they
-// come back (data_pages_arrived), whatever they were as they left.
-@(private)
-region_pages_tell :: proc(s:^Source,low,high:[3]int) {
-    tell :: proc(g:^Grid($T),low,high:[3]int) {
-        if !g.paged {return}
-        from,to:=grid_pages(g,low,high)
-        for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
-            if slot,_:=grid_find(g,{px,py,pz});slot>=0 {
-                if g.directory==nil {g.blocks[slot].returning=false} else if page:=slot_at(g.cache,slot);page!=nil {page.returning=false}
-            }
-        }}}
-    }
-    tell(&s.field,low,high);tell(&s.weights,low,high);tell(&s.holes,low,high);tell(&s.paint,low,high)
 }
 
 // What differs between next, read again, and g of the same size: next takes
@@ -588,7 +580,7 @@ reclaim_next :: proc "contextless" (data:^Terrain_Data,resident:^Terrain_Residen
 // Only live readers still need the pages. Prefer idle sources, then wait for
 // those reads if necessary, never for publication or cluster levels. A visual
 // request (no keep) leaves its own source, those whose pages are coming and
-// the Volume pieces that page or build as they are.
+// what a Volume is about to collide with as they are.
 @(private)
 pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,shortfall:int,keep:[]Ground_Region=nil) -> bool {
     need:=shortfall
@@ -601,27 +593,10 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
             s:=&other.source
             if !source_paged(s) || !wait && pages_reading(data,other.id) {continue}
             if wait {work_wait(data,other.id)}
-            // A neighbor may read a provisional border while the page is absent.
+            // The neighbor of a Heightfield may read a provisional border while the page is absent.
             // Reclaim interiors first. Only those need no mesh notification on return.
             if s.kind==.Volume {
-                if len(keep)==0 {
-                    for &source in resident.sources {
-                        if source.id!=other.id {continue}
-                        volume_pages_mark(resident,&source,s,false)
-                    }
-                }
-                if pass==0 {
-                    for &owner in resident.owners {
-                        if owner.source!=other.id {continue}
-                        for side,k in owner.sides {
-                            if side.owner<0 {continue}
-                            axis:=side_axis(k)
-                            low,high:=[3]int{},s.field.size-1
-                            if k&1==0 {high[axis]=min(high[axis],VOLUME_HALO)} else {low[axis]=max(high[axis]-VOLUME_HALO,0)}
-                            region_pages_mark(s,low,high)
-                        }
-                    }
-                }
+                if len(keep)==0 {for &source in resident.sources {if source.id==other.id {volume_pages_mark(resident,&source,s,false)}}}
             } else if pass==0 {
                 high:=[3]int{int(s.samples.x)-1,0,int(s.samples.z)-1}
                 for axis in ([2]int{0,2}) {
@@ -636,7 +611,7 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
                 }
             }
             for region in keep {if region.entry==other {region_pages_mark(s,region.low,region.high)}}
-            left,freed:=source_pages_leave(s,need,pass==0 || s.kind==.Volume)
+            left,freed:=source_pages_leave(s,need,pass==0)
             data.stats.pages_left+=u64(left)
             data.samples-=u32(freed)
             need-=freed
