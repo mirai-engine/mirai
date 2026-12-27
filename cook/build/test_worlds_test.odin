@@ -131,6 +131,7 @@ test_world_runs_ordered_steps_settles_rows_and_consumes_events_while_empty :: pr
     source:=`package game
 import "core:testing"
 import "mirai:core"
+import "mirai:std/jobs"
 
 @(component) Source :: struct {n:int}
 @(component,life="save") Local :: struct {n:int}
@@ -141,7 +142,8 @@ LOCAL_DEFAULT :: Local{n=7}
 
 @(step="fixed") unrelated :: proc() {}
 @(step="fixed",stage="react",requires="Source",after="unrelated")
-consume :: proc(input:Inputs,events:core.Ref(Reports),state:^State) {
+consume :: proc(input:Inputs,events:core.Ref(Reports),state:^State,pool:^jobs.Job_System=nil) {
+    assert(pool==nil)
     state.runs+=1
     state.received+=len(events.items)
     if core.count(input.sources)>0 {state.value=input.locals.values[0].n}

@@ -155,6 +155,8 @@ Bound by type in any order:
   `^host.Frame_Extras`, `^audio.Mixer` (games via `engine/audio`), `^jobs.Job_System`,
   `runtime.Allocator` / `mem.Allocator`, `^core.Texts`, `^host.App`, `core.Records(T)`,
   `core.Inbox(M)` (of `@(net_message)`, reads `core.Net_Messages`), `@(params)` by value.
+  A step that can also run serially may declare `pool:^jobs.Job_System=nil`. Generated loops
+  pass the application pool. Test worlds without an application pass nil.
 
 ### Parameter groups
 

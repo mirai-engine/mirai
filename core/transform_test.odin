@@ -3,6 +3,7 @@ package core
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
+import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 @(test)
@@ -62,7 +63,7 @@ Hierarchy_Fixture :: struct {
     jumps:Jumps,
 }
 
-@(private="file")
+@(private)
 fixture_propagate :: proc(f:^Hierarchy_Fixture,phase:Phase) {
     transforms_propagate(read(&f.locals),ref(&f.hierarchy),&f.worlds,&f.propagation,&f.jumps,Frame_Time{phase=phase})
     test_world_settle(f)
@@ -374,4 +375,76 @@ a_jump_that_only_changes_the_previous_pose_lasts_one_tick :: proc(t:^testing.T) 
     testing.expect_value(t,at(&f.worlds,0).previous.position.x,f32(1))
     fixture_propagate(&f,.Fixed)
     testing.expect_value(t,at(&f.worlds,0).previous,at(&f.worlds,0).transform)
+}
+
+@(test)
+parallel_transform_levels_match_serial_and_replay_bit_for_bit :: proc(t:^testing.T) {
+    serial,parallel:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&serial,{})) {return}
+    defer jobs.system_destroy(&serial)
+    if !testing.expect(t,jobs.system_init(&parallel,{threads=3})) {return}
+    defer jobs.system_destroy(&parallel)
+    allocation:=Copy_Allocation{owner=context.allocator,remaining=max(int)}
+    context.allocator={copy_allocator,&allocation}
+    a,b,stage:Hierarchy_Fixture
+    info:=test_worlds(t,[]^Hierarchy_Fixture{&b,&a,&stage})
+    if info==nil {return}
+    systems:=[2]^jobs.Job_System{&serial,&parallel}
+    pair:=[2]^Hierarchy_Fixture{&a,&b}
+    for w in pair {
+        root:=create(&w.entities)
+        add(&w.locals,root,TRANSFORM_IDENTITY)
+        for i in 0..<2048 {
+            parent:=root
+            for k in 0..<3 {
+                e:=create(&w.entities)
+                pose:=Transform{{f32(i),f32(k),-0.5},mm.quat_axis_angle({0,1,0},0.31),{1,2,0.8}}
+                add(&w.locals,e,pose)
+                add(&w.parents,e,Parent{parent,i32(i)})
+                parent=e
+            }
+        }
+        test_world_settle(w)
+    }
+    history:Prediction_History
+    if !testing.expect(t,prediction_init(&history,info,1)) {return}
+    defer prediction_destroy(&history)
+    tick :: proc(w:^Hierarchy_Fixture,js:^jobs.Job_System) {
+        edit_dirty_at(&w.locals,0).position.z+=0.25
+        for i:=3;i<count(&w.locals);i+=3 {edit_dirty_at(&w.locals,i).position.x+=0.5}
+        transforms_after_simulate(read(&w.locals),ref(&w.hierarchy),&w.worlds,&w.propagation,js)
+        test_world_settle(w)
+        transforms_propagate(read(&w.locals),ref(&w.hierarchy),&w.worlds,
+                             &w.propagation,&w.jumps,{phase=.Fixed},js)
+        test_world_settle(w)
+    }
+    compare :: proc(t:^testing.T,a,b:^Hierarchy_Fixture,stamps:bool) -> bool {
+        testing.expect_value(t,count(&a.worlds),6145) or_return
+        testing.expect_value(t,count(&a.worlds),count(&b.worlds)) or_return
+        for row in 0..<count(&a.worlds) {
+            x,y:=at(&a.worlds,row),at(&b.worlds,row)
+            e:=entity_at(&a.worlds,row)
+            expected,found:=world_of(&a.locals,&a.parents,e)
+            if !found || e!=entity_at(&b.worlds,row) ||
+               (stamps && stamp(&a.worlds,row)!=stamp(&b.worlds,row)) ||
+               transmute([20]u32)x!=transmute([20]u32)y ||
+               transmute([16]u32)mm.transform_matrix(expected)!=
+               transmute([16]u32)mm.transform_matrix(y.transform) {
+                return testing.expectf(t,false,"world row %d differs",row)
+            }
+        }
+        return true
+    }
+    for pass in 0..<6 {
+        if pass==5 && !testing.expect(t,prediction_save(&history,0,test_world_ref(&b))) {return}
+        before:=allocation.requests
+        for w,i in pair {tick(w,systems[i])}
+        if pass>=3 {testing.expect_value(t,allocation.requests,before)}
+        if !compare(t,&a,&b,true) {return}
+    }
+    testing.expect(t,jobs.system_stats(&parallel).executed>0)
+    if !testing.expect(t,prediction_restore(&history,0,test_world_ref(&b),&stage)) {return}
+    test_world_settle(&b)
+    tick(&b,&parallel)
+    compare(t,&a,&b,false)
 }

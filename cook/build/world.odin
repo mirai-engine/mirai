@@ -149,6 +149,7 @@ Param :: struct {
     record:^Record_Type, // Records
     message:int,         // Inbox: its index in messages
     part:int,            // App_Part: its index in APP_PARTS
+    optional_jobs:bool,   // may run serially in a test world without an application
     actions:^Action_Enum, // the enum of the generic @(params) it is a field of
     bundle:^Bundle, // the @(params) the step receives it in; nil when it receives it by itself
     path:[]Bundle_Field,
@@ -1740,6 +1741,13 @@ params_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,where_,name:string,
     defaulted:=strings.builder_make(context.temp_allocator)
     for field in list {
         if field.default_value==nil {continue}
+        if field.type!=nil && expr_text(file,field.default_value)=="nil" {
+            param,ok:=param_read(g,file,pkg,field.type)
+            parts:=APP_PARTS
+            if ok && param.kind==.App_Part && parts[param.part].key=="mirai:std/jobs.Job_System" {
+                continue
+            }
+        }
         for n in field.names {fmt.sbprintf(&defaulted,"%s%s",strings.builder_len(defaulted)>0?", ":"",ident_name(n))}
     }
     if strings.builder_len(defaulted)>0 {
@@ -1784,6 +1792,7 @@ params_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,where_,name:string,
             continue
         }
         param,ok:=param_read(g,file,pkg,field.type)
+        param.optional_jobs=field.default_value!=nil
         for n in field.names {
             if !ok {
                 if param.kind==.App_Part {
@@ -3203,6 +3212,7 @@ runner_write :: proc(g:^Generator,w:^strings.Builder,editor:bool,core_alias,host
             case .App_Part:
                 parts:=APP_PARTS
                 part_value:=parts[param.part].value
+                if test!=nil && param.optional_jobs && host_alias=="" {part_value="nil"}
                 if strings.has_prefix(part_value,"host.") {fmt.sbprintf(value,"%s.%s",host_alias,part_value[5:])} else {fmt.sbprint(value,part_value)}
             case .Inbox:
                 m:=g.messages[param.message]
@@ -3891,7 +3901,7 @@ test_runner :: proc(g:^Generator,pkg:^Package,tw:^Test_World,w:^strings.Builder,
     for step in r.steps {
         delete_key(&selected,fmt.tprintf("%s.%s",step.pkg.path,step.name))
         for p in step.params {
-            if p.kind==.App || p.kind==.App_Part {host_alias="test_host"}
+            if p.kind==.App || p.kind==.App_Part && !p.optional_jobs {host_alias="test_host"}
         }
     }
     for key in selected {append(&r.errors,fmt.aprintf("%s: no @(step) named %s",tw.name,key))}

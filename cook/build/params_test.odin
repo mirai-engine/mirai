@@ -142,6 +142,7 @@ import erender "mirai:engine/render"
 import "mirai:std/jobs"
 @(params) Loader :: struct {assets:^host.Assets,allocator:runtime.Allocator,spots:^core.Table(core.Spot,.Read)}
 @(step="frame") game_load :: proc(loader:Loader,job_system:^jobs.Job_System) {}
+@(step="fixed") game_move :: proc(pool:^jobs.Job_System=nil) {}
 @(step="render") game_draw :: proc(renderer:^erender.Renderer,extras:^host.Frame_Extras,m:^mixer.Mixer,app:^host.App) {}
 `
     p,ok:=contracts_project(t,"params",PARAMS_CORE,game_source)
@@ -151,6 +152,7 @@ import "mirai:std/jobs"
     for text in ([]string{output.game_world,output.editor_world}) {
         testing.expect(t,strings.contains(text,"p_game.game_load(p_game.Loader{assets=app.assets,allocator=app.allocator,spots=p_core.read(&w.spot)},&app.jobs)"))
         testing.expect(t,strings.contains(text,"p_game.game_draw(app.renderer,&app.extras,app.mixer,app)"))
+        testing.expect(t,strings.contains(text,"p_game.game_move(&app.jobs)"))
     }
     errors:=params_errors(t,&p,`package game
 import "base:runtime"

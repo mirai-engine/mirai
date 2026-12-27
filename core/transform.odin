@@ -2,6 +2,7 @@ package core
 
 import "core:slice"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 // Where an entity is relative to its parent. Several libraries move
@@ -140,7 +141,7 @@ Propagation :: struct {
     computed:[dynamic]u32,        // by entity index: the pass that computed it last
     listed:[dynamic]u32,          // by entity index: the tick its row was put in moving
     moving,spare:[dynamic]Entity, // rows computed since the tick whose previous is not their transform
-    dirty:[dynamic]Ordered,
+    work:[dynamic]Transform_Work, // disjoint roots, then successive levels
     pass,ticks:u32,
     tick_started:bool,            // previous already advanced at the simulate/react boundary
     seen_locals:Seen,
@@ -148,7 +149,7 @@ Propagation :: struct {
     seen_tree:u64,                // of the links of the Hierarchy that moved
 }
 
-Ordered :: struct {depth:i32,entity:Entity}
+Transform_Work :: struct {entity:Entity,row:i32,changed,moving:bool}
 
 // The most parents a walk up through Parent goes through (world_of,
 // ancestor_with, is_under, depth_of): a chain of parents that goes round ends
@@ -163,16 +164,23 @@ from_math :: #force_inline proc "contextless" (t:mm.Transform) -> Transform {ret
 // written by the last simulate step. In react the World_Transform write
 // orders this pass before its readers, without ordering the simulate writers.
 @(step="fixed",loops="game editor",stage="react")
-transforms_after_simulate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierarchy),worlds:^Table(World_Transform),propagation:^Propagation) {
-    transforms_compute(locals,hierarchy,worlds,propagation,true)
+transforms_after_simulate :: proc(
+    locals:^Table(Transform,.Read),hierarchy:Ref(Hierarchy),worlds:^Table(World_Transform),
+    propagation:^Propagation,js:^jobs.Job_System=nil,
+) {
+    transforms_compute(locals,hierarchy,worlds,propagation,true,js)
     propagation.tick_started=true
 }
 
 // At the end of a tick or frame, include later changes without advancing
 // previous twice. A standalone fixed pass advances it here.
 @(step="fixed late",loops="game editor",stage="end")
-transforms_propagate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierarchy),worlds:^Table(World_Transform),propagation:^Propagation,jumps:^Jumps,frame:Frame_Time) {
-    transforms_compute(locals,hierarchy,worlds,propagation,frame.phase==.Fixed && !propagation.tick_started)
+transforms_propagate :: proc(
+    locals:^Table(Transform,.Read),hierarchy:Ref(Hierarchy),worlds:^Table(World_Transform),
+    propagation:^Propagation,jumps:^Jumps,frame:Frame_Time,js:^jobs.Job_System=nil,
+) {
+    tick:=frame.phase==.Fixed && !propagation.tick_started
+    transforms_compute(locals,hierarchy,worlds,propagation,tick,js)
     if frame.phase!=.Fixed {return}
     propagation.tick_started=false
     defer _=changes(worlds,&propagation.seen_worlds)
@@ -204,12 +212,16 @@ transforms_propagate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierar
 // World was copied over. An entity
 // hangs from its parent in the Hierarchy when that one has a Transform too.
 @(private)
-transforms_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^Table(World_Transform),p:^Propagation,tick:bool) {
+transforms_compute :: proc(locals:^Table(Transform,.Read),h:Ref(Hierarchy),
+                           worlds:^Table(World_Transform),p:^Propagation,tick:bool,
+                           js:^jobs.Job_System) {
     p.pass+=1
+    if p.pass==0 {slice.zero(p.computed[:]);p.pass=1}
     start:=len(worlds.pending)
     previous_moving:[]Entity
     if tick {
         p.ticks+=1
+        if p.ticks==max(u32) {slice.zero(p.listed[:]);p.ticks=0}
         p.moving,p.spare=p.spare,p.moving
         clear(&p.moving)
         previous_moving=p.spare[:]
@@ -223,38 +235,90 @@ transforms_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^
         moved,tree_whole=log_since(h.moved,&p.seen_tree)
         whole||=tree_whole
     }
-    if size:=raw_indices(raw(locals));len(p.worlds)<size && (resize(&p.worlds,size)!=nil || resize(&p.computed,size)!=nil || resize(&p.listed,size)!=nil) {
+    size,rows:=raw_indices(raw(locals)),count(locals)
+    if len(p.worlds)<size && (resize(&p.computed,size)!=nil || resize(&p.listed,size)!=nil ||
+       resize(&p.worlds,size)!=nil) ||
+       len(p.work)<rows && (reserve(&p.moving,rows)!=nil || reserve(&p.spare,rows)!=nil ||
+       resize(&p.work,rows)!=nil) {
         p.seen_locals.gone=max(u64) // the next pass has not seen these rows
         return
     }
+    n:=0
     if c.all || whole {
         for row in 0..<count(locals) {
-            root:=entity_at(locals,row)
-            if parent:=parent_of(h,root);parent==NONE || !has(locals,parent) {subtree_compute(locals,h,worlds,p,root,tick)}
+            e:=entity_at(locals,row)
+            if parent:=parent_of(h,e);parent==NONE || !has(locals,parent) {
+                p.work[n].entity=e
+                n+=1
+            }
         }
         for i:=len(worlds.entities)-1;i>=0;i-=1 {
             if !has(locals,worlds.entities[i]) {remove(worlds,worlds.entities[i])}
         }
     } else {
-        // Whoever hangs higher is computed first, and brings what hangs from it.
-        dirty :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),p:^Propagation,e:Entity) {
-            if !has(locals,e) {return}
-            depth:=i32(0)
-            for at:=parent_of(h,e);at!=NONE;at=parent_of(h,at) {depth+=1}
-            append(&p.dirty,Ordered{depth,e})
+        // Mark every candidate before pruning. A missing local breaks a branch.
+        mark :: #force_inline proc(p:^Propagation,e:Entity,n:^int) {
+            i:=entity_index(e)
+            if p.computed[i]==p.pass {return}
+            p.computed[i]=p.pass
+            p.work[n^].entity=e
+            n^+=1
         }
-        clear(&p.dirty)
-        for row in each_changed(locals,&c) {dirty(locals,h,p,entity_at(locals,row))}
-        for row in each_changed(worlds,&put_back) {dirty(locals,h,p,entity_at(worlds,row))}
-        for e in moved {dirty(locals,h,p,e)}
+        for row in each_changed(locals,&c) {mark(p,entity_at(locals,row),&n)}
+        for row in each_changed(worlds,&put_back) {
+            if e:=entity_at(worlds,row);has(locals,e) {mark(p,e,&n)}
+        }
+        for e in moved {if has(locals,e) {mark(p,e,&n)}}
         for e in c.gone {
             if has(locals,e) {continue}
             remove(worlds,e)
-            for child:=first_child(h,e);child!=NONE;child=next_sibling(h,child) {dirty(locals,h,p,child)}
+            for child:=first_child(h,e);child!=NONE;child=next_sibling(h,child) {
+                if has(locals,child) {mark(p,child,&n)}
+            }
         }
-        slice.sort_by(p.dirty[:],proc(a,b:Ordered) -> bool {return a.depth<b.depth})
-        for item in p.dirty {
-            if p.computed[entity_index(item.entity)]!=p.pass {subtree_compute(locals,h,worlds,p,item.entity,tick)}
+        if n>1 {
+            candidates:=p.work[:n]
+            n=0
+            roots: for item in candidates {
+                for at:=parent_of(h,item.entity);at!=NONE;at=parent_of(h,at) {
+                    if !has(locals,at) {break}
+                    if p.computed[entity_index(at)]==p.pass {continue roots}
+                }
+                p.work[n].entity=item.entity
+                n+=1
+            }
+        }
+    }
+    // Each level is disjoint. Only the owner stamps rows and queues structural changes.
+    for first:=0;first<n; {
+        level:=p.work[first:n]
+        first=n
+        batch:=Transform_Level{locals,h,read(worlds),p,level,tick}
+        GRAIN :: 256
+        if len(level)>=4*GRAIN && js!=nil && jobs.worker_count(js)>1 {
+            jobs.parallel_for(js,jobs.OWNER,len(level),GRAIN,level_compute,&batch)
+        } else {
+            level_compute(&batch,0,len(level),jobs.OWNER)
+        }
+        for item in level {
+            e:=item.entity
+            row:=int(item.row)
+            if row<0 {
+                world:=p.worlds[entity_index(e)]
+                add(worlds,e,World_Transform{world,world})
+            } else {
+                if item.changed {
+                    current:=edit_dirty_at(worlds,row)
+                    if tick {current.previous=current.transform}
+                    current.transform=p.worlds[entity_index(e)]
+                }
+                if item.moving {moving_track(p,e)}
+            }
+            for child:=first_child(h,e);child!=NONE;child=next_sibling(h,child) {
+                if !has(locals,child) {continue}
+                p.work[n].entity=child
+                n+=1
+            }
         }
     }
     // A full walk after restore visits siblings in hierarchy order. Sparse
@@ -275,23 +339,37 @@ transforms_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^
 }
 
 @(private)
-transform_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^Table(World_Transform),p:^Propagation,e:Entity,tick:bool) {
-    i:=entity_index(e)
-    local,_:=get(locals,e)
-    world:=to_math(local)
-    if parent:=parent_of(h,e);parent!=NONE && has(locals,parent) {
-        world=mm.transform_compose(p.worlds[entity_index(parent)],world)
-    }
-    p.worlds[i]=world
-    p.computed[i]=p.pass
-    if row:=row_of(worlds,e);row>=0 {
-        current:=worlds.values[row]
-        next:=World_Transform{world,tick?current.transform:current.previous}
-        // A row is written only when it changes: its readers see what moved.
-        if next!=current {edit_dirty_at(worlds,row)^=next}
-        if next.previous!=next.transform {moving_track(p,e)}
-    } else {
-        add(worlds,e,World_Transform{world,world})
+Transform_Level :: struct {
+    locals:^Table(Transform,.Read),
+    hierarchy:Ref(Hierarchy),
+    worlds:^Table(World_Transform,.Read),
+    propagation:^Propagation,
+    items:[]Transform_Work,
+    tick:bool,
+}
+
+@(private)
+level_compute :: proc(level:^Transform_Level,first,last,worker:int) {
+    p:=level.propagation
+    for &item in level.items[first:last] {
+        e:=item.entity
+        local,_:=get(level.locals,e)
+        world:=to_math(local)
+        if parent:=parent_of(level.hierarchy,e);parent!=NONE && has(level.locals,parent) {
+            world=mm.transform_compose(p.worlds[entity_index(parent)],world)
+        }
+        i:=entity_index(e)
+        p.worlds[i]=world
+        p.computed[i]=p.pass
+        row:=row_of(level.worlds,e)
+        item.row=i32(row)
+        if row>=0 {
+            current:=level.worlds.values[row]
+            previous:=level.tick?current.transform:current.previous
+            item.moving=previous!=world
+            item.changed=level.tick ? item.moving || previous!=current.previous :
+                                     world!=current.transform
+        }
     }
 }
 
@@ -301,19 +379,6 @@ moving_track :: proc(p:^Propagation,e:Entity) {
     if i>=len(p.listed) || p.listed[i]==p.ticks+1 {return}
     p.listed[i]=p.ticks+1
     append(&p.moving,e)
-}
-
-// An entity and what hangs from it, down to those without a Transform.
-@(private)
-subtree_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^Table(World_Transform),p:^Propagation,root:Entity,tick:bool) {
-    for at:=root;at!=NONE; {
-        if !has(locals,at) {
-            at=subtree_next(h,root,at,false)
-            continue
-        }
-        transform_compute(locals,h,worlds,p,at,tick)
-        at=subtree_next(h,root,at)
-    }
 }
 
 // The world transform of an entity from its locals, without waiting for the
