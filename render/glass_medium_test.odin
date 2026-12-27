@@ -233,8 +233,12 @@ only_visible_blends_reserve_draws_and_ask_for_back_lighting :: proc(t: ^testing.
 	r.features_ready = {.Glass}
 	defer delete(r.scene.instances)
 	defer delete(r.scene.translucent)
+	defer delete(r.scene.meshes)
+	resize(&r.scene.instance_keys, 2)
+	defer delete(r.scene.instance_keys)
 	resize(&r.scene.instance_lists, 2)
 	defer delete(r.scene.instance_lists)
+	append(&r.scene.meshes, Mesh_Record{})
 	for layer, i in ([2]u32{1, 2}) {
 		inst: Gpu_Instance
 		inst.meta.w = layer << INSTANCE_LAYERS_SHIFT
@@ -242,7 +246,7 @@ only_visible_blends_reserve_draws_and_ask_for_back_lighting :: proc(t: ^testing.
 		append(&r.scene.instances, inst)
 		append(&r.scene.translucent, Translucent{
 			instance = u32(i), slots = 4, multi_program = i == 1,
-			glass = true, layered = i == 1, transmits = i == 1,
+			glass = true, layered = i == 1, transmits = i == 1, medium = u32(i),
 		})
 	}
 	for c in ([]struct {layers: u32, room: int, back: bool}{
@@ -253,6 +257,13 @@ only_visible_blends_reserve_draws_and_ask_for_back_lighting :: proc(t: ^testing.
 		translucency_in_frustum(&p, &p.frame)
 		testing.expectf(t, p.blend_draw_room == c.room && p.glass_transmits == c.back,
 			"layers %d, draw capacity %d, back %v", c.layers, p.blend_draw_room, p.glass_transmits)
+		testing.expectf(t, p.glass_sheets == c.back, "layers %d: the mesh of the solid is open", c.layers)
+		r.scene.meshes[0].flags = MESH_FLAG_CLOSED
+		p = Pass{r = r}
+		p.frame.layers = c.layers
+		translucency_in_frustum(&p, &p.frame)
+		testing.expectf(t, !p.glass_sheets, "layers %d: a closed solid is no sheet", c.layers)
+		r.scene.meshes[0].flags = 0
 	}
 }
 

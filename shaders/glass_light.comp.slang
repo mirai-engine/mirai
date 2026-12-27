@@ -6,6 +6,8 @@
 //! constant dry MIRAI_DRY_VIEW
 //! constant blend MIRAI_GLASS_BLEND
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
+// panes: while the view is in no solid and sees no open one, without exits or sheets.
+//! constant panes MIRAI_GLASS_PANES
 // Shade a peel once. Only the sun can cast a per-pixel shadow here.
 // Local and extension lights come from the half-resolution points.
 #define GLASS_LIGHT
@@ -19,6 +21,31 @@
 #define MIRAI_GROUP_Z 1
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> points : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> point_probes : register(MIRAI_REGISTER(t, SLOT_PASS9), space0); // glass_probes_texel
+// The dispatches of the layers and the tiles this one covers (glass_points.comp).
+[[vk::binding(SLOT_PASS3, 0)]] StructuredBuffer<uint> layer_tiles : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
+
+// The points the pixels of a tile take, read once for its 64: light as
+// glass_points.comp wrote it, a 0 where there is none.
+static const uint HELD = MIRAI_GROUP_X / 2 + 1;
+groupshared float4 held_light[HELD * HELD];
+groupshared float3 held_position[HELD * HELD];
+groupshared float3 held_normal[HELD * HELD];
+groupshared uint held_instance[HELD * HELD];
+groupshared float4 held_diffuse[HELD * HELD];
+groupshared float4 held_specular[HELD * HELD];
+
+void glass_point_hold(int2 first, uint at) {
+    int2 q = first + int2(int(at % HELD), int(at / HELD));
+    float4 texel = all(q < glass_points_size()) ? points.Load(int3(q, 0)) : float4(0.0);
+    held_light[at] = texel;
+    if (!(texel.a > 0.5)) return;
+    int2 source = min(q * 2 + glass_point_pixel(uint(texel.a) - 1u), int2(frame.resolution) - 1);
+    held_instance[at] = layer_meta.Load(int3(source, 0)).y;
+    held_position[at] = position_from_depth((float2(source) + 0.5) * frame.inv_resolution, layer_depth.Load(int3(source, 0)).r);
+    held_normal[at] = glass_normal(source);
+    held_diffuse[at] = point_probes.Load(int3(glass_probes_texel(q, 0u), 0));
+    held_specular[at] = point_probes.Load(int3(glass_probes_texel(q, 1u), 0));
+}
 
 // What the points around pixel p of the layer give it: the light of the
 // points over their reflectance, from those of the four around it that lie
@@ -33,36 +60,31 @@ struct Points_Seen {
     bool probes;
 };
 Points_Seen glass_points_at(int2 p, Glass g, uint instance) {
-    int2 size = glass_points_size();
-    float2 at = float2(p) * 0.5;
-    int2 low = int2(floor(at));
-    float2 f = at - float2(low);
+    uint2 inside = uint2(p) % uint2(MIRAI_GROUP_X, MIRAI_GROUP_Y);
+    uint low = (inside.y / 2u) * HELD + inside.x / 2u;
+    float2 f = 0.5 * float2(inside & 1u);
     float4 normal = float4(g.normal, frame.footprint.x + frame.footprint.y * view_depth(g.position));
-    float3 sum = float3(0.0), nearest = points.Load(int3(p / 2, 0)).rgb, diffuse = float3(0.0);
+    float3 sum = float3(0.0), nearest = held_light[low].rgb, diffuse = float3(0.0);
     float4 specular = float4(0.0);
     float weight = 0.0, read = 0.0, best = -1.0;
     [unroll]
     for (uint i = 0u; i < 4u; i++) {
-        int2 o = int2(int(i & 1u), int(i >> 1u));
-        int2 q = low + o;
-        if (any(q >= size)) continue;
-        float4 texel = points.Load(int3(q, 0));
-        if (!(texel.a > 0.5)) continue;
-        int2 source = min(q * 2 + glass_point_pixel(uint(texel.a) - 1u), int2(frame.resolution) - 1);
-        if (layer_meta.Load(int3(source, 0)).y != instance) continue;
-        float w = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y) + 1e-4;
+        uint2 o = uint2(i & 1u, i >> 1u);
+        uint at = low + o.y * HELD + o.x;
+        float4 texel = held_light[at];
+        if (!(texel.a > 0.5) || held_instance[at] != instance) continue;
+        float w = (o.x != 0u ? f.x : 1.0 - f.x) * (o.y != 0u ? f.y : 1.0 - f.y) + 1e-4;
         if (w > best) {
             best = w;
             nearest = texel.rgb;
         }
-        float3 position = position_from_depth((float2(source) + 0.5) * frame.inv_resolution, layer_depth.Load(int3(source, 0)).r);
-        if (!direct_surface(g.position, normal, position, glass_normal(source), 2.0)) continue;
+        if (!direct_surface(g.position, normal, held_position[at], held_normal[at], 2.0)) continue;
         sum += w * texel.rgb;
         weight += w;
-        float4 d = point_probes.Load(int3(glass_probes_texel(q, 0u), 0));
+        float4 d = held_diffuse[at];
         if (!(d.a >= 0.0)) continue;
         diffuse += w * d.rgb;
-        specular += w * float4(point_probes.Load(int3(glass_probes_texel(q, 1u), 0)).rgb, d.a);
+        specular += w * float4(held_specular[at].rgb, d.a);
         read += w;
     }
     Points_Seen seen;
@@ -185,8 +207,8 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     Material m = material_row(meta.x, material_values_of(instance));
     Glass g = glass_of(p, uv, depth, surface, meta);
     float covered = saturate(g.alpha);
-    bool leaving = !MIRAI_GLASS_BLEND && (bits & GBUFFER_GLASS_EXIT) != 0u;
-    bool sheet = !leaving && (bits & GBUFFER_GLASS_SHEET) != 0u;
+    bool leaving = !MIRAI_GLASS_BLEND && !MIRAI_GLASS_PANES && (bits & GBUFFER_GLASS_EXIT) != 0u;
+    bool sheet = !MIRAI_GLASS_PANES && !leaving && (bits & GBUFFER_GLASS_SHEET) != 0u;
     Shading s = glass_shading(m, g);
     bool matched = m.transmission == 1.0 && g.f90 == 0.0 && all(g.f0 == 0.0) && g.layers.bits == 0u;
     bool lit = !leaving && covered > 0.0 && !matched && (s.layers & MATERIAL_LAYER_UNLIT) == 0u;
@@ -222,7 +244,9 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
         glass_coverage(p, covered);
         return own * air.kept + (1.0 - covered) * out_color[p].rgb + covered * air.sent;
     }
-    float3 sharp = scene.Load(int3(p, 0)).rgb;
+    // Without a request of the layer there may be no copy, and the pixel still holds what is behind it.
+    bool copied = params.medium != 0u || (bits & GBUFFER_GLASS_THROUGH) != 0u;
+    float3 sharp = copied ? scene.Load(int3(p, 0)).rgb : finite_or_zero(out_color[p].rgb);
     float4 effect = 0.0;
     float3 behind = sharp;
     if (sheet && params.wet_blend != 0u) {
@@ -264,8 +288,20 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 dispatch_id : SV_DispatchThreadID) {
-    int2 p = int2(dispatch_id.xy);
+void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint local : SV_GroupIndex) {
+    uint2 tile = group.xy;
+    if (params.tile_list != 0u) {
+        uint listed = group.y * 65535u + group.x;
+        if (listed >= layer_tiles[params.tile_word + 3u]) return;
+        uint word = layer_tiles[params.tile_list + listed];
+        tile = uint2(word & 0xffffu, word >> 16u);
+    }
+    int2 corner = int2(tile * uint2(MIRAI_GROUP_X, MIRAI_GROUP_Y));
+    if (params.points != 0u) {
+        if (local < HELD * HELD) glass_point_hold(corner / 2, local);
+        GroupMemoryBarrierWithGroupSync();
+    }
+    int2 p = corner + int2(thread.xy);
     if (any(p >= int2(frame.resolution))) return;
     float depth = layer_depth.Load(int3(p, 0)).r;
     if (depth <= 0.0) return;

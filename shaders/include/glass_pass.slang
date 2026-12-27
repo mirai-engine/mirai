@@ -25,12 +25,15 @@ Material_Layers glass_layers_at(int2 p, uint bits) {
 // light_budget: lights of a point of the layer (glass_points.comp);
 // snapshot: 0 integrates the path from the eye, 1 copies the scene,
 // 2 integrates the background in place, 3 preserves it before wet effects.
+// tile_word: the dispatch of the 8x8 tiles the layer covers and their count,
+// tile_list: the tiles, x and y in 16 bits each; 0: the pass covers the view.
 // medium: the instance plus one of the solid the camera
 // may be in, 0 none, and medium_row the row of its material.
 struct Params_Block {
     uint light_budget; uint points; float max_distance; uint snapshot;
     uint medium; uint layers; uint medium_row; float medium_top;
     uint layer; uint copy_word; uint copy_levels; uint wet_blend;
+    uint tile_word; uint tile_list; uint2 pad;
     Solid_Cuts cuts;
     Media_Grid media;
 };

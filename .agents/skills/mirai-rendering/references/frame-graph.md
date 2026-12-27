@@ -64,11 +64,11 @@ omit or interleave stages.
     With effects in water, first attenuate the background behind the pane or sea surface.
     Each effect travels its own wet path to that layer. Fog starts at the nearest pane.
     The point pass bounds transmission by the last group row needing the scene. In a medium this
-    includes exits and bounds lighting too. Refraction can reach outside that rectangle,
-    so a requested copy covers the whole view at every required mip. Run front
-    `Lit`, integrate the eye path in `glass_inside`, then run front `Blend`. With no layers,
-    `glass_inside` preserves the fog already integrated over the path. Distortion uses
-    `distortion.frag` via shared `scene_copy`, feeding `Targets.reactive`.
+    includes exits. It also lists the 8x8 tiles to light. Refraction can reach outside that
+    rectangle, so a requested copy covers the whole view at every required mip. Run front `Lit`,
+    integrate the eye path in `glass_inside`, then run front `Blend`. With no layers, `glass_inside`
+    preserves the fog already integrated over the path. Distortion uses `distortion.frag` via shared
+    `scene_copy`, feeding `Targets.reactive`.
 12. **blended:** The `Blended` stage over the render-size image before the resolve (lens depth of
     field), in place, so TAA and a pipeline's own resolve (FSR) read it.
 13. **taa:** Upscales to resolved size (10% moving, <= 64-frame still average, 3x3 YCoCg clamp,

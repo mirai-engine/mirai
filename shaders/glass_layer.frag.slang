@@ -63,7 +63,10 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     }
     Fragment f = fragment_evaluate(input, m, opaque);
     bits |= f.values.layers.bits;
-    if (m.transmission > 0.0) bits |= GBUFFER_GLASS_THROUGH;
+    // A thin smooth pane shows its own pixel, with nothing displaced or blurred.
+    uint roughness = gbuffer_unorm(f.values.roughness, 10u);
+    if (material_solid(m) || (m.transmission > 0.0 && float(roughness) / 1023.0 > MIRROR_ROUGHNESS))
+        bits |= GBUFFER_GLASS_THROUGH;
     if (material_solid(m) &&
         (meshes[instance_mesh(instances[input.in_instance])].flags & MESH_FLAG_CLOSED) == 0u)
         bits |= GBUFFER_GLASS_SHEET;
@@ -75,7 +78,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
         glass_color_pack(f.values.base_color, f.values.metallic),
         glass_color_pack(f.values.f0, f.values.f90),
         packSnorm2x16(oct_encode(f.normal)),
-        gbuffer_unorm(f.values.roughness, 10u) | (gbuffer_unorm(f.values.alpha, 10u) << 10u)
+        roughness | (gbuffer_unorm(f.values.alpha, 10u) << 10u)
             | (bits << 20u));
     float3 emission = clamp(f.values.emission, 0.0, 65504.0);
     // The target drops the emission while nothing in sight emits. The last

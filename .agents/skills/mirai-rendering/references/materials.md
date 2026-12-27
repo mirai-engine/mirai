@@ -388,8 +388,14 @@ LODs arrive prebuilt from import
   reads the volume at the pixel. With sun maps and no diffuse back transmission, fronts
   use the same filtered sunlight without a ray query (`glass_mapped`). Only the through
   pass needs to distinguish a medium exit from an entry.
-- **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs; only views with
-  refracting glass or a medium copy it); deeper surfaces filter forward. Culling the layers leaves
+- **Tiles:** `glass_points.comp` lists the 8x8 tiles each layer covers (`tiles_append`, after the
+  dispatches in `glass_dispatch`) and `glass_light.comp` shades those alone. A tile reads the 5x5
+  points of its pixels once into group memory (`glass_point_hold`). The `panes` constant drops
+  exits and sheets while the view is in no solid and sees no open one (`Pass.glass_sheets`).
+- **Layers, air & fog:** Closest layers sample `scene_copy`, copied while some pixel of the layer
+  displaces or blurs what is behind it (`GBUFFER_GLASS_THROUGH`: a solid, or roughness past
+  `MIRROR_ROUGHNESS`) or in a medium. A thin smooth pane reads its own pixel of the image instead.
+  Deeper surfaces filter forward. Culling the layers leaves
   the path through an enclosing medium active. Each new snapshot refreshes all levels the
   shader can read, since the coat and normal variation can widen a smooth material's lobe.
   If a deeper layer made that copy in a medium, the nearest layer updates only through its

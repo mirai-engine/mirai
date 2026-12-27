@@ -11,7 +11,7 @@
 #define GBUFFER_GLASS_SHEET 128u
 // A layer of glass that is a back face of the solid the camera is in: the view leaves the solid there.
 #define GBUFFER_GLASS_EXIT 256u
-// A transmitting surface requests a scene copy.
+// A surface that displaces or blurs what shows through it requests a scene copy.
 #define GBUFFER_GLASS_THROUGH 512u
 
 uint gbuffer_normal_pack(float3 normal, uint bits) {

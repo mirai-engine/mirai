@@ -10,15 +10,17 @@ import mm "mirai:std/math"
 GLASS_LAYERS_MAX :: 2
 
 // Cull starts the view and point dispatches. Points mark each layer's through
-// dispatch and a pair for the scene copy and each mip batch (after and before
-// wet effects). Their storage range starts at an offset any device can bind.
+// dispatch, a pair for the scene copy and each mip batch (after and before
+// wet effects), and the 8x8 tiles it covers, whose list follows them.
+// Their storage range starts at an offset any device can bind.
 GLASS_DISPATCH_POINTS :: 16
 GLASS_DISPATCH_THROUGH :: 256
 GLASS_DISPATCH_COPY :: GLASS_DISPATCH_THROUGH + 16 * GLASS_LAYERS_MAX
 GLASS_DISPATCH_PAIR :: 32
 GLASS_MIP_BATCHES :: (rhi.MAX_TEXTURE_MIPS - 1 + DEPTH_PYRAMID_BATCH - 1) / DEPTH_PYRAMID_BATCH
 GLASS_DISPATCH_LAYER :: GLASS_DISPATCH_PAIR * (1 + GLASS_MIP_BATCHES)
-GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * GLASS_LAYERS_MAX
+GLASS_DISPATCH_TILES :: GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * GLASS_LAYERS_MAX
+GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_TILES + 16 * GLASS_LAYERS_MAX // what each frame clears: the list of tiles starts here
 
 Glass_Layer :: struct {
 	surface:  rhi.Texture, // base color, metallic, F0, F90, normal, roughness, alpha and flags
@@ -82,6 +84,14 @@ ensure_glass_targets :: proc(p: ^Pass) -> bool {
 	}
 	if (p.glass_refracts || p.glass_medium != 0) && !scene_copy_target(r, t) {return false}
 	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "glass z")
+}
+
+// Room for one word for each tile of the view. The layers use the list in turn.
+@(private)
+ensure_glass_tiles :: proc(p: ^Pass) -> bool {
+	tiles := u64(groups(p.t.full_width, 8)) * u64(groups(p.t.full_height, 8))
+	ok, _ := ensure_buffer(p.r, &p.view.glass_dispatch, GLASS_DISPATCH_SIZE + 4 * tiles, {.Storage, .Indirect}, "glass dispatch")
+	return ok
 }
 
 @(private)
@@ -210,6 +220,9 @@ translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 		p.draw_glass ||= in_layers
 		p.glass_refracts ||= entry.glass
 		p.glass_material_layers ||= in_layers && entry.layered
+		// Batches do not say whether a blend of theirs has a medium.
+		solid := entry.medium != 0 || int(entry.instance) >= len(p.r.scene.instances)
+		p.glass_sheets ||= in_layers && solid && p.r.scene.meshes[entry.mesh].flags & MESH_FLAG_CLOSED == 0
 		blends ||= entry.lit_blend
 	}
 	// Keep a lit blend in front of refracting glass from taking its only layer.
@@ -543,7 +556,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	if through {params.copy_levels = glass_scene_levels(t)}
 	modes: rhi.Shader_Constants
 	if !p.glass_material_layers {modes += {GLASS_LIGHT_COMP_UNLAYERED}}
-	if !through {modes += {GLASS_LIGHT_COMP_BLEND}}
+	if !through {modes += {GLASS_LIGHT_COMP_BLEND}} else if !p.glass_sheets && p.glass_medium == 0 {modes += {GLASS_LIGHT_COMP_PANES}}
 	if p.frame.media.counts.x == 0 {modes += {GLASS_LIGHT_COMP_DRY}}
 	id := Pipeline_Id.Glass_Light
 	if glass_mapped(p) {
@@ -559,15 +572,16 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		if compact_lights(&p.frame, len(r.scene.lights), &r.scene.light_grid) {local += {GLASS_POINTS_COMP_COMPACT}}
 		points = pipeline_of(r, .Glass_Points, local, local)^
 	}
+	if points != 0 {params.tile_list = (GLASS_DISPATCH_SIZE - GLASS_DISPATCH_THROUGH) / 4}
 	effect := t.glass_effect if p.wet_blend else r.dummy_texture
 	for k := layers - 1; k >= 0; k -= 1 {
 		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}
-		// In a medium every occupied row needs the copy, including exits.
-		// Outside, lit blends can extend past the last refracting row.
 		rows := u64(GLASS_DISPATCH_THROUGH + 16 * k)
+		tiles := u64(GLASS_DISPATCH_TILES + 16 * k)
 		snapshot := u64(GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * k)
 		params.layer = u32(k)
 		params.copy_word = u32((snapshot - GLASS_DISPATCH_THROUGH) / 4)
+		params.tile_word = u32((tiles - GLASS_DISPATCH_THROUGH) / 4)
 		glass_layer_bind(p, k, media)
 		if points != 0 {
 			rhi.cmd_timestamp(cmd, "glass points")
@@ -602,6 +616,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_pipeline(cmd, light)
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.glass_points)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, p.view.glass_dispatch, GLASS_DISPATCH_THROUGH)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.scene_copy if through else r.dummy_texture)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS6, effect)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
@@ -609,7 +624,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.glass_probes)
 		rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.shadow_atlas.depth if p.frame.sun_maps.x != 0 else r.dummy_texture)
 		rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.composition)
-		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, rows if p.glass_medium != 0 else 0)
+		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, tiles if points != 0 else 0)
 	}
 	return true
 }
@@ -682,6 +697,9 @@ Glass_Params :: struct {
 	medium_top: f32,
 	layer: u32, // of the layer the pass is of (glass_points.comp)
 	copy_word, copy_levels, wet_blend: u32,
+	tile_word: u32, // of the dispatch of the tiles of the layer, from GLASS_DISPATCH_THROUGH
+	tile_list: u32, // of the first tile, or 0 while no point pass lists them
+	pad: [2]u32,
 	cuts: Solid_Cuts,
 	media: Media_Grid,
 }

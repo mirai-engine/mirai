@@ -3,6 +3,7 @@ package mirai_render
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -2174,6 +2175,34 @@ blended_sheets_respect_their_sidedness :: proc(t: ^testing.T) {
 // A layer copies the scene and lets it through only where it holds glass that
 // refracts: under a lit blend that covers the glass, the nearest layer holds
 // the blend alone and its dispatch of the way through stays empty.
+// The nearest layer shades each 8x8 tile it covers once, and no other.
+@(private = "file")
+check_glass_tiles :: proc(t: ^testing.T, f: ^Fixture, name: string) {
+	r := f.renderer
+	width, height := int(r.targets.width), int(r.targets.height)
+	columns, rows := (width + 7) / 8, (height + 7) / 8
+	depths := make([]f32, width * height, context.temp_allocator)
+	left := make([]bool, columns * rows, context.temp_allocator)
+	words := make([]u32, GLASS_DISPATCH_SIZE / 4 + columns * rows, context.temp_allocator)
+	if !testing.expect(t, rhi.texture_read(f.device, r.targets.glass[0].depth, slice.to_bytes(depths)), rhi.device_error(f.device)) {return}
+	if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words)) {return}
+	covered: u32
+	for depth, i in depths {
+		tile := i / width / 8 * columns + i % width / 8
+		if depth > 0 && !left[tile] {
+			left[tile] = true
+			covered += 1
+		}
+	}
+	args := (^[4]u32)(&words[GLASS_DISPATCH_TILES / 4])^
+	testing.expectf(t, covered > 0 && args == {covered, 1, 1, covered}, "%s: %d of %d tiles covered, dispatched %v", name, covered, len(left), args)
+	for word in words[GLASS_DISPATCH_SIZE / 4:][:min(int(args.w), len(left))] {
+		x, y := int(word & 0xffff), int(word >> 16)
+		if !testing.expectf(t, x < columns && y < rows && left[y * columns + x], "%s: tile %d %d is empty or listed twice", name, x, y) {return}
+		left[y * columns + x] = false
+	}
+}
+
 @(test)
 a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) {
 	f: Fixture
@@ -2182,7 +2211,9 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 	r := f.renderer
 	blend := DEFAULT_MATERIAL
 	blend.alpha_mode, blend.opacity = .Blend, 0.5
-	materials_set(r, {glass_material(1, 0.5), blend, glass_material(1, 0.5, 0.02)})
+	solid := glass_material(1, 0.5, 0.02)
+	solid.thickness = 0.1
+	materials_set(r, {glass_material(1, 0.5), blend, glass_material(1, 0.5, 0.02), solid})
 	sheet := sheet_mesh(r)
 	floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}}
 	pane := Instance_Desc{object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 1, tint = {1, 1, 1}}
@@ -2193,12 +2224,13 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 	pixel := 8 * math.tan(f32(math.PI / 6)) / 64
 	speck := pane
 	speck.transform = placed({1.5 * pixel, 1, 1.5 * pixel}, {pixel, 1, pixel})
-	smooth := pane
-	smooth.material = 3
+	smooth, slab := pane, pane
+	smooth.material, slab.material = 3, 4
 	Case :: struct {name: string, scene: []Instance_Desc, through: [GLASS_LAYERS_MAX]bool, blur: bool}
 	for c in ([]Case{
 		{"glass alone", {floor, pane}, {true, false}, true},
-		{"smooth glass", {floor, smooth}, {true, false}, false},
+		{"smooth glass", {floor, smooth}, {false, false}, false},
+		{"a smooth sheet that refracts", {floor, slab}, {true, false}, true},
 		{"a blend over the glass", {floor, pane, over}, {false, true}, true},
 		{"a blend under the glass", {floor, pane, under}, {true, false}, true},
 		{"one pixel of glass over a blend", {floor, speck, under}, {true, false}, true},
@@ -2208,6 +2240,7 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 		rhi.device_wait_idle(f.device)
 		words: [GLASS_DISPATCH_SIZE / 4]u32
 		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words[:])) {continue}
+		check_glass_tiles(t, &f, c.name)
 		for k in 0 ..< GLASS_LAYERS_MAX {
 			at := (GLASS_DISPATCH_THROUGH + 16 * k) / 4
 			testing.expectf(t, (words[at] != 0 && words[at + 2] == 1) == c.through[k], "%s: layer %d lets the scene through: %v", c.name, k, words[at:at + 3])
@@ -2290,6 +2323,7 @@ glass_reuses_only_unchanged_rows_of_a_deeper_snapshot :: proc(t: ^testing.T) {
 	if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
 	rhi.device_wait_idle(f.device)
 	check_glass_mips(t, &f, camera)
+	check_glass_tiles(t, &f, "the last tiles")
 	testing.expect(t, rhi.device_validation_errors(f.device) == 0, rhi.device_validation_message(f.device))
 }
 

@@ -99,6 +99,7 @@ Pass :: struct {
 	blend_draw_room: int, // upper bound on Surface programs across the visible blended instances
 	glass_transmits: bool, // a visible layer may take diffuse light from behind
 	glass_material_layers: bool,
+	glass_sheets: bool, // a visible layer may be an open solid, as the surface of water (GBUFFER_GLASS_SHEET)
 	glass_layers: int,          // the layers of glass it draws
 	blend:   bool,       // the view runs the Blend stage of extensions
 	depth_copied: bool, // the first blend testing against a sampled attachment copied it
@@ -1139,7 +1140,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	transparency := .Transparency in p.plan.stages && !view_inspected(p.inspection)
 	if p.draw && transparency {
 		translucency_in_frustum(p, &f)
-		if p.draw_glass && !ensure_glass_targets(p) {return false}
+		if p.draw_glass && !(ensure_glass_targets(p) && ensure_glass_tiles(p)) {return false}
 	}
 	p.draw_overlays = p.draw && transparency && s.overlay_count > 0
 	p.blend = transparency && stage_asked(r, .Blend)

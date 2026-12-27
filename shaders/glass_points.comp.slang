@@ -20,12 +20,36 @@
 #define MIRAI_NO_SUN_LIGHT
 #include "glass_pass.slang"
 #include "light_lists.slang"
-// From GLASS_DISPATCH_THROUGH, four words per dispatch, zeroed by the view.
+// From GLASS_DISPATCH_THROUGH, four words per dispatch, zeroed by the view, then the list of tiles.
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> layer_through : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 [[vk::binding(SLOT_PASS8, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_probes : register(MIRAI_REGISTER(u, SLOT_PASS8), space0); // glass_probes_texel
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
+
+// The points of a group stand for 2x2 tiles of 8x8 pixels. One append lists
+// those the layer covers, and glass_light.comp shades them alone.
+groupshared uint covered[MIRAI_GROUP_X * MIRAI_GROUP_Y];
+
+void tiles_append(uint2 group) {
+    uint2 found[4];
+    uint count = 0u;
+    for (uint i = 0u; i < 4u; i++) {
+        uint2 tile = uint2(i & 1u, i >> 1u);
+        uint any_covered = 0u;
+        for (uint j = 0u; j < 16u; j++)
+            any_covered |= covered[(4u * tile.y + (j >> 2u)) * MIRAI_GROUP_X + 4u * tile.x + (j & 3u)];
+        if (any_covered != 0u) found[count++] = 2u * group + tile;
+    }
+    if (count == 0u) return;
+    uint word = params.tile_word, first;
+    InterlockedAdd(layer_through[word + 3u], count, first);
+    uint groups = first + count;
+    InterlockedMax(layer_through[word], min(groups, 65535u));
+    InterlockedMax(layer_through[word + 1u], (groups + 65534u) / 65535u);
+    if (first == 0u) InterlockedMax(layer_through[word + 2u], 1u);
+    for (uint i = 0u; i < count; i++) layer_through[params.tile_list + first + i] = found[i].x | (found[i].y << 16u);
+}
 
 // Each copy and mip batch has a pair of indirect commands. An entering
 // wet sheet reads the first snapshot for both blends and shading. Only
@@ -93,18 +117,19 @@ float normal_step(float3 normal, int2 beside) {
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 dispatch_id : SV_DispatchThreadID) {
+void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
     int2 q = int2(dispatch_id.xy);
-    if (any(q >= glass_points_size())) return;
+    bool inside = all(q < glass_points_size());
     float depth = 0.0;
     uint place = 0u, needs = 0u;
     int2 p = int2(0);
     uint4 surface = 0u;
-    bool copy = false;
-    for (uint i = 0u; i < 4u; i++) {
+    bool copy = false, occupied = false;
+    for (uint i = 0u; inside && i < 4u; i++) {
         int2 at = min(q * 2 + glass_point_pixel(i), int2(frame.resolution) - 1);
         float d = layer_depth.Load(int3(at, 0)).r;
         if (!(d > 0.0)) continue;
+        occupied = true;
         uint4 candidate = layer_surface.Load(int3(at, 0));
         uint bits = glass_bits(candidate);
         bool leaving = (bits & GBUFFER_GLASS_EXIT) != 0u;
@@ -131,7 +156,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         uint flags = WaveActiveBitOr(needs);
         if ((rows | flags) != 0u && WaveIsFirstLane()) glass_dispatch(rows, flags);
     }
-    if (params.points == 0u) return;
+    covered[local] = occupied ? 1u : 0u;
+    GroupMemoryBarrierWithGroupSync();
+    if (local == 0u) tiles_append(group.xy);
+    if (params.points == 0u || !inside) return;
     if (place == 0u) {
         out_color[q] = float4(0.0);
         return;
