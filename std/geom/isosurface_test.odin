@@ -1,6 +1,7 @@
 package geom
 
 import "base:runtime"
+import "core:math"
 import "core:math/linalg"
 import "core:testing"
 
@@ -13,6 +14,15 @@ iso_sphere :: proc(values:[]f32,n:int,scale:f32=1) -> Scalar_Grid {
         values[x+n*(y+n*z)]=linalg.length(p-Vec3{0.13,0.17,0.19}*scale)-1.31*scale
     }}}
     return {samples={n,n,n},cell={cell,cell,cell},origin=origin,values=values}
+}
+
+// Ground: a bumpy surface across the middle of a grid that is otherwise all air or all solid.
+@(private)
+iso_hills :: proc(values:[]f32,n:int) {
+    for z in 0..<n {for y in 0..<n {for x in 0..<n {
+        height:=f32(n)*0.5+3.3*math.sin(f32(x)*0.31)*math.cos(f32(z)*0.23)
+        values[x+n*(y+n*z)]=clamp(f32(y)-height,-3,3)
+    }}}
 }
 
 @(test)
@@ -142,6 +152,47 @@ isosurface_reuses_output_capacity_and_preserves_identical_results :: proc(t:^tes
     testing.expect_value(t,len(a.indices),len(b.indices))
     for p,i in a.positions {testing.expect_value(t,p,b.positions[i]);testing.expect_value(t,a.normals[i],b.normals[i])}
     for index,i in a.indices {testing.expect_value(t,index,b.indices[i])}
+}
+
+// The walk passes over the cells away from the surface: a lone solid sample
+// that only the level 0 sides of a coarse region read, on a face, an edge or a
+// corner of it, still meets the region beside it, before and after it is dug
+// out, and where there is no surface nothing is asked for. joined adds the
+// parts of a grid up to its surface.
+@(test)
+isosurface_passes_over_empty_cells_and_keeps_what_only_a_shared_side_reads :: proc(t:^testing.T) {
+    N :: 17
+    values:=make([]f32,N*N*N);defer delete(values)
+    grid:=Scalar_Grid{samples=N,cell=1,values=values}
+    all,welded,none:Mesh_Buffer
+    mesh_buffer_init(&all);mesh_buffer_init(&welded);mesh_buffer_init(&none,runtime.nil_allocator())
+    defer mesh_buffer_destroy(&all);defer mesh_buffer_destroy(&welded);defer mesh_buffer_destroy(&none)
+    regions:=[3]int{2,2,2}
+    for fill in ([2]f32{1,-1}) {
+        for &value in values {value=fill}
+        testing.expect_value(t,isosurface(grid,{},N-1,&none),Iso_Error.None)
+        for p in ([][3]int{{8,3,5},{8,8,5},{8,8,8},{7,3,5}}) {for level in u8(0)..=3 {
+            for &value in values {value=fill}
+            at:=p.x+N*(p.y+N*p.z)
+            levels:=[8]u8{0=0,1..=7=level}
+            for dug in ([2]bool{false,true}) {
+                values[at]=dug?fill:-fill
+                mesh_buffer_clear(&all)
+                for z in 0..<2 {for y in 0..<2 {for x in 0..<2 {
+                    low:=[3]int{x,y,z}*8
+                    testing.expect_value(t,isosurface(grid,low,low+8,&all,0,iso_lod_of(levels[:],regions,{x,y,z}),joined=true),Iso_Error.None)
+                }}}
+                testing.expectf(t,(len(all.indices)==0)==dug,"%v at level %d, dug %v: %d triangles",p,level,dug,len(all.indices)/3)
+                if dug {continue}
+                mesh_weld(mesh_buffer_view(&all),0,&welded)
+                testing.expectf(t,mesh_topology_is_closed(mesh_topology(welded.positions[:],welded.indices[:],by_position=false)),"%v at level %d is open",p,level)
+            }
+        }}
+    }
+    // Without memory for the first triangle, whatever was joined goes.
+    values[8+N*(8+N*8)]=1
+    testing.expect_value(t,isosurface(grid,{},N-1,&none,joined=true),Iso_Error.Out_Of_Memory)
+    testing.expect_value(t,len(none.positions),0)
 }
 
 // The level of each region of a grid of n regions, and of what each shares:

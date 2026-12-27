@@ -17,8 +17,8 @@ Terrain_Visual :: struct {
     resident:Terrain_Resident,
     change:u64,
     draws:[dynamic]Terrain_Draw,
-    instances:[dynamic]render.Instance_Desc,
-    stamp:[5]u64,
+    instances:[dynamic]render.Instance_Desc, // of each of draws
+    stamp:[2]u64, // the change and the owners the draws were made of; zero: they are made again
     assets:[2]u64, // the revision and structure of the assets when the rows were last compared with them
     first:int,
     revision:u64,
@@ -58,14 +58,16 @@ terrain_visual :: proc(
         return
     }
     a:=app.assets
-    stamp:=[5]u64{v.change,resident.marks,u64(resident.lod_pass),resident.stats.built,resident.stats.released}
+    // Past what an owner or the materials change for all its pieces, only those that began or stopped showing
+    // or show another mesh are made again: neither the levels chosen again nor a piece that waits makes any.
+    stamp:=[2]u64{v.change,u64(len(resident.owners))|1<<32}
     dirty:=stamp!=v.stamp
     for &owner in resident.owners {
         e:=owner.entity
         world,placed:=core.get(worlds,e)
         visible:=placed && !render.is_hidden(hidden,parents,e)
-        dirty||=owner.drawing!=visible || len(owner.changed)>0
-        owner.drawing=visible
+        dirty||=owner.drawing!=visible || owner.full
+        owner.drawing,owner.full=visible,false
         if !visible {continue}
         eye,shown:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,draws)
         tint:=render.MATERIAL_VALUES_DEFAULT
@@ -76,47 +78,95 @@ terrain_visual :: proc(
     dirty|=visual_assets_changed(v,a)
     // The derived rows it shows are kept by the render_sync after it alone: another world drawn since let go of them.
     dirty||=synced.ptr==nil || !synced.synced || synced.world!=id || synced.assets_appearance!=a.appearance
-    // Keep the material rows and placements of a stable cut. Displacement
-    // writes the frame copy, so the next submission starts unposed.
-    if dirty {
-        v.stamp=stamp
-        clear(&v.draws);clear(&v.instances)
-        for &owner in resident.owners {
-            if !owner.drawing {continue}
-            e:=owner.entity
-            world,_:=core.get(worlds,e)
-            entry:=data_find(data,owner.source)
-            source:=resident_source_find(resident,owner.source,e)
-            if source==nil || entry==nil {continue}
-            s:=&entry.source
-            tint:=owner.tint
-            render.material_values_over(&tint,&owner.override)
-            for index in owner.visit {
-                if !owner.nodes[index].visible {continue}
-                chunk:=&source.chunks[index]
-                if !chunk.shown || chunk.mesh=={} {continue}
-                coord:=quad_place(s,&owner.quad,int(index))
-                depth:=u8(quad_depth(&owner.quad,int(index)))
-                row:=Terrain_Chunk{e,coord,chunk.revision,chunk.built.lod,depth,depth==0 && chunk.built.join!=0}
-                mesh:=render.Generated_Mesh{renderer={mesh=chunk.mesh,shape=.None,material=piece_material(s,chunk.shape.holed),shadows=true},values=tint,origin=chunk_origin(s,coord)}
-                piece_values(&mesh.values,chunk.maps,chunk.shape)
-                anchor,place:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,draws,mesh.origin)
-                instance,ok:=render.mesh_instance(app.assets,mesh.renderer,place,mesh.values)
-                if !ok {v.stamp={};continue}
-                instance.anchor,instance.object_id=anchor,u64(e)
-                instance.copy_owner,instance.copy_variant=u64(e),u64(index)+1
-                if append(&v.instances,instance)!=1 {v.stamp={};clear(&v.draws);return}
-                if append(&v.draws,Terrain_Draw{row,mesh,0})!=1 {pop(&v.instances);v.stamp={};clear(&v.draws);return}
-            }
-        }
-    }
+    if dirty {v.stamp=stamp}
+    made,ok:=visual_draws(v,a,dirty,frame,offsets,parents,worlds,locals,cameras,draws)
+    // Displacement writes the frame copy, so the next submission starts unposed.
     first:=len(app.extras.instances)
-    if !host.extras_instance_add(&app.extras,..v.instances[:]) {clear(&v.draws);v.stamp={};return}
-    if dirty || v.first!=first {
+    if !ok || !host.extras_instance_add(&app.extras,..v.instances[:]) {clear(&v.draws);v.stamp={};return}
+    if made || v.first!=first {
         v.first=first
         for &draw,i in v.draws {draw.index=first+i}
         v.revision+=1
     }
+}
+
+// Makes the draws of the pieces that show: every one with all, else those of
+// the pieces that changed in this call (Resident_Owner.changed,
+// Resident_Source.changed), in place, and the last takes the place of one
+// that goes. The rows of materials and the placements of the rest stay.
+// changed: some draw did; ok false without memory. One the renderer does not
+// take yet has every one made again in the next call.
+@(private)
+visual_draws :: proc(
+    v:^Terrain_Visual,a:^host.Assets,all:bool,frame:core.Frame_Time,offsets:^core.Table(render.Draw_Offset,.Read),
+    parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),locals:^core.Table(core.Transform,.Read),
+    cameras:^core.Table(render.Camera,.Read),draws:core.Ref(render.Draw_Transforms),
+) -> (changed,ok:bool) {
+    resident:=&v.resident
+    changed=all
+    if all {clear(&v.draws);clear(&v.instances)}
+    for &owner in resident.owners {
+        if !owner.drawing {continue}
+        e:=owner.entity
+        world,_:=core.get(worlds,e)
+        entry:=data_find(&v.data,owner.source)
+        source:=resident_source_find(resident,owner.source,e)
+        if source==nil || entry==nil {continue}
+        s:=&entry.source
+        tint:=owner.tint
+        render.material_values_over(&tint,&owner.override)
+        lists:=[2][]u32{owner.changed[:],source.changed[:]}
+        if all {lists={owner.visit[:],nil}}
+        for list in lists {for index in list {
+            node,chunk:=&owner.nodes[index],&source.chunks[index]
+            at,held:=visual_drawn(v,e,index,node.draw)
+            instance:render.Instance_Desc
+            mesh:render.Generated_Mesh
+            coord:=quad_place(s,&owner.quad,int(index))
+            shows:=node.visible && chunk.shown && chunk.mesh!={}
+            if shows {
+                mesh={renderer={mesh=chunk.mesh,shape=.None,material=piece_material(s,chunk.shape.holed),shadows=true},values=tint,origin=chunk_origin(s,coord)}
+                piece_values(&mesh.values,chunk.maps,chunk.shape)
+                anchor,place:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,draws,mesh.origin)
+                instance,shows=render.mesh_instance(a,mesh.renderer,place,mesh.values)
+                instance.anchor,instance.object_id=anchor,u64(e)
+                instance.copy_owner,instance.copy_variant=u64(e),u64(index)+1
+                if !shows {v.stamp={}}
+                resident.stats.visual.draws+=1
+            }
+            if !shows {
+                if !held {continue}
+                changed=true
+                unordered_remove(&v.draws,at);unordered_remove(&v.instances,at)
+                if at<len(v.instances) {
+                    moved:=&v.instances[at]
+                    for &other in resident.owners {if u64(other.entity)==moved.copy_owner {other.nodes[moved.copy_variant-1].draw=u32(at)+1;break}}
+                }
+                continue
+            }
+            changed=true
+            if !held {
+                at=len(v.draws)
+                if append(&v.instances,instance)!=1 {return changed,false}
+                if append(&v.draws,Terrain_Draw{})!=1 {pop(&v.instances);return changed,false}
+                node.draw=u32(at)+1
+            }
+            depth:=u8(quad_depth(&owner.quad,int(index)))
+            v.instances[at]=instance
+            v.draws[at]={Terrain_Chunk{e,coord,chunk.revision,chunk.built.lod,depth,depth==0 && chunk.built.join!=0},mesh,0}
+        }}
+    }
+    return changed,true
+}
+
+// The place of the draw of a node of an owner. draw: Owner_Node.draw, which
+// tells nothing once the draws were made again without it.
+@(private)
+visual_drawn :: proc "contextless" (v:^Terrain_Visual,owner:core.Entity,node,draw:u32) -> (at:int,held:bool) {
+    at=int(draw)-1
+    if at<0 || at>=len(v.draws) {return -1,false}
+    instance:=&v.instances[at]
+    return at,instance.copy_owner==u64(owner) && instance.copy_variant==u64(node)+1
 }
 
 // Whether the assets changed what the pieces of a terrain that draws show:

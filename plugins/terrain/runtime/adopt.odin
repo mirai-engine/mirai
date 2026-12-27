@@ -191,7 +191,6 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
             hold(shares,ground.mesh)
             ground.seen,ground.marks=0,{}
         }
-        adopted.leave=false
         if adopted.table!={} {hold(shares,adopted.table)}
         for &chunk,i in adopted.chunks {
             again:=from.dirty[i] || chunk.working || chunk.next.ready

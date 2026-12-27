@@ -207,9 +207,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     }
     grounds_take(c,data,resident,physics,problems,terrains)
     // Release the pages only the colliders needed before the visual cut asks for its own.
-    for &source in resident.sources {
-        if source.leave {if entry:=data_find(data,source.id);entry!=nil {pages_leave(data,resident,entry)}}
-    }
+    for &entry in data.entries {pages_leave(data,resident,&entry)}
     // The coarse grid where nothing collides yet, or what did changed and took no sample in this call:
     // after them, so that no node takes heights twice in a call (the rows of an entity made in it are
     // there once it ends: ground_entity_matches would not know it).
@@ -438,8 +436,8 @@ ground_let_go :: proc(data:^Terrain_Data,resident:^Terrain_Resident,slot:^Work_S
     if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
     resident.stats.stale+=1
     // The pages it was read from may go.
-    if source:=resident_source_find(resident,slot.id,slot.owner);source!=nil {source.leave=true}
-    work_release(slot)
+    if entry:=data_find(data,slot.id);entry!=nil {source_let_go(entry)}
+    work_release(data,slot)
 }
 
 // Asks a job for every sample of chunk i. now: in this call, which waits
@@ -471,8 +469,9 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         end:=[2]int{int(edge.s.samples.x)-1,int(edge.s.samples.z)-1}
         if last.x<0 || last.y<0 || first.x>end.x || first.y>end.y {continue}
         other:=data_find(data,owner.sides[k].source)
-        side_leave(resident,owner.sides[k])
         regions[count]={other,{max(first.x-1,0),0,max(first.y-1,0)},{min(last.x+2,end.x),0,min(last.y+2,end.y)}}
+        // They go once what is built from them is.
+        if other!=nil {pages_let_go(other,regions[count].low,regions[count].high)}
         count+=1
     }
     for region,k in regions[:count] {
@@ -567,7 +566,7 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
     }
     for slot in due[:count] {
         work_await(data,data.jobs,&slot.counter)
-        defer work_release(slot)
+        defer work_release(data,slot)
         if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
         entry:=data_find(data,slot.id)
         if slot.epoch!=data.epoch || entry==nil {resident.stats.stale+=1;continue}
@@ -581,7 +580,7 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         }
         if ground_set(c,data,resident,owner,entry,source,slot.index,chunk_ground_field(&slot.mesh),slot.mesh.origin,true,physics,problems) && data.phase!=nil {data.phase.exact+=1}
         // The pages it was read from may go.
-        source.leave=true
+        source_let_go(entry)
     }
 }
 

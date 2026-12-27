@@ -11,14 +11,22 @@ GEOM_BENCH :: #config(GEOM_BENCH,false)
 @(test)
 bench_isosurface :: proc(t:^testing.T) {
     when !GEOM_BENCH {return} else {
-        values:=make([]f32,33*33*33);defer delete(values)
-        grid:=iso_sphere(values,33)
+        N :: 65
+        values:=make([]f32,N*N*N);defer delete(values)
         out:Mesh_Buffer;mesh_buffer_init(&out);defer mesh_buffer_destroy(&out)
-        isosurface(grid,{},{32,32,32},&out)
-        runs:=30
-        start:=time.tick_now()
-        for _ in 0..<runs {isosurface(grid,{},{32,32,32},&out)}
-        bench_report("isosurface 33^3 sphere, reused output",runs,time.tick_since(start),fmt.tprintf("%d triangles",len(out.indices)/3))
+        report :: proc(name:string,grid:Scalar_Grid,cells:int,out:^Mesh_Buffer,lod:=Iso_Lod{}) {
+            isosurface(grid,{},{cells,cells,cells},out,0,lod)
+            RUNS :: 30
+            start:=time.tick_now()
+            for _ in 0..<RUNS {isosurface(grid,{},{cells,cells,cells},out,0,lod)}
+            bench_report(name,RUNS,time.tick_since(start),fmt.tprintf("%d triangles",len(out.indices)/3))
+        }
+        report("isosurface 33^3 sphere, reused output",iso_sphere(values[:33*33*33],33),32,&out)
+        iso_hills(values,N)
+        grid:=Scalar_Grid{samples={N,N,N},cell=1,values=values}
+        report("isosurface 65^3 hills",grid,64,&out)
+        report("isosurface 65^3 hills, level 1 in level 0 sides",grid,64,&out,{level=1,edges=1})
+        report("isosurface 65^3 hills, level 2 in level 0 sides",grid,64,&out,{level=2,edges=2})
     }
 }
 

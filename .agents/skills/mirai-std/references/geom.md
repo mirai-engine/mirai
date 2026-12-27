@@ -33,7 +33,7 @@ before giving a bad one. Unions that touch only at a point or an edge are refuse
 
 What is under the level is inside. Neighbor chunks give the same vertices, also with different
 detail if they say it of their faces and edges. The grid must cover one more step than the region.
-Triangles come loose: join them with `mesh_weld`.
+Triangles come loose: join them with `mesh_weld`. `joined` adds to what the output holds.
 
 ## Convex hull (`hull.odin`)
 

@@ -399,7 +399,7 @@ scene_distance :: proc(low,high,p:[3]f32) -> f32 {
 }
 
 // The one streaming source of the world, as scene_sources leaves it.
-@(private="file")
+@(private)
 source_place :: proc(w:^Terrain_Test_World,position:[3]f32) {
     if w.streaming.count==1 && w.streaming.items[0].position==position {return}
     w.streaming.items[0]={position,position,0}
@@ -1118,7 +1118,7 @@ volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.
         testing.expect_value(t,pages,c.samples==ONE?5:9)
         for chunk in roots {testing.expect(t,chunk.reach>URGENT_REACH && chunk.urgent)}
         // Reclaim while both roots still have page jobs. Their blocks must stay pinned.
-        source.leave=true
+        source_let_go(&v.data.entries[0])
         view.cut=c.jump
         for call in 0..<16 {
             testing.expect(t,pages_room(&v.data)>=0)

@@ -154,6 +154,7 @@ plain_valid :: proc(data:rawptr,info:^runtime.Type_Info) -> bool {
 data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush) -> (change:Change) {
     work_wait(data,entry.id)
     previous_cost:=source_cost(&entry.source)
+    entry.whole=true
     if !brush_pages_read(entry,brush) {return {error=.Out_Of_Memory}}
     data.samples=u32(int(data.samples)-previous_cost+source_cost(&entry.source))
     previous_cost=source_cost(&entry.source)

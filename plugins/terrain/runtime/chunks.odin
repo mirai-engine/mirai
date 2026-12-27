@@ -52,7 +52,7 @@ chunk_mesh_init :: proc(mesh:^Chunk_Mesh,allocator:=context.allocator) {
     mesh.surfaces=make([dynamic]u8,allocator)
     mesh.samples=make([dynamic]f32,allocator)
     mesh.locked=make([dynamic]bool,allocator)
-    host.assets_render_geometry_init(&mesh.render,allocator)
+    host.assets_render_geometry_init(&mesh.render,allocator,CHUNK_RENDER_ROOM)
     for i in 0..<4 {mesh.border.sides[i]=make([dynamic]u8,allocator);mesh.border.corners[i]=make([dynamic]u8,allocator)}
     mesh.lines.xs,mesh.lines.zs=make([dynamic]int,allocator),make([dynamic]int,allocator)
     mesh.lines.column,mesh.lines.row=make([dynamic]i32,allocator),make([dynamic]i32,allocator)
@@ -79,20 +79,15 @@ chunk_mesh_destroy :: proc(mesh:^Chunk_Mesh) {
     mesh^={}
 }
 
-// Lets go of the geometry made for the renderer, and of every buffer once
-// together they hold more than CHUNK_MESH_KEEP: a piece of common size is
-// built again in the room it had, one far larger leaves none of its behind.
-chunk_mesh_trim :: proc(mesh:^Chunk_Mesh) {
+// Lets go of the geometry made for the renderer; its buffers stay.
+chunk_mesh_let_go :: proc(mesh:^Chunk_Mesh) {
     mesh.render_ready=false
     host.assets_render_geometry_clear(&mesh.render)
-    if chunk_mesh_bytes(mesh)<=CHUNK_MESH_KEEP {return}
-    allocator:=mesh.uv1s.allocator
-    chunk_mesh_destroy(mesh)
-    chunk_mesh_init(mesh,allocator)
 }
-CHUNK_MESH_KEEP :: 2<<20 // bytes
+// The bytes the render geometry of a chunk mesh keeps for its next build, at most.
+CHUNK_RENDER_ROOM :: 4<<20
 
-// What the buffers of a chunk mesh hold, without its render geometry.
+// What the buffers of a chunk mesh hold, with the room its render geometry keeps once let go.
 @(private)
 chunk_mesh_bytes :: proc(mesh:^Chunk_Mesh) -> (bytes:int) {
     room :: #force_inline proc "contextless" (list:[dynamic]$T) -> int {return cap(list)*size_of(T)}
@@ -103,7 +98,7 @@ chunk_mesh_bytes :: proc(mesh:^Chunk_Mesh) -> (bytes:int) {
     for i in 0..<4 {bytes+=room(mesh.border.sides[i])+room(mesh.border.corners[i])}
     bytes+=room(mesh.lines.xs)+room(mesh.lines.zs)+room(mesh.lines.column)+room(mesh.lines.row)
     bytes+=room(mesh.side)+room(mesh.inner)+room(mesh.other)+room(mesh.positions_a)+room(mesh.positions_b)
-    return bytes+room(mesh.maps.control)+room(mesh.maps.normal)+room(mesh.maps.paint)
+    return bytes+host.assets_render_geometry_room(&mesh.render)+room(mesh.maps.control)+room(mesh.maps.normal)+room(mesh.maps.paint)
 }
 
 chunk_counts :: proc "contextless" (s:^Source) -> (counts:[3]int) {
@@ -201,8 +196,8 @@ node_volume_surface :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Ch
     from,to:=quad_chunks3(q,index)
     cells:=int(s.chunk_cells)
     span:=max(VOLUME_NODE_CELLS/cells,1) // chunks a side of a tile
-    merged:=&mesh.halo
-    geom.mesh_buffer_clear(merged)
+    joined:=&mesh.halo
+    geom.mesh_buffer_clear(joined)
     for tz:=from.z;tz<to.z;tz+=span {for ty:=from.y;ty<to.y;ty+=span {for tx:=from.x;tx<to.x;tx+=span {
         tile:=[3]int{tx,ty,tz}
         low,high:[3]int
@@ -221,14 +216,9 @@ node_volume_surface :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Ch
         shift,surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join,halo)
         if !ok {return false}
         if !surface {continue}
-        if geom.isosurface(grid,low+shift,high+shift,m,0,lod)!=.None {return false}
-        if len(m.indices)==0 {continue}
-        first:=u32(len(merged.positions))
-        if append(&merged.positions,..m.positions[:])!=len(m.positions) || append(&merged.normals,..m.normals[:])!=len(m.normals) || reserve(&merged.indices,len(merged.indices)+len(m.indices))!=nil {return false}
-        for i in m.indices {append(&merged.indices,first+i)}
+        if geom.isosurface(grid,low+shift,high+shift,joined,0,lod,joined=true)!=.None {return false}
     }}}
-    geom.mesh_buffer_clear(m)
-    if len(merged.indices)>0 && !geom.mesh_weld(geom.mesh_buffer_view(merged),0,m) {return false}
+    if len(joined.indices)>0 && !geom.mesh_weld(geom.mesh_buffer_view(joined),0,m) {return false}
     return volume_place(s,region_low,region_high,mesh)
 }
 

@@ -56,13 +56,13 @@ Iso_Region :: struct {
     edges:[12]int,
     isolevel:f32,
     out:^Mesh_Buffer,
-    emit:bool,
-    triangles:int,
     error:Iso_Error,
 }
 
+// at: in half samples. Its point and gradient are read once a triangle needs
+// them (iso_grade): most of a grid is far from its surface.
 @(private="file")
-Iso_Vertex :: struct {point,gradient:Vec3,value:f32,at:[3]int}
+Iso_Vertex :: struct {point,gradient:Vec3,value:f32,graded:bool,at:[3]int}
 
 // The level of what a point of the region (in samples, relative to low) lies
 // on: the inside, a face, an edge, or a corner (0). For a segment along an
@@ -103,45 +103,44 @@ iso_segment_split :: proc "contextless" (r:^Iso_Region,axis:int,p:[3]int,from,to
     return (from/step+1)*step<to
 }
 
-// A sample, with its gradient over the step of what it lies on, so the
-// regions that share it agree.
+// The value of a point in half samples: that of a sample, or between samples
+// the mean of those around it.
 @(private="file")
-iso_sample :: #force_inline proc(r:^Iso_Region,p:[3]int,v:^Iso_Vertex) -> bool #no_bounds_check {
-    g:=&r.g
-    v.value=g.values[scalar_index(g,p)]
-    if v.value-v.value!=0 {return false}
-    if !r.emit {return true}
-    v.at=p*2
-    v.point=g.origin+[3]f32{f32(p.x),f32(p.y),f32(p.z)}*g.cell
-    ok:bool
-    v.gradient,ok=scalar_gradient(g,p,r.level==0?1:1<<uint(iso_part_level(r,p-r.low)))
-    return ok
-}
-
-// A point in half samples: a sample, or between samples the mean of those
-// around it.
-@(private="file")
-iso_vertex :: proc(r:^Iso_Region,half:[3]int) -> (v:Iso_Vertex,ok:bool) {
+iso_vertex :: proc "contextless" (r:^Iso_Region,half:[3]int) -> (v:Iso_Vertex,ok:bool) #no_bounds_check {
+    v.at=half
     if half.x&1==0 && half.y&1==0 && half.z&1==0 {
-        ok=iso_sample(r,{half.x>>1,half.y>>1,half.z>>1},&v)
-        return
+        v.value=r.g.values[scalar_index(&r.g,half/2)]
+        return v,v.value-v.value==0
     }
-    g:=r.g
     count:=0
     value:f64
-    gradient:Vec3
     for dz in 0..=half.z&1 {for dy in 0..=half.y&1 {for dx in 0..=half.x&1 {
-        sample:Iso_Vertex
-        iso_sample(r,{half.x>>1+dx,half.y>>1+dy,half.z>>1+dz},&sample) or_return
-        value+=f64(sample.value)
-        gradient+=sample.gradient
+        sample:=r.g.values[scalar_index(&r.g,half/2+{dx,dy,dz})]
+        if sample-sample!=0 {return}
+        value+=f64(sample)
         count+=1
     }}}
-    v.at=half
-    v.point=g.origin+[3]f32{f32(half.x)*0.5,f32(half.y)*0.5,f32(half.z)*0.5}*g.cell
     v.value=f32(value/f64(count))
-    v.gradient=gradient/f32(count)
     return v,true
+}
+
+// The point of a vertex and its gradient: that of a sample over the step of
+// what it lies on, so the regions that share it agree.
+@(private="file")
+iso_grade :: proc "contextless" (r:^Iso_Region,v:^Iso_Vertex) -> bool {
+    if v.graded {return true}
+    g:=&r.g
+    count:=0
+    gradient:Vec3
+    for dz in 0..=v.at.z&1 {for dy in 0..=v.at.y&1 {for dx in 0..=v.at.x&1 {
+        p:=v.at/2+{dx,dy,dz}
+        gradient+=scalar_gradient(g,p,r.level==0?1:1<<uint(iso_part_level(r,p-r.low))) or_return
+        count+=1
+    }}}
+    v.point=g.origin+(count==1?[3]f32{f32(v.at.x/2),f32(v.at.y/2),f32(v.at.z/2)}:[3]f32{f32(v.at.x),f32(v.at.y),f32(v.at.z)}*0.5)*g.cell
+    v.gradient=count==1?gradient:gradient/f32(count)
+    v.graded=true
+    return true
 }
 
 // Before in the order of the grid: z, then y, then x.
@@ -152,18 +151,14 @@ iso_before :: proc "contextless" (a,b:[3]int) -> bool {
     return a.x<b.x
 }
 
-// The surface through a tetrahedron, or only how many triangles it has.
+// The surface through a tetrahedron.
 @(private="file")
 iso_tetrahedron :: #force_inline proc(r:^Iso_Region,corners:[4]^Iso_Vertex) #no_bounds_check {
     inside,outside:[4]^Iso_Vertex
     ni,no:=0,0
     for v in corners {if v.value<r.isolevel {inside[ni]=v;ni+=1} else {outside[no]=v;no+=1}}
     if ni==0 || no==0 {return}
-    if !r.emit {
-        if r.triangles>max(int)/3-2 {r.error=.Out_Of_Memory;return}
-        r.triangles+=ni==2?2:1
-        return
-    }
+    for v in corners {if !iso_grade(r,v) {r.error=.Invalid_Grid;return}}
     sum_inside,sum_outside:DVec3
     for v in inside[:ni] {sum_inside+=dvec(v.point)}
     for v in outside[:no] {sum_outside+=dvec(v.point)}
@@ -176,26 +171,24 @@ iso_tetrahedron :: #force_inline proc(r:^Iso_Region,corners:[4]^Iso_Vertex) #no_
         normal=fnormalize(a.gradient+(b.gradient-a.gradient)*t,{0,1,0})
         return
     }
-    emit :: proc(out:^Mesh_Buffer,positions,normals:[3]Vec3,toward:DVec3) {
-        positions,normals:=positions,normals
+    emit :: proc(r:^Iso_Region,positions,normals:[3]Vec3,toward:DVec3) {
+        out,positions,normals:=r.out,positions,normals
         cross:=dcross(dvec(positions[1])-dvec(positions[0]),dvec(positions[2])-dvec(positions[0]))
         if ddot(cross,cross)==0 {return}
         if ddot(cross,toward)<0 {positions[1],positions[2]=positions[2],positions[1];normals[1],normals[2]=normals[2],normals[1]}
         first:=u32(len(out.positions))
-        append(&out.positions,..positions[:])
-        append(&out.normals,..normals[:])
-        append(&out.indices,first,first+1,first+2)
+        if append(&out.positions,..positions[:])!=3 || append(&out.normals,..normals[:])!=3 || append(&out.indices,first,first+1,first+2)!=3 {r.error=.Out_Of_Memory}
     }
     p,n:[4]Vec3
     if ni==1 || no==1 {
         root:=ni==1?inside[0]:outside[0]
         others:=ni==1?outside:inside
         for i in 0..<3 {p[i],n[i]=edge(root,others[i],r.isolevel)}
-        emit(r.out,{p[0],p[1],p[2]},{n[0],n[1],n[2]},toward)
+        emit(r,{p[0],p[1],p[2]},{n[0],n[1],n[2]},toward)
     } else {
         for a in 0..<2 {for b in 0..<2 {i:=a*2+b;p[i],n[i]=edge(inside[a],outside[b],r.isolevel)}}
-        emit(r.out,{p[0],p[1],p[3]},{n[0],n[1],n[3]},toward)
-        emit(r.out,{p[0],p[3],p[2]},{n[0],n[3],n[2]},toward)
+        emit(r,{p[0],p[1],p[3]},{n[0],n[1],n[3]},toward)
+        emit(r,{p[0],p[3],p[2]},{n[0],n[3],n[2]},toward)
     }
 }
 
@@ -301,12 +294,30 @@ iso_square :: proc(r:^Iso_Region,axis,at,b,c:int,low,high:[2]int,center:^Iso_Ver
     }
 }
 
+// Whether every sample of a cell, its sides included, is on one side of the
+// surface: then so is any point between them, whatever levels its sides are at.
+@(private="file")
+iso_cell_uniform :: proc "contextless" (r:^Iso_Region,lo,hi:[3]int) -> bool #no_bounds_check {
+    g:=&r.g
+    count:=0
+    for z in lo.z..=hi.z {for y in lo.y..=hi.y {
+        row:=g.values[scalar_index(g,r.low+{lo.x,y,z}):][:hi.x-lo.x+1]
+        for value in row {count+=int(value<r.isolevel)}
+        // A value that is not finite is left to the walk that reads it.
+        for value in row {if value-value!=0 {return false}}
+        if count!=0 && count!=(hi.x-lo.x+1)*(y-lo.y+1+(z-lo.z)*(hi.y-lo.y+1)) {return false}
+    }}
+    return true
+}
+
 // Cells use [low,high); all six tetrahedra share their face diagonals with
 // adjacent cells. Gradients read the full grid, including a chunk's halo.
 // lod: the level of the region, and of its faces and edges; what a face or
-// an edge shares takes the finer of its level and those around it.
-isosurface :: proc(g:Scalar_Grid,low,high:[3]int,out:^Mesh_Buffer,isolevel:f32=0,lod:=Iso_Lod{}) -> Iso_Error {
-    mesh_buffer_clear(out)
+// an edge shares takes the finer of its level and those around it. joined:
+// adds to what out holds, else in its place; an error leaves out empty.
+isosurface :: proc(g:Scalar_Grid,low,high:[3]int,out:^Mesh_Buffer,isolevel:f32=0,lod:=Iso_Lod{},joined:=false) -> (error:Iso_Error) {
+    if !joined {mesh_buffer_clear(out)}
+    defer if error!=.None {mesh_buffer_clear(out)}
     if isolevel-isolevel!=0 {return .Invalid_Grid}
     g:=g
     if g.extent=={} {g.first,g.extent={},g.samples}
@@ -333,33 +344,46 @@ isosurface :: proc(g:Scalar_Grid,low,high:[3]int,out:^Mesh_Buffer,isolevel:f32=0
         edge=min(int(lod.edges[i]),r.faces[b*2+(i&1)],r.faces[c*2+((i>>1)&1)])
     }
     iso_cells(&r)
-    if r.error!=.None {return r.error}
-    vertices:=r.triangles*3
-    if reserve(&out.positions,vertices)!=nil || reserve(&out.normals,vertices)!=nil || reserve(&out.indices,vertices)!=nil {return .Out_Of_Memory}
-    r.emit=true
-    iso_cells(&r)
-    if r.error!=.None {mesh_buffer_clear(out);return r.error}
-    return .None
+    return r.error
 }
 
+// One walk over the cells: along a row each takes the side its neighbor read,
+// and one whose corners are all in or all out is passed over there.
 @(private="file")
 iso_cells :: proc(r:^Iso_Region) #no_bounds_check {
+    // The values of the corners of a cell at x, by corner>>1, and as bits which of them are inside.
+    side :: #force_inline proc "contextless" (r:^Iso_Region,x:int,y,z:[2]int) -> (values:[4]f32,inside:u8,finite:bool) #no_bounds_check {
+        rest:f32
+        for &value,k in values {
+            value=r.g.values[scalar_index(&r.g,r.low+{x,y[k&1],z[k>>1]})]
+            inside|=u8(value<r.isolevel)<<uint(k)
+            rest+=value-value
+        }
+        return values,inside,rest==0
+    }
+    if r.size.x==0 {return}
     step:=1<<uint(r.level)
-    for z0:=0;z0<r.size.z; {
-        z1:=min(z0+step,r.size.z)
-        for y0:=0;y0<r.size.y; {
-            y1:=min(y0+step,r.size.y)
-            for x0:=0;x0<r.size.x; {
-                x1:=min(x0+step,r.size.x)
-                lo,hi:=[3]int{x0,y0,z0},[3]int{x1,y1,z1}
+    for z0:=0;z0<r.size.z;z0+=step {
+        z:=[2]int{z0,min(z0+step,r.size.z)}
+        for y0:=0;y0<r.size.y;y0+=step {
+            y:=[2]int{y0,min(y0+step,r.size.y)}
+            far,far_in,finite:=side(r,0,y,z)
+            if !finite {r.error=.Invalid_Grid;return}
+            for x0:=0;x0<r.size.x;x0+=step {
+                lo,hi:=[3]int{x0,y0,z0},[3]int{min(x0+step,r.size.x),y[1],z[1]}
+                near,near_in:=far,far_in
+                far,far_in,finite=side(r,hi.x,y,z)
+                if !finite {r.error=.Invalid_Grid;return}
+                uniform:=near_in==far_in && (near_in==0 || near_in==0xf)
                 if iso_cell_regular(r,lo,hi) {
-                    corners:[8]Iso_Vertex
-                    for corner in 0..<8 {
-                        p:=r.low+[3]int{corner&1!=0?hi.x:lo.x,corner&2!=0?hi.y:lo.y,corner&4!=0?hi.z:lo.z}
-                        if !iso_sample(r,p,&corners[corner]) {r.error=.Invalid_Grid;return}
+                    if uniform {continue}
+                    corners:[8]Iso_Vertex=---
+                    for &corner,k in corners {
+                        corner={value=k&1!=0?far[k>>1]:near[k>>1],at=(r.low+{k&1!=0?hi.x:lo.x,k&2!=0?hi.y:lo.y,k&4!=0?hi.z:lo.z})*2}
                     }
                     for tetra in TETRAHEDRA {iso_tetrahedron(r,{&corners[tetra[0]],&corners[tetra[1]],&corners[tetra[2]],&corners[tetra[3]]})}
                 } else {
+                    if uniform && iso_cell_uniform(r,lo,hi) {continue}
                     // Coned from its center onto its faces, as each face is shared.
                     center,known:=iso_vertex(r,r.low*2+lo+hi)
                     if !known {r.error=.Invalid_Grid;return}
@@ -369,10 +393,7 @@ iso_cells :: proc(r:^Iso_Region) #no_bounds_check {
                     }
                 }
                 if r.error!=.None {return}
-                x0=x1
             }
-            y0=y1
         }
-        z0=z1
     }
 }

@@ -177,7 +177,9 @@ a_volume_read_by_pages_holds_only_the_blocks_it_reads_and_a_block_that_leaves_ke
     testing.expect(t,source_edit(&paged,{kind=.Carve,center=[3]f32{40,46,40}-48,radius=1.5,amount=1}).changed)
     edited:=source_value(&paged,at) or_else 0
     testing.expect(t,edited>(source_value(&source,at) or_else 0))
-    testing.expect(t,source_pages_leave(&paged)>0)
+    dense:=source_cost(&paged)
+    left,freed:=source_pages_leave(&paged)
+    testing.expect(t,left>0 && freed==dense-source_cost(&paged))
     testing.expect_value(t,grid_dense(g),0)
     testing.expect_value(t,grid_dense(&paged.weights),0)
     block,_:=grid_page_at(g,at)

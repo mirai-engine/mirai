@@ -245,9 +245,10 @@ a_far_mesh_made_ahead_is_published_and_released :: proc(t:^testing.T) {
 }
 
 // The render geometry of a mesh, cleared once taken, holds no more than after
-// a small one, however large it was; it is made again as before.
+// a small one, however large it was; it is made again as before. With room it
+// keeps that much at most, and makes a mesh of the size of the last in it.
 @(test)
-cleared_render_geometry_gives_its_lists_back :: proc(t:^testing.T) {
+cleared_render_geometry_gives_its_lists_back_past_its_room :: proc(t:^testing.T) {
     track:mem.Tracking_Allocator
     mem.tracking_allocator_init(&track,context.allocator)
     defer mem.tracking_allocator_destroy(&track)
@@ -255,7 +256,14 @@ cleared_render_geometry_gives_its_lists_back :: proc(t:^testing.T) {
     assets_render_geometry_init(&made,mem.tracking_allocator(&track))
     defer assets_render_geometry_destroy(&made)
     baseline:i64
-    for side,at in ([]int{4,160,4,160}) {
+    ROOM :: 1<<20
+    sides:=[?]int{4,160,4,160,60,60,60,60,60,60,160,60}
+    for side,at in sides {
+        if at==4 {
+            assets_render_geometry_destroy(&made)
+            assets_render_geometry_init(&made,mem.tracking_allocator(&track),ROOM)
+        }
+        before:=track.total_allocation_count
         positions:=make([]geom.Vec3,side*side,context.temp_allocator)
         normals:=make([]geom.Vec3,side*side,context.temp_allocator)
         tangents:=make([][4]f32,side*side,context.temp_allocator)
@@ -269,9 +277,15 @@ cleared_render_geometry_gives_its_lists_back :: proc(t:^testing.T) {
         testing.expect_value(t,int(made.geometry.levels[0].triangle_count),len(indices)/3)
         held,asked:=track.current_memory_allocated,track.total_allocation_count
         assets_render_geometry_clear(&made)
+        testing.expect(t,len(made.geometry.levels)==0 && len(made.ahead.positions)==0)
+        if at>=4 {
+            room:=assets_render_geometry_room(&made)
+            testing.expectf(t,room<=ROOM && track.current_memory_allocated<=i64(room)+(4<<10),"%d: %d bytes stay in a room of %d",at,track.current_memory_allocated,room)
+            testing.expectf(t,at!=9 || asked==before,"the mesh of the size of the last asks %d times",asked-before)
+            continue
+        }
         // The first makes the list of the blocks it keeps.
         testing.expect(t,at==0 || track.total_allocation_count==asked)
-        testing.expect(t,len(made.geometry.levels)==0 && len(made.ahead.positions)==0)
         if at==0 {baseline=track.current_memory_allocated+(128<<10)}
         testing.expectf(t,track.current_memory_allocated<=baseline,"a mesh of side %d leaves %d of %d bytes",side,track.current_memory_allocated,held)
     }

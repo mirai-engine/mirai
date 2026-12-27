@@ -67,6 +67,7 @@ Terrain_Data :: struct {
     registry:u64 `mirai:"transient"`, // the revision of the registry of the assets when the stamps were last compared
     stats:Terrain_Data_Stats `mirai:"transient"`,
     pages_taken:u64 `mirai:"transient"`, // the jobs of pages taken, read or not (pages_stamp)
+    room:int `mirai:"transient"`,        // bytes the free slots of work hold for their next build (work_release)
     // The jobs that read these sources, which go with them when the World is
     // swapped; what changes or frees the sources waits for them first. Behind
     // pointers, as loads: what a job writes is not read with the storage
@@ -104,6 +105,9 @@ Data_Source :: struct {
     content:u64, // the same changes over the whole source
     dirty:[]bool,    // by chunk and node
     pending:[dynamic]u32,
+    leaving:[PAGES_LEAVING][2][3]int `mirai:"transient"`, // regions of samples something stopped reading: their pages may go (pages_leave)
+    leaving_count:int `mirai:"transient"`,
+    whole:bool `mirai:"transient"`, // pages came that no piece asked for, as those of the World it was copied from: the next look is at all of it
     ground:Ground_Marks, // where the ground it gives changed since terrain_update last announced it
     allocator:runtime.Allocator, // of versions, nodes, edits and dirty
 }
@@ -325,6 +329,7 @@ Terrain_Phase_Stats :: struct {
     left:u64,     // of those, the times one stayed for a later call: PUBLISH_VERTICES, PUBLISH_TIME
     meshes:u64,   // meshes published to the assets
     vertices,indices:u64, // of them
+    draws:u64,    // instances made of the pieces that show (visual_draws)
     colliders:u64, // colliders given to the nodes that collide
     exact,coarse:u64, // heights given to that ground: every sample of a chunk, the coarse grid over a node
 }
@@ -345,7 +350,7 @@ Terrain_Pending :: struct {
     staged:u32,  // built: the pieces beside it that show with it (pieces_show)
     pages:u32,   // its pages, read in jobs
     blocked:u32, // room for its pages in Terrain_Settings.samples: in no call until a page comes or goes, or in none (piece_blocked)
-    slots:u32,   // a free slot: half stay for what cannot wait, and background builds share the workers
+    slots:u32,   // a free slot: half stay for what cannot wait, and background builds share the workers (work_slot)
     turn:u32,    // a piece of a Volume waiting for room for its blocks
 }
 Resident_Chunk :: struct {
@@ -357,7 +362,7 @@ Resident_Chunk :: struct {
     reach:f32,              // its distance over the resident distance of the nearest viewer: resident up to 1
     resident:bool,          // a piece an owner wants, or a root of a streamed source: wanted with a mesh
     visible:bool,           // an owner shows it
-    urgent:bool,            // it covers where nothing shows (resident_cut): a job of the frame, which the call waits for or not (Terrain_Resident.wait)
+    urgent:bool,            // it covers where nothing shows (resident_cut): first of all, and what a call that waits (Terrain_Resident.wait) waits for
     covers:bool,            // a node that would cover where nothing shows: before any chunk
     shown:bool,             // what it built is published: a mesh, or none for an empty chunk
     bare:bool,              // its mesh shows without its levels (piece_levels): built in a call that waited for it, it is built again with them
@@ -368,8 +373,9 @@ Resident_Chunk :: struct {
     next:Staged_Piece,      // a build published to the assets that waits to show (pieces_show)
     listed:bool,            // in Resident_Source.staged
     group:u64,              // Terrain_Resident.group when pieces_show last looked at it
-    surface:u32,            // data_version when the directory of its Volume was found to hold a surface there; 0: not looked at
-    waits:u64,              // pages_stamp when its pages were last found absent and not to be started, or budget_stamp when they would never fit: looked at again once it changes (terrain_schedule)
+    surface:u32,            // data_version when the directory of its Volume was last looked at there; 0: not yet
+    empty:bool,             // it held no surface then (piece_empty)
+    waits:u64,              // coming_stamp while jobs read every page it lacks, until one of them ends (pages_wake); pages_stamp when the budget had no room for them, or budget_stamp when they would never fit: looked at again once it changes (terrain_schedule)
 }
 // What a node collides with, whatever piece shows there: of a Heightfield
 // its entity and the heights it takes (collision.odin); of a Volume its
@@ -411,7 +417,6 @@ Resident_Source :: struct {
     dirty:[]bool,            // by node: in pending
     pending:[dynamic]u32,    // nodes whose mesh may show something else than what is wanted
     staged:[dynamic]u32,     // nodes whose next build waits to show
-    leave:bool,              // a chunk was let go: pages may leave with it
     near:f32,                // the nearest of its roots (piece_near), when pieces were last scheduled
     covering:bool,           // a Volume: near a viewer a piece where nothing shows is still to be built then: its detail waits
     override:render.Material_Values, // of its layers
@@ -463,6 +468,7 @@ Owner_Node :: struct {
     covered:bool,       // what it covers is shown
     can:bool,           // what it covers can show as wanted
     pass:u32,           // of the call that last showed it: once a call
+    draw:u32,           // one more than its place in Terrain_Visual.draws, if it draws (visual_drawn)
     visit:u32,          // of the evaluation of levels that last looked at it (Terrain_Resident.lod_pass)
 }
 // Something an owner may open, or a chunk that may collide, in order.
@@ -566,7 +572,7 @@ terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
     for slot in dst.work {
         if slot.kind==.None || slot.private {continue}
         work_await(dst,dst.jobs,&slot.counter)
-        work_release(slot)
+        work_release(dst,slot)
     }
     dst.ready=false
     if resize(&dst.unread,len(src.unread))!=nil {return false}
@@ -655,6 +661,7 @@ entry_copy :: proc(target,entry:^Data_Source) -> bool {
     dst.dug=src.dug
     target.ground,target.content=entry.ground,entry.content
     target.id,target.stamp,target.change=entry.id,entry.stamp,entry.change
+    target.whole=true
     return true
 }
 
@@ -865,6 +872,7 @@ data_reload :: proc(data:^Terrain_Data,entry:^Data_Source,a:^host.Assets,problem
         }
     }
     before:=source_cost(&entry.source)
+    entry.whole=true
     if shape_changed {
         replacement:=Data_Source{id=entry.id,stamp=entry.stamp,change=entry.change+1,source=next}
         if !data_chunks_allocate(&replacement,a.allocator,data.jobs) {data_entry_free(&replacement);source_memory(problems,owner,a,entry.id);return false}

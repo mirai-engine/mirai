@@ -188,7 +188,9 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             node.preview&&=entering || !node.covered
             // So does a Volume that arrives as the player moves: its roots come first.
             stands:=stream || !field && !resident.wait && !node.covered
-            chunk.resident=node.cut || standing || stands && (node.open || root) || node.open && !node.initial
+            resident:=node.cut || standing || stands && (node.open || root) || node.open && !node.initial
+            if chunk.resident && !resident {piece_let_go(entry,int(i))}
+            chunk.resident=resident
             if int(i)<chunks {source.deep[i]=node.cut && (!stream || node.reach<=DEEP_REACH)}
         }
         if s.kind!=.Heightfield {continue}
@@ -226,6 +228,9 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         chunks:=q.first[1]
         border:Border_Levels
         if s.kind==.Heightfield {border=resident_border(resident,source)}
+        // A Volume that meets no other terrain builds each piece from its own samples alone.
+        alone:=s.kind==.Volume && source.join.ground=={}
+        for &side in owner.sides {alone&&=side.owner<0}
         for at in owner.visit {
             i:=int(at)
             chunk:=&source.chunks[i]
@@ -235,7 +240,9 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             }
             key:=chunk.wanted
             key.border=0
-            if i<chunks {
+            if alone {
+                key.lod,key.join={},0
+            } else if i<chunks {
                 coord:=chunk_coord(s,i)
                 key.lod=chunk_lod_border(&border,{int(coord.x),int(coord.z)})
                 key.join=join_cut_key(s,source.join.cuts[:],i)
@@ -341,12 +348,13 @@ visit_add_up :: proc(owner:^Resident_Owner,place:^Lod_Place,i:int,pass:u32,count
 // The walk of an owner from its roots: it goes down where a chunk under a
 // node may be near a viewer, where the brush of the editor is, everywhere
 // over a terrain that does not stream, and below what was open, until it
-// closes.
+// closes; not under a root of a Volume without a surface.
 @(private)
 owner_walk :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,place:^Lod_Place,focus:Terrain_Focus,pass:u32,count:int,stream:bool) {
     entry:=data_find(data,owner.source)
     if entry==nil {return}
     s,q:=place.s,place.q
+    source:=resident_source_find(resident,owner.source,owner.entity)
     stack:=&resident.stack
     clear(stack)
     for i in q.first[q.depth]..<quad_total(q) {append(stack,u32(i))}
@@ -356,6 +364,11 @@ owner_walk :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident
         if i<q.first[1] {continue}
         node:=&owner.nodes[i]
         down:=node.open || !stream || node.reach<=scene.RESIDENT_KEEP
+        // A root all air or all solid stands for all under it. Beside the simulation it opens, so a dig there shows on its chunks.
+        if down && !node.open && stream && s.kind==.Volume && i>=q.first[q.depth] && node.ground>GROUND_REACH && source.join.ground=={} {
+            low,high:=quad_region3(s,q,i)
+            down=!piece_empty(entry,&place.chunks[i],i,true) || edge_key(resident,data,owner,s,low,high)!=0
+        }
         if !down && focus.radius>0 && focus.source==owner.source {
             low,high:=node_box(s,q,nil,i)
             d:=[2]f32{max(low.x-focus.center.x,0,focus.center.x-high.x),max(low.z-focus.center.z,0,focus.center.z-high.z)}

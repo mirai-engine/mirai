@@ -91,7 +91,7 @@ Page_Block :: struct {
     hash:u64,    // XXH3 of the block
     own:[]u8,    // the block in memory, in place of the one in the file; shared as the values of a page, and never written
     edited:bool, // its values in memory were written since they came from the block
-    returning:bool, // evicted for room while its Heightfield meshes can still be in use
+    returning:bool, // it left while no mesh is built without it: it changes none as it comes back (source_pages_leave)
 }
 
 // A part of a grid in blocks in its directory: every sample under it holds
@@ -466,6 +466,7 @@ grid_value :: proc "contextless" (g:^Grid($T),p:[3]int) -> T #no_bounds_check {
 
 // The first sample of page id, and its last within the grid.
 grid_page_region :: proc "contextless" (g:^Grid($T),id:int) -> (low,high:[3]int) {
+    if grid_none(g) {return}
     low=grid_page_coord(g,id)*g.side
     for axis in 0..<3 {high[axis]=min(low[axis]+g.side[axis],g.size[axis])-1}
     return

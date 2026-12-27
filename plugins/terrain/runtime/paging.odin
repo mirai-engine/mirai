@@ -1,6 +1,7 @@
 package terrain
 
 import "base:runtime"
+import "core:math/linalg"
 import "core:mem"
 import "mirai:std/base"
 import "mirai:std/geom"
@@ -30,14 +31,51 @@ chunk_pages_region :: proc "contextless" (s:^Source,index:int) -> (low,high:[3]i
     return low,high,true
 }
 
-// The samples a build of node index of a Volume reads: those of its chunks,
-// and past them the gradients of its level (node_volume_level) reach.
+// What a segment of the border of a node of a Heightfield and its ends read
+// around them: their normals and the slope of the rules of layers.
+@(private) BORDER_HALO :: max(1<<COARSE_LEVEL,LAYER_RULE_SAMPLES)+1
+
+// The samples a build of node index reads: those of its chunks, and past them
+// what the gradients of its level reach (node_volume_level), or its border.
 @(private)
 node_pages_region :: proc "contextless" (s:^Source,q:^Quad,index:int) -> (low,high:[3]int) {
     low,high=quad_region3(s,q,index)
-    halo:=node_volume_halo(q,index)
+    halo:=s.kind==.Volume?node_volume_halo(q,index):BORDER_HALO
     for axis in 0..<3 {low[axis],high[axis]=max(low[axis]-halo,0),min(high[axis]+halo,int(s.samples[axis])-1)}
     return
+}
+
+// The samples the build of any piece reads: a chunk, or a node above them.
+@(private)
+piece_pages_region :: proc "contextless" (s:^Source,q:^Quad,index:int) -> (low,high:[3]int) {
+    if index>=q.first[1] {return node_pages_region(s,q,index)}
+    low,high,_=chunk_pages_region(s,index)
+    return
+}
+
+// The pieces of a depth whose build reads some sample from low to high, by
+// their place among those of the depth, inclusive: none where to is below from.
+@(private)
+pieces_reading :: proc "contextless" (s:^Source,q:^Quad,depth:int,low,high:[3]int) -> (from,to:[3]int) {
+    halo:=depth==0?chunk_halo(s):volume_level_halo(depth)
+    span:=int(s.chunk_cells)<<uint(depth)
+    count:=[3]int{q.counts[depth].x,q.tall[depth],q.counts[depth].y}
+    for axis in 0..<3 {
+        from[axis]=max(low[axis]-halo-1,0)/span
+        to[axis]=high[axis]+halo<0?-1:min((high[axis]+halo)/span,count[axis]-1)
+    }
+    return
+}
+
+// Whether the build of piece i of a Volume finds no surface: its directory
+// says so without reading a block. It is looked at once per change of the piece.
+@(private)
+piece_empty :: proc "contextless" (entry:^Data_Source,chunk:^Resident_Chunk,i:int,closed:bool) -> bool {
+    if version:=data_version(entry,i);chunk.surface!=version {
+        low,high:=piece_pages_region(&entry.source,&entry.quad,i)
+        chunk.surface,chunk.empty=version,volume_region_sign(&entry.source,low,high,closed)!=0
+    }
+    return chunk.empty
 }
 
 // The level a node of a Volume extracts its surface at: every 2^depth-th
@@ -47,7 +85,9 @@ node_volume_level :: proc "contextless" (q:^Quad,index:int) -> u8 {return u8(cla
 
 // The samples the build of a node of a Volume reads past its region.
 @(private)
-node_volume_halo :: proc "contextless" (q:^Quad,index:int) -> int {return max(VOLUME_HALO,1<<uint(node_volume_level(q,index)))}
+node_volume_halo :: proc "contextless" (q:^Quad,index:int) -> int {return volume_level_halo(int(node_volume_level(q,index)))}
+@(private)
+volume_level_halo :: #force_inline proc "contextless" (level:int) -> int {return max(VOLUME_HALO,1<<uint(min(level,geom.ISO_LEVELS_MAX)))}
 
 // What the Volume holds in an inclusive region of samples, as far as its
 // directory tells without reading a block: 1 all air, -1 all solid, or 0 a
@@ -207,7 +247,9 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
 
 // A page makes the ground queryable again. A first arrival also updates meshes
 // that may have sampled this source across a join. Reading the same block back
-// after making room leaves those meshes valid. Actual edits call data_mark.
+// leaves those meshes valid where none was built without it: else two Volumes
+// side by side would build each other again for ever, each page that comes
+// for one a change for the other. Actual edits call data_mark.
 @(private)
 data_pages_arrived :: proc(entry:^Data_Source,low,high:[3]int,returning:bool) {
     entry.change+=1
@@ -304,45 +346,77 @@ grid_page_leave :: proc(g:^Grid($T),slot:int,allocator:runtime.Allocator) -> boo
     return true
 }
 
-// Lets go of the pages of the grids of a paged source that chunk_pages_mark
-// did not mark since the last call, and forgets the marks; returns how many
-// left. Under pressure, stop once enough samples are free.
+// Lets go of the pages of the grids of a paged source over an inclusive
+// region of samples that region_pages_mark did not mark, and forgets the
+// marks there; returns how many left and the samples they held: it stops at
+// need. returning: nothing is built without them while they are away, so they
+// change no mesh as they come back (data_pages_arrived).
 @(private)
-source_pages_leave :: proc(s:^Source,need:=max(int),pressure:=false) -> (left:int) {
+source_pages_leave :: proc(s:^Source,need:=max(int),returning:=false,low:=[3]int{},high:=[3]int{max(int),max(int),max(int)}) -> (left,freed:int) {
     if !source_paged(s) {return}
-    leave :: proc(g:^Grid($T),allocator:runtime.Allocator,need:^int,pressure:bool) -> (left:int) {
+    leave :: proc(g:^Grid($T),allocator:runtime.Allocator,low,high:[3]int,need:int,returning:bool,left,freed:^int) {
         if !g.paged {return}
-        for &page,slot in g.pages {
+        from,to:=grid_pages(g,low,high)
+        for pz in from.z..=to.z {for py in from.y..=to.y {for px:=from.x;px<=to.x; {
+            slot,_:=grid_find(g,{px,py,pz})
+            if slot<0 {
+                span,_:=grid_uniform_span(g,{px,py,pz})
+                px+=max(span,1)
+                continue
+            }
+            px+=1
+            page:=&g.pages[slot]
             kept:=page.kept
             page.kept=false
-            if kept || need^<=0 || page.values==nil || grid_id(g,slot)<0 {continue}
+            if kept || freed^>=need || page.values==nil {continue}
             n:=len(page.values)
-            if grid_page_leave(g,slot,allocator) {g.blocks[slot].returning=pressure;left+=1;need^-=n}
-        }
-        return
+            if grid_page_leave(g,slot,allocator) {g.blocks[slot].returning=returning;left^+=1;freed^+=n}
+        }}}
     }
-    remaining:=need
-    left+=leave(&s.field,s.allocator,&remaining,pressure)
-    left+=leave(&s.weights,s.allocator,&remaining,pressure)
-    left+=leave(&s.holes,s.allocator,&remaining,pressure)
-    left+=leave(&s.paint,s.allocator,&remaining,pressure)
+    leave(&s.field,s.allocator,low,high,need,returning,&left,&freed)
+    leave(&s.weights,s.allocator,low,high,need,returning,&left,&freed)
+    leave(&s.holes,s.allocator,low,high,need,returning,&left,&freed)
+    leave(&s.paint,s.allocator,low,high,need,returning,&left,&freed)
     return
 }
 
-// Marks the pages of the grids of a source a build of chunk index reads, for
-// source_pages_leave to keep.
-@(private)
-chunk_pages_mark :: proc(s:^Source,index:int) {
-    low,high,ok:=chunk_pages_region(s,index)
-    if ok {region_pages_mark(s,low,high)}
-}
+// Regions of a source whose pages may go, at most: past them all of it is looked at.
+PAGES_LEAVING :: 32
 
-// Marks what a build of a piece of a Volume, a chunk or a node, reads.
+// What read these samples of a source reads them no more: pages_leave lets go
+// of their pages, but of those something else reads.
 @(private)
-piece_pages_mark :: proc(s:^Source,q:^Quad,index:int) {
-    if index<q.first[1] {chunk_pages_mark(s,index);return}
-    low,high:=node_pages_region(s,q,index)
-    region_pages_mark(s,low,high)
+pages_let_go :: proc "contextless" (entry:^Data_Source,low,high:[3]int) {
+    for region in entry.leaving[:entry.leaving_count] {if region[0]==linalg.min(region[0],low) && region[1]==linalg.max(region[1],high) {return}}
+    if entry.leaving_count==len(entry.leaving) {entry.whole=true;return}
+    entry.leaving[entry.leaving_count]={low,high}
+    entry.leaving_count+=1
+}
+@(private)
+piece_let_go :: proc "contextless" (entry:^Data_Source,index:int) {pages_let_go(entry,piece_pages_region(&entry.source,&entry.quad,index))}
+@(private)
+source_let_go :: proc "contextless" (entry:^Data_Source) {pages_let_go(entry,{},entry.source.field.size-1)}
+
+// A job that read a page of source id ended: the pieces that wait for it look
+// again, those whose build reads its samples, low to high, and no other. What
+// a terrain beside that source reads across their side is some of them.
+@(private)
+pages_wake :: proc(resident:^Terrain_Resident,data:^Terrain_Data,id:base.Asset_Id,low,high:[3]int) {
+    wake :: proc(source:^Resident_Source,s:^Source,low,high:[3]int) {
+        q:=&source.quad
+        for depth in 0..=q.depth {
+            from,to:=pieces_reading(s,q,depth,low,high)
+            for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {source.chunks[quad_index3(q,depth,{x,y,z})].waits=0}}}
+        }
+    }
+    for &source in resident.sources {
+        entry:=data_find(data,source.id)
+        if entry==nil || len(source.chunks)!=len(entry.dirty) {continue}
+        if source.id==id {wake(&source,&entry.source,low,high)}
+        owner:=resident_owner_find(resident,source.owner,source.id)
+        if owner==nil {continue}
+        for side in owner.sides {if side.owner>=0 && side.source==id {wake(&source,&entry.source,low+side.offset,high+side.offset)}}
+    }
 }
 
 // Whether a piece pages, builds or is to collide ahead of its turn: its pages stay.
@@ -365,6 +439,20 @@ region_pages_mark :: proc(s:^Source,low,high:[3]int) {
         }}}
     }
     mark(&s.field,low,high);mark(&s.weights,low,high);mark(&s.holes,low,high);mark(&s.paint,low,high)
+}
+
+// A build goes on without the pages it lacks over a region: they tell as they
+// come back (data_pages_arrived), whatever they were as they left.
+@(private)
+region_pages_tell :: proc(s:^Source,low,high:[3]int) {
+    tell :: proc(g:^Grid($T),low,high:[3]int) {
+        if !g.paged {return}
+        from,to:=grid_pages(g,low,high)
+        for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
+            if slot,_:=grid_find(g,{px,py,pz});slot>=0 {g.blocks[slot].returning=false}
+        }}}
+    }
+    tell(&s.field,low,high);tell(&s.weights,low,high);tell(&s.holes,low,high);tell(&s.paint,low,high)
 }
 
 // What differs between next, read again, and g of the same size: next takes
@@ -478,7 +566,7 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
                 if len(keep)==0 {
                     for &source in resident.sources {
                         if source.id!=other.id {continue}
-                        for _,index in source.chunks {if piece_reads(resident,&source,index) {piece_pages_mark(s,&source.quad,index)}}
+                        for _,index in source.chunks {if piece_reads(resident,&source,index) {region_pages_mark(s,piece_pages_region(s,&source.quad,index))}}
                     }
                 }
                 if pass==0 {
@@ -507,9 +595,8 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
                 }
             }
             for region in keep {if region.entry==other {region_pages_mark(s,region.low,region.high)}}
-            before:=source_cost(s)
-            data.stats.pages_left+=u64(source_pages_leave(s,need,pass==0))
-            freed:=before-source_cost(s)
+            left,freed:=source_pages_leave(s,need,pass==0 || s.kind==.Volume)
+            data.stats.pages_left+=u64(left)
             data.samples-=u32(freed)
             need-=freed
             if need<=0 {return true}

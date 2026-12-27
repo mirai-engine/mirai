@@ -767,7 +767,7 @@ a_view_waits_for_its_terrain_only_when_it_opens_or_jumps :: proc(t:^testing.T) {
                 }
                 // What covers is not in a hurry as the view moves over it.
                 if covered>0 {
-                    for chunk in source.chunks {testing.expect(t,!chunk.urgent)}
+                    for chunk in source.chunks {testing.expect(t,!chunk.urgent || !chunk.shown)}
                     if call<covered+8 {view.position.x+=2;w.streaming.items[0].position=view.position;w.streaming.revision+=1}
                     else if !work_busy(&visual.data) && visual.resident.stats.pending=={} {break}
                 }

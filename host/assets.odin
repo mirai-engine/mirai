@@ -133,10 +133,13 @@ Mesh_Render_Geometry :: struct {
     ahead:render.Mesh_Ahead, // its cuts and what the renderer derives of it; none without a renderer
     slots:int,
     arena:mem.Dynamic_Arena, // what both are made in, again at each make
+    room:int,                // the bytes of a block of arena, at most; 0: only small lists go in blocks
 }
 
-assets_render_geometry_init :: proc(out:^Mesh_Render_Geometry,allocator:=context.allocator) {
-    out^={}
+// room: the bytes it may keep once cleared, for a producer that makes one mesh
+// after another: the next of about the size of the last asks for no memory.
+assets_render_geometry_init :: proc(out:^Mesh_Render_Geometry,allocator:=context.allocator,room:=0) {
+    out^={room=room}
     mem.dynamic_arena_init(&out.arena,allocator,allocator)
 }
 
@@ -148,12 +151,23 @@ assets_render_geometry_destroy :: proc(out:^Mesh_Render_Geometry) {
 
 // Lets go of what out holds, once the renderer took it: its lists go back to
 // the allocator. out can be made again; it keeps the blocks of its arena,
-// where only the small lists of a mesh go.
+// where only the small lists of a mesh go, or with room one block as large as
+// what it held, within that room.
 assets_render_geometry_clear :: proc(out:^Mesh_Render_Geometry) {
     render.mesh_ahead_destroy(&out.ahead)
-    mem.dynamic_arena_reset(&out.arena)
+    arena:=&out.arena
+    if past:=len(arena.used_blocks)+len(arena.out_band_allocations);out.room>0 && past>0 {
+        // Past one block: the next make finds one that holds them, or twice the last.
+        held:=(len(arena.used_blocks)+1)*arena.block_size+len(arena.out_band_allocations)*arena.out_band_size
+        mem.dynamic_arena_free_all(arena)
+        for arena.block_size<held && 2*arena.block_size<=out.room {arena.block_size*=2}
+        arena.out_band_size=arena.block_size
+    } else {mem.dynamic_arena_reset(arena)}
     out.geometry,out.slots={},0
 }
+
+// The bytes out keeps for its next make, once cleared.
+assets_render_geometry_room :: proc "contextless" (out:^Mesh_Render_Geometry) -> int {return len(out.arena.unused_blocks)*out.arena.block_size}
 
 // Makes into out, initialized, the render geometry of a mesh with slots
 // slots, as assets_mesh_generate would (levels: in a DAG of clusters, else

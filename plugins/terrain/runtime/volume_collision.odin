@@ -434,7 +434,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
         regions[count]={data_find(data,edge.id),from,to}
         count+=1
         // They go once what is built from them is.
-        side_leave(v.resident,at.owner.sides[k])
+        pages_let_go(regions[count-1].entry,from,to)
     }
     // A chunk in the band of a joined Volume reads the samples of the ground under it.
     if at.source.join.ground!={} && ground.wanted!=0 && i<q.first[1] {
@@ -490,14 +490,14 @@ volumes_take :: proc(v:^Volume_Call,terrains:^core.Table(Terrain,$A)) -> (taken:
 @(private)
 volume_take :: proc(v:^Volume_Call,slot:^Work_Slot,terrains:^core.Table(Terrain,$A)) {
     data,resident:=v.data,v.resident
-    defer work_release(slot)
+    defer work_release(data,slot)
     if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
     entry:=data_find(data,slot.id)
     if slot.epoch!=data.epoch || entry==nil {resident.stats.stale+=1;return}
     source:=resident_source_find(resident,slot.id,slot.owner)
     if source==nil || slot.index>=len(source.grounds) {return}
     // The pages it was read from may go.
-    source.leave=true
+    source_let_go(entry)
     ground:=&source.grounds[slot.index]
     if data_edits(entry,slot.index)!=slot.version || ground.wanted!=slot.key.join {resident.stats.stale+=1;return}
     // Not again in this call.
@@ -625,8 +625,8 @@ volumes_sweep :: proc(v:^Volume_Call) {
         if slot.kind!=.Solid || slot.asked==pass || work_pending(slot) {continue}
         if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
         resident.stats.stale+=1
-        if source:=resident_source_find(resident,slot.id,slot.owner);source!=nil {source.leave=true}
-        work_release(slot)
+        if entry:=data_find(data,slot.id);entry!=nil {source_let_go(entry)}
+        work_release(data,slot)
     }
     for &source in resident.sources {
         entry:=data_find(data,source.id)

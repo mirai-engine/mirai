@@ -20,8 +20,10 @@ import phys "plugins:physics/runtime"
 // read; a result whose chunk changed meanwhile is let go. A piece that shows
 // is taken once its job ended, nearest first within PUBLISH_VERTICES and
 // PUBLISH_TIME a call: what showed there shows meanwhile. One where nothing
-// shows (urgent) is a job of the frame, taken first; only a call that shows
-// a first view or a jump waits for it (Terrain_Resident.wait). What collides
+// shows (urgent) is taken first; only a call that shows a first view or a
+// jump waits for it (Terrain_Resident.wait), and only then is it a job of the
+// frame: a wait of the main thread for other jobs would run one, and a build
+// is long. What collides
 // is apart (Ground, Solid): the fixed call that chose it takes it, waiting
 // for its job where the simulation needs it in that tick, so that when it
 // collides does not depend on the threads nor on what shows.
@@ -37,7 +39,7 @@ Work_Kind :: enum u8 {
 Work_Slot :: struct {
     counter:jobs.Counter,
     kind:Work_Kind,
-    urgent:bool,      // a job of the frame: a call that waits (Terrain_Resident.wait) ends with it
+    urgent:bool,      // it covers where nothing shows: a call that waits (Terrain_Resident.wait) ends with it
     covers:bool,      // of a piece where nothing shows, or its pages: it takes any free slot, and counts against none of those that can wait (work_slot)
     patient:bool,     // Build: a piece shown in its levels (piece_levels) that no call waits for: they are a job of their own after the one that reads the source
     reads:bool,       // its job reads the source: what writes the source waits for it
@@ -60,6 +62,7 @@ Work_Slot :: struct {
     limits:host.Assets_Limits, // Build: of the assets its mesh goes to
     ok:bool,
     mesh:Chunk_Mesh,  // Build, Ground, Solid
+    room:int,         // the bytes its mesh held when it was let go, of Terrain_Data.room
     tree:phys.Collider_Tree, // Solid: the tree of its triangles at scale, until the physics takes it (phys.collider_tree_give)
     scale:[3]f32,     // Solid: of its terrain in the world when it was asked
     border:Piece_Border, // Build of a node: its border as it was asked for
@@ -124,6 +127,14 @@ work_await :: proc(data:^Terrain_Data,js:^jobs.Job_System,counter:^jobs.Counter)
 // worker in this many, at least one: a build is long and cannot stop, and
 // the jobs of a frame keep the other workers. The reading of a page is short.
 WORK_BACKGROUND_SHARE :: 4
+// Those that cover where nothing shows (Work_Slot.covers) come first and take
+// up to one worker in this many, at least WORK_COVERS_MIN builds, counted until
+// they are taken: a call never starts more, and the frame keeps the others.
+WORK_COVERS_SHARE :: 2
+WORK_COVERS_MIN :: 2
+// The bytes the buffers of the slots may hold together between builds: within
+// it a slot builds in the room its last build had, past it that room goes.
+WORK_ROOM :: 64<<20
 
 // The slots of the data, made the first time a world of it runs its jobs, and
 // the job system its jobs run on: none for a single thread, where each runs
@@ -167,7 +178,7 @@ work_free :: proc(data:^Terrain_Data) {
         free(data.work[0],allocator) // the block of every slot
         delete(data.work,allocator)
     }
-    data.work=nil
+    data.work,data.room=nil,0
 }
 
 // Whether the job of a slot reads the live source id.
@@ -195,7 +206,7 @@ work_drop :: proc(data:^Terrain_Data,id:base.Asset_Id) {
     for slot in data.work {
         if slot.kind==.None || slot.id!=id {continue}
         work_await(data,data.jobs,&slot.counter)
-        work_release(slot)
+        work_release(data,slot)
     }
 }
 
@@ -227,24 +238,30 @@ work_room :: proc "contextless" (data:^Terrain_Data) -> bool {
 }
 
 // A free slot; what covers may take any, the others leave half of them free. One
-// for a build in the background, while fewer of them than the share of the
-// workers WORK_BACKGROUND_SHARE gives run or wait to run.
+// for a build in the background, while fewer of its kind run than the share of
+// the workers they have (WORK_BACKGROUND_SHARE, WORK_COVERS_SHARE). A build
+// takes the slot with the most room, a page the one with the least.
 @(private)
-work_slot :: proc(data:^Terrain_Data,covers,background:bool) -> ^Work_Slot {
-    used,running,all:=0,0,0
+work_slot :: proc(data:^Terrain_Data,covers,background:bool,build:=false) -> (found:^Work_Slot) {
+    used,running,covering,all:=0,0,0,0
     for slot in data.work {
         if slot.ground {continue}
         all+=1
         if slot.kind!=.None && !slot.covers {used+=1}
+        if slot.kind!=.Build || !slot.background {continue}
         // A read that finished since work_due still needs its job for the levels.
-        if slot.kind==.Build && slot.background {
-            if work_pending(slot) || slot.patient && slot.reads && slot.ok {running+=1}
-        }
+        if slot.covers {covering+=1} else if work_pending(slot) || slot.patient && slot.reads && slot.ok {running+=1}
     }
     if !covers && 2*used>=all {return nil}
-    if background && data.jobs!=nil && running>=max(jobs.worker_count(data.jobs)/WORK_BACKGROUND_SHARE,1) {return nil}
-    for slot in data.work {if slot.kind==.None && !slot.ground {return slot}}
-    return nil
+    if background {
+        workers:=data.jobs!=nil?jobs.worker_count(data.jobs):1
+        if covers?covering>=max(workers/WORK_COVERS_SHARE,WORK_COVERS_MIN):data.jobs!=nil && running>=max(workers/WORK_BACKGROUND_SHARE,1) {return nil}
+    }
+    for slot in data.work {
+        if slot.kind!=.None || slot.ground {continue}
+        if found==nil || (build?slot.room>found.room:slot.room<found.room) {found=slot}
+    }
+    return
 }
 
 // A free slot for a page read ahead of what a call takes soon (the ground of
@@ -276,22 +293,20 @@ ground_slot :: proc "contextless" (data:^Terrain_Data) -> ^Work_Slot {
     return nil
 }
 
+// waited: this call waits for it, so it is a job of the frame.
 @(private)
-work_start :: proc(data:^Terrain_Data,slot:^Work_Slot) {
-    slot.background=false
+work_start :: proc(data:^Terrain_Data,slot:^Work_Slot,waited:bool) {
+    slot.background=!waited
     slot.system=data.jobs
     slot.timing.asked=time.tick_now()
     if data.jobs==nil {work_run(slot,jobs.OWNER);return}
-    // What a call waits for, or a frame lacks, is a job of the frame.
-    frame:=slot.urgent || slot.kind==.Ground
-    slot.background=!frame
-    jobs.run(data.jobs,jobs.OWNER,.Frame if frame else .Background,work_run,slot,&slot.counter)
+    jobs.run(data.jobs,jobs.OWNER,.Frame if waited else .Background,work_run,slot,&slot.counter)
 }
 
 // The build of a chunk or a node, from its source as it is now; a node of a
 // Heightfield takes a copy of its border.
 @(private)
-work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,covers,urgent:bool,phase:core.Phase,limits:host.Assets_Limits,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[SIDES]Edge_Read={}) -> bool {
+work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,covers,urgent:bool,phase:core.Phase,limits:host.Assets_Limits,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[SIDES]Edge_Read={},waited:=false) -> bool {
     // Before the slot is taken: without room for the border it stays free.
     if border!=nil {for i in 0..<4 {
         if resize(&slot.border.sides[i],len(border.sides[i]))!=nil || resize(&slot.border.corners[i],len(border.corners[i]))!=nil {return false}
@@ -305,7 +320,7 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     // What a call waits for shows without its levels, and is built again with them (Resident_Chunk.bare).
     slot.patient=!key.preview && piece_levels(&entry.source,&entry.quad,index) && !urgent
     work_views(data,slot,entry,join,key.join,edges)
-    work_start(data,slot)
+    work_start(data,slot,waited)
     return true
 }
 
@@ -345,7 +360,7 @@ work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:
     slot.index,slot.version,slot.key,slot.ok=index,data_edits(entry,index),Chunk_Key{join=key},false
     slot.due,slot.asked=0,0
     work_views(data,slot,entry,join,key,edges)
-    work_start(data,slot)
+    work_start(data,slot,true)
 }
 
 // The build of what node index of a Volume collides with
@@ -371,14 +386,14 @@ work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
         if !source_clone(&slot.views[0],&entry.source) {slot.kind=.None;return false}
         slot.private,slot.reads,slot.region=true,false,region
     }
-    work_start(data,slot)
+    work_start(data,slot,now)
     return true
 }
 
 // The reading of page index of a grid of a source from its block. False
 // without memory for its values.
 @(private)
-work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase,covers:=false,urgent:=false) -> bool {
+work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase,covers:=false,urgent:=false,waited:=false) -> bool {
     s:=&entry.source
     if slot.read.block==nil && !page_reader_init(&slot.read,slot.allocator) {return false}
     block:Page_Block
@@ -394,7 +409,7 @@ work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Gri
     slot.band=field_limit(s.info)
     slot.kind,slot.covers,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Page,covers,urgent,false,true,phase,data.epoch
     slot.id,slot.reading,slot.index,slot.grid,slot.block,slot.file,slot.ok=entry.id,{0=entry.id},index,grid,block,s.file,false
-    work_start(data,slot)
+    work_start(data,slot,waited)
     return true
 }
 
@@ -468,11 +483,20 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
 @(private)
 piece_levels :: #force_inline proc "contextless" (s:^Source,q:^Quad,index:int) -> bool {return s.kind==.Heightfield}
 
-// Lets go of what a slot holds; it is free again, with room for a build of
-// common size alone (chunk_mesh_trim).
+// Lets go of what a slot holds; it is free again, with the room of its
+// buffers for the next build while the slots hold WORK_ROOM together.
 @(private)
-work_release :: proc(slot:^Work_Slot) {
-    chunk_mesh_trim(&slot.mesh)
+work_release :: proc(data:^Terrain_Data,slot:^Work_Slot) {
+    chunk_mesh_let_go(&slot.mesh)
+    bytes:=chunk_mesh_bytes(&slot.mesh)
+    if data.room-slot.room+bytes>WORK_ROOM {
+        allocator:=slot.mesh.uv1s.allocator
+        chunk_mesh_destroy(&slot.mesh)
+        chunk_mesh_init(&slot.mesh,allocator)
+        bytes=0
+    }
+    data.room+=bytes-slot.room
+    slot.room=bytes
     phys.collider_tree_free(&slot.tree)
     shared_free(slot.page)
     slot.page=nil
@@ -497,6 +521,6 @@ work_due :: proc(data:^Terrain_Data,slot:^Work_Slot,phase:core.Phase) -> bool {
         if entry:=data_find(data,slot.id);slot.epoch!=data.epoch || entry==nil || data_version(entry,slot.index)!=slot.version {return due}
         if data.counts!=nil {work_timing_count(&data.counts.builds,slot.timing)}
         slot.reads=false
-        work_start(data,slot)
+        work_start(data,slot,false)
     }
 }

@@ -98,8 +98,9 @@ gets only what differs from the file.
 
 Meshes are made in jobs, nearest first and with a budget per frame. The pieces a stroke touches
 change together. A game waits for what it draws only while it opens and when `View.cut` says the
-view jumped: set it on a teleport. As the player moves, terrain that arrives where nothing shows
-takes jobs of the frame, the coarsest nodes first, and is refined behind them.
+view jumped: set it on a teleport. Only then is a build a job of the frame. As the player moves,
+terrain that arrives where nothing shows is built in the background, the coarsest nodes first and
+a few at a time (`WORK_COVERS_SHARE`), so no wait of the main thread runs one.
 
 One order covers every terrain (`pieces_order`): what is near a viewer goes before the distant roots
 of any source. Past `Terrain_Settings.samples` the pages of the farthest idle sources leave first,
@@ -110,8 +111,19 @@ no room until a page moves, or more than the whole budget. A blocked piece holds
 
 A streamed world keeps thousands of pieces waiting, so no call looks at them all again. A page or a
 piece of a streamed Volume that arrives does not choose the levels again (`levels_follow`), a piece
-without a free slot is passed over, and the draws of a still cut are made again only when the
-materials of its terrain change (`visual_assets_changed`), not with every change of the assets.
+without a free slot is passed over, and nothing under a root all air or all solid is looked at
+until the simulation is beside it. Only what changed is made or looked at again:
+
+- A page that ends wakes the pieces whose build reads it (`pages_wake`), on both sides of an edge.
+- What stops reading pages names their region (`pages_let_go`), and `pages_leave` looks only there.
+  Whatever brings pages no piece asked for sets `Data_Source.whole`: the next look is at all.
+- A page of a Volume that comes back changes no mesh: builds wait for the pages they read. One that
+  goes on without them says so (`region_pages_tell`).
+- Draws follow the pieces that changed (`visual_draws`). All are made again when their terrain
+  moves, is edited or shows other materials (`visual_assets_changed`).
+- Slots build in the buffers of their last build, within `WORK_ROOM` together.
+
+Counters and jobs:
 
 - `Terrain_Resident_Stats.visual` and `.fixed` count what each kind of call waited for (`waited`,
   `wait_ns`).
