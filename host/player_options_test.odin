@@ -249,6 +249,11 @@ the_player_waits_for_page_requests_from_a_complete_view_with_a_bound :: proc(t:^
     first_view_drawn(&app,true,0)
     testing.expect(t,!w.frame.view_ready,"the detail limit cannot release an undrawn mesh")
     upload.refinement=true
+    r.scene.uploads.builds_left=true
+    r.scene.meshes[0].blas_waiting=true
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"direct meshes also wait for their mandatory build")
+    r.scene.meshes[0].blas_waiting=false
     first_view_drawn(&app,true,0)
     testing.expect(t,w.frame.view_ready,"an optional ray cut does not hold the opening")
 }

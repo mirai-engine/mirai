@@ -1561,12 +1561,12 @@ geometry_migrate :: proc(r: ^Renderer, hardware: bool) -> bool {
 			shown := false
 			for &m, index in s.meshes {
 				for &ray in m.rays[:m.ray_count] {blas_input_free(s, &ray)}
-				if m.blas_retry == 0 {continue}
-				m.blas_retry = 0
+				if m.blas_retry == 0 && !m.blas_waiting {continue}
+				m.blas_retry, m.blas_waiting = 0, false
 				if mesh_shown(r, u32(index)) {shown = true}
 			}
 			if shown {mesh_visibility_changed(r)}
-			s.refused.blases = 0
+			s.refused.blases, s.uploads.builds_left = 0, false
 			if s.migrating {r.hardware_rt_note = ""}
 			s.migrating = false
 		}
@@ -1623,11 +1623,15 @@ geometry_blas_inputs :: proc(r: ^Renderer, frame: bool) -> (left: bool) {
 			}
 			mesh_filled(s, u32(index))
 		}
-		missing := false
+		missing, ready := false, false
 		for ray, k in m.rays[:m.ray_count] {
 			missing ||= ray.blas == 0 && ray.input_indices == 0 && ray_cut_wanted(r, m, k)
+			ready ||= ray.blas == 0 && ray.input_indices != 0
 		}
 		if !missing || inputs_queued(s, u32(index)) {continue}
+		// A new refinement must not queue a second decode of inputs that
+		// already reached the GPU and only await a build.
+		if frame && s.uploads.builds_left && ready {left = true;continue}
 		required := !ray_cut_traceable(m, ray_cut_always(m), true)
 		tables := m.rays[0].table_count > 0
 		cost := blas_inputs_cost(r, &m) if tables else int(m.triangle_count)
@@ -1725,7 +1729,8 @@ mesh_hide :: proc(s: ^Scene_State, m: ^Mesh_Record) -> (changed: bool) {
 }
 
 @(private)
-geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> bool {
+geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel,
+                                 create: type_of(rhi.blas_create) = rhi.blas_create) -> bool {
 	s := &r.scene
 	// Late changes to unrelated mesh rows may have used the last
 	// bytes. No incomplete upload can participate in this draw.
@@ -1740,20 +1745,29 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 		s.batch.built = false
 		batches_build(r)
 	}
+	s.uploads.builds_left = false
 	if !r.hardware_rt && !s.migrating {return true}
 	render_zone(r, "BLAS create")
 	s.refused.blases = 0
+	budget: Blas_Budget
 	changed = false
 	for &m, index in s.meshes {
 		if m.vertex_count == 0 || inputs_queued(s, u32(index)) {continue}
+		waited := m.blas_waiting
+		m.blas_waiting = false
 		for &ray, k in m.rays[:m.ray_count] {
 			if ray.blas != 0 || ray.input_indices == 0 || m.blas_retry > s.released {continue}
 			// Inputs may have taken several frames to arrive.
 			if !ray_cut_wanted(r, m, k) {blas_input_free(s, &ray);continue}
+			if !blas_build_take(&budget, ray.input_indices / 3) {
+				s.uploads.builds_left = true
+				if r.hardware_rt && k == ray_cut_always(m) {m.blas_waiting = true}
+				continue
+			}
 			bytes := u64(ray.table_count) * BLAS_TRIANGLE_BYTES
 			blas: rhi.Accel
 			if s.pool_bytes_max == 0 || bytes <= s.pool_bytes_max {
-				blas = rhi.blas_create(r.device, blas_desc(r, m, ray))
+				blas = create(r.device, blas_desc(r, m, ray))
 			}
 			if blas == 0 {
 				blas_refuse(s, &m, int(ray.table_count))
@@ -1768,6 +1782,13 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 			residency_spend(r, bytes)
 			transfer_event(r, .Blas, u32(index), u64(ray.input_indices + ray.input_vertices) * 4)
 			s.ray_cuts_stale = true
+		}
+		if m.blas_waiting {
+			if m.blas_retry <= s.released {m.blas_retry = 0}
+			if e := mesh_transfer(s, u32(index)); e != nil {e.draw = false}
+			if mesh_hide(s, &m) {changed = true}
+		} else if waited && m.blas_retry == 0 {
+			if mesh_shown(r, u32(index)) {changed = true}
 		}
 		if m.blas_retry == 0 {continue}
 		missing := 0
@@ -1784,7 +1805,8 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 		if mesh_hide(s, &m) {changed = true}
 	}
 	if changed {mesh_visibility_changed(r)}
-	if s.refused.blases > 0 {
+	if !s.batch.built {batches_build(r)}
+	if s.refused.blases > 0 || s.uploads.builds_left {
 		for at in s.batch.drawn {
 			if mesh_pending(s, u32(s.batch.records[at].desc.mesh)) {
 				s.batch.built = false
@@ -1876,12 +1898,23 @@ GEOMETRY_STAGING_KEPT :: u64(64) << 20
 // goes, and shows when it returns.
 renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slot := 0) -> bool {
 	s := &r.scene
-	if cmd == nil {uploads_admit(r, false)}
+	if cmd != nil {return geometry_publish(r, cmd, slot)}
+	uploads_admit(r, false)
+	// Between frames the caller needs every build before it can draw.
+	for {
+		if !geometry_publish(r, nil, 0) {return false}
+		if !s.uploads.builds_left {return true}
+	}
+}
+
+@(private)
+geometry_publish :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot: int) -> bool {
+	s := &r.scene
 	dirty := s.geometry_dirty
 	// Words written in place (the values of an instance) go without a BLAS or TLAS to build.
 	written := len(s.skin_influences.dirty) > 0 || len(s.morph_ranges.dirty) > 0 || len(s.morph_deltas.dirty) > 0 || s.skin_influences.dirty_all || s.morph_ranges.dirty_all || s.morph_deltas.dirty_all
 	for ranges in s.pool_dirty {written ||= len(ranges) > 0}
-	if !dirty && !written && !geometry_uploads_left(s) {return true}
+	if !dirty && !written && !s.uploads.builds_left && !geometry_uploads_left(s) {return true}
 	d := r.device
 	{
 		render_zone(r, "ray changes")
@@ -1957,7 +1990,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 		if held[pool] < count {pool_ranges_keep_past(&ranges, u32(held[pool]))} else {clear(&ranges)}
 	}
 	// Meshes whose BLAS waits for the budget of a frame come in the next one.
-	s.geometry_dirty = left
+	s.geometry_dirty = left || s.uploads.builds_left
 	// What goes over frames alone is of meshes nothing draws yet.
 	if dirty {s.tlas_dirty = true}
 	if sending || cmd == nil {geometry_uploads_retire(r, drawing = cmd != nil)}

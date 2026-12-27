@@ -77,7 +77,8 @@ Geometry_Uploads :: struct {
 	next:           int, // first slot to try on the next turn
 	serial:         u64,
 	waiting:        bool, // generated geometry still needs a slot
-	urgent:         bool, // this frame can spend the full transfer budget on mesh decode and builds
+	builds_left:    bool, // ready native inputs deferred by the submission budget
+	urgent:         bool, // spend the transfer budget without the streaming decode limit
 	textures_spent: u64, // of UPLOAD_FRAME_BYTES, what the levels of textures took in the frame being recorded
 }
 
@@ -103,8 +104,29 @@ renderer_geometry_pending :: proc "contextless" (r: ^Renderer) -> bool {
 	for &e in s.uploads.entries {
 		if e.active && !e.refinement && s.meshes[e.request.mesh].first_instance >= 0 {return true}
 	}
-	if s.uploads.waiting {
-		for &m in s.meshes {if m.upload_waiting && m.first_instance >= 0 {return true}}
+	if s.uploads.waiting || s.uploads.builds_left {
+		for &m in s.meshes {
+			if (m.upload_waiting || m.blas_waiting) && m.first_instance >= 0 {return true}
+		}
+	}
+	return false
+}
+
+// A synchronous opening draw cannot spend another simulation frame on uploads.
+// Leave small direct loads to the draw itself. Count even optional cuts that
+// the first camera could request before publication.
+renderer_geometry_needs_drain :: proc(r: ^Renderer) -> bool {
+	if r == nil {return false}
+	if renderer_geometry_pending(r) {return true}
+	if !r.hardware_rt {return false}
+	budget: Blas_Budget
+	for &m in r.scene.meshes {
+		if m.vertex_count == 0 || mesh_rays_wait(m) {continue}
+		for ray in m.rays[:m.ray_count] {
+			if ray.blas == 0 && ray.table_count != 0 && !blas_build_take(&budget, ray.table_count) {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -118,7 +140,7 @@ mesh_uploading :: proc(r: ^Renderer, mesh: Mesh_Handle) -> bool {
 mesh_pending :: proc "contextless" (s: ^Scene_State, mesh: u32, drawing := true) -> bool {
 	if int(mesh) < len(s.meshes) {
 		m := &s.meshes[mesh]
-		if m.upload_waiting {return true}
+		if m.upload_waiting || m.blas_waiting {return true}
 		if s.tlas_off && m.blas_retry != 0 &&
 		   !ray_cut_traceable(m^, ray_cut_always(m^), true) {return true}
 	}
@@ -327,6 +349,25 @@ BLAS_DECODE_TRIANGLES :: 1 << 14
 STREAM_DECODE_COST :: 4
 BLAS_BUILD_TRIANGLES :: 1 << 15
 
+// File meshes and prepared inputs can bypass the transfer queue. Bound all
+// static builds together, including many tiny cuts with high per-build cost.
+BLAS_SUBMISSION_TRIANGLES :: 1 << 18
+BLAS_SUBMISSION_BUILDS :: 128
+
+@(private)
+Blas_Budget :: struct {
+	triangles, builds: u32,
+}
+
+@(private)
+blas_build_take :: proc(b: ^Blas_Budget, triangles: u32) -> bool {
+	if b.builds >= BLAS_SUBMISSION_BUILDS ||
+	   !build_fits(b.triangles, triangles, BLAS_SUBMISSION_TRIANGLES) {return false}
+	b.triangles += triangles
+	b.builds += 1
+	return true
+}
+
 @(private = "file")
 decode_cost :: proc(m: ^Mesh_Record) -> u32 {
 	return STREAM_DECODE_COST if m.stream != nil else 1
@@ -334,8 +375,8 @@ decode_cost :: proc(m: ^Mesh_Record) -> u32 {
 
 // Builds are indivisible. Allow a mesh over the limit only on its own.
 @(private = "file")
-build_fits :: proc(built, triangles: u32) -> bool {
-	return built == 0 || triangles <= BLAS_BUILD_TRIANGLES - min(built, BLAS_BUILD_TRIANGLES)
+build_fits :: proc(built, triangles, limit: u32) -> bool {
+	return built == 0 || triangles <= limit - min(built, limit)
 }
 
 // Continue after the last slot served so that reusing a low slot cannot
@@ -349,6 +390,7 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 	render_zone(r, "deferred fill")
 	s := &r.scene
 	first := s.uploads.next
+	limit := u32(BLAS_SUBMISSION_TRIANGLES) if s.uploads.urgent else BLAS_BUILD_TRIANGLES
 	limited := frame && !s.uploads.urgent
 	decode, built := u32(BLAS_DECODE_TRIANGLES), u32(0)
 	// A refinement added during publication may have filled an earlier hole.
@@ -358,9 +400,9 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 		if !e.active || e.done || e.draw != (i < GEOMETRY_UPLOADS) {continue}
 		m := &s.meshes[e.request.mesh]
 		triangles: u32
-		if limited && e.inputs {
+		if frame && e.inputs {
 			for ray in m.rays[:m.ray_count] {triangles += ray.input_indices / 3}
-			if !build_fits(built, triangles) {return spent, true}
+			if !build_fits(built, triangles, limit) {return spent, true}
 		}
 		for e.at < e.count {
 			range := e.ranges[e.at]
@@ -569,6 +611,7 @@ geometry_first_draw :: proc(r: ^Renderer, budget: u64) {
 		for range in s.mesh_dirty {rows += u64(range.count) * size_of(Gpu_Mesh)}
 	}
 	room := budget - min(budget, rows)
+	limit := u32(BLAS_SUBMISSION_TRIANGLES) if s.uploads.urgent else BLAS_BUILD_TRIANGLES
 	decode, built := u32(BLAS_DECODE_TRIANGLES), u32(0)
 	changed := false
 	for i in 0..<GEOMETRY_UPLOADS {
@@ -577,12 +620,12 @@ geometry_first_draw :: proc(r: ^Renderer, budget: u64) {
 		mesh := u32(e.request.mesh)
 		bytes := first_draw_bytes(r, e) if room > 0 else 0
 		triangles, cost: u32
-		if r.hardware_rt && bytes > 0 && !s.uploads.urgent {
+		if r.hardware_rt && bytes > 0 {
 			m := &s.meshes[mesh]
 			triangles = m.rays[ray_cut_always(m^)].table_count
-			if !e.inputs {cost = triangles * decode_cost(m)}
+			if !e.inputs && !s.uploads.urgent {cost = triangles * decode_cost(m)}
 		}
-		if bytes == 0 || bytes > room || cost > decode || !build_fits(built, triangles) {
+		if bytes == 0 || bytes > room || cost > decode || !build_fits(built, triangles, limit) {
 			room = 0
 			if e.draw {
 				e.draw, s.batch.built = false, false
@@ -642,7 +685,7 @@ geometry_uploads_retire :: proc(r: ^Renderer, drawing := false) {
 // A mesh leaves the queue: it goes, or all of them do (handle -1).
 @(private)
 geometry_uploads_cancel :: proc(r: ^Renderer, handle: i64 = -1) {
-	if handle < 0 {r.scene.uploads.waiting = false}
+	if handle < 0 {r.scene.uploads.waiting, r.scene.uploads.builds_left = false, false}
 	for &e in r.scene.uploads.entries {
 		if e.active && (handle < 0 || i64(e.request.mesh) == handle) {
 			transfer_event(r, .Mesh_Cancelled, u32(e.request.mesh), 0, e.request.serial, e.start)

@@ -56,6 +56,7 @@ Mesh_Record :: struct {
 	rays:                            [asset.MESH_RAY_LEVELS]Mesh_Ray_Record,
 	ray_count:                       u32,
 	first_instance:                  i32,
+	blas_waiting:                    bool, // mandatory build deferred to another submission
 	upload_waiting:                  bool, // pooled geometry waiting for a transfer slot
 	rays_on_show:                    bool, // it has no native BLAS until an instance shows it (Mesh_Ahead.on_show)
 	skin_binding:                    ^Skin_Binding,

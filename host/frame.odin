@@ -214,7 +214,7 @@ Frame_Script :: struct {
 
 // The player's frame, with the phases of the game loop it runs. False once
 // the application was asked to end.
-app_frame :: proc(app:^App,phases:=ALL_PHASES,script:^Frame_Script=nil) -> bool {
+app_frame :: proc(app:^App,phases:=ALL_PHASES,script:^Frame_Script=nil,wait_geometry:=false) -> bool {
     context.allocator=app.allocator
     if !app_frame_begin(app) {
         profile_frame_close(app)
@@ -231,6 +231,17 @@ app_frame :: proc(app:^App,phases:=ALL_PHASES,script:^Frame_Script=nil) -> bool 
         if app.opening!=nil {
             app.game_input_blocked=blocked
             player_opening_draw(app)
+        }
+    }
+    // Extraction can add generated meshes. Finish them before the first
+    // counted image without replaying the tick, input or render extensions.
+    if r:=app.renderer;wait_geometry && render.renderer_geometry_needs_drain(r) {
+        if !render.renderer_commit_geometry(r) || render.renderer_geometry_pending(r) {
+            problem:=r.error if r.error!="" else "required mesh uploads are still pending"
+            fmt.eprintfln("mirai: could not finish opening geometry: %s",problem)
+            app_exit(app,PLAYER_FAILED)
+            profile_frame_close(app)
+            return false
         }
     }
     app_frame_end(app)

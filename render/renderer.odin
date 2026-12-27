@@ -567,7 +567,7 @@ Frame_Desc :: struct {
 	// With offscreen: textures stream for what this frame sees, as for the
 	// views of the window, until the next frame the window shows.
 	streamed: bool,
-	urgent_geometry: bool, // a waiting scene can spend the transfer budget without triangle limits
+	urgent_geometry: bool, // allow faster decode while waiting for the scene, still pace BLAS builds
 	// With offscreen: the probe volume of the world shown gathers light as for a
 	// frame of the window, without presenting or moving the origin.
 	settle_gi: bool,

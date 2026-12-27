@@ -5,6 +5,7 @@ import "core:mem"
 import "core:slice"
 import "core:testing"
 import "mirai:asset"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
@@ -552,6 +553,53 @@ streamed_inputs_with_workers_resume_with_exact_corners :: proc(t: ^testing.T) {
 			at := 3 * i + j
 			if !testing.expect(t, indices[at] == u32(at) && positions[at] == want) {return}
 		}
+	}
+}
+
+// Synchronous file meshes can reach BLAS creation without an upload slot.
+// Stand in for the native allocation, keeping the actual per-frame build list.
+@(test)
+urgent_geometry_paces_ready_blas_inputs_across_submissions :: proc(t: ^testing.T) {
+	g, built := uploads_grid(2)
+	if !testing.expect(t, built) {return}
+	create :: proc(_: ^rhi.Device, desc: rhi.Blas_Desc) -> rhi.Accel {
+		return rhi.Accel(desc.triangle_count)
+	}
+	for c in ([]struct {meshes, triangles, per_frame: int}{
+		{40, 65536, 4}, // over two million triangles, exact fit
+		{260, 8, 128}, // tiny meshes still cost a build each
+		{3, 300000, 1}, // an indivisible cut must make progress alone
+		{2, 8000, 2},
+	}) {
+		r := uploads_renderer()
+		defer uploads_free(r)
+		r.hardware_rt = true
+		s := &r.scene
+		instances := make([]Instance_Desc, c.meshes, context.temp_allocator)
+		defer for &m in s.meshes {m.rays[0].blas = 0}
+		for &instance, i in instances {
+			mesh, ok := mesh_add_geometry(r, g, nil)
+			if !testing.expect(t, ok) {return}
+			instance = {mesh = mesh, object_id = u64(i + 1), transform = 1}
+			// Only the descriptor reaches the allocator, no backing GPU buffers.
+			ray := &s.meshes[mesh].rays[0]
+			ray.table_count, ray.input_indices = u32(c.triangles), u32(c.triangles * 3)
+		}
+		if !testing.expect(t, scene_given(r, instances, nil, {}, {})) {return}
+		testing.expect_value(t, renderer_geometry_needs_drain(r), c.meshes > c.per_frame)
+		pending := make([dynamic]rhi.Accel, context.temp_allocator)
+		for left := c.meshes; left > 0; {
+			geometry_uploads_install(r, urgent = true)
+			clear(&pending)
+			if !testing.expect(t, geometry_blases_prepare(r, &pending, create)) {return}
+			if !testing.expect_value(t, len(pending), min(left, c.per_frame)) {return}
+			for blas in pending {testing.expect_value(t, int(blas), c.triangles)}
+			left -= len(pending)
+			testing.expect_value(t, int(s.hidden_count), left)
+			testing.expect_value(t, renderer_geometry_pending(r), left > 0)
+			testing.expect_value(t, s.refused.blases, 0)
+		}
+		testing.expect(t, !renderer_geometry_needs_drain(r))
 	}
 }
 

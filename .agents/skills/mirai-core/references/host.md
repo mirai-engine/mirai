@@ -97,7 +97,9 @@ The first tick then finds the same content whether or not it was loaded before.
   pass builds without it, as `terrain` does with `collision_distance` (only what is under bodies).
 - A dedicated server or a player without an asynchronous opening view loads the launch scene
   whole at the head of the first frame (`scene_launch`), before the network opens. Headless
-  captures and scripts then start with the scene in place.
+  captures and scripts then start with the scene in place. After extraction, the synchronous
+  player drains pending opening geometry and large BLAS batches before the first counted draw,
+  without advancing script input or simulation for the extra submissions.
 
 ## The player
 

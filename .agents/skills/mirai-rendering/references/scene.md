@@ -140,8 +140,10 @@ poses/batches until built; switching to HW RT stays on SW until all mandatory cu
 (textures capped at half while geometry waits). `geometry_uploads_install` commits whole meshes +
 mandatory native cuts before passes; incomplete/failed meshes stay `INSTANCE_FLAG_COLLAPSED`;
 `geometry_uploads_retire` reveals completed meshes between frames.
-While a load owns the whole frame, `Frame_Desc.urgent_geometry` lifts the decode and build
-triangle limits for deferred uploads. The shared byte limit and queue capacity still apply.
+While a load owns the whole frame, `Frame_Desc.urgent_geometry` lifts the decode limit and raises
+the deferred build budget. The shared byte limit and queue capacity still apply. Direct and queued
+static BLAS builds share a submission limit of 262,144 triangles or 128 builds. An indivisible
+larger cut runs alone. Between frames, synchronous geometry publication drains in bounded batches.
 
 ## Program catalog
 

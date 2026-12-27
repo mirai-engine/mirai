@@ -593,7 +593,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         }
         if attached!=nil && !attached_frame(attached,app,surface) {break}
         if surface!=nil {surface_frame_begin(app,surface)}
-        running:=app_frame(app,phases,played?&adds:nil)
+        running:=app_frame(app,phases,played?&adds:nil,wait_geometry=starting && !windowed && !surfaced)
         if failure,text:=app_gpu_failure(app);failure!=.None {
             fmt.eprintfln("mirai: %s",text)
             code=PLAYER_GPU_LOST
