@@ -425,55 +425,39 @@ joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block(
 
 // Fills the lanes of a block from the joints of `slots`; a lane whose slot is -1 stays empty.
 @(private)
-joint_block_prepare :: #force_inline proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds_check {
-    F :: #simd[N]f32
-    #assert(offset_of(Joint,frame_b)==offset_of(Joint,frame_a)+28 && offset_of(Joint,angular_impulse)==offset_of(Joint,linear_impulse)+12)
-    #assert(offset_of(Joint,lower_impulse)==offset_of(Joint,linear_impulse)+24)
+joint_block_prepare :: proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds_check {
     st:=&w.step
-    empty:=(^Lane_Row)(&LANE_EMPTY)
-    poses_a,poses_b,centers_a,centers_b,origins_a,origins_b,masses_a,masses_b,frames_01,frames_12,impulses:[N]^Lane_Row=---,---,---,---,---,---,---,---,---,---,---
     jb.kernel,jb.flags=.Spherical,{}
+    jb.ma,jb.mb,jb.ia,jb.ib={},{},{},{}
+    jb.ra,jb.rb,jb.dc,jb.linear={},{},{},{}
     for lane in 0..<N {
         index:=slots[lane]
-        jb.joint[lane]=index
-        if index<0 {
-            jb.a[lane],jb.b[lane]=-1,-1
-            poses_a[lane],poses_b[lane],centers_a[lane],centers_b[lane],origins_a[lane],origins_b[lane]=empty,empty,empty,empty,empty,empty
-            masses_a[lane],masses_b[lane],frames_01[lane],frames_12[lane],impulses[lane]=empty,empty,empty,empty,empty
-            continue
-        }
+        jb.a[lane],jb.b[lane],jb.joint[lane]=-1,-1,index
+        if index<0 {continue}
         joint:=&w.joints[index]
         body_a,body_b:=&w.bodies[joint.body_a],&w.bodies[joint.body_b]
         a,b:=body_a.solver_index,body_b.solver_index
+        mass_a,mass_b:Solver_Mass
+        if a>=0 {mass_a=st.masses[a]}
+        if b>=0 {mass_b=st.masses[b]}
         jb.kernel=joint.kernel
         jb.flags+=joint.flags
-        jb.a[lane]=a<0 || st.masses[a].inv_mass>0?a:a|BODY_FIXED
-        jb.b[lane]=b<0 || st.masses[b].inv_mass>0?b:b|BODY_FIXED
-        poses_a[lane],poses_b[lane]=(^Lane_Row)(&body_a.position),(^Lane_Row)(&body_b.position)
-        centers_a[lane],centers_b[lane]=(^Lane_Row)(&body_a.center),(^Lane_Row)(&body_b.center)
-        origins_a[lane],origins_b[lane]=(^Lane_Row)(&body_a.local_center),(^Lane_Row)(&body_b.local_center)
-        masses_a[lane]=a>=0?(^Lane_Row)(&st.masses[a]):empty
-        masses_b[lane]=b>=0?(^Lane_Row)(&st.masses[b]):empty
-        frames_01[lane],frames_12[lane]=(^Lane_Row)(&joint.frame_a),(^Lane_Row)(&joint.frame_b.p.y)
-        impulses[lane]=(^Lane_Row)(&joint.linear_impulse)
+        jb.a[lane]=a<0 || mass_a.inv_mass>0?a:a|BODY_FIXED
+        jb.b[lane]=b<0 || mass_b.inv_mass>0?b:b|BODY_FIXED
+        lane_set(&jb.ma,lane,mass_a.inv_mass)
+        lane_set(&jb.mb,lane,mass_b.inv_mass)
+        lane_set_sym(&jb.ia,lane,solver_inv_inertia(&mass_a))
+        lane_set_sym(&jb.ib,lane,solver_inv_inertia(&mass_b))
+        lane_set3(&jb.ra,lane,q_rotate(body_a.rotation,joint.frame_a.p-body_a.local_center))
+        lane_set3(&jb.rb,lane,q_rotate(body_b.rotation,joint.frame_b.p-body_b.local_center))
+        lane_set3(&jb.dc,lane,body_b.center-body_a.center)
+        lane_set3(&jb.linear,lane,joint.linear_impulse)
     }
-    pose_a,pose_b,center_a,center_b:=rows_load(poses_a),rows_load(poses_b),rows_load(centers_a),rows_load(centers_b)
-    origin_a,origin_b,mass_a,mass_b:=rows_load(origins_a),rows_load(origins_b),rows_load(masses_a),rows_load(masses_b)
-    f,g,impulse:=rows_load(frames_01),rows_load(frames_12),rows_load(impulses)
-    q_a,q_b:=[4]F{pose_a[3],pose_a[4],pose_a[5],pose_a[6]},[4]F{pose_b[3],pose_b[4],pose_b[5],pose_b[6]}
-    jb.ma,jb.mb=mass_a[6],mass_b[6]
-    jb.ia={mass_a[0],mass_a[1],mass_a[2],mass_a[3],mass_a[4],mass_a[5]}
-    jb.ib={mass_b[0],mass_b[1],mass_b[2],mass_b[3],mass_b[4],mass_b[5]}
-    jb.ra=rotate4(q_a,[3]F{f[0]-origin_a[0],f[1]-origin_a[1],f[2]-origin_a[2]})
-    jb.rb=rotate4(q_b,[3]F{f[7]-origin_b[0],g[0]-origin_b[1],g[1]-origin_b[2]})
-    jb.dc={center_b[0]-center_a[0],center_b[1]-center_a[1],center_b[2]-center_a[2]}
-    jb.linear={impulse[0],impulse[1],impulse[2]}
+    // Joints that only hold a point, most of them, need nothing else, and its lines are left alone.
     if jb.kernel==.Spherical && jb.flags=={} {return}
-    jb.angular={impulse[3],impulse[4],impulse[5]}
-    jb.lower_impulse,jb.upper_impulse=impulse[6],impulse[7]
-    jb.qa=quat_mul4(q_a,[4]F{f[3],f[4],f[5],f[6]})
-    jb.qb=quat_mul4(q_b,[4]F{g[2],g[3],g[4],g[5]})
     if jb.kernel==.Fixed || jb.kernel==.Prismatic || jb.kernel==.Spherical && .Drive in jb.flags {jb.angular_mass=sym_inverse4(sym_add4(jb.ia,jb.ib))}
+    jb.qa,jb.qb={},{}
+    jb.angular,jb.lower_impulse,jb.upper_impulse={},{},{}
     jb.drive_impulse,jb.cone_impulse={},{}
     jb.lower,jb.upper,jb.cone,jb.length,jb.target,jb.drive_speed,jb.max_drive_impulse={},{},{},{},{},{},{}
     jb.drive_bias,jb.drive_mass,jb.drive_decay={},{},{}
@@ -484,6 +468,12 @@ joint_block_prepare :: #force_inline proc(w:^World,jb:^Joint_Block($N),slots:[]i
         if index<0 {continue}
         joint:=&w.joints[index]
         axes:=&w.joint_axes[index]
+        qa,qb:=w.bodies[joint.body_a].rotation*joint.frame_a.q,w.bodies[joint.body_b].rotation*joint.frame_b.q
+        lane_set(&jb.qa[0],lane,qa.x);lane_set(&jb.qa[1],lane,qa.y);lane_set(&jb.qa[2],lane,qa.z);lane_set(&jb.qa[3],lane,qa.w)
+        lane_set(&jb.qb[0],lane,qb.x);lane_set(&jb.qb[1],lane,qb.y);lane_set(&jb.qb[2],lane,qb.z);lane_set(&jb.qb[3],lane,qb.w)
+        lane_set3(&jb.angular,lane,joint.angular_impulse)
+        lane_set(&jb.lower_impulse,lane,joint.lower_impulse)
+        lane_set(&jb.upper_impulse,lane,joint.upper_impulse)
         axis:=joint_kernel_axis(joint.kernel,axes.linear_axes,axes.angular_axes)
         lane_set(&jb.lower,lane,axis.lower)
         lane_set(&jb.upper,lane,axis.upper)
@@ -531,7 +521,7 @@ joint_block_store :: proc(w:^World,jb:^Joint_Block($N)) #no_bounds_check {
 }
 
 @(private)
-joint_blocks_prepare_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+joint_blocks_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
     for index in first..<last {joint_block_prepare(w,&w.step.joint_blocks[index],w.step.joint_lanes[index*WIDE:][:WIDE])}
 }

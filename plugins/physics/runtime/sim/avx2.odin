@@ -21,5 +21,3 @@ integrate_positions_avx2_task :: proc(data:rawptr,first,last,worker:int) {integr
 collide_hulls_avx2 :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache) -> f32 {
     return collide_hulls_lanes(m,a,b,xf,speculative,cache)
 }
-@(enable_target_feature="avx2")
-joint_blocks_prepare_avx2_task :: proc(data:rawptr,first,last,worker:int) {joint_blocks_prepare_task(data,first,last,worker)}

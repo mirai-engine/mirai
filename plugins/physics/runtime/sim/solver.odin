@@ -272,7 +272,7 @@ world_step :: proc(w:^World,dt:f32) {
     fluids_prepare(w)
     constraints_gather(w)
     world_parallel(w,st.joint_count,16,w,joints_prepare_task)
-    world_parallel(w,st.joint_block_start[GRAPH_COLORS],8,w,st.avx2?joint_blocks_prepare_avx2_task:joint_blocks_prepare_task)
+    world_parallel(w,st.joint_block_start[GRAPH_COLORS],8,w,joint_blocks_prepare_task)
     world_parallel(w,st.joint_single_count,16,w,joint_singles_prepare_task)
     st.any_restitution=0
     world_parallel(w,st.wide_start[GRAPH_COLORS],8,w,st.avx2?contacts_prepare_avx2_task:contacts_prepare_task)

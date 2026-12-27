@@ -341,3 +341,24 @@ ccd_stops_the_end_of_a_bullet_that_turns_into_a_mesh :: proc(t:^testing.T) {
     lowest:=position.y-abs(q_rotate(rotation,{1,0,0}).y)
     testing.expectf(t,lowest>-0.1,"an end is at %v",lowest)
 }
+
+// A contact answered at an impact is found at the pose of the impact, however near the one of its last manifold.
+@(test)
+ccd_does_not_carry_a_manifold_to_an_impact :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    world_set_gravity(&w,{})
+    wall:=test_body(&w,Box{{0.5,2,2}},{},.Static)
+    box:=test_body(&w,Box{{0.5,0.5,0.5}},{1.01,0,0})
+    for _ in 0..<2 {world_step(&w,1.0/60)}
+    body,_:=body_read(&w,box)
+    still,_:=body_read(&w,wall)
+    index:=contact_find(&w,still.shape_list,body.shape_list)
+    if !testing.expect(t,index>=0 && .Carried in w.contacts[index].flags) {return}
+    body.position.x-=0.005
+    body.center.x-=0.005
+    body.solver_index=0 // as in the step, where it is the only one awake
+    continuous_contact(&w,still.shape_list,body.shape_list)
+    testing.expect(t,.Touching in w.contacts[index].flags && .Carried not_in w.contacts[index].flags)
+}
