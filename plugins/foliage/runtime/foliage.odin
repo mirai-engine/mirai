@@ -1219,7 +1219,7 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
             crown,crowned=render.batch_desc(app.assets,{mesh=kind.crown})
             crown.flags=crown_flags(look)
             crown.tint,crown.kind=kind.albedo,.Impostor
-            crown.cull_distance=crown_cull_distance(look,resident.detail[1])
+            crown.fade_distance,crown.cull_distance=crown_distances(look,resident.detail[1])
             crown.object_id=u64(owner.entity)
         }
         forms:=len(parts)+(kind!=nil?1:0)+(crowned?1:0)
@@ -1511,7 +1511,7 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     // What rays meet of each of its looks, in the mean color of their instances.
     flags:render.Batch_Flags
     tint:[3]f32
-    weight,cull:f32
+    weight,fade,cull:f32
     for &c in work.crowns {c={}}
     for layer in held.next.layers {
         i:=int(layer.look)
@@ -1521,7 +1521,8 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
         work.crowns[i]={kind.crown_positions,kind.crown_indices}
         if len(kind.crown_indices)==0 {continue}
         flags+=crown_flags(look)
-        cull=max(cull,crown_cull_distance(look,resident.detail[1]))
+        near,far:=crown_distances(look,resident.detail[1])
+        fade,cull=max(fade,near),max(cull,far)
         count:=f32(work.firsts[i+1]-work.firsts[i])
         tint+=kind.albedo*count
         weight+=count
@@ -1594,7 +1595,7 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     if !ok {return true}
     desc.flags=flags
     desc.tint,desc.kind=tint/weight,.Impostor
-    desc.cull_distance=cull
+    desc.fade_distance,desc.cull_distance=fade,cull
     desc.object_id=u64(owner.entity)
     transform:=owner.transform
     batch:=Resident_Batch{layer=max(u32),role=ROLE_CELL_CROWN,key=batch_print(work.crown_key,desc,1,transform)}

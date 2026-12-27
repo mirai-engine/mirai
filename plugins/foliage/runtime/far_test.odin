@@ -61,15 +61,13 @@ a_crown_is_the_closed_surface_of_the_voxels_dense_with_leaves :: proc(t:^testing
     testing.expect_value(t,crown_flags(&tree),render.Batch_Flags{.Casts_Shadow,.Rays_Only})
     tree.casts_shadow,tree.ray_visible=false,true
     testing.expect_value(t,crown_flags(&tree),render.Batch_Flags{.Ray_Visible,.Rays_Only})
-    // A crown's cull distance is capped at CROWN_SHADOW_DISTANCE even for
-    // unbounded or far-culled layers, while respecting shorter layer limits.
-    testing.expect_value(t,crown_cull_distance(&tree,1),CROWN_SHADOW_DISTANCE)
-    tree.cull_distance=1000
-    testing.expect_value(t,crown_cull_distance(&tree,1),CROWN_SHADOW_DISTANCE)
-    tree.cull_distance=120
-    testing.expect_value(t,crown_cull_distance(&tree,1),f32(120))
-    testing.expect_value(t,crown_cull_distance(&tree,0.5),f32(60))
-    testing.expect_value(t,crown_cull_distance(&tree,2),CROWN_SHADOW_DISTANCE)
+    // A crown's shadow is whole up to FADE_START of where it is gone, which
+    // CROWN_SHADOW_DISTANCE caps even for unbounded or far-culled layers.
+    for c in ([][3]f32{{0,1,CROWN_SHADOW_DISTANCE},{1000,1,CROWN_SHADOW_DISTANCE},{120,1,120},{120,0.5,60},{120,2,CROWN_SHADOW_DISTANCE}}) {
+        tree.cull_distance=c[0]
+        fade,cull:=crown_distances(&tree,c[1])
+        testing.expectf(t,cull==c[2] && fade==FADE_START*c[2],"a layer gone at %v m, detail %v: its crown fades from %v to %v m",c[0],c[1],fade,cull)
+    }
     frames:=[12]u8{255,0,188,255, 0,0,188,255, 9,9,9,0}
     albedo:=frames_albedo(frames[:])
     testing.expectf(t,abs(albedo.x-0.5)<1e-3 && albedo.y==0 && abs(albedo.z-0.5)<5e-3,"%v",albedo)

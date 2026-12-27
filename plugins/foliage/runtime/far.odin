@@ -714,12 +714,12 @@ crown_flags :: proc "contextless" (t:^Look) -> (flags:render.Batch_Flags) {
 // too small in the farthest sun cascades to repay shadow list building.
 CROWN_SHADOW_DISTANCE :: f32(200)
 
-// The cull distance of a layer's crown: its own cull distance scaled by
-// detail, capped at CROWN_SHADOW_DISTANCE so unbounded layers stay out of
-// the farthest sun cascades.
-crown_cull_distance :: proc "contextless" (t:^Look,distance_scale:f32) -> f32 {
-    if t.cull_distance<=0 {return CROWN_SHADOW_DISTANCE}
-    scaled:=t.cull_distance*distance_scale
-    if scaled<=0 {return CROWN_SHADOW_DISTANCE}
-    return min(scaled,CROWN_SHADOW_DISTANCE)
+// Where the crown of a layer starts to fade out of the maps of the sun and
+// where it is gone: its own cull distance scaled by detail, capped at
+// CROWN_SHADOW_DISTANCE so unbounded layers stay out of the farthest sun
+// cascades. Whole up to the start: a fade from the eye on thins every crown.
+crown_distances :: proc "contextless" (t:^Look,distance_scale:f32) -> (fade,cull:f32) {
+    cull=CROWN_SHADOW_DISTANCE
+    if scaled:=t.cull_distance*distance_scale;t.cull_distance>0 && scaled>0 {cull=min(scaled,cull)}
+    return fade_start(0,cull),cull
 }
