@@ -87,6 +87,22 @@ renderer_instance_inspect :: proc(r: ^Renderer, instance: int) -> (found: Instan
 	return found, true
 }
 
+// The row and values used for one slot in this instance, before sampling its
+// textures. A zero in the instance palette inherits the mesh or the global row.
+renderer_instance_material :: proc(r: ^Renderer, instance, slot: int) -> (row: u32, values: Gpu_Material, tint: Vec3, ok: bool) {
+	if r == nil || instance < 0 || instance >= len(r.scene.instances) || slot < 0 {return}
+	s := &r.scene
+	inst := &s.instances[instance]
+	mesh := int(inst.meta.x & INSTANCE_MESH_MASK)
+	if mesh >= len(s.meshes) || slot >= int(s.meshes[mesh].slot_count) {return}
+	word := int(s.meshes[mesh].slot_word) + slot
+	if word >= len(s.indices) {return}
+	own := instance_own(s, inst.material_values)
+	row = instance_row(s.indices[word], inst.meta.y, own.slots[:])
+	if int(row) >= len(s.materials) {return}
+	return row, instance_material(s, inst.material_values, row), own.tint, true
+}
+
 // Whether a streamed texture does not hold yet the levels the frames sample of it.
 renderer_texture_pending :: proc(r: ^Renderer, handle: Texture_Handle) -> bool {
 	streams := r.textures.residency.streams[:]

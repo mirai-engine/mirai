@@ -46,8 +46,10 @@ Methods of a domain live in its skill:
   (`bounds`, `trajectory`, `skeleton`, `match`, `collision`, `contacts`, `joints`, `hitboxes`,
   `navigation`) also work in filmstrips (`every`, `count`, `follow`, `segments`).
   Without `path` it writes in `.mirai/captures/`.
-- `render.inspect_entity` explains culling, LOD, textures and skinning. Find runtime entities with
-  `scene.inspect`, `world:"Game"` and `include_runtime:true`.
+- `render.inspect_entity` explains culling, LOD, textures and skinning. Its material slots report
+  the rows the renderer uses, with instance values and tint before texture sampling. Without an
+  instance, it reports loaded asset values. Find runtime entities with `scene.inspect`,
+  `world:"Game"` and `include_runtime:true`.
 - `editor.view_mode.*`: plugins declare their modes each frame, so run `engine.step` first in a
   fresh manual session. Play forces Lit.
 - `camera.set` in Play overrides the game camera until it stops, the user pauses or `game:true`.

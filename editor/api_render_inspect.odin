@@ -167,26 +167,21 @@ api_render_inspect_draw :: proc(s:^Session,call:^api.Call,r:^Run,game:bool) -> b
 // still streaming.
 @(private)
 api_render_inspect_materials :: proc(s:^Session,call:^api.Call,result:^Api_Render_Inspect_Result,shown:erender.Mesh_Renderer,given:erender.Material_Slots,mesh:^host.Assets_Mesh,instance:int) {
-    instance:=instance
     if mesh==nil {return}
     renderer:=s.app.renderer
-    if renderer==nil {instance=-1}
     count:=clamp(int(mesh.slot_count),1,len(mesh.slot_materials))
     result.materials=make([]Api_Render_Inspect_Material,count,call.allocator)
-    material:gpu.Material_Handle
-    slots:[32]u32
-    held:=false
-    if instance>=0 {material,slots,_,held=gpu.scene_instance_materials(renderer,u32(instance))}
-    pending:[8]gpu.Texture_Handle
-    pending_count:=0
+    pending:[asset.MESH_MAX_SLOTS*len(gpu.DEFAULT_MATERIAL.textures)]gpu.Texture_Handle
     for &out,slot in result.materials {
         id:=erender.slot_material(shown,given,mesh,slot)
         desc:=gpu.DEFAULT_MATERIAL
+        row,values,tint,held:=gpu.renderer_instance_material(renderer,instance,slot)
         switch {
         case held:
-            row:=u32(material)
-            if slot<len(slots) && slots[slot]>0 {row=slots[slot]-1}
             desc=host.assets_material_values(s.app.assets,row)
+            desc.base_color=values.base_color*tint
+            desc.alpha_mode=asset.Alpha_Mode(values.alpha_mode)
+            desc.metallic,desc.roughness=values.metallic,values.roughness
         case id!={}:
             if ref,loaded:=s.app.assets.index[id];loaded && ref.kind==.Material {desc.info=s.app.assets.materials[ref.index].info}
         }
@@ -194,9 +189,9 @@ api_render_inspect_materials :: proc(s:^Session,call:^api.Call,result:^Api_Rende
         if !held {continue}
         textures: for texture in desc.textures {
             if texture==0 || !gpu.renderer_texture_pending(renderer,texture) {continue}
-            for seen in pending[:pending_count] {if seen==texture {continue textures}}
+            for seen in pending[:result.textures_pending] {if seen==texture {continue textures}}
+            pending[result.textures_pending]=texture
             result.textures_pending+=1
-            if pending_count<len(pending) {pending[pending_count]=texture;pending_count+=1}
         }
     }
 }

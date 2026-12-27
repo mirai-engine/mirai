@@ -1059,6 +1059,8 @@ the_values_of_an_instance_cost_words_of_the_pool_and_no_material_row :: proc(t:^
     testing.expect_value(t,len(s.materials),rows)
     testing.expect_value(t,s.material_versions[1] if len(s.material_versions)>1 else 0,version)
     testing.expect_value(t,instance_material(s,s.instances[7].material_values,1).roughness,f32(0.75))
+    inspected_row,inspected,_,valid:=renderer_instance_material(r,7,1)
+    testing.expect(t,valid && inspected_row==1 && inspected.roughness==0.75)
     // A tint and values that change in one call: the instance takes both.
     tinted:=rough
     tinted.roughness=0.5
@@ -1172,6 +1174,11 @@ the_slots_of_an_instance_are_a_range_of_the_pool_and_none_without_overrides :: p
         held:=len(instance_material_values_block(s,s.instances[0].material_values))
         testing.expectf(t,held==c.words && (held>0)==(s.instances[0].material_values!=0),"%s: %d words of the pool, not %d",c.name,held,c.words)
         testing.expectf(t,shown(s,handle)==c.rows,"%s: it shows %v",c.name,shown(s,handle))
+        for want,i in c.rows {
+            row,values,tint,ok:=renderer_instance_material(r,0,i)
+            testing.expectf(t,ok && row==want && values==s.materials[want].shared && tint==c.tint,
+                            "%s: inspect slot %d, expected row %d, got %d",c.name,i,want,row)
+        }
         testing.expectf(t,instance_own(s,s.instances[0].material_values).tint==c.tint,"%s: its tint",c.name)
         _,slots,_,_:=scene_instance_materials(r,0)
         for give in c.gives {
@@ -1195,6 +1202,10 @@ the_slots_of_an_instance_are_a_range_of_the_pool_and_none_without_overrides :: p
     testing.expect(t,len(s.pool_dirty[.Index])==1 && s.pool_dirty[.Index][0]==Pool_Range{block-1,INSTANCE_VALUES_HEADER+12},"the words of its range")
     testing.expect(t,shown(s,handle)[11]==2 && (s.changes.all || s.changes.count>0),"what it shows changed the light around it")
     // Words that are not a range of the pool show the mesh as it is.
+    for input in ([][2]int{{-1,0},{1,0},{0,-1},{0,SLOTS}}) {
+        _,_,_,ok:=renderer_instance_material(r,input.x,input.y)
+        testing.expect(t,!ok)
+    }
     head:=s.indices[block-1]
     s.indices[block-1]=max(u32)
     testing.expect(t,len(instance_slots(s,block))==0 && shown(s,handle)==[SLOTS]u32{0..<SLOTS=1})
