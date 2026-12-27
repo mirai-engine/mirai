@@ -37,6 +37,11 @@ drop limits.
   it with `core.place`.
 - Ask with `Nav_Requests` (`nav_move_to`, `nav_wander`, `nav_follow`, `nav_stop`) and read
   `Nav_Path` and `Nav_Events`. Those that go to the same place share the search.
+- `path_iterations` pays for preparation as well as search. Each admitted request costs eight
+  iterations even when the agent can swim straight to the goal or must wait for a tile. The
+  last request can finish preparation with less than eight left. The rest wait in queue order.
+- Flying and swimming agents avoid the nearest neighbors in three dimensions. Walkers use
+  horizontal distance and ignore bodies beyond their vertical reach.
 - `nav_wander` picks its goal when its search begins, from the entity and the tick, so a rollback
   picks the same. With nothing free around, or far, the agent stays where it is.
 - If the path does not arrive, `Arrived_Partial`; if something stops it, `navigation.blocked` after

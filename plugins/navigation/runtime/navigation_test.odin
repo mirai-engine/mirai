@@ -1,6 +1,7 @@
 package navigation
 
 import "base:intrinsics"
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
@@ -2657,7 +2658,7 @@ agents_step_aside_from_those_they_meet_within_the_horizon :: proc(t:^testing.T) 
 @(test)
 agents_gather_the_nearest_neighbors_they_may_meet :: proc(t:^testing.T) {
     f:=nav_fixture(t)
-    Case :: enum {Crowd,Apart,Floors,Air,Obstacle,Hostile}
+    Case :: enum {Crowd,Apart,Floors,Air,Stack,Obstacle,Hostile}
     rng:=mm.rng_make(3)
     for c in Case {
         clear(&f.run.near)
@@ -2674,6 +2675,11 @@ agents_gather_the_nearest_neighbors_they_may_meet :: proc(t:^testing.T) {
             for i in 0..<60 {
                 position:=mm.Vec3{f32(i%5)*1.5,2+f32(i/5%4)*1.2,f32(i/20)*1.5}+jitter(&rng)
                 append(&f.run.near,Near{entity=core.Entity(i+1),position=position,velocity={0,1,0},radius=0.3,height=0.8,avoids=true,flies=true})
+            }
+        case .Stack:
+            for i in 0..<130 {
+                walker(f,{1,f32(i)*0.5,1},{0,3,0})
+                f.run.near[i].flies=i%5!=0
             }
         case .Obstacle:
             for i in 0..<12 {walker(f,mm.Vec3{f32(i)*0.9,1,0}+jitter(&rng),{3,0,0})}
@@ -2695,17 +2701,20 @@ agents_gather_the_nearest_neighbors_they_may_meet :: proc(t:^testing.T) {
         for near,i in f.run.near {
             if !(abs(near.position.x)<1e6) || !(abs(near.position.z)<1e6) {continue}
             top:=linalg.length(near.velocity)
-            scratch:=&f.run.avoid_scratch[0]
-            agent_neighbors(&f.run,scratch,i,core.NONE,top,NAV_AGENT_HORIZON*(top+fastest)+near_sphere(near)+widest)
+            scratch:Avoid_Scratch
+            reach:=NAV_AGENT_HORIZON*(top+fastest)+near_sphere(near)+widest
+            count:=agent_neighbors(&f.run,&scratch,i,core.NONE,top,reach)
             gathered,every:[dynamic]f32
             defer delete(gathered)
             defer delete(every)
-            for other in scratch.ground {
+            for other in scratch.ground[:0 if near.flies else count] {
                 append(&gathered,linalg.length2(other.position-near.position.xz))
                 // The obstacle, which does not step aside, comes with its real velocity.
                 if other.radius==1.5 {testing.expectf(t,other.velocity==[2]f32{5,0} && other.ignores,"%v: the obstacle is met at %v, ignoring %v",c,other.velocity,other.ignores)}
             }
-            for other in scratch.air {append(&gathered,linalg.length2(other.position-near.position))}
+            for other in scratch.air[:count if near.flies else 0] {
+                append(&gathered,linalg.length2(other.position-near.position))
+            }
             for other,j in f.run.near {
                 if j==i {continue}
                 reach:=NAV_AGENT_HORIZON*(top+linalg.length(other.velocity))
@@ -2723,7 +2732,7 @@ agents_gather_the_nearest_neighbors_they_may_meet :: proc(t:^testing.T) {
             slice.sort(gathered[:])
             slice.sort(every[:])
             nearest:=min(len(every),ai.AVOID_MAX_NEIGHBORS)
-            same:=len(gathered)>=nearest && slice.equal(gathered[:nearest],every[:nearest])
+            same:=len(gathered)==nearest && slice.equal(gathered[:],every[:nearest])
             testing.expectf(t,same,"%v: agent %d gathers %v nearest, and is near %v",c,i,gathered[:min(len(gathered),nearest)],every[:nearest])
         }
     }
@@ -2801,4 +2810,148 @@ nav_adopt :: proc(f:^Nav_Test) {
     if !f.lockstep {return}
     for build in f.builds.builds {if build.busy {jobs.wait(&f.app.jobs,jobs.OWNER,&build.ticket.counter)}}
     host.app_content_adopt(&f.app)
+}
+
+// Opt in with -define:MIRAI_BENCH=true. One timed tick, with storage already reserved.
+@(test)
+bench_vertical_swimmers :: proc(t:^testing.T) {
+    if !#config(MIRAI_BENCH,false) {return}
+    for count in ([2]int{1000,5000}) {
+        f:=nav_fixture(t)
+        for _ in 0..<count {
+            e:=core.create(&f.entities)
+            core.add(&f.paths,e,Nav_Path{state=.Moving,velocity={2,0,0}})
+        }
+        nav_test_settle(f)
+        if !testing.expect(t,agents_scratch_ready(&f.run,count)) {return}
+        for e,i in f.paths.entities {
+            append(&f.run.near,Near{
+                entity=e,position={1,f32(i)*0.625,1},velocity={2,0,0},
+                radius=0.25,height=0.5,flies=true,avoids=true,path_row=i+1,
+            })
+        }
+        start:=time.tick_now()
+        agents_avoid(&f.nav,&f.run,&f.paths,nil,1.0/60,&f.problems)
+        elapsed:=time.tick_since(start)
+        fmt.printf("CPU swimmers %d: %v\n",count,elapsed)
+        testing.expect_value(t,len(f.paths.entities),count)
+        for p in f.paths.values {testing.expect_value(t,p.velocity,mm.Vec3{2,0,0})}
+    }
+}
+
+@(private)
+direct_requests :: proc(t:^testing.T,f:^Nav_Test,count:int) {
+    nav_test_box(f,{5,-0.5,2},{8,0.5,4})
+    f.nav_settings.classes[1].space=.Water
+    f.nav_settings.classes[1].height=0.9
+    bounds:=core.create(&f.entities)
+    core.add(&f.transforms,bounds,core.Transform{{5,5,2},1,{1,1,1}})
+    core.add(&f.volumes,bounds,volume.box({5,5,2}))
+    core.add(&f.fluids,bounds,phys.FLUID_DEFAULT)
+    nav_test_step(f)
+    nav_test_settled(t,f)
+    f.run.waiting=make([dynamic]core.Entity,count)
+    for i in 0..<count {
+        e:=core.create(&f.entities)
+        y:=2+f32(i%50)*0.1
+        core.add(&f.worlds,e,core.World_Transform{transform={{2,y,2},1,{1,1,1}}})
+        core.add(&f.agents,e,NAV_AGENT_DEFAULT)
+        core.add(&f.paths,e,Nav_Path{state=.Waiting,class=1,goal={8,y,2}})
+        r,ok:=core.entity_map_put(&f.run.routes,e,Nav_Route{partner=-1})
+        if !testing.expect(t,ok) {return}
+        agent_enqueue(&f.run,r,e)
+    }
+    nav_test_settle(f)
+}
+
+@(private)
+search_tick :: proc(f:^Nav_Test,budget:int) {
+    agents_search(&f.nav,&f.run,nil,nil,&f.paths,&f.agents,&f.characters,&f.character_states,
+                  &f.colliders,&f.walks,&f.swims,&f.worlds,core.ref(&f.state),nil,budget,
+                  {playing=true,dt=1.0/60},&f.nav_events,&f.problems)
+}
+
+@(test)
+bench_direct_requests :: proc(t:^testing.T) {
+    if !#config(MIRAI_BENCH,false) {return}
+    f:=nav_fixture(t)
+    direct_requests(t,f,1000)
+    start:=time.tick_now()
+    search_tick(f,2048)
+    elapsed:=time.tick_since(start)
+    moving:=0
+    for p in f.paths.values {if p.state==.Moving {moving+=1}}
+    fmt.printf("CPU 1000 requests: %v (%d moving)\n",elapsed,moving)
+    testing.expect(t,moving>0 && moving+f.run.waiting_count==1000)
+}
+
+@(test)
+direct_water_routes_reach_the_projected_goal :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    f:=nav_fixture(t)
+    direct_requests(t,f,7)
+    if !testing.expect(t,core.table_edit_reserve(&f.paths,7)) {return}
+    for admitted in 1..=4 {
+        before:=tracker.total_allocation_count
+        search_tick(f,NAV_PATH_PREPARE*2)
+        testing.expect_value(t,tracker.total_allocation_count,before)
+        testing.expect_value(t,f.run.waiting_count,max(7-2*admitted,0))
+        for e,i in f.run.waiting {
+            p,_:=core.get(&f.paths,e)
+            testing.expect(t,p.state==(.Moving if i<2*admitted else .Waiting))
+        }
+    }
+    for e,i in f.paths.entities {
+        p:=f.paths.values[i]
+        testing.expect_value(t,p.state,.Moving)
+        testing.expect_value(t,agent_route(&f.run,e).corridor.target,p.goal)
+    }
+}
+
+// A vertical column has distance ties on either side. In the XZ cell the latest
+// insertion was visited first. Compare ORCA against that exhaustive ordering.
+@(test)
+swimmers_avoid_the_same_collisions_without_steady_allocations :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    f:=nav_fixture(t)
+    COUNT :: 64
+    for _ in 0..<COUNT {
+        core.add(&f.paths,core.create(&f.entities),Nav_Path{state=.Moving})
+    }
+    nav_test_settle(f)
+    for e,i in f.paths.entities {
+        v:=mm.Vec3{0,3 if i%2==0 else -3,0}
+        append(&f.run.near,Near{
+            entity=e,position={1,0.5*f32(i),1},velocity=v,radius=0.3,height=0.6,
+            flies=true,avoids=true,path_row=i+1,
+        })
+    }
+    if !testing.expect(t,agents_scratch_ready(&f.run,COUNT)) {return}
+    if !testing.expect(t,core.table_edit_reserve(&f.paths,COUNT)) {return}
+    for &path,i in f.paths.values {
+        path.velocity=f.run.near[i].velocity
+        path.target=f.paths.entities[(i+1)%COUNT]
+    }
+    before:=tracker.total_allocation_count
+    agents_avoid(&f.nav,&f.run,&f.paths,nil,1.0/60,&f.problems)
+    testing.expect_value(t,tracker.total_allocation_count,before)
+    for n,i in f.run.near {
+        others:[COUNT]ai.Avoid_Agent(3)
+        count:=0
+        #reverse for other in f.run.near {
+            if other.entity==n.entity || other.entity==f.paths.values[i].target {continue}
+            if linalg.length(other.position-n.position)>6*NAV_AGENT_HORIZON+0.6 {continue}
+            others[count]={position=other.position,velocity=other.velocity,radius=0.3}
+            count+=1
+        }
+        self:=ai.Avoid_Agent(3){position=n.position,velocity=n.velocity,radius=0.3}
+        expected:=ai.avoid_velocity(self,n.velocity,3,others[:count],NAV_AGENT_HORIZON,1.0/60)
+        testing.expect_value(t,f.paths.values[i].velocity,expected)
+    }
 }

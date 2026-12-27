@@ -156,10 +156,18 @@ Perceiving :: struct {
 SIGHT_CELL :: f32(16) // m across a cell of the grid the Perceivables are looked for in
 SIGHT_KEEP :: f32(1.1) // times its sight and angle within which a perceiver keeps what it saw last
 
-// The Perceivables of a tick by the point a ray aims at, for each
-// perceiver to find those around it. Not the state of the world.
+// Sight points, broadcast positions and addressed queues, rebuilt from this tick's inputs.
 @(storage,life="world_host",replay_driver)
 Sight :: struct {
+    using visible:Sense_Index,
+    audible:Sense_Index,
+    loudest:f32,
+    broadcasts:int,
+    first,next:[dynamic]u32, // addressed noises by perceiver row, queue index plus one
+}
+
+@(private)
+Sense_Index :: struct {
     grid:spatial.Grid,
     rows:[]u32,
     bounds:mm.Aabb,
@@ -167,13 +175,22 @@ Sight :: struct {
 }
 
 sight_free :: proc(s:^Sight) {
+    sense_free(&s.visible)
+    sense_free(&s.audible)
+    delete(s.first)
+    delete(s.next)
+    s^={}
+}
+
+@(private)
+sense_free :: proc(s:^Sense_Index) {
     delete(s.rows,s.grid.allocator)
     spatial.grid_destroy(&s.grid)
     s^={}
 }
 
 @(private)
-sight_prepare :: proc(s:^Sight,capacity:int) -> bool {
+sense_prepare :: proc(s:^Sense_Index,capacity:int) -> bool {
     if capacity<=len(s.rows) {return true}
     new_grid:spatial.Grid
     if !spatial.grid_init(&new_grid,{cell_size=SIGHT_CELL,buckets=capacity*2,item_capacity=capacity}) {
@@ -181,7 +198,7 @@ sight_prepare :: proc(s:^Sight,capacity:int) -> bool {
     }
     rows,err:=make([]u32,capacity,new_grid.allocator)
     if err!=nil {spatial.grid_destroy(&new_grid);return false}
-    sight_free(s)
+    sense_free(s)
     s.grid=new_grid
     s.rows=rows
     return true
@@ -215,6 +232,10 @@ perception_update :: proc(
     for &n in heard {
         if maker,ok:=sight_row(perceivables,n.maker,far_of(fars,n.maker));ok {n.team=maker.team}
     }
+    if len(heard)>0 && !hearing_gather(sight,perceivers,heard,cap(noises.items)) {
+        core.report(problems,core.NONE,"behavior.memory","No memory to index noises this tick")
+        heard=nil
+    }
     count:=core.count(perceivers)
     rays:=sight_rays(settings)
     budgeted:=rays>0
@@ -233,7 +254,7 @@ perception_update :: proc(
     targets:=len(perceivables.entities) if far_count>0 else core.count(perceivables)
     looking:=teams!=0 && targets>0
     if looking {
-        if !sight_prepare(sight,cap(perceivables.entities)) {
+        if !sense_prepare(&sight.visible,cap(perceivables.entities)) {
             core.report(problems,core.NONE,"behavior.memory","No memory to look for the %d Perceivables around each perceiver: nobody sees in this tick; free memory",targets)
             looking=false
         } else {
@@ -286,7 +307,7 @@ perception_update :: proc(
                 }
                 around=known[:n]
             } else {
-                around=sight_around(sight,eye,p.sight*SIGHT_KEEP,limit)
+                around=sense_around(&sight.visible,eye,p.sight*SIGHT_KEEP,limit)
             }
         }
         // A blocked ray or a rejected team alone changes nothing in the observer.
@@ -341,7 +362,7 @@ perception_update :: proc(
             perception_write(perceptions,e,i)
         }
         mine.next=next
-        hear(&mine.memory,e,p,pose.position,heard,events,time)
+        if len(heard)>0 {hear(sight,row,&mine.memory,e,p,pose.position,heard,events,time)}
         if turn {forget(&mine.memory,e,p,events,entities.ptr,time)}
         remembering_count(turns,remembered,mine.memory.count>0)
     }
@@ -407,7 +428,7 @@ sight_gather :: proc(s:^Sight,perceivables:^core.Table(Perceivable,$A),worlds:^c
 
 // Table order decides both the turns of the rays and what a full memory keeps.
 @(private)
-sight_around :: proc(s:^Sight,eye:mm.Vec3,reach:f32,limit:int) -> []u32 {
+sense_around :: proc(s:^Sense_Index,eye:mm.Vec3,reach:f32,limit:int) -> []u32 {
     box:=mm.Aabb{eye-abs(reach),eye+abs(reach)}
     n:=s.grid.item_count
     if s.whole && n>0 && int(s.rows[n-1])<limit && mm.aabb_contains(box,s.bounds) {
@@ -510,11 +531,67 @@ sight_why :: proc(perceivers:^core.Table(Perceiver,$A),perceptions:^core.Table(P
 }
 
 @(private)
-hear :: proc(memory:^ai.Perception_Memory,e:core.Entity,p:Perceiver,position:mm.Vec3,heard:[]Noise,events:^Perception_Events,time:core.Time) {
-    for n in heard {
-        if n.listener!=core.NONE {
-            if n.listener!=e {continue}
-        } else if !(n.loudness>0) || linalg.length(mm.Vec3(n.position)-position)>n.loudness*p.hearing {continue}
+hearing_gather :: proc(
+    s:^Sight,perceivers:^core.Table(Perceiver,$A),heard:[]Noise,capacity:int,
+) -> bool {
+    rows:=len(perceivers.entities)
+    if len(s.first)<rows && resize(&s.first,cap(perceivers.entities))!=nil ||
+       len(s.next)<len(heard) && resize(&s.next,capacity)!=nil {return false}
+    for &head in s.first[:rows] {head=0}
+    s.loudest=0
+    // Prepend backwards so each listener's chain follows the emission order.
+    #reverse for n,i in heard {
+        if n.listener==core.NONE {
+            if n.loudness>0 {s.loudest=max(s.loudest,n.loudness)}
+        } else if row:=core.raw_row(core.raw(perceivers),n.listener);row>=0 {
+            s.next[i]=s.first[row]
+            s.first[row]=u32(i+1)
+        }
+    }
+    if s.loudest==0 {return true}
+    open:=&s.audible
+    if !sense_prepare(open,capacity) {return false}
+    spatial.grid_clear(&open.grid)
+    open.bounds,open.whole=mm.AABB_EMPTY,true
+    s.broadcasts=0
+    for n,i in heard {
+        if n.listener!=core.NONE || !(n.loudness>0) {continue}
+        point:=mm.Vec3(n.position)
+        open.rows[s.broadcasts]=u32(i)
+        s.broadcasts+=1
+        spatial.grid_insert(&open.grid,{point,point},u64(i))
+        open.bounds=mm.aabb_add_point(open.bounds,point)
+    }
+    return true
+}
+
+// Merge the two ordered streams before touching memory. The first observations
+// can fill it, and the order of Noticed events is visible to the game.
+@(private)
+hear :: proc(s:^Sight,row:int,memory:^ai.Perception_Memory,e:core.Entity,p:Perceiver,
+             position:mm.Vec3,heard:[]Noise,events:^Perception_Events,time:core.Time) {
+    open:[]u32
+    if s.loudest>0 {
+        // At extreme coordinates grid padding may exhaust the links. The original
+        // ordered gather is still intact when no listener can use the index.
+        if int(s.audible.grid.item_count)!=s.broadcasts {
+            open=s.audible.rows[:s.broadcasts]
+        } else {
+            reach:=abs(s.loudest*p.hearing)*(1+2*math.F32_EPSILON)
+            open=sense_around(&s.audible,position,min(reach,max(f32)),len(heard))
+        }
+    }
+    direct:=s.first[row]
+    for direct!=0 || len(open)>0 {
+        n:Noise
+        if direct!=0 && (len(open)==0 || direct-1<open[0]) {
+            n=heard[direct-1]
+            direct=s.next[direct-1]
+        } else {
+            n=heard[open[0]]
+            open=open[1:]
+            if linalg.length(mm.Vec3(n.position)-position)>n.loudness*p.hearing {continue}
+        }
         if team,sided:=n.team.?;sided && !noticed(p,team) {continue}
         if ai.memory_perceive(memory,u64(n.maker),n.position,.Hearing,0.75,time.tick-min(u64(n.age),time.tick))==.New {
             core.push(&events.queue,Perception_Event{kind=.Noticed,perceiver=e,subject=n.maker,sense=.Hearing,position=n.position})

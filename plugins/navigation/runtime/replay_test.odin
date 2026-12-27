@@ -46,8 +46,9 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
                      two_way=true,area=AREA_WALKABLE,capacity=1})
         }
         if tick==36 {
-            jumper=agents_test_walker(f,{-2.2,0,0})
+            // With one admission per tick, start the walker before the carve changes its tile.
             walker=bodyless_walker(f,{14,0,0})
+            jumper=agents_test_walker(f,{-2.2,0,0})
             nav_test_settle(f)
             core.edit(&f.agents,jumper).drop=1
             nav_move_to(&f.nav_requests,jumper,{5,0.5,0})

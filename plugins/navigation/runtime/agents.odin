@@ -48,6 +48,7 @@ NAV_AGENT_HORIZON :: f32(1.5)  // s ahead that agents avoid each other
 NAV_AGENT_WALL_HORIZON :: f32(0.5) // s ahead that an agent that steps aside keeps from the edges of its mesh
 NAV_AGENT_CELL :: f32(2)       // m across a cell of the neighbor grid
 NAV_AGENT_REACH :: 32          // cells, at most, from an agent to the neighbors it gathers
+NAV_PATH_PREPARE :: 8          // search iterations for projection and a direct path
 NAV_REPLAN_FOLLOW :: f32(0.5)  // s between plans while following a target that moves
 NAV_FOLLOW_TREES :: 4          // targets whose followers share a search at once
 NAV_FOLLOW_IDLE :: f32(2)      // s without a follower asking before the search toward a target is let go
@@ -216,8 +217,10 @@ Navigation_Agents :: struct {
     coarse:ai.Search,      // over the portals of a coarse graph
     route:[NAV_FAR_POINTS]mm.Vec3,
     refs:[dynamic]ai.Nav_Ref,
-    grid:spatial.Grid,     // the agents and obstacles of the tick (near) by where they stand on the ground
-    avoid_scratch:[]Avoid_Scratch,
+    grid:spatial.Grid,
+    bounds:mm.Aabb,        // points indexed this tick
+    tallest:f32,           // vertical reach of a ground query in a mixed crowd
+    volume_grid:bool,
     near:[dynamic]Near,
     widest_ground:f32,     // m, the widest radius of the agents of the tick that crowd others (held_ahead)
     widest_still:f32,      // m, and of what never steps aside: the other characters and the obstacles
@@ -305,11 +308,6 @@ navigation_agents_free :: proc(a:^Navigation_Agents) {
     delete(a.space_links)
     delete(a.refs)
     spatial.grid_destroy(&a.grid)
-    for &scratch in a.avoid_scratch {
-        delete(scratch.ground)
-        delete(scratch.air)
-    }
-    delete(a.avoid_scratch)
     delete(a.near)
     a^={}
 }
@@ -490,7 +488,8 @@ navigation_agents :: proc(
     // Walkers start in batches. Reserve edits and arrival events for the whole crowd,
     // including the log of agents that leave Roaming on arrival.
     count:=core.count(agents)
-    if !agents_scratch_ready(a,count+core.count(characters)+core.count(obstacles),job_system) ||
+    if !agents_scratch_ready(a,count+core.count(characters)+core.count(obstacles)) ||
+       !core.table_edit_reserve(paths,count) ||
        !core.table_edit_reserve(placer.transforms,count) || !core.table_edit_reserve(motions,count) ||
        reserve(&events.items,count)!=nil || count>0 && !core.raw_room(core.raw(roamings),0) {
         core.report(problems,core.NONE,"navigation.memory","No memory for navigation agent scratch")
@@ -1113,6 +1112,8 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,builds:^Build_Tracking,
             agent,ok:=core.get(agents,e)
             pose,placed:=core.get(worlds,e)
             if p==nil || r==nil || r.placed || !ok || !placed || p.state!=.Waiting || p.class<0 || int(p.class)>=n.count {continue}
+            // Even a deferred projection or a clear volume segment costs a turn.
+            left-=NAV_PATH_PREPARE
             class:=n.classes[p.class].class
             r.medium,r.edge=false,false
             if r.wander<=0 && r.partner>=0 && int(r.partner)<n.count && agent_medium_begin_search(n,a,authored,p,r,e,agent,pose,characters,colliders,walks,swims,physics,sections) {continue}
@@ -1221,6 +1222,7 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,builds:^Build_Tracking,
             }
             ai.nav_path_begin(&a.query,mesh,from,to,start,end,&filter)
             a.searching,a.searching_air,a.searching_medium=e,false,false
+            if left<=0 {return}
         }
         e:=a.searching
         p:=core.edit(paths,e)
@@ -1529,40 +1531,22 @@ agent_medium_path :: proc(n:^Navigation,a:^Navigation_Agents,p:^Nav_Path,r:^Nav_
 
 @(private)
 Avoid_Scratch :: struct {
-    ground:[dynamic]ai.Avoid_Agent(2),
-    air:[dynamic]ai.Avoid_Agent(3),
+    ground:[ai.AVOID_MAX_NEIGHBORS]ai.Avoid_Agent(2),
+    air:[ai.AVOID_MAX_NEIGHBORS]ai.Avoid_Agent(3),
 }
 
 @(private)
-agents_scratch_ready :: proc(a:^Navigation_Agents,count:int,system:^jobs.Job_System) -> bool {
-    if count<=0 {return true}
-    workers:=max(jobs.worker_count(system),1) if system!=nil else 1
-    if count<=len(a.grid.items) && workers<=len(a.avoid_scratch) &&
-       count<=cap(a.avoid_scratch[workers-1].ground) &&
-       count<=cap(a.avoid_scratch[workers-1].air) {return true}
+agents_scratch_ready :: proc(a:^Navigation_Agents,count:int) -> bool {
+    if count<=len(a.grid.items) {return true}
     capacity:=64
     for capacity<count {capacity*=2}
     if cap(a.near)<capacity && reserve(&a.near,capacity)!=nil {return false}
-    if len(a.avoid_scratch)<workers {
-        scratch,err:=make([]Avoid_Scratch,workers)
-        if err!=nil {return false}
-        copy(scratch,a.avoid_scratch)
-        delete(a.avoid_scratch)
-        a.avoid_scratch=scratch
-    }
-    for &scratch in a.avoid_scratch[:workers] {
-        if cap(scratch.ground)<capacity && reserve(&scratch.ground,capacity)!=nil ||
-           cap(scratch.air)<capacity && reserve(&scratch.air,capacity)!=nil {return false}
-    }
-    if len(a.grid.items)<capacity {
-        grid:spatial.Grid
-        if !spatial.grid_init(&grid,{cell_size=NAV_AGENT_CELL,buckets=capacity*2,item_capacity=capacity}) {
-            spatial.grid_destroy(&grid)
-            return false
-        }
-        spatial.grid_destroy(&a.grid)
-        a.grid=grid
-    }
+    grid:spatial.Grid
+    if !spatial.grid_init(&grid,{
+        cell_size=NAV_AGENT_CELL,buckets=capacity*2,item_capacity=capacity,
+    }) {return false}
+    spatial.grid_destroy(&a.grid)
+    a.grid=grid
     return true
 }
 
@@ -1581,7 +1565,7 @@ agents_avoid :: proc(
 ) {
     count:=len(a.near)
     if count==0 {return}
-    if !agents_scratch_ready(a,count,system) {
+    if !agents_scratch_ready(a,count) {
         core.report(problems,core.NONE,"navigation.memory","No memory for crowd avoidance")
         return
     }
@@ -1589,8 +1573,10 @@ agents_avoid :: proc(
     reach:=n.settings.avoidance_reach if n!=nil else 0
     tick:=Avoid_Tick{n=n,a=a,paths=paths.values[:],dt=dt}
     a.widest_ground,a.widest_still=0,0
-    for &near,i in a.near {
-        spatial.grid_insert(&a.grid,ground_box(near.position,0),u64(i))
+    a.bounds,a.volume_grid,a.tallest=mm.AABB_EMPTY,false,0
+    for &near in a.near {
+        a.volume_grid|=near.flies
+        a.tallest=max(a.tallest,near.height)
         if near.path_row==0 && near.avoids {
             row:=core.raw_row(core.raw(paths),near.entity)
             if row>=0 && row<core.count(paths) {near.path_row=row+1}
@@ -1607,6 +1593,13 @@ agents_avoid :: proc(
         if near.crowd {a.widest_ground=max(a.widest_ground,near.radius)}
         if near.route_slot==0 {a.widest_still=max(a.widest_still,near.radius)}
     }
+    for near,i in a.near {
+        point:=near.position
+        if !a.volume_grid {point.y=NAV_AGENT_CELL*0.5}
+        if _,ok:=spatial.grid_insert(&a.grid,{point,point},u64(i));ok {
+            a.bounds=mm.aabb_add_point(a.bounds,point)
+        }
+    }
     if count<2 {return}
     if system!=nil && jobs.worker_count(system)>0 {
         jobs.parallel_for(system,jobs.OWNER,count,16,avoid_range,&tick)
@@ -1618,25 +1611,24 @@ agents_avoid :: proc(
 @(private)
 avoid_range :: proc(tick:^Avoid_Tick,first,last,worker:int) {
     n,a:=tick.n,tick.a
-    scratch:=&a.avoid_scratch[worker]
+    scratch:Avoid_Scratch
     for i in first..<last {
         near:=&a.near[i]
         if !near.avoids || near.path_row==0 {continue}
         p:=&tick.paths[near.path_row-1]
         speed:=linalg.length(near.wanted)
         top:=max(speed,linalg.length(near.velocity))
-        agent_neighbors(a,scratch,i,p.target,top,
+        count:=agent_neighbors(a,&scratch,i,p.target,top,
                         NAV_AGENT_HORIZON*(top+tick.fastest)+near_sphere(near^)+tick.widest)
+        if count==0 {continue}
         if near.flies {
-            if len(scratch.air)==0 {continue}
             self:=ai.Avoid_Agent(3){
                 position=near.position,velocity=near.velocity,radius=near_sphere(near^),
             }
-            p.velocity=ai.avoid_velocity(self,near.wanted,max(speed,0.01),scratch.air[:],
+            p.velocity=ai.avoid_velocity(self,near.wanted,max(speed,0.01),scratch.air[:count],
                                          NAV_AGENT_HORIZON,tick.dt)
             continue
         }
-        if len(scratch.ground)==0 {continue}
         self:=ai.Avoid_Agent(2){
             position=near.position.xz,velocity=near.velocity.xz,radius=near.radius,
         }
@@ -1654,54 +1646,96 @@ avoid_range :: proc(tick:^Avoid_Tick,first,last,worker:int) {
             off:=near.position.xz-on.xz
             for &wall in walls[:wall_count] {wall.a+=off;wall.b+=off}
         }
-        chosen:=ai.avoid_velocity(self,near.wanted.xz,max(speed,0.01),scratch.ground[:],
+        chosen:=ai.avoid_velocity(self,near.wanted.xz,max(speed,0.01),scratch.ground[:count],
                                   NAV_AGENT_HORIZON,tick.dt,walls[:wall_count],NAV_AGENT_WALL_HORIZON)
         p.velocity={chosen.x,0,chosen.y}
     }
 }
 
 @(private)
+Neighbor :: struct {
+    distance2:f32,
+    x,z:i32,
+    index:int,
+}
+
+// At equal distance ORCA keeps the first in ground cell order, newest first within a cell.
+@(private)
+neighbor_before :: #force_inline proc "contextless" (a,b:Neighbor) -> bool {
+    if a.distance2!=b.distance2 {return a.distance2<b.distance2}
+    if a.z!=b.z {return a.z<b.z}
+    if a.x!=b.x {return a.x<b.x}
+    return a.index>b.index
+}
+
+@(private)
 agent_neighbors :: proc(
     a:^Navigation_Agents,scratch:^Avoid_Scratch,i:int,target:core.Entity,top,wanted:f32,
-) {
+) -> int {
     near:=&a.near[i]
     far:=clamp(wanted,NAV_AGENT_CELL,NAV_AGENT_REACH*NAV_AGENT_CELL)
-    for held:=NAV_AGENT_CELL;;held=min(held*2,far) {
-        clear(&scratch.ground)
-        clear(&scratch.air)
-        within:=0
-        query:=spatial.grid_query(&a.grid,ground_box(near.position,held))
-        for {
-            _,index,ok:=spatial.grid_query_next(&query)
-            if !ok {break}
-            other:=&a.near[index]
-            if int(index)==i || target!=core.NONE && other.entity==target || other.entity==near.entity {continue}
-            to:=other.position-near.position
-            reach:=NAV_AGENT_HORIZON*(top+linalg.length(other.velocity))
-            if near.flies {
-                reach+=near_sphere(near^)+near_sphere(other^)
-            } else {
-                if abs(to.y)>max(near.height,other.height) {continue}
-                to.y=0
-                reach+=near.radius+other.radius
+    nearest:[ai.AVOID_MAX_NEIGHBORS]Neighbor
+    count:=0
+    // A single fast agent can give the whole crowd a large horizon. Try nearby
+    // cells first in that case, and visit the rest only if they can still win.
+    local:=NAV_AGENT_CELL*2 if far>NAV_AGENT_CELL*4 else far
+    query:=spatial.grid_query(&a.grid,neighbor_box(a,near.position,local,near.flies))
+    lower:=spatial.grid_cell(&a.grid,near.position-far)
+    inner2:=f32(-1)
+    limit2:=local*local
+    for {
+        item,index,ok:=spatial.grid_query_next(&query)
+        if !ok {
+            if local==far || count==len(nearest) {break}
+            inner2,local,limit2=limit2,far,far*far
+            query=spatial.grid_query(&a.grid,neighbor_box(a,near.position,far,near.flies))
+            continue
+        }
+        other:=&a.near[index]
+        if int(index)==i || other.entity==near.entity {continue}
+        if target!=core.NONE && other.entity==target {continue}
+        to:=other.position-near.position
+        if !near.flies {
+            if abs(to.y)>max(near.height,other.height) {continue}
+            to.y=0
+        }
+        distance2:=linalg.length2(to)
+        if !(distance2>inner2 && distance2<=limit2) {continue}
+        reach:=NAV_AGENT_HORIZON*(top+linalg.length(other.velocity))
+        reach+=near_sphere(near^)+near_sphere(other^) if near.flies else near.radius+other.radius
+        if distance2>reach*reach {continue}
+        cell:=a.grid.items[item].lo
+        candidate:=Neighbor{distance2,max(cell.x,lower.x),max(cell.z,lower.z),int(index)}
+        if count==len(nearest) && !neighbor_before(candidate,nearest[count-1]) {continue}
+        slot:=min(count,len(nearest)-1)
+        for slot>0 && neighbor_before(candidate,nearest[slot-1]) {
+            nearest[slot]=nearest[slot-1]
+            slot-=1
+        }
+        nearest[slot]=candidate
+        count=min(count+1,len(nearest))
+        if count==len(nearest) && nearest[count-1].distance2<limit2 {
+            limit2=nearest[count-1].distance2
+            // Keep lo fixed: it decides which cell owns a multi-cell point.
+            query.aabb=neighbor_box(a,near.position,math.sqrt(limit2),near.flies)
+            query.hi=spatial.grid_cell(&a.grid,query.aabb.max)
+        }
+    }
+    for n,j in nearest[:count] {
+        other:=&a.near[n.index]
+        if near.flies {
+            scratch.air[j]={
+                position=other.position,velocity=other.velocity,
+                radius=near_sphere(other^),ignores=!other.avoids,
             }
-            distance2:=linalg.length2(to)
-            if distance2>reach*reach {continue}
-            if distance2<=held*held {within+=1}
-            if near.flies {
-                append(&scratch.air,ai.Avoid_Agent(3){
-                    position=other.position,velocity=other.velocity,
-                    radius=near_sphere(other^),ignores=!other.avoids,
-                })
-            } else {
-                append(&scratch.ground,ai.Avoid_Agent(2){
-                    position=other.position.xz,velocity=other.velocity.xz,
-                    radius=other.radius,ignores=!other.avoids,
-                })
+        } else {
+            scratch.ground[j]={
+                position=other.position.xz,velocity=other.velocity.xz,
+                radius=other.radius,ignores=!other.avoids,
             }
         }
-        if held>=far || within>=ai.AVOID_MAX_NEIGHBORS {return}
     }
+    return count
 }
 
 @(private)
@@ -1746,7 +1780,7 @@ held_ahead :: proc(a:^Navigation_Agents,near:^Near,target:core.Entity,still:bool
     if speed<=0.2 {return false}
     direction:=near.wanted.xz/speed
     widest:=a.widest_still if still else a.widest_ground
-    query:=spatial.grid_query(&a.grid,ground_box(near.position,near.radius+widest+0.5))
+    query:=spatial.grid_query(&a.grid,neighbor_box(a,near.position,near.radius+widest+0.5,false))
     for {
         _,index,ok:=spatial.grid_query_next(&query)
         if !ok {return false}
@@ -1766,10 +1800,19 @@ held_ahead :: proc(a:^Navigation_Agents,near:^Near,target:core.Entity,still:bool
 @(private)
 near_sphere :: #force_inline proc "contextless" (near:Near) -> f32 {return max(near.radius,near.height*0.5)}
 
-// The box of the neighbor grid around a point on the ground: all its cells are of one height.
+// A ground-only crowd occupies a single layer. In mixed crowds a walker can
+// meet anything up to the taller body's height away, including a flying obstacle.
 @(private)
-ground_box :: #force_inline proc "contextless" (at:mm.Vec3,reach:f32) -> mm.Aabb {
-    return {{at.x-reach,NAV_AGENT_CELL*0.5,at.z-reach},{at.x+reach,NAV_AGENT_CELL*0.5,at.z+reach}}
+neighbor_box :: proc "contextless" (
+    a:^Navigation_Agents,at:mm.Vec3,reach:f32,flies:bool,
+) -> mm.Aabb {
+    center:=at
+    half:=mm.Vec3{reach,reach,reach}
+    if !flies {half.y=a.tallest}
+    if !a.volume_grid {center.y,half.y=NAV_AGENT_CELL*0.5,0}
+    // Round the broad phase outward so a tie on the sphere survives subtraction.
+    half+=half*(2*math.F32_EPSILON)
+    return {linalg.max(center-half,a.bounds.min),linalg.min(center+half,a.bounds.max)}
 }
 
 @(private)

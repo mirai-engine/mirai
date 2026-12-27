@@ -7,6 +7,7 @@ import "core:math/linalg"
 import "core:mem"
 import "core:slice"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:std/serial"
 import "mirai:core"
@@ -2562,4 +2563,97 @@ an_unreachable_offer_releases_its_claim_and_tries_a_farther_one :: proc(t:^testi
     core.edit(&w.paths,e)^={state=.Arrived,goal=second.at}
     status,_=offer_act(&a,1,{entity=e},10,0)
     testing.expect(t,status==.Success && ai.reserve_used_count(ctx.reservations,smart_key(second),0)==1)
+}
+
+// Opt in with -define:MIRAI_BENCH=true. Half addressed, half local broadcasts.
+@(test)
+bench_hearing :: proc(t:^testing.T) {
+    if !#config(MIRAI_BENCH,false) {return}
+    f:Sight_World
+    behavior_fixture(t,&f)
+    listeners:[1000]core.Entity
+    for &e,i in listeners {
+        e=placed(&f,{f32(i%10)*8,f32(i/10%10)*8,f32(i/100)*8})
+        core.add(&f.perceivers,e,PERCEIVER_DEFAULT)
+    }
+    emissions:[200]Noise
+    for &n,i in emissions {
+        n.maker=core.create(&f.entities)
+        n.loudness=9
+        n.position={f32(i%10)*8,f32(i/10%10)*8,f32(i/20)*8}
+        if i%2==0 {n.listener=listeners[i*5]}
+    }
+    sight_tick(&f,0)
+    for n in emissions {noise(&f.noises,n)}
+    sight_tick(&f,0.1)
+    for n in emissions {noise(&f.noises,n)}
+    start:=time.tick_now()
+    sight_tick(&f,0.2)
+    elapsed:=time.tick_since(start)
+    fmt.printf("CPU 1000 listeners x 200 noises: %v (%d remembering)\n",elapsed,f.turns.remembering)
+    testing.expect(t,f.turns.remembering>=100 && f.problems.count==0)
+}
+
+// The reference visits the queue in order, including more subjects than memory can hold.
+@(test)
+indexed_hearing_matches_queue_order_and_reuses_storage :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    f:Sight_World
+    behavior_fixture(t,&f)
+    listeners:[4]core.Entity
+    for &e,i in listeners {
+        e=placed(&f,{0,f32(i)*16,0})
+        p:=PERCEIVER_DEFAULT
+        p.hearing=f32(i)
+        p.notices=1<<1
+        core.add(&f.perceivers,e,p)
+    }
+    emitted:[80]Noise
+    for &n,i in emitted {
+        n.maker=core.create(&f.entities)
+        n.position={0,f32(i%5)*16,0}
+        n.loudness=f32(i%3)*8
+        n.age=u32(i%4)
+        if i%3==0 {n.listener=listeners[i%len(listeners)]}
+        if i%7==0 {n.team=Team(2)}
+        if i%11==0 {n.listener=core.Entity(u64(listeners[0])+(1<<32))}
+    }
+    sight_tick(&f,0)
+    for n in emitted {noise(&f.noises,n)}
+    sight_tick(&f,1)
+    event:=0
+    for e,row in f.perceivers.entities {
+        p:=f.perceivers.values[row]
+        at,_:=core.get(&f.worlds,e)
+        expected:ai.Perception_Memory
+        for n in emitted {
+            if n.listener!=core.NONE {
+                if n.listener!=e {continue}
+            } else if n.loudness<=0 || linalg.length(n.position-at.position)>n.loudness*p.hearing {
+                continue
+            }
+            if team,ok:=n.team.?;ok && !noticed(p,team) {continue}
+            at_tick:=60-u64(n.age)
+            if ai.memory_perceive(&expected,u64(n.maker),n.position,.Hearing,0.75,at_tick)==.New {
+                if !testing.expect(t,event<len(f.events.items)) {return}
+                testing.expect_value(t,f.events.items[event],Perception_Event{
+                    kind=.Noticed,perceiver=e,subject=n.maker,sense=.Hearing,position=n.position,
+                })
+                event+=1
+            }
+        }
+        ai.memory_forget(&expected,60,1.0/60,p.forget,nil)
+        testing.expect(t,core.edit(&f.perceptions,e).memory==expected)
+    }
+    testing.expect_value(t,len(f.events.items),event)
+    allocations:=tracker.total_allocation_count
+    for i in 1..=4 {
+        for n in emitted {noise(&f.noises,n)}
+        sight_tick(&f,1+f64(i)/60)
+    }
+    testing.expect_value(t,tracker.total_allocation_count,allocations)
+    testing.expect_value(t,f.problems.count,0)
 }

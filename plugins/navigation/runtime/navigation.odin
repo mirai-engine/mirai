@@ -114,7 +114,7 @@ Navigation_Settings :: struct {
     resident:f32 `mirai:"min=0,unit=m,advanced"`,          // in a run, tiles build only this near a simulation source (Nav_Source sets its own); 0: everywhere
     resident_remove:f32 `mirai:"min=0,unit=m,advanced"`, // 0 or below reach uses 125% of it
     areas:[NAV_AREA_CAPACITY]Nav_Area_Cost `mirai:"trim"`,
-    path_iterations:i32 `mirai:"min=1,section=Agents,advanced"`, // polygons the searches of all agents expand in a tick
+    path_iterations:i32 `mirai:"min=1,section=Agents,advanced"`, // path preparation and search
     avoidance_reach:f32 `mirai:"min=0,unit=m,advanced"`, // agents step aside this near a source; 0: everywhere
 }
 

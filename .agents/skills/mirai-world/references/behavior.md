@@ -57,6 +57,10 @@ before the skip.
 is shared in turns, so many observers see later, never at the cost of the tick. Sight has hysteresis
 at its edges. Memory starts empty after a load.
 
+A `Noise` with a `listener` reaches only that entity, at any distance. Other noises reach observers
+within `loudness * hearing` in three dimensions. Both kinds respect team masks and enter each
+observer’s memory in emission order.
+
 ## Places
 
 - `place_query` scores positions, entities or offers by distance, angle, visibility, path, influence
