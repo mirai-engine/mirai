@@ -134,6 +134,9 @@ origin_from_place :: proc "contextless" (rows:[3][4]f32,place,origin:[3]f32) -> 
     return
 }
 
+// In Lit, a read of Visibility binds the main view's Visible_Cluster buffer at slot
+// and its R32_Uint texture at slot+1. Skip zero ids and nonpositive opaque_depth_at
+// before indexing the buffer with visibility_entry(id) from visibility.slang.
 pass_resource :: gpu.pass_resource
 pass_constants :: gpu.pass_constants
 pass_clear :: gpu.pass_clear

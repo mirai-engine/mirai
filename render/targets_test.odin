@@ -110,6 +110,15 @@ glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
 		targets: Targets
 		p := glass_pass(r, &targets, &plan, c)
 		key := transient_key(&p)
+		testing.expect_value(t, key.lives[.Visibility], plan.lifetime[.Visibility])
+		r.node_uses += {.Visibility}
+		held := transient_key(&p)
+		r.node_uses -= {.Visibility}
+		if .Lit in plan.stages {
+			testing.expect_value(t, held.lives[.Visibility].last, plan.lifetime[.Glass].last)
+		} else {
+			testing.expect_value(t, held, key)
+		}
 		drawn := .Transparency in plan.stages
 		for target in ([]Transient_Target{.Glass_Points, .Glass_Probes, .Composition}) {
 			testing.expectf(t, (key.lives[target].first >= 0) == (drawn && c.layers > 0), "%s: %v", c.name, target)

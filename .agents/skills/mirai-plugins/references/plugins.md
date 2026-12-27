@@ -95,7 +95,7 @@ catalog unread, and the error names it.
 | `spawn`, `spawn_physics` | Where players appear ([spawn points](../../mirai-gameplay/references/control.md#spawn-points)). |
 | `cinematics` | Shots and staged actions ([cinematics](../../mirai-gameplay/references/cinematics.md)). |
 | `ragdoll`, `physics_cache` | [Ragdolls](ragdoll.md) and [recorded geometry](physics-cache.md#recording). |
-| `decals`, `deform`, `cloth`, `hair_fiber`, `monitors`, `portals`, `fog`, `fsr`, `metalfx`, `lens` | [Render plugins](render-plugins.md). |
+| `decals`, `deform`, `cloth`, `hair_fiber`, `monitors`, `portals`, `fog`, `fsr`, `metalfx`, `lens`, `meshblend` | [Render plugins](render-plugins.md). |
 | `previews`, `ui_inspector` | [Animation and sound](previews.md) and [`.ui`](ui-inspector.md) documents. |
 | `echo` | The echo of a bus, given in `Bus_Echoes` ([bus effects](../../mirai-platform/references/audio.md#buses)). |
 | `paint` | Vertex colors per entity ([paint](#paint)). |

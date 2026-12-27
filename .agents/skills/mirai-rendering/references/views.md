@@ -165,6 +165,10 @@ from `scene.slang` to recover signed metres, zero for sky. Decode each texel bef
 private copy for hardware tests, shared by all such draws in that view. When a temporal
 provider needs the dominant sheet in `Depth`, that copy keeps the surface behind it available
 as `Opaque_Depth` after the sheet replaces hardware Z.
+A `Lit` node can read `Visibility`. Binding it at slot n also takes n+1. The first holds
+the main view's `StructuredBuffer<Visible_Cluster>` and the second its `Texture2D<uint>`.
+Skip zero ids, nested views and nonpositive opaque depths before using
+`visible[visibility_entry(id)].instance` from `visibility.slang`.
 Bindings must match the declaration of the node, including `Media` for `pass_media`.
 A node, custom pass or inspection that traces scene rays declares a read of `.Ray_Scene`.
 The renderer binds the ray structures automatically. Do not call `pass_resource` for them.

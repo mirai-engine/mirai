@@ -188,6 +188,20 @@ Apple's temporal scaler, macOS only and without Xcode. Offered where the device 
 the default; `MIRAI_METALFX=0` hides it. A cut, a failed frame or a change of light units resets it.
 When it cannot run, the renderer shows the current image, resampled if needed.
 
+## Meshblend
+
+Enable `meshblend` and add `Mesh_Blend` to a mesh or its parent. One side of a contact is
+enough. The default width is 0.15 m. Two positive widths use the smaller one. A disabled
+marker stops inheritance, so only the other side can supply a width. The nearest authored
+entity groups generated pieces, terrain chunks and batch instances to prevent internal seams.
+
+`Mesh_Blend_Settings` controls world-space noise and its scale relative to the width.
+`min_pixels` sets a target width at 1080p and `max_widen` caps the distance compensation.
+The `Lit` node finds nearby groups from visibility and opaque depth, then gathers and applies
+HDR color in separate dispatches over tiles near contacts. It runs before glass and temporal
+resolve, skips sky and nested views, and leaves shading inputs, motion and depth unchanged.
+Only visible neighbors contribute. No marker means no node or GPU buffers.
+
 ## Lens
 
 `Lens_Volume` blends numbers by weight and toggles at half; on the entity of a camera, as a
@@ -207,7 +221,8 @@ frame).
 
 ## Verification
 
-- CPU: `mirai test plugins/cloth/editor --no-gpu`, `mirai test plugins/lens/runtime --no-gpu`,
+- CPU: `mirai test --no-gpu plugins/meshblend/runtime`,
+  `mirai test plugins/cloth/editor --no-gpu`, `mirai test plugins/lens/runtime --no-gpu`,
   `mirai test plugins/portals/runtime --no-gpu`, `mirai test cook/shaders --no-gpu`.
 - GPU (`MIRAI_VALIDATION=1`): `mirai test plugins/cloth/runtime`,
   `mirai test plugins/hair_fiber/runtime`.

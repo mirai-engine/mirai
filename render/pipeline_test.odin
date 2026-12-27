@@ -625,6 +625,10 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 	Case :: struct {stage: Frame_Stage, use: Render_Use, valid: bool}
 	cases := [?]Case{
 		{.Lit, {resource = .Opaque_Depth}, true},
+		{.Lit, {resource = .Visibility}, true},
+		{.Lit, {resource = .Visibility, access = .Write}, false},
+		{.Lit, {resource = .Visibility, previous = true}, false},
+		{.Blended, {resource = .Visibility}, false},
 		{.Lit, {resource = .Shadow_Atlas}, true},
 		{.Simulate, {resource = .Ray_Scene}, true},
 		{.Lit, {resource = .Ray_Scene}, true},

@@ -220,6 +220,8 @@ node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []
 		#partial switch use.resource {
 		case .Ray_Scene:
 			valid = use.access == .Read && !use.previous && stage != .Geometry
+		case .Visibility:
+			valid = stage == .Lit && use.access == .Read && !use.previous
 		case .Depth:
 			valid = !use.previous && (use.access == .Read || stage == .Lit)
 		case .Normal, .Motion:
@@ -830,6 +832,13 @@ pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, prev
 	t, dummy := p.t, p.r.dummy_texture
 	texture: rhi.Texture
 	#partial switch resource {
+	case .Visibility:
+		// Nested pixels refer to other lists. Check signed opaque depth before indexing.
+		next, fits := pass_slot(s, slot + 1)
+		if !fits || mip >= 0 || t.visibility == 0 || p.r.scene.visible_buffer == 0 {return false}
+		rhi.cmd_bind_buffer(p.cmd, binding, p.r.scene.visible_buffer)
+		rhi.cmd_bind_texture(p.cmd, next, t.visibility)
+		return true
 	case .Depth:        texture = t.opaque_depth if s.stage == .Effect else t.depth
 	case .Normal:       texture = t.normal
 	case .Motion:       texture = t.motion

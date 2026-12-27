@@ -181,6 +181,10 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	if (.Direct in r.node_uses || .Direct in plan.custom_uses) {
 		key.lives[.Direct].last = max(key.lives[.Direct].last, plan.output)
 	}
+	// Lit nodes can run again in Transparency, in front of glass.
+	if .Visibility in r.node_uses && .Lit in plan.stages {
+		key.lives[.Visibility].last = max(key.lives[.Visibility].last, plan.lifetime[.Glass].last)
+	}
 	return
 }
 
