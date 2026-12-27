@@ -737,7 +737,7 @@ app_draw :: proc(app:^App,window:platform.Window_Frame,on_demand:bool) -> bool {
         panels=extras.panels[:extras.panel_count],debug=extras.debug[:extras.debug_count],
         ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
         probes=extras.probes[:extras.probe_count],texture_writes=extras.texture_writes[:extras.texture_write_count],
-        output=app.output,ui_only=app.ui_only,
+        output=app.output,ui_only=app.ui_only,urgent_geometry=assets_load_urgent(app.assets),
         on_demand=on_demand && !window.resized && !window.focus_gained && !window.exposed && app_pending(app)=={},
         refresh_hz=app.platform.window.refresh_hz if app.platform!=nil else 0,
     })
@@ -799,7 +799,8 @@ app_ui_texture_capture :: proc(app:^App,draw:render.Ui_Texture_Draw,allocator:=c
     r:=app.renderer
     if r==nil {return}
     draws:=[1]render.Ui_Texture_Draw{draw}
-    if !render.renderer_frame(r,{offscreen=true,ui_only=true,ui_textures=draws[:],time=app.time}) {return}
+    if !render.renderer_frame(r,{offscreen=true,ui_only=true,ui_textures=draws[:],time=app.time,
+        urgent_geometry=assets_load_urgent(app.assets)}) {return}
     return render.ui_texture_capture(r,draw.texture,allocator)
 }
 
@@ -1100,6 +1101,7 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
             ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
             texture_writes=extras.texture_writes[:extras.texture_write_count],
             offscreen=true,streamed=wait>0,settle_gi=wait>0,detail=app.detail,
+            urgent_geometry=assets_load_urgent(app.assets),
         }
         seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=frame==0,rect={0,0,size.x,size.y},texture=texture,inspection=app.inspection,wide=wide!=nil?.Scene:.None}}
         if alone {desc.ui,desc.views,desc.panels,desc.debug=nil,seen[:],nil,debug}
@@ -1215,7 +1217,8 @@ app_world_draw :: proc(app:^App,world,editor:rawptr,texture:render.Texture_Handl
         offscreen_origin(app,ref)
         run_phase(app,.Game,.Render,{.Render},world,nil)
         seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=cut && frame==0,rect={0,0,size.x,size.y},texture=texture}}
-        drawn=render.renderer_frame(r,{camera=app.camera,camera_cut=cut && frame==0,time=app.time+f32(frame)*max(dt,0),views=seen[:],texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true})
+        drawn=render.renderer_frame(r,{camera=app.camera,camera_cut=cut && frame==0,time=app.time+f32(frame)*max(dt,0),views=seen[:],texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,
+            urgent_geometry=assets_load_urgent(app.assets)})
         extras.layer_count,extras.panel_count,extras.debug_count=0,0,0
         clear(&extras.instances)
         extras.ui_texture_count,extras.effect_view_count,extras.probe_count,extras.texture_write_count=0,0,0,0

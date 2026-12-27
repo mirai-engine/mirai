@@ -77,6 +77,7 @@ Geometry_Uploads :: struct {
 	next:           int, // first slot to try on the next turn
 	serial:         u64,
 	waiting:        bool, // generated geometry still needs a slot
+	urgent:         bool, // this frame can spend the full transfer budget on mesh decode and builds
 	textures_spent: u64, // of UPLOAD_FRAME_BYTES, what the levels of textures took in the frame being recorded
 }
 
@@ -333,6 +334,7 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 	render_zone(r, "deferred fill")
 	s := &r.scene
 	first := s.uploads.next
+	limited := frame && !s.uploads.urgent
 	decode, built := u32(BLAS_DECODE_TRIANGLES), u32(0)
 	// A refinement added during publication may have filled an earlier hole.
 	for i in 0..<2 * GEOMETRY_UPLOADS {
@@ -341,7 +343,7 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 		if !e.active || e.done || e.draw != (i < GEOMETRY_UPLOADS) {continue}
 		m := &s.meshes[e.request.mesh]
 		triangles: u32
-		if frame && e.inputs {
+		if limited && e.inputs {
 			for ray in m.rays[:m.ray_count] {triangles += ray.input_indices / 3}
 			if !build_fits(built, triangles) {return spent, true}
 		}
@@ -350,7 +352,7 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 			_, element := upload_range_bytes(range)
 			reach := u32(clamp(held[range.pool] - int(range.first), 0, int(range.count)))
 			count := u32(min(u64(reach - min(e.sent, reach)), (budget - spent) / element))
-			if frame && range.fill == .Inputs && range.pool == .Vertex && range.filled < range.count {
+			if limited && range.fill == .Inputs && range.pool == .Vertex && range.filled < range.count {
 				// A partial copy can already have decoded the last triangle.
 				cost := decode_cost(m)
 				ready := range.filled - e.sent
@@ -504,9 +506,10 @@ upload_pool_bytes :: proc(s: ^Scene_State, pool: Mesh_Pool, first, count: u32) -
 // can displace an older turn. The frame has not prepared any view, pose,
 // shadow or batch yet. The upload still owns the source until submission.
 @(private)
-geometry_uploads_install :: proc(r: ^Renderer) {
+geometry_uploads_install :: proc(r: ^Renderer, urgent := false) {
 	geometry_uploads_retire(r)
 	s := &r.scene
+	s.uploads.urgent = urgent
 	if !geometry_uploads_left(s) {return}
 	room := u64(UPLOAD_FRAME_BYTES)
 	for &level in r.textures.residency.uploads {
@@ -559,7 +562,7 @@ geometry_first_draw :: proc(r: ^Renderer, budget: u64) {
 		mesh := u32(e.request.mesh)
 		bytes := first_draw_bytes(r, e) if room > 0 else 0
 		triangles, cost: u32
-		if r.hardware_rt && bytes > 0 {
+		if r.hardware_rt && bytes > 0 && !s.uploads.urgent {
 			m := &s.meshes[mesh]
 			triangles = m.rays[ray_cut_always(m^)].table_count
 			if !e.inputs {cost = triangles * decode_cost(m)}

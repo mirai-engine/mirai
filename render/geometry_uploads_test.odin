@@ -523,15 +523,21 @@ streamed_inputs_with_workers_resume_with_exact_corners :: proc(t: ^testing.T) {
 	limit :: BLAS_DECODE_TRIANGLES / STREAM_DECODE_COST
 	triangles, frames := u32(0), 0
 	for !e.done && frames < 100 {
+		geometry_uploads_install(r, urgent = frames == 2)
 		budget := u64(UPLOAD_FRAME_BYTES)
 		if frames == 0 {budget = 37 * 4} // split a triangle between copies
+		if frames == 2 {budget = 2 * limit * 9 * 4}
 		if !testing.expect(t, uploads_frame(t, r, budget, uploads_held(s), &sent)) {return}
 		filled := u32(0)
 		for range in e.ranges[:e.count] {
 			if range.fill == .Inputs && range.pool == .Vertex {filled += range.filled / 9}
 		}
-		testing.expect(t, filled - triangles <= limit)
-		if frames == 1 {testing.expect_value(t, filled - triangles, u32(limit))}
+		if frames == 2 {
+			testing.expect_value(t, filled - triangles, u32(2 * limit))
+		} else {
+			testing.expect(t, filled - triangles <= limit)
+			if frames == 1 || frames == 3 {testing.expect_value(t, filled - triangles, u32(limit))}
+		}
 		triangles = filled
 		frames += 1
 	}
@@ -581,15 +587,25 @@ generated_geometry_shares_the_upload_and_build_budgets :: proc(t: ^testing.T) {
 	geometry_first_draw(r, partial)
 	uploads_frame(t, r, partial, uploads_held(s), &total)
 	testing.expect(t, !first.done && total == partial && inputs_queued(s, u32(meshes[0])))
-	for frame in 0..<COUNT {
-		geometry_uploads_install(r)
+	for frame in 0..<COUNT - 1 {
+		// The final pair can be reserved and built together only on a waiting scene's turn.
+		urgent := frame == COUNT - 2
+		geometry_uploads_install(r, urgent = urgent)
 		geometry_blas_inputs(r, true)
 		visible := 0
 		for mesh in meshes {if !mesh_pending(s, u32(mesh)) {visible += 1}}
-		testing.expect(t, visible == frame || visible == frame + 1)
+		if urgent {
+			testing.expect_value(t, visible, COUNT)
+		} else {
+			testing.expect(t, visible == frame || visible == frame + 1)
+		}
 		sent: u64
 		if !testing.expect(t, uploads_frame(t, r, UPLOAD_FRAME_BYTES, uploads_held(s), &sent)) {return}
-		testing.expect(t, sent == bytes || sent == bytes - partial)
+		if urgent {
+			testing.expect_value(t, sent, 2 * bytes)
+		} else {
+			testing.expect(t, sent == bytes || sent == bytes - partial)
+		}
 		total += sent
 		builds := 0
 		for mesh in meshes {
@@ -599,7 +615,7 @@ generated_geometry_shares_the_upload_and_build_budgets :: proc(t: ^testing.T) {
 			ray.blas = 1 // stand in for a successful native build
 			builds += 1
 		}
-		testing.expect_value(t, builds, 1)
+		testing.expect_value(t, builds, 2 if urgent else 1)
 		geometry_uploads_retire(r)
 		blas_inputs_release(r)
 	}

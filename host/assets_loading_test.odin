@@ -74,13 +74,15 @@ a_load_with_the_whole_frame_takes_more_than_a_shared_part :: proc(t:^testing.T) 
     a:Assets
     load:=assets_load_open(&a)
     shared:=assets_load_share(&a,1,load)
+    testing.expect(t,!assets_load_urgent(&a) && !assets_load_urgent(nil))
     assets_load_whole(&a,load)
     whole:=assets_load_share(&a,2,load)
-    testing.expect(t,whole.seconds>shared.seconds*10 && whole.bytes==LOAD_FRAME_BYTES)
+    testing.expect(t,assets_load_urgent(&a) && whole.seconds>shared.seconds*10 && whole.bytes==LOAD_FRAME_BYTES)
     // What it took of the frame counts.
     assets_load_spend(&a,LOAD_WHOLE_FRAME_SECONDS,0)
     testing.expect_value(t,assets_load_share(&a,2,load).seconds,0)
     assets_load_close(&a,load)
+    testing.expect(t,!assets_load_urgent(&a))
     testing.expect_value(t,a.loads.whole,0)
 }
 
@@ -93,9 +95,11 @@ what_arrives_for_a_scene_not_resident_has_the_frames :: proc(t:^testing.T) {
     stream,other:=assets_load_open(&a),assets_load_open(&a)
     shared:=assets_load_share(&a,1,stream)
     assets_load_follow(&a,stream,true)
+    testing.expect(t,assets_load_urgent(&a))
     whole:=assets_load_share(&a,2,stream)
     testing.expect(t,whole.seconds>shared.seconds*10,"a scene that waits takes far more than its part")
     assets_load_follow(&a,stream,false)
+    testing.expect(t,!assets_load_urgent(&a))
     testing.expect_value(t,assets_load_share(&a,3,stream).seconds,shared.seconds)
     // Another load that has them keeps them.
     assets_load_whole(&a,other)

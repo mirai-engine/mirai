@@ -3534,6 +3534,7 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, tr
 	posed := poses_record(r, cmd, frame, trace)
 	base.profile_end(zone)
 	if !posed {return false}
+	rhi.cmd_timestamp(cmd, "scene tables")
 	// What the frame's transient memory has no room for stays dirty and goes
 	// with the next frame: the GPU never falls behind the scene unnoticed.
 	if s.active_programs_dirty || s.materials_dirty || len(s.material_ranges) > 0 || s.instances_dirty || s.batch.changed {

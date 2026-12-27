@@ -1767,17 +1767,17 @@ pose_instance_box :: proc(s: ^Scene_State, index: u32) -> bool {
 	return true
 }
 
-// The side planes of a view, padded by one pixel for jitter and rounding.
-// No depth cutoff here. The ordinary pose test handles reach and casts.
+// Pad the sides by one pixel for jitter. Keep the view depth for the sun
+// extrusion, except the placeholder far plane of an unbounded orthographic view.
 @(private)
-pose_side_planes :: proc(cam: Camera, t: ^Targets) -> mm.Frustum {
+pose_frustum :: proc(cam: Camera, t: ^Targets) -> mm.Frustum {
 	if cam.projection == .Custom || t == nil || t.full_width == 0 || t.full_height == 0 {return {}}
 	view, proj, _ := camera_matrices(cam, f32(t.full_width) / f32(t.full_height))
 	for axis, i in ([2]u32{t.width, t.height}) {
 		proj[i, i] *= f32(axis) / (f32(axis) + 2)
 	}
 	f := transmute(mm.Frustum)frustum_from_eye(proj * matrix_from_eye(view), cam.position)
-	f.planes[.Far], f.planes[.Near] = {}, {}
+	if cam.far <= 0 {f.planes[.Far] = {}}
 	return f
 }
 
@@ -1794,16 +1794,16 @@ frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + T
 		if len(sides) > 0 {
 			if view.texture == 0 {
 				target := &r.main.targets if r.view_count == 0 else &r.views[slot-1].targets
-				sides[count] = pose_side_planes(view.camera, target)
+				sides[count] = pose_frustum(view.camera, target)
 			} else if state := texture_view_find(r, view.texture); state != nil {
-				sides[count] = pose_side_planes(view.camera, &state.targets)
+				sides[count] = pose_frustum(view.camera, &state.targets)
 			}
 		}
 		cams[count] = view.camera; count += 1
 		window ||= view.texture == 0
 	}
 	if !window && !(frame.offscreen && count > 0) {
-		if len(sides) > 0 {sides[count] = pose_side_planes(frame.camera, &r.main.targets)}
+		if len(sides) > 0 {sides[count] = pose_frustum(frame.camera, &r.main.targets)}
 		cams[count] = frame.camera; count += 1
 	}
 	if frame.detail.on {cams[count] = frame.detail.camera; count += 1}

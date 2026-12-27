@@ -538,7 +538,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     started:=time.tick_now()
     zone:=render_zone_begin(r,"uploads arrived")
     texture_uploads_install(r)
-    geometry_uploads_install(r)
+    geometry_uploads_install(r, frame.urgent_geometry)
     residency_refresh(r)
     base.profile_end(zone)
     zone=render_zone_begin(r,"programs")

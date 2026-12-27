@@ -208,7 +208,7 @@ a_sway_keeps_its_rays_and_boxes_and_moves_in_range_even_without_wind :: proc(t: 
 		p.external_read = false
 		eyes[1] = away
 		eyes[1].forward.z = -1
-		sides[1] = pose_side_planes(eyes[1], &r.main.targets)
+		sides[1] = pose_frustum(eyes[1], &r.main.targets)
 		testing.expect(t, pose_active_in_frame(r, p, frame, eyes[:2], sides[:]), "visible to the second eye")
 	}
 	r.settings.deformation_distance = 30
@@ -503,6 +503,24 @@ skin_dispatch_follows_views_and_deformation_distance :: proc(t: ^testing.T) {
 	// Above the view along the light direction, it can still cast into the view.
 	below := near
 	below.position.y = -10
+	testing.expect_value(t, poses_prepare(r, {camera = below}, true), 1)
+	short := below
+	short.far = 2
+	testing.expect_value(t, poses_prepare(r, {camera = short}, true), 0)
+	// A shadow can still reach back across the far plane along the light.
+	sun.direction = {0, 10, -4}
+	scene_set_environment(r, sun, {})
+	testing.expect_value(t, poses_prepare(r, {camera = short}, true), 1)
+	sun.direction = {0, 1, 0}
+	sun.shadowless = true
+	scene_set_environment(r, sun, {})
+	for cam in ([3]Camera{below, far, below}) {
+		testing.expect_value(t, poses_prepare(r, {camera = cam}, true), 0)
+		testing.expect(t, !p.active_frame && p.gated && !p.trace)
+	}
+	testing.expect_value(t, poses_prepare(r, {camera = near}, true), 1)
+	sun.shadowless = false
+	scene_set_environment(r, sun, {})
 	testing.expect_value(t, poses_prepare(r, {camera = below}, true), 1)
 	desc.shadowless = true
 	testing.expect(t, scene_update(r, 0, {desc}))

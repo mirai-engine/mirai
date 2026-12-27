@@ -51,6 +51,9 @@ assets_load_close :: proc(a:^Assets,load:u64) {
 // The load has the frames to itself until it closes.
 assets_load_whole :: proc(a:^Assets,load:u64) {a.loads.whole=load}
 
+@(private)
+assets_load_urgent :: proc(a:^Assets) -> bool {return a!=nil && a.loads.whole!=0}
+
 // The load has the frames while what it gives is what a screen waits for
 // (wanted), unless another has them; it gives them back once it is not.
 assets_load_follow :: proc(a:^Assets,load:u64,wanted:bool) {
