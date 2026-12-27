@@ -238,6 +238,34 @@ Bone_Job :: struct {
 #assert(offset_of(Bone_Job,pad0)==120)
 #assert(offset_of(Bone_Job,pad1)==124)
 
+Particle_Cull_Params :: struct {
+    mode:u32,
+    emitters:u32,
+    count:u32,
+    parity:u32,
+    step:u32,
+    last:u32,
+    pad0:u32,
+    pad1:u32,
+    program:u32,
+    first:u32,
+    emitter_first:u32,
+    fields:u32,
+}
+#assert(size_of(Particle_Cull_Params)==48)
+#assert(offset_of(Particle_Cull_Params,mode)==0)
+#assert(offset_of(Particle_Cull_Params,emitters)==4)
+#assert(offset_of(Particle_Cull_Params,count)==8)
+#assert(offset_of(Particle_Cull_Params,parity)==12)
+#assert(offset_of(Particle_Cull_Params,step)==16)
+#assert(offset_of(Particle_Cull_Params,last)==20)
+#assert(offset_of(Particle_Cull_Params,pad0)==24)
+#assert(offset_of(Particle_Cull_Params,pad1)==28)
+#assert(offset_of(Particle_Cull_Params,program)==32)
+#assert(offset_of(Particle_Cull_Params,first)==36)
+#assert(offset_of(Particle_Cull_Params,emitter_first)==40)
+#assert(offset_of(Particle_Cull_Params,fields)==44)
+
 Copy_Params :: struct {
     count:u32,
     stride:u32,
@@ -607,6 +635,21 @@ SLOT_PARTICLE_BONES_SKIN_JOINTS :: 7 // StructuredBuffer
 particle_bones_upload_skin_joints :: proc(pass:^mirai_render.Pass,rows:[]Skin_Joint) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_BONES_SKIN_JOINTS,raw_data(rows),len(rows)*size_of(Skin_Joint))}
 SLOT_PARTICLE_BONES_BONE_JOBS :: 8 // StructuredBuffer
 particle_bones_upload_bone_jobs :: proc(pass:^mirai_render.Pass,rows:[]Bone_Job) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_BONES_BONE_JOBS,raw_data(rows),len(rows)*size_of(Bone_Job))}
+
+// particle_cull.comp.slang
+particle_cull_params :: proc(pass:^mirai_render.Pass,params:Particle_Cull_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_PARTICLE_CULL_PARTICLES :: 0 // RWStructuredBuffer
+SLOT_PARTICLE_CULL_PARTICLE_EMITTERS :: 1 // StructuredBuffer
+particle_cull_upload_particle_emitters :: proc(pass:^mirai_render.Pass,rows:[]Particle_Emitter) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_CULL_PARTICLE_EMITTERS,raw_data(rows),len(rows)*size_of(Particle_Emitter))}
+SLOT_PARTICLE_CULL_PARTICLE_STATES :: 2 // RWStructuredBuffer
+SLOT_PARTICLE_CULL_PARTICLE_LISTS :: 3 // RWStructuredBuffer
+SLOT_PARTICLE_CULL_PARTICLE_FRAME :: 4 // ByteAddressBuffer
+SLOT_PARTICLE_CULL_PARTICLE_QUEUE :: 5 // RWStructuredBuffer
+SLOT_PARTICLE_CULL_PARTICLE_WORLD_BYTES :: 6 // RWByteAddressBuffer
+SLOT_PARTICLE_CULL_PARTICLE_DATA :: 9 // RWByteAddressBuffer
 
 // particle_data_copy.comp.slang
 particle_data_copy_params :: proc(pass:^mirai_render.Pass,params:Copy_Params) -> bool {
