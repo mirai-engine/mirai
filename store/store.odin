@@ -9,7 +9,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:std/base"
+import "kai:std/base"
 
 // A content-addressed store of the machine. Chunks live in append-only packs,
 // each appended only by the writer that made it; an object is a tree of chunks
@@ -256,7 +256,7 @@ layout_open :: proc(root:string,local:bool) -> Error {
     if error==.Unsupported_Layout && local {
         archived:string
         archived=layout_archive(root) or_return
-        fmt.eprintfln("mirai: resetting incompatible local store %s (previous store at %s)",root,archived)
+        fmt.eprintfln("kai: resetting incompatible local store %s (previous store at %s)",root,archived)
         folder_make(root) or_return
         fresh,error=true,.None
     }

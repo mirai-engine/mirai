@@ -154,8 +154,8 @@ The server introduces the ends (`kai/hub/sessions.odin`) and `mirai:net` carries
 - Keys hold the engine and format versions, and the host only in `Native` (`target_key`: arch, OS,
   ABI and compiler flags). Meshes and textures cook to the same format everywhere. GPU block
   encoders may differ in bits; the first write wins.
-- The hub introduces LAN peers first (same observed IP), then WAN if `MIRAI_DDC_WAN=1`.
-  `MIRAI_DDC_METERED=1` or `MIRAI_DDC_NO_SERVE=1` stop serving. Producers must be members with
+- The hub introduces LAN peers first (same observed IP), then WAN if `KAI_DDC_WAN=1`.
+  `KAI_DDC_METERED=1` or `KAI_DDC_NO_SERVE=1` stop serving. Producers must be members with
   writer rights or bear a valid cache-write token.
 
 ## With the server away

@@ -5,9 +5,9 @@ import "core:mem"
 import "core:slice"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // How history moves between a machine's store and a server's. A machine
 // always holds every commit and folder of what it pulled (so log, diff of

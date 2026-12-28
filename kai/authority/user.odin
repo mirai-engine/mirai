@@ -3,7 +3,7 @@ package authority
 import "base:runtime"
 import "core:crypto"
 import "core:strings"
-import "mirai:kai"
+import "kai:kai"
 
 Device :: struct {key:kai.Key,name:string,added_at:i64,revoked:bool}
 Passkey :: struct {id,public_key:[]u8,sign_count:u32,name:string,added_at:i64}

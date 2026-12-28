@@ -2,7 +2,7 @@ package store
 
 import "base:runtime"
 import "core:sync"
-import "mirai:std/compressor/data"
+import "kai:std/compressor/data"
 
 // Persistent frame codec ids. Retired ids stay unassigned (5 is retired).
 CODEC_NONE :: 0

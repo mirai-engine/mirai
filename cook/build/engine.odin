@@ -162,7 +162,7 @@ engine_libraries :: proc(mode:Engine_Mode,allocator:=context.allocator) -> []Eng
 // Changes when what declare writes changes, so that binaries built by an
 // earlier version are built again.
 @(private)
-DECLARE_VERSION :: 13
+DECLARE_VERSION :: 14
 
 // The collection a stage is compiled as (Declare_Desc.staged): of the engine, and of a plugin library.
 @(private)
@@ -172,7 +172,7 @@ Engine_Paths :: struct {
     root:string,                      // of the engine
     mode:Engine_Mode,                 // of the binaries there: the one asked for, but in an installed engine
     folder:string,
-    decl:string,                      // the collection "mirai" of a project
+    decl:string,                      // the packages of the engine a project sees (ENGINE_COLLECTIONS)
     declared:string,                  // what each declaration is with what it reaches (declared.odin)
     stage:string,
     work:string,                      // what the compilers say while a build runs
@@ -579,8 +579,8 @@ engine_reach :: proc(root:string,libraries:[]Engine_Library,only:[]bool=nil,pars
             for file in files {
                 for imp in file.imports {
                     literal:=strings.trim(imp.fullpath,"\"`")
-                    if !strings.has_prefix(literal,ENGINE_COLLECTION) {continue}
-                    if other,found:=engine_package_index(literal[len(ENGINE_COLLECTION):]);found && other<index {row[other]=true}
+                    path:=engine_import(literal) or_continue
+                    if other,found:=engine_package_index(path);found && other<index {row[other]=true}
                 }
             }
             if only!=nil {continue}
@@ -974,7 +974,9 @@ engine_library_command :: proc(compiler:string,paths:Engine_Paths,library:Engine
     output:string,links_libraries:bool,mode:Engine_Mode,flags:[]string) -> []string {
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,compiler,"build",project.path(paths.stage,engine_library_entry(library,context.temp_allocator),allocator=context.temp_allocator),"-build-mode:dll")
-    append(&command,fmt.tprintf("-collection:mirai=%s",paths.decl),fmt.tprintf("-collection:%s=%s",STAGE_COLLECTION,paths.stage),fmt.tprintf("-out:%s",output))
+    collections:=engine_collection_flags(paths.decl,context.temp_allocator)
+    append(&command,..collections[:])
+    append(&command,fmt.tprintf("-collection:%s=%s",STAGE_COLLECTION,paths.stage),fmt.tprintf("-out:%s",output))
     append(&command,..flags)
     append(&command,"-json-errors")
     // A library finds the ones it links beside it, whatever loads it. The many
@@ -994,8 +996,10 @@ engine_program_command :: proc(compiler:string,paths:Engine_Paths,program:Engine
     output:string,flags:[]string) -> []string {
     folder:=project.path(paths.folder,"programs",program.package_name,allocator=context.temp_allocator)
     command:=make([dynamic]string,context.temp_allocator)
-    append(&command,compiler,"build",folder,fmt.tprintf("-collection:mirai=%s",paths.decl),
-        fmt.tprintf("-out:%s",output))
+    collections:=engine_collection_flags(paths.decl,context.temp_allocator)
+    append(&command,compiler,"build",folder)
+    append(&command,..collections[:])
+    append(&command,fmt.tprintf("-out:%s",output))
     append(&command,..flags)
     append(&command,"-json-errors")
     // The program of the editor has the name of its library, and so would their PDBs.
@@ -1144,8 +1148,36 @@ engine_stamp_write :: proc(file:string,stamp:Engine_Stamp,libraries:[]Engine_Lib
     return os.write_entire_file(file,fmt.tprintf("%d %x %x%s",stamp.declares,stamp.programs,stamp.programs_against,strings.to_string(b)))
 }
 
+// The collections of the packages of the engine, both at its root: the copy of
+// Kai (kai.lock) is as its own repository has it, whose packages import each
+// other as kai:.
 @(private)
-ENGINE_COLLECTION :: "mirai:"
+ENGINE_COLLECTIONS :: [2]string{"mirai:","kai:"}
+
+// The flags that give the compiler the packages of the engine at root.
+engine_collection_flags :: proc(root:string,allocator:=context.allocator) -> (flags:[len(ENGINE_COLLECTIONS)]string) {
+    for collection,at in ENGINE_COLLECTIONS {
+        flags[at]=strings.concatenate({"-collection:",collection[:len(collection)-1],"=",root},allocator)
+    }
+    return
+}
+
+// The package of the engine an import names; false for one of another collection.
+@(private)
+engine_import :: proc(literal:string) -> (path:string,ok:bool) {
+    for collection in ENGINE_COLLECTIONS {
+        if strings.has_prefix(literal,collection) {return literal[len(collection):],true}
+    }
+    return
+}
+
+// An import as the build names it: a package of the engine as mirai:, whoever imports it.
+@(private)
+import_canonical :: proc(literal:string,allocator:=context.temp_allocator) -> string {
+    path,ok:=engine_import(literal)
+    if !ok || strings.has_prefix(literal,ENGINE_COLLECTIONS[0]) {return literal}
+    return strings.concatenate({ENGINE_COLLECTIONS[0],path},allocator)
+}
 
 // -o and the attributes, the same for every binary of the engine and every
 // library of a project: the layouts of what they share follow from them.

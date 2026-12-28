@@ -2,10 +2,10 @@ package hub
 
 import "core:mem"
 import "core:sync"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
-import "mirai:transport"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
+import "kai:transport"
 
 // The live sessions of the editor, as the server knows them: in memory alone,
 // each on the slot of the watching connection of its host, so it ends with

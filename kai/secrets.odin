@@ -2,7 +2,7 @@ package kai
 
 import "core:slice"
 import "core:strings"
-import "mirai:store"
+import "kai:store"
 
 // Names like those of keys and credentials, as a list of patterns
 // (ignore_parse): what a public repository refuses to take. The list a

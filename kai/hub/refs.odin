@@ -7,9 +7,9 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // What the server answers of its authority: a team, its members,
 // repositories, invites and tokens, where a repository's refs are and who
@@ -302,7 +302,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
                     if read {held,fe=kai.tree_entry(&k.s,tree,path)}
                     if !read || fe!=.None {return refuse(se,id,.Failed,"a commit of main does not read on the server")}
                 }
-                if held.address!=base {return refuse(se,id,.Stale,fmt.tprintf("%s is another version in %s than on this machine: "+kai.PROGRAM+" pull takes it, then lock it again",path,kai.BRANCH_DEFAULT))}
+                if held.address!=base {return refuse(se,id,.Stale,fmt.tprintf("%s is another version in %s than on this machine: kai pull takes it, then lock it again",path,kai.BRANCH_DEFAULT))}
             }
             if stands,e=authority.lock_set(b,repo,se.key,h,now,force==1,main);e!=.Moved {break}
         }
@@ -448,7 +448,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
             } else {
                 stands:authority.Lock
                 out.held,e=move_forward(se,k,&refs,name,expect,target,now,&stands)
-                if e==.Diverged {return refuse(se,id,.Diverged,fmt.tprintf("%s is at a commit this one does not come from, and a shared branch only moves forward: "+kai.PROGRAM+" pull takes it, then push again. "+kai.PROGRAM+" restore and a push take it back to how it was",name))}
+                if e==.Diverged {return refuse(se,id,.Diverged,fmt.tprintf("%s is at a commit this one does not come from, and a shared branch only moves forward: kai pull takes it, then push again. kai restore and a push take it back to how it was",name))}
                 if e==.Locked {return refuse_locked(se,id,&stands)}
                 // Where it is goes back: its mover pulls it.
                 if e==.Moved {e=.None}

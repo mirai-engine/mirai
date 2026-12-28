@@ -2,9 +2,9 @@ package hub
 
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 @(private)
 proposal_answer :: proc(se:^Caller,id:u32,bytes:[]u8) -> bool {

@@ -182,7 +182,7 @@ kai_request_run :: proc(q:^Kai_Request) {
     opened:=e==.None
     machine.cancel=&q.cancel
     if opened {e=kai_request_work(q,&machine)}
-    if e!=.None {q.why_length=copy(q.why[:],machine.why!=""?machine.why:vcs.error_text(e))}
+    if e!=.None {q.why_length=copy(q.why[:],ka.machine_said(&machine,e))}
     if opened {remote.machine_close(&machine)}
     q.error=e
     sync.atomic_store(&q.state,.Ended)
@@ -194,7 +194,7 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
     switch a.kind {
     case .None:
     case .Team_New:
-        if t.user_id=={} {t.why="sign this device in first, in Projects > Account or with "+vcs.PROGRAM+" login";return .Unauthorized}
+        if t.user_id=={} {t.why="sign this device in first, in Projects > Account or with kai login";return .Unauthorized}
         q.team=remote.machine_team_create(t,a.text,a.text) or_return
     case .Repo_Access:
         if a.text!="" {

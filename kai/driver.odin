@@ -3,8 +3,8 @@ package kai
 import "base:runtime"
 import "core:bytes"
 import "core:strings"
-import "mirai:std/diff"
-import "mirai:store"
+import "kai:std/diff"
+import "kai:store"
 
 // A driver merges the sides of one file and moves an anchor from one version
 // of a file to another. It is a pure, deterministic procedure of its inputs:

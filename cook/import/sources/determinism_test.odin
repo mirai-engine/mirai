@@ -35,7 +35,7 @@ import "mirai:cook/import/sources"
 main :: proc() {os.exit(sources.command(os.args[1:],os.to_writer(os.stdout),os.to_writer(os.stderr),nil))}
 `
     if !testing.expect(t,os.write_entire_file(project.path(program,"main.odin",allocator=context.temp_allocator),transmute([]u8)main)==nil) {return}
-    command:=[]string{compiler,"build",program,fmt.tprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes","-o:minimal","-build-mode:llvm-ir",fmt.tprintf("-out:%s",ir)}
+    command:=[]string{compiler,"build",program,fmt.tprintf("-collection:mirai=%s",root),fmt.tprintf("-collection:kai=%s",root),"-ignore-unknown-attributes","-o:minimal","-build-mode:llvm-ir",fmt.tprintf("-out:%s",ir)}
     memory,_:=build.compiler_memory()
     state,_,errors,error:=subprocess.exec({command=command},context.temp_allocator,{memory=memory})
     if !testing.expectf(t,error==nil && state.exit_code==0,"the import program does not compile to IR:\n%s",string(errors)) {return}

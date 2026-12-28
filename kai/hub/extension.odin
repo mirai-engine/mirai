@@ -1,8 +1,8 @@
 package hub
 
 import "core:net"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // What the program that runs a server adds to it: requests of its own,
 // listeners beside the server's, and what it keeps in the server's folder. The server runs whole without one, and an extension reads

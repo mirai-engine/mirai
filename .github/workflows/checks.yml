@@ -70,10 +70,9 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           docker exec mirai ./mirai test --no-gpu \
-            cook/shaders tools/mirai store editor plugins/physics/runtime/sim kai/hub net \
+            cook/shaders tools/mirai editor plugins/physics/runtime/sim net \
             cook/kai cook/import std/geom std/ai std/base std/jobs std/math std/anim std/input \
-            std/spatial std/serial std/subprocess std/diff core kai kai/authority kai/remote \
-            kai/cache project rhi cook/image cook/textures
+            std/spatial std/serial std/subprocess std/diff core project rhi cook/image cook/textures
       - name: Remove container
         if: always() && steps.setup.outcome == 'success'
         run: docker rm -f mirai
@@ -92,7 +91,7 @@ jobs:
             # Two concurrent suites share four logical CPUs, including the UDP latency tests.
             tests: >-
               -define:ODIN_TEST_THREADS=2
-              store net kai std/base std/serial cook/kai
+              net std/base std/serial cook/kai
               std/math/pinned_test.odin std/subprocess project/project_test.odin
               cook/image/cli_test.odin cook/shaders cancel_kills_the_tools_that_run_and_starts_no_other
               editor/api_capture_test.odin editor/import_api_test.odin editor/live_stage_test.odin

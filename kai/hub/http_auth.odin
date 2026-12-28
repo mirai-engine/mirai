@@ -5,8 +5,8 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // The credential of its user a session stands on, and falls with: the digest
 // is the SHA-256 of a device's key or of a passkey's id, or the Google digest.

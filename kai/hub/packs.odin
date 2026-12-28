@@ -4,9 +4,9 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:sync"
-import "mirai:kai"
-import "mirai:std/blake3"
-import "mirai:store"
+import "kai:kai"
+import "kai:std/blake3"
+import "kai:store"
 
 // A pack is an object of the server's bucket: frames of chunks one after the
 // other and nothing else, named by the BLAKE3 of all of it. What each holds is
@@ -30,7 +30,7 @@ pack_key :: proc(c:^S3_Client,digest:store.Hash) -> string {
 
 @(private)
 pack_upload :: proc(c:^S3_Client,key:string,data:[]u8) -> kai.Error {
-    folder,e:=os.make_directory_temp("","mirai-pack-*",context.temp_allocator)
+    folder,e:=os.make_directory_temp("","kai-pack-*",context.temp_allocator)
     if e!=nil {return .Io}
     defer os.remove_all(folder)
     path:=fmt.tprintf("%s/upload",folder)

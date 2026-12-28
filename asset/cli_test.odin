@@ -126,7 +126,7 @@ cli_build :: proc(t:^testing.T,name:string) -> (cli:Cli,root:string,ok:bool) {
     if cli.folder=="" {return}
     cli.exe=fmt.tprintf("%s/bin/tests/mirai-asset-%s%s",root,name,EXE)
     os.make_directory_all(fmt.tprintf("%s/bin/tests",root))
-    state,stdout,stderr,error:=subprocess.exec({command={compiler,"build",fmt.tprintf("%s/tools/mirai",root),fmt.tprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes","-o:minimal",fmt.tprintf("-out:%s",cli.exe)}},context.temp_allocator)
+    state,stdout,stderr,error:=subprocess.exec({command={compiler,"build",fmt.tprintf("%s/tools/mirai",root),fmt.tprintf("-collection:mirai=%s",root),fmt.tprintf("-collection:kai=%s",root),"-ignore-unknown-attributes","-o:minimal",fmt.tprintf("-out:%s",cli.exe)}},context.temp_allocator)
     ok=testing.expectf(t,error==nil && state.exit_code==0,"the tool does not build: %v\n%s%s",error,string(stdout),string(stderr))
     return
 }

@@ -130,8 +130,8 @@ neither the data world nor physics. A replicated object is an opaque game id plu
 ## Verification
 
 - `mirai test std/serial --no-gpu` (bitstream), `mirai test net [file_test.odin] --no-gpu`
-  (deterministic under `transport.Sim_Network`, except loopback UDP) and `mirai test transport
-  --no-gpu`.
+  (deterministic under `transport.Sim_Network`, except loopback UDP). `transport/` is a copy of
+  mirai-engine/kai: [change and test it there](../mirai-kai/SKILL.md#change-kai).
 - `mirai test plugins/multiplayer/runtime [file_test.odin] --no-gpu` and
   [multiplayer verification](references/multiplayer.md#verification).
 - Optional benchmarks: `-define:NET_BENCHMARK=true` (`net`) and `-define:NET_CLIENT_BENCH=true`

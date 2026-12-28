@@ -3,9 +3,9 @@ package hub
 import "core:mem"
 import "core:slice"
 import "core:sync"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // What of a repository's store is given to who reads it and writes nothing
 // there: what branches and open solutions reach, and to members what live

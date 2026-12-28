@@ -6,8 +6,8 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 HTTP_Repo :: struct {
     using q:^HTTP_Request,

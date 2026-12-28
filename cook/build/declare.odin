@@ -222,7 +222,7 @@ SLOTS_FILE :: "mirai__slots.odin"
 // The package of the collection of the binary an import names; false for one of another collection.
 @(private="file")
 import_package :: proc(desc:^Declare_Desc,imp:^ast.Import_Decl) -> (path:string,ok:bool) {
-    literal:=strings.trim(imp.relpath.text,"\"`")
+    literal:=import_canonical(strings.trim(imp.relpath.text,"\"`"))
     if !strings.has_prefix(literal,desc.binary) || len(literal)<=len(desc.binary)+1 || literal[len(desc.binary)]!=':' {return}
     return literal[len(desc.binary)+1:],true
 }

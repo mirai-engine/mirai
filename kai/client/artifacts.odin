@@ -1,10 +1,10 @@
 package client
 
 import "core:os"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
-import "mirai:std/blake3"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
+import "kai:std/blake3"
 
 // The builds of a repository's commits its server lists (authority.Artifact_Record):
 // a record says what a commit became and where to check it, and holds no bytes.

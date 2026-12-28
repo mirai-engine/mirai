@@ -271,8 +271,10 @@ release_local_game :: proc(t:^testing.T) {
     editor_store,opened:=store.open(machine)
     if !testing.expect_value(t,opened,store.Error.None) {return}
     defer store.close(&editor_store)
+    made:ka.Checkouts
+    ka.checkouts_read(&made,owner)
     w:kai.Workspace
-    if !testing.expect_value(t,kai.workspace_create(&w,owner,&editor_store,identity),kai.Error.None) {return}
+    if !testing.expect_value(t,kai.workspace_create(&w,owner,&editor_store,identity,{checkouts=made.folders[:]}),kai.Error.None) {return}
     defer kai.workspace_close(&w)
     options:=Release_Options{shipped=ship,drop_targets=true,allow_duplicate_name=true}
     _,pending:=release_run("",owner,machine,"publish",options)

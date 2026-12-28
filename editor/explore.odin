@@ -164,9 +164,9 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     p:=q.params
     id:online.Game_Id
     if !vcs.hex_parse(p.game_id,id[:]) {return "Invalid game ID"}
-    if e:=remote.session_open_guest(l,p.server,&q.cancel);e!=.None {return vcs.error_text(e)}
+    if e:=remote.session_open_guest(l,p.server,&q.cancel);e!=.None {return ka.error_said(e)}
     m,e:=online.release_get(l,id)
-    if e!=.None {return vcs.error_text(e)}
+    if e!=.None {return ka.error_said(e)}
     if m.visibility!=.Public || ka.hex(m.release_id[:])!=p.release_id ||
        ka.hex(m.publisher[:])!=p.user_id {return "Game changed. Refresh to see the latest release."}
     _,why:=build.release_install(l,&m,"",&q.transfer,current=true,launch=q.method=="explore.play")

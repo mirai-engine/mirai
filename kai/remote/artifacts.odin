@@ -1,7 +1,7 @@
 package remote
 
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // The builds of a repository by commit, as authority.Artifact_Record says
 // them. What they name is kept elsewhere: the server holds the records alone.

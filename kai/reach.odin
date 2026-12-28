@@ -3,7 +3,7 @@ package kai
 import "core:mem"
 import "core:slice"
 import "core:strings"
-import "mirai:store"
+import "kai:store"
 
 // What a ref of a Kai namespace reaches, said once. The store's sweep follows
 // refs and the chunks of objects, never an address a Kai record holds, so
@@ -503,8 +503,11 @@ hash_listed :: proc(list:[]store.Hash,address:store.Hash) -> bool {
 
 // Writes a prune (repo_prune) at now (ns) into the operation log of every
 // repository of s: a sweep that names what store_live names then reclaims
-// what only the operations past the retention reached.
+// what only the operations past the retention reached. Where store_live does
+// not say what stays, no log is touched and its error is this one's.
 store_prune :: proc(s:^store.Store,now:i64) -> Error {
+    live:=make([dynamic]store.Hash,context.temp_allocator)
+    store_live(s,&live) or_return
     namespaces,e:=store.ref_namespaces(s,context.temp_allocator)
     if e!=.None {return store_error(e)}
     for namespace in namespaces {

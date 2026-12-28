@@ -1,7 +1,7 @@
 package remote
 
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // Copy even a single frame. Strings of the result point into this document,
 // never the session buffer reused by the next request.

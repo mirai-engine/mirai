@@ -3,8 +3,8 @@ package remote
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // Joining this device to an account that exists: it asks, shows a code, and
 // waits until a device or a browser of the account approves it.
@@ -101,10 +101,10 @@ machine_pair :: proc(t:^Machine,server,device:string,show:proc(user:rawptr,x:Pai
         switch a.state {
         case .Pending:
         case .Approved: return machine_refresh(t,&l)
-        case .Expired: return machine_fail(t,.Expired,"nobody approved the code in time: ask for another with "+kai.PROGRAM+" login")
+        case .Expired: return machine_fail(t,.Expired,"nobody approved the code in time: ask for another with kai login")
         }
     }
-    return machine_fail(t,.Unreachable,"the server did not answer while the code lasted: check the network and ask for another with "+kai.PROGRAM+" login")
+    return machine_fail(t,.Unreachable,"the server did not answer while the code lasted: check the network and ask for another with kai login")
 }
 
 machine_pair_approve :: proc(t:^Machine,code:string) -> (label:string,error:kai.Error) {

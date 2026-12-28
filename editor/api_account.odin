@@ -19,7 +19,7 @@ import "mirai:online"
 import "mirai:store"
 
 Api_Account_Params :: struct {
-    server:string `mirai:"optional,label=Pinned host:port#key (MIRAI_KAI_SERVER or the official server by default)"`,
+    server:string `mirai:"optional,label=Pinned host:port#key (KAI_SERVER or the official server by default)"`,
     handle:string `mirai:"optional,label=Username with or without @"`,
     display_name:string `mirai:"optional,label=Public display name"`,
     presence:string `mirai:"optional,label=Show online status to friends (on or off)"`,
@@ -212,7 +212,7 @@ account_worker :: proc(q:^Account_Task) {
         token,origin,e:=remote.machine_web_token(&machine)
         q.error=e
         if e==.Unreachable {q.why="Could not reach Kai. Check your connection and try again."}
-        else if e!=.None {q.why=machine.why!=""?machine.why:vcs.error_text(e)}
+        else if e!=.None {q.why=ka.machine_said(&machine,e)}
         else {
             q.web_url=account_web_url(machine.server,origin,token)
             if q.web_url=="" {q.why="This Kai server needs a valid --http-public URL."}
@@ -255,7 +255,7 @@ account_worker :: proc(q:^Account_Task) {
     if q.error==.None && local_view {q.error=account_login_follow(q,&l)}
     if q.ticket==0 && q.me.user_id!="" {account_labels(q)}
     if watch && q.error==.None {q.error=account_listen(q,&l)}
-    if q.error!=.None {q.me={};q.why=fmt.tprintf("%s %s",vcs.error_text(q.error),l.why)}
+    if q.error!=.None {q.me={};q.why=ka.said(fmt.tprintf("%s %s",vcs.error_text(q.error),l.why))}
 }
 
 // A machine on the store of the editor, for what changes its login off the frames.
@@ -292,7 +292,7 @@ account_create :: proc(q:^Account_Task) {
         }
         q.logged=true
     }
-    if q.error!=.None {q.why=strings.clone(m.why!=""?m.why:vcs.error_text(q.error),context.temp_allocator)}
+    if q.error!=.None {q.why=strings.clone(ka.machine_said(&m,q.error),context.temp_allocator)}
     if m.store!=nil {remote.machine_close(&m)}
 }
 

@@ -121,7 +121,7 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     defer store.close(&s)
     m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=user,created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public}
-    program:=hub.rig_noise(100_000)
+    program:=rig_noise(100_000)
     online.release_sample(t,&s,&m,{{online.RELEASE_ABOUT,about},{online.RELEASE_COVER,png},{"a",program}})
     testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
     if !testing.expect_value(t,online.release_publish(&p,&s,&m),kai.Error.None) {return}

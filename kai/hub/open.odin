@@ -1,7 +1,7 @@
 package hub
 
 import "core:crypto"
-import "mirai:kai"
+import "kai:kai"
 
 // Successful open registrations from one address in a rolling day.
 OPEN_PER_ADDRESS_DAY :: 3

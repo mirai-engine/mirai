@@ -10,10 +10,10 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:std/base"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:std/base"
+import "kai:store"
 
 // What the server keeps on its disk: a store for each repository of a team
 // and one for the team's cache, what they hold against its quotas, the chunks
@@ -397,7 +397,7 @@ full_why :: proc(sv:^Server,team:kai.Team_Id,space:Space,disk:=false) -> string 
     }
     if space==.Cache {
         return "the team's build cache on the server is full: the hourly sweep drops the outputs asked "+
-               "for longest ago. For more room, an admin purges it ("+kai.PROGRAM+" team cache <team> purge) "+
+               "for longest ago. For more room, an admin purges it (kai team cache <team> purge) "+
                "and the next sweep frees it, or who runs the server raises --cache-quota"
     }
     return "the owner's space on the server is full: ask who runs it for more, or remove repositories"

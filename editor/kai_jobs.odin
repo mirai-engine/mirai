@@ -295,11 +295,11 @@ kai_job_run :: proc(j:^Kai_Job) {
     if e==.None {
         e=kai_job_work(j,&machine)
         if e==.Unauthorized && machine.user_id=={} {j.reason=.Signed_Out}
-        why:=machine.why!=""?machine.why:vcs.workspace_why(j.project!=nil?&j.project.workspace:nil,e)
+        why:=machine.why!=""?ka.said(machine.why):ka.workspace_why(j.project!=nil?&j.project.workspace:nil,e)
         if e!=.None && j.why_length==0 {j.why_length=kai_text_put(j.why[:],why)}
         remote.machine_close(&machine)
     } else {
-        j.why_length=kai_text_put(j.why[:],machine.why!=""?machine.why:vcs.error_text(e))
+        j.why_length=kai_text_put(j.why[:],ka.machine_said(&machine,e))
     }
     j.error=e
     if e!=.None && j.reason==.None {

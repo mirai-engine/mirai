@@ -7,8 +7,8 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:store"
+import "kai:kai"
+import "kai:store"
 
 // The bytes of what the repositories and the releases of the server hold, each
 // chunk once however many of them hold it (store.Lender). Which chunks a

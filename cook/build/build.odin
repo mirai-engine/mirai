@@ -1078,7 +1078,9 @@ target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.A
     append(&flags,"build",generated_folder(p.root,target,a))
     // A library sees the engine through its declarations; the game, whole.
     mirai:=target==.Game?p.engine_root:project_engine(p,engine,context.temp_allocator).decl
-    append(&flags,fmt.aprintf("-collection:mirai=%s",mirai,allocator=a),fmt.aprintf("-collection:project=%s",p.root if target==.Game else project_decl(p.root,plugins_mode(p,dev),context.temp_allocator),allocator=a))
+    collections:=engine_collection_flags(mirai,a)
+    append(&flags,..collections[:])
+    append(&flags,fmt.aprintf("-collection:project=%s",p.root if target==.Game else project_decl(p.root,plugins_mode(p,dev),context.temp_allocator),allocator=a))
     // A library sees the engine's plugins through the declarations of their libraries; the game, whole.
     plugins:=target==.Game?project.path(p.engine_root,"plugins",allocator=context.temp_allocator):plugins_decl(p.root,plugins_mode(p,dev),context.temp_allocator)
     append(&flags,fmt.aprintf("-collection:plugins=%s",plugins,allocator=a))

@@ -133,7 +133,7 @@ cmd_release :: proc(root:string,args:[]string) -> int {
         return 2
     }
     if verb=="remove" {
-        if why:=release_take_out(machine,p);why!="" {fmt.eprintfln("mirai release remove: %s",why);return 1}
+        if why:=release_take_out(machine,p);why!="" {fmt.eprintfln("mirai release remove: %s",ka.said(why));return 1}
         fmt.println(p.allow?"The game may be published again.":"The game is out of the server. What people installed stays with them.")
         return 0
     }
@@ -169,7 +169,7 @@ cmd_release :: proc(root:string,args:[]string) -> int {
         }
     }
     r,why:=release_run(root,owner,machine,verb,p)
-    if why!="" {fmt.eprintfln("mirai release %s: %s",verb,why);return 1}
+    if why!="" {fmt.eprintfln("mirai release %s: %s",verb,ka.said(why));return 1}
     data,e:=json.marshal(r,allocator=context.temp_allocator)
     if e!=nil {fmt.eprintln("Could not encode release result");return 1}
     fmt.println(string(data))
@@ -274,7 +274,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
         return {},"project.mirai needs a nonzero game_id of 32 lowercase hex digits."
     }
     if _,_,ok:=kai.server_parse(state.server);!ok {
-        return {},"Pass --server host:port#key or set MIRAI_KAI_SERVER"
+        return {},"Pass --server host:port#key or set KAI_SERVER"
     }
     store_root:=machine!=""?machine:store.default_root(a)
     if store_root=="" {return {},"No machine store directory"}

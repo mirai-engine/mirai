@@ -7,9 +7,9 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:kai"
-import "mirai:std/subprocess"
-import "mirai:store"
+import "kai:kai"
+import "kai:std/subprocess"
+import "kai:store"
 
 // A server with a bucket keeps what is published there too, in packs, and says
 // where: a large download reads its chunks from the bucket by ranges, many of

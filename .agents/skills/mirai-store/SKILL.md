@@ -68,4 +68,6 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
 
 ## Verification
 
-- `mirai check store` (runs the allocation lint) and `mirai test store --no-gpu`.
+- `store/` is a copy of mirai-engine/kai:
+  [change and test it there](../mirai-kai/SKILL.md#change-kai) (`scripts/test.sh store`), then
+  `mirai check store` (runs the allocation lint) here.

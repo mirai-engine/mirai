@@ -3,9 +3,9 @@ package client
 import "base:runtime"
 import "core:encoding/json"
 import "core:os"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // What the commands of Kai answer a program, as --json prints it: plain values
 // under names that say what they are. A commit is named by its id as a log

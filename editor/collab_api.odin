@@ -260,7 +260,7 @@ api_collab_join :: proc(s:^Session,call:^api.Call) {
         repo,re:=ka.repo_find(t,team_name,repo_name)
         team:=kai_repo_team(t,repo.id)
         if re!=.None {
-            api.call_fail(call,api.INVALID_PARAMS,t.why!=""?t.why:vcs.error_text(re))
+            api.call_fail(call,api.INVALID_PARAMS,ka.machine_said(t,re))
             return
         }
         link,linked:=collab_link(s)

@@ -5,10 +5,10 @@ import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:time"
-import "mirai:store"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import "kai:store"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // Removing a path from a repository of a team for good, an admin's: the
 // files it held in history become tombstones of the repository's refs

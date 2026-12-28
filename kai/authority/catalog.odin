@@ -3,7 +3,7 @@ package authority
 import "base:runtime"
 import "core:bytes"
 import "core:strings"
-import "mirai:kai"
+import "kai:kai"
 
 Handle_Entry :: struct {handle_lower:string,owner:Owner}
 Repo_Entry :: struct {owner:Owner,name_lower:string,repo_id:kai.Repo_Id}

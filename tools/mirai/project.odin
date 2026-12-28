@@ -23,7 +23,7 @@ import "mirai:std/subprocess"
 import "mirai:store"
 
 NEW_USAGE :: "new <folder> [--name N] [--template T] [--store S] [--no-kai] | new --list"
-BUILD_USAGE :: "build tools|kai|hub [--target linux_arm64] [--debug]"
+BUILD_USAGE :: "build tools|hub [--target linux_arm64] [--debug]"
 BUILD_ENGINE_USAGE :: "build engine [--release] [--force]"
 BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--target all|TARGET[,TARGET]] [--release] [--out folder] [--store folder] [--verbose]"+"\n    "+GAME_TARGET_USAGE
 GENERATE_USAGE :: "generate [project]"
@@ -106,7 +106,7 @@ cmd_new :: proc(root:string,args:[]string) -> int {
     defer store.close(&s)
     p:=new(kai_assets.Project,context.temp_allocator)
     if e:=kai_assets.project_create(p,absolute,&s);e!=.None {
-        fmt.eprintfln("mirai new: the Kai workspace of %s was not made: %s",absolute,vcs.error_text(e))
+        fmt.eprintfln("mirai new: the Kai workspace of %s was not made: %s",absolute,kai_assets.error_said(e))
         return 1
     }
     kai_assets.project_close(p)

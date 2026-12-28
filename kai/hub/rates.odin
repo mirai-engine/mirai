@@ -1,7 +1,7 @@
 package hub
 
 import "core:net"
-import "mirai:kai"
+import "kai:kai"
 
 Rate_Table :: struct {
     serial:u64,

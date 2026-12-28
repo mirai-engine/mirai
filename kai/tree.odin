@@ -7,7 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
-import "mirai:store"
+import "kai:store"
 
 // A tree: the files of a commit as folders of the store. A file is an object
 // of its bytes, cut on content, so a changed file shares the chunks the commit

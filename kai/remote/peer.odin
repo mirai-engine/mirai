@@ -8,9 +8,9 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:kai"
-import "mirai:std/base"
-import "mirai:store"
+import "kai:kai"
+import "kai:std/base"
+import "kai:store"
 
 // How the files of a large download come from several places at once. The
 // server holds every chunk and stays the authority; it also knows which

@@ -1,11 +1,15 @@
 package service
 
 import "base:runtime"
+import "core:crypto"
+import "core:fmt"
+import "core:strings"
 import "core:testing"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
+import "mirai:store"
 
 // A server with the services, and both of one lifetime.
 @(private)
@@ -14,26 +18,59 @@ Rig :: struct {
     own:hub.Server,
 }
 
-// Starts it on loopback with its folder at <folder>/server (hub.rig_start).
+// Starts it on loopback with its folder at <folder>/server.
 @(private)
 rig_start :: proc(t:^testing.T,x:^Rig,folder:string,options:=Options{},
                   core:=hub.Server_Options{cache_quota=hub.CACHE_QUOTA},loc:=#caller_location) -> bool {
     x.config=options
     o:=core
     o.extension=extension(&x.v)
-    return hub.rig_start(t,&x.own,folder,o,loc)
+    o.root,o.host,o.port,o.open=rig_root(folder),"127.0.0.1",-1,true
+    why,ok:=hub.server_start(&x.own,o)
+    return testing.expectf(t,ok,"the server starts: %s",why,loc=loc)
 }
 
 @(private)
 rig_stop :: proc(x:^Rig) {hub.server_stop(&x.own)}
 
 @(private)
-rig_name :: proc(x:^Rig) -> string {return hub.rig_name(&x.own)}
+rig_name :: proc(x:^Rig) -> string {return hub.server_name(&x.own,fmt.tprintf("127.0.0.1:%d",x.own.port))}
+
+@(private)
+rig_root :: proc(folder:string) -> string {return fmt.tprintf("%s/server",folder)}
+
+// A text of size bytes no chunk of which repeats.
+@(private)
+rig_noise :: proc(size:int) -> string {
+    noise:=make([]u8,size,context.temp_allocator)
+    crypto.rand_bytes(noise)
+    return string(noise)
+}
+
+// The first commit of files (path, text, by path) in s, signed by identity.
+@(private)
+rig_commit :: proc(t:^testing.T,s:^store.Store,identity:^kai.Identity,files:[][2]string,loc:=#caller_location) -> kai.Revision {
+    list:=make([dynamic]kai.File,context.temp_allocator)
+    for f in files {
+        address,e:=store.put(s,transmute([]u8)f[1])
+        testing.expect_value(t,e,store.Error.None,loc)
+        append(&list,kai.File{path=f[0],kind=.File,address=address,size=u64(len(f[1]))})
+    }
+    tree,te:=kai.tree_build(s,list[:])
+    testing.expect_value(t,te,kai.Error.None,loc)
+    c:=kai.Commit{id=kai.random_id(kai.Commit_Id),tree=tree,author=identity.key,created=1,written=1,description="work"}
+    revision,ce:=kai.commit_put(s,&c,identity)
+    testing.expect_value(t,ce,kai.Error.None,loc)
+    testing.expect_value(t,store.commit(s),store.Error.None,loc)
+    return revision
+}
 
 @(private)
 rig_verify_text :: proc(folder:string) -> (problems:int,text:string) {
     v:Service
-    return hub.verify_text(folder,extension(&v))
+    b:=strings.builder_make(context.temp_allocator)
+    problems=hub.server_verify(rig_root(folder),strings.to_writer(&b),{},extension(&v))
+    return problems,strings.to_string(b)
 }
 
 @(private)
@@ -44,8 +81,8 @@ rig_verify :: proc(folder:string) -> int {
 
 @(private)
 rig_verify_clean :: proc(t:^testing.T,folder:string,loc:=#caller_location) -> bool {
-    v:Service
-    return hub.verify_clean(t,folder,extension(&v),loc)
+    problems,text:=rig_verify_text(folder)
+    return testing.expectf(t,problems==0,"the server's folder verifies clean: %d problems\n%s",problems,text,loc=loc)
 }
 
 // Makes the device of l the first of a new account.

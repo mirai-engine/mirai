@@ -2,9 +2,9 @@ package hub
 
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // What an extension does with the stores of what accounts publish (kai.RELEASES).
 // The devices of an account send there as to a repository; which releases there are,

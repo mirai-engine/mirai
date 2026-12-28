@@ -393,10 +393,10 @@ live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:s
     assets_folder:=project.FOLDER_NAMES[.Assets]
     exclude:=[1]string{assets_folder}
     if err:=remote.export_revision(se,s,repo,revision,dir,stop,&l.files,previous,have,exclude=exclude[:]);err!=.None {
-        return "",fmt.aprintf("Cannot export the host's revision: %s",remote.session_why(se,err))
+        return "",fmt.aprintf("Cannot export the host's revision: %s",ka.session_why(se,err))
     }
     if err:=live_assets_fetch(se,s,repo,revision,assets_folder);err!=.None {
-        return "",fmt.aprintf("Cannot fetch the host's assets: %s",remote.session_why(se,err))
+        return "",fmt.aprintf("Cannot fetch the host's assets: %s",ka.session_why(se,err))
     }
     l.timing.prepare_ms=live_stage_ms(l)
     if problem:=live_checkout_build(dir,job.engine,job.runs,s.root,stop,job.build_root,l);problem!="" {return "",problem}
@@ -411,7 +411,7 @@ live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:s
 live_clone_local :: proc(job:^Collab_Link,machine:^remote.Machine) -> string {
     l:=job.prepare
     if _,err:=ka.project_clone_folder(job.s,machine,job.clone_folder,job.repo,cancel=&job.stop,fallback=l.revision);err!=.None {
-        why:=machine.why if machine.why!="" else vcs.error_text(err)
+        why:=ka.machine_said(machine,err)
         return fmt.aprintf("Cannot pull the project locally into %s: %s",job.clone_folder,why)
     }
     return ""

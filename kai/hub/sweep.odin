@@ -5,10 +5,10 @@ import "core:mem"
 import "core:os"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:std/base"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:std/base"
+import "kai:store"
 
 SWEEP_SECONDS :: 3600       // between the sweeps a running server makes
 DEPARTED_DAYS :: 30         // the heads of a device that left its team stay roots this long

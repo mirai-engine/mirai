@@ -1,7 +1,7 @@
 package authority
 
 import "base:runtime"
-import "mirai:kai"
+import "kai:kai"
 
 // The builds of a repository by the commit they were made of, in one document:
 // which platform and label, and the address and size of what the build gave,

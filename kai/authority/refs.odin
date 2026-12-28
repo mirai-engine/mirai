@@ -5,8 +5,8 @@ import "core:bytes"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import "mirai:kai"
-import "mirai:store"
+import "kai:kai"
+import "kai:store"
 
 // What a repository's server holds beside its objects, in one document. Where
 // each shared branch is, moved only from where its mover saw it (compare and

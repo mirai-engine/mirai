@@ -5,9 +5,9 @@ import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // How long a watch waits for a server that went away, asking again meanwhile, before it ends.
 WATCH_GRACE :: 24*time.Hour

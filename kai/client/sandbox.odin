@@ -4,10 +4,10 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "mirai:std/base"
-import "mirai:store"
-import vcs "mirai:kai"
-import "mirai:kai/remote"
+import "kai:std/base"
+import "kai:store"
+import vcs "kai:kai"
+import "kai:kai/remote"
 
 // A sandbox: a project's working copy an agent may change at will, which then
 // goes back to what it was, in place: no copy of the project and no folder to
@@ -31,11 +31,15 @@ sandbox_active :: proc(root:string) -> bool {
     return ok
 }
 
+// What ends a sandbox, as a message says it.
+@(private="file")
+sandbox_end :: proc(host:Host) -> string {return host.hints.sandbox_end!=""?host.hints.sandbox_end:"the program that made it"}
+
 // Snapshots the workspace at root and records the operation it stands on: a
 // sandbox until sandbox_leave. Refused, with why, in a sandbox already and
 // while another process (an editor) holds the workspace.
 sandbox_enter :: proc(root:string,s:^store.Store,why:^string=nil,host:=Host{}) -> vcs.Error {
-    if sandbox_active(root) {return refuse(why,.Invalid_Argument,"the project is in a sandbox already: "+SANDBOX_END+" takes it back to where it began")}
+    if sandbox_active(root) {return refuse(why,.Invalid_Argument,strings.concatenate({"the project is in a sandbox already: ",sandbox_end(host)," takes it back to where it began"},context.temp_allocator))}
     p:=new(Project,context.temp_allocator)
     if p==nil {return .Out_Of_Memory}
     if e:=workspace_take(p,root,s,why,host);e!=.None {return e}
@@ -64,7 +68,7 @@ sandbox_enter :: proc(root:string,s:^store.Store,why:^string=nil,host:=Host{}) -
 // holds the workspace.
 sandbox_leave :: proc(root:string,s:^store.Store,why:^string=nil,host:=Host{}) -> (changed:[]string,error:vcs.Error) {
     op,ok:=sandbox_read(root)
-    if !ok {return nil,refuse(why,.Missing,"the project is in no sandbox: "+SANDBOX_BEGIN+" begins one")}
+    if !ok {return nil,refuse(why,.Missing,strings.concatenate({"the project is in no sandbox: ",host.hints.sandbox_begin!=""?host.hints.sandbox_begin:"a program that makes them"," begins one"},context.temp_allocator))}
     p:=new(Project,context.temp_allocator)
     if p==nil {return nil,.Out_Of_Memory}
     workspace_take(p,root,s,why,host) or_return
@@ -73,7 +77,7 @@ sandbox_leave :: proc(root:string,s:^store.Store,why:^string=nil,host:=Host{}) -
     if _,e:=snapshot(w);e!=.None {return nil,refuse(why,e,vcs.workspace_why(w,e))}
     before:=w.state.tree
     if e:=vcs.workspace_reset(w,op);e!=.None {
-        if e==.Missing {return nil,refuse(why,e,fmt.tprintf("the operation the sandbox began at is gone from the store (a prune reclaimed it): delete %s to end the sandbox, and "+vcs.PROGRAM+" undo walks back by hand",path_join(root,SANDBOX_FILE)))}
+        if e==.Missing {return nil,refuse(why,e,fmt.tprintf("the operation the sandbox began at is gone from the store (a prune reclaimed it): delete %s to end the sandbox, and kai undo walks back by hand",path_join(root,SANDBOX_FILE)))}
         return nil,refuse(why,e,vcs.workspace_why(w,e))
     }
     host_refresh(p)
@@ -113,7 +117,7 @@ project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,
     if e:=vcs.workspace_add(&p.workspace,root,s,from,identity,options,allocator);e!=.None {
         project_close(p)
         #partial switch e {
-        case .Missing: return refuse(why,e,"that project is no Kai workspace: "+vcs.PROGRAM+" init makes it one")
+        case .Missing: return refuse(why,e,"that project is no Kai workspace: kai init makes it one")
         case .Other_Store: return refuse(why,e,"that project's repository is in another store: give it with --store")
         case .Invalid_Argument: return refuse(why,e,"that folder is not empty: choose another location, or an empty folder")
         }
@@ -138,7 +142,7 @@ project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,
 // what stays in the folder (folder_left). What the server keeps of it
 // stays there.
 project_workspace_remove :: proc(root:string,s:^store.Store,why:^string=nil,host:=Host{}) -> (kept:vcs.Revision,left:[]string,error:vcs.Error) {
-    if sandbox_active(root) {return {},nil,refuse(why,.Invalid_Argument,"the project is in a sandbox: "+SANDBOX_END+" ends it first")}
+    if sandbox_active(root) {return {},nil,refuse(why,.Invalid_Argument,strings.concatenate({"the project is in a sandbox: ",sandbox_end(host)," ends it first"},context.temp_allocator))}
     p:=new(Project,context.temp_allocator)
     if p==nil {return {},nil,.Out_Of_Memory}
     workspace_take(p,root,s,why,host) or_return
@@ -182,7 +186,7 @@ workspace_take :: proc(p:^Project,root:string,s:^store.Store,why:^string,host:Ho
     e:=project_open(p,root,s,host)
     #partial switch e {
     case .None: return .None
-    case .Missing: return refuse(why,e,"that folder is no Kai workspace: "+vcs.PROGRAM+" init makes it one")
+    case .Missing: return refuse(why,e,"that folder is no Kai workspace: kai init makes it one")
     case .Locked: return refuse(why,e,"another process (an editor) holds this project: close it first, or act from that editor's session")
     case .Other_Store: return refuse(why,e,"the project's repository is in another store: give it with --store")
     }

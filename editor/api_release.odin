@@ -12,7 +12,7 @@ import "mirai:project"
 import "mirai:std/subprocess"
 
 Api_Release_Params :: struct {
-    server:string `mirai:"optional,label=Pinned host:port#key. Defaults to the last server, MIRAI_KAI_SERVER or the official server"`,
+    server:string `mirai:"optional,label=Pinned host:port#key. Defaults to the last server, KAI_SERVER or the official server"`,
     visibility:string `mirai:"optional,label=Publish as public or private. Private on first publish unless requested"`,
     mode:string `mirai:"optional,label=Build mode: dev or release. Defaults to release for public and dev for private"`,
     target:string `mirai:"optional,label=Build all or a comma-separated list of desktop targets"`,

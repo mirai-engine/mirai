@@ -113,7 +113,7 @@ a_game_is_published_and_read :: proc(t:^testing.T) {
     guest:remote.Session
     defer remote.session_close(&guest)
     if !testing.expect_value(t,remote.session_open_guest(&guest,rig_name(&sv)),kai.Error.None) {return}
-    program,data:=hub.rig_noise(700_000),hub.rig_noise(30_000)
+    program,data:=rig_noise(700_000),rig_noise(30_000)
     files:=[][2]string{{"a",program},{"data/b.bin",data},{"data/empty",""}}
     first,e:=publish_game(t,&alice,1,1,program,files[1:],.Public)
     if !testing.expectf(t,e==.None,"%v %s",e,alice.why) {return}
@@ -244,7 +244,7 @@ a_game_is_taken_out :: proc(t:^testing.T) {
         _,e:=publish_game(t,x,game,release,content,loc=loc)
         testing.expect_value(t,e,want,loc)
     }
-    content,other:=hub.rig_noise(400_000),hub.rig_noise(400_000)
+    content,other:=rig_noise(400_000),rig_noise(400_000)
     publish(t,&alice,1,1,content,.None)
     publish(t,&alice,2,1,other,.No_Space)
     testing.expect_value(t,online.release_remove(&bob.l,{0=1}),kai.Error.Unauthorized)
@@ -282,7 +282,7 @@ an_update_sends_only_what_changed :: proc(t:^testing.T) {
     defer person_close(&alice)
     if !person_open(t,&sv,&alice,folder,"alice") {return}
     part:[6]string
-    for &x,i in part {x=hub.rig_noise(200_000+i*1000)}
+    for &x,i in part {x=rig_noise(200_000+i*1000)}
     for c,i in ([]struct {name:string,files:[][2]string,before:string,fresh:int}{ // before: what was sent and not published
         {"first",{{"b",part[0]},{"c",part[1]}},"",401_000},
         {"one more",{{"b",part[0]},{"c",part[1]},{"d",part[2]}},"",202_000},
@@ -319,7 +319,7 @@ a_full_server_takes_no_release :: proc(t:^testing.T) {
     for said,i in ([]string{"disk","left on the server","no room","left on the server"}) {
         sv.own.options.disk_reserve=i==0?max(i64):0
         sv.own.options.release_quota=i==0?RELEASE_QUOTA:i==1?1000:0
-        content:=hub.rig_noise(50_000)
+        content:=rig_noise(50_000)
         e:=i%2==0?online.release_room(&alice.l,{0=1},50_000):.None
         if i%2==1 {
             _,e=publish_game(t,&alice,1,1,content)
@@ -327,7 +327,7 @@ a_full_server_takes_no_release :: proc(t:^testing.T) {
         testing.expectf(t,e==.No_Space && strings.contains(alice.why,said),"%s: %v %s",said,e,alice.why)
     }
     sv.own.options.release_quota=RELEASE_QUOTA
-    _,e:=publish_game(t,&alice,1,1,hub.rig_noise(50_000))
+    _,e:=publish_game(t,&alice,1,1,rig_noise(50_000))
     testing.expectf(t,e==.None,"%v %s",e,alice.why)
 }
 
@@ -355,36 +355,36 @@ an_account_publishes_within_its_quota :: proc(t:^testing.T) {
         _,e:=publish_game(t,x,game,release,content,loc=loc)
         testing.expect_value(t,e,want,loc)
     }
-    publish(t,alice,1,1,hub.rig_noise(400_000),.None)
-    publish(t,alice,1,2,hub.rig_noise(400_000),.None)
+    publish(t,alice,1,1,rig_noise(400_000),.None)
+    publish(t,alice,1,2,rig_noise(400_000),.None)
     testing.expect_value(t,releases(t,&alice.l,1),"12")
     // A match is on the first, so the second goes though it is newer.
     now:=time.now()._nsec
     testing.expect_value(t,release_pin(sv.backing,{0=1},alice.identity.key,{0=1},now+i64(time.Hour)),authority.Error.None)
-    publish(t,alice,1,3,hub.rig_noise(400_000),.None)
+    publish(t,alice,1,3,rig_noise(400_000),.None)
     testing.expect_value(t,releases(t,&alice.l,1),"13")
     testing.expect_value(t,online.release_rollback(&alice.l,{0=1},{0=1}),kai.Error.None)
     testing.expect_value(t,online.release_rollback(&alice.l,{0=1},{0=3}),kai.Error.None)
     // Before it is sent, what cannot fit is refused. Then what does not fit beside the other game.
     testing.expect_value(t,online.release_room(&alice.l,{0=2},1_000_000),kai.Error.None)
     testing.expect_value(t,online.release_room(&alice.l,{0=2},1_000_001),kai.Error.No_Space)
-    publish(t,alice,2,4,hub.rig_noise(700_000),.No_Space)
+    publish(t,alice,2,4,rig_noise(700_000),.No_Space)
     testing.expect(t,strings.contains(alice.why,"the others"),alice.why)
-    publish(t,bob,3,5,hub.rig_noise(900_000),.None)
-    publish(t,alice,2,6,hub.rig_noise(500_000),.None)
+    publish(t,bob,3,5,rig_noise(900_000),.None)
+    publish(t,alice,2,6,rig_noise(500_000),.None)
     testing.expect_value(t,releases(t,&alice.l,1),"13")
     // What several games of an account share counts once.
-    shared:=hub.rig_noise(600_000)
+    shared:=rig_noise(600_000)
     for game in u8(7)..=8 {
-        _,e:=publish_game(t,carol,game,1,hub.rig_noise(50_000),{{"assets/x.tex",shared},{"assets/y.tex",hub.rig_noise(50_000)}})
+        _,e:=publish_game(t,carol,game,1,rig_noise(50_000),{{"assets/x.tex",shared},{"assets/y.tex",rig_noise(50_000)}})
         testing.expectf(t,e==.None,"%v %s",e,carol.why)
     }
     for game in u8(7)..=8 {testing.expect_value(t,online.release_remove(&carol.l,{0=game}),kai.Error.None)}
     // Going back to a larger release has to fit too, though a match kept it.
-    publish(t,carol,5,1,hub.rig_noise(700_000),.None)
+    publish(t,carol,5,1,rig_noise(700_000),.None)
     testing.expect_value(t,release_pin(sv.backing,{0=5},carol.identity.key,{0=1},now+i64(time.Hour)),authority.Error.None)
-    publish(t,carol,5,2,hub.rig_noise(10_000),.None)
-    publish(t,carol,6,1,hub.rig_noise(700_000),.None)
+    publish(t,carol,5,2,rig_noise(10_000),.None)
+    publish(t,carol,6,1,rig_noise(700_000),.None)
     testing.expect_value(t,online.release_rollback(&carol.l,{0=5},{0=1}),kai.Error.No_Space)
     testing.expect_value(t,online.release_room(&carol.l,{0=3},1),kai.Error.Unauthorized)
     // The sweep ends what the match held, and what was sent and not published after a day.
@@ -409,19 +409,14 @@ an_account_publishes_within_its_quota :: proc(t:^testing.T) {
 an_asset_is_kept_once_for_projects_and_games :: proc(t:^testing.T) {
     for bucket in ([2]bool{false,true}) {
         folder:=base.test_folder(t,bucket?"release-once-bucket":"release-once")
-        m:hub.Mock_S3
-        if bucket && !testing.expect(t,hub.mock_start(&m)) {return}
-        defer if bucket {hub.mock_stop(&m)}
-        cfg:hub.S3_Config
-        if bucket {
-            m.client.cfg.public_endpoint=m.client.cfg.endpoint
-            cfg=m.client.cfg
-        }
+        m:Bucket
+        if bucket && !testing.expect(t,bucket_start(&m)) {return}
+        defer if bucket {bucket_stop(&m)}
         sv:Rig
-        if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0"},{s3=cfg}) {return}
+        if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0"},{s3=m.cfg}) {return}
         defer rig_stop(&sv)
         ASSET,OWN :: 2_000_000,20_000
-        asset:=hub.rig_noise(ASSET)
+        asset:=rig_noise(ASSET)
         last:online.Release_Manifest
         own:string
         p:[2]Person
@@ -431,14 +426,14 @@ an_asset_is_kept_once_for_projects_and_games :: proc(t:^testing.T) {
             // The project.
             repo:=kai.random_id(kai.Repo_Id)
             testing.expect_value(t,remote.repo_create(&x.l,{owner={kind=.User,id=([16]u8)(x.user)},id=repo,name="project"}),kai.Error.None)
-            head:=hub.rig_commit(t,&x.s,&x.identity,{{"assets/x.tex",asset},{"code.odin",hub.rig_noise(OWN)}})
+            head:=rig_commit(t,&x.s,&x.identity,{{"assets/x.tex",asset},{"code.odin",rig_noise(OWN)}})
             _,e:=remote.publish(&x.l,&x.s,repo,"main",{},head,nil)
             testing.expect_value(t,e,kai.Error.None)
             // Its games.
             for game in 0..<2 {
                 last=manifest_of(&x,u8(2*i+game+1),1,.Public)
                 for _ in online.Release_Target {
-                    own=hub.rig_noise(OWN)
+                    own=rig_noise(OWN)
                     online.release_sample(t,&x.s,&last,{{"a",own},{"assets/x.tex",asset}})
                 }
                 testing.expect_value(t,online.release_manifest_sign(&last,&x.identity),kai.Error.None)

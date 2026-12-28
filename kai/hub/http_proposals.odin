@@ -4,8 +4,8 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 Web_Review :: struct {author_handle,verdict,body,revision:string,created_ms:i64}
 Web_Check :: struct {name,status,summary:string,updated_ms:i64}

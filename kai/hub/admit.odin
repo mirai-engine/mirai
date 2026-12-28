@@ -5,8 +5,8 @@ import "core:net"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // Who a connection is to the server and what it is told: the slot each holds,
 // the role and the tokens of its device in a team, and the events a watcher

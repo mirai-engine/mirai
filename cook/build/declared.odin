@@ -49,13 +49,13 @@ Declared_Node :: struct {
 }
 
 // The packages of the keyed collections a file imports, by the name it gives
-// each, as `<collection>:<package>`: the key of one of their declarations adds
+// each, as `<collection>:<package>` (import_canonical): the key of one of their declarations adds
 // `.<name>`. The packages of skip are left out.
 @(private)
 imports_named :: proc(file:^ast.File,skip:[]string=nil) -> map[string]string {
     imports:=make(map[string]string,context.temp_allocator)
     for imp in file.imports {
-        literal:=strings.trim(imp.fullpath,"\"`")
+        literal:=import_canonical(strings.trim(imp.fullpath,"\"`"))
         colon:=strings.index_byte(literal,':')
         collections:=DECLARED_COLLECTIONS
         if colon<=0 || !slice.contains(collections[:],literal[:colon]) || slice.contains(skip,literal) {continue}

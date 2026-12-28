@@ -419,7 +419,7 @@ a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
     if !testing.expectf(t,len(errors)==0,"%v",errors) {return}
 
     check :: proc(compiler,engine,root:string) -> (ok:bool,said:string) {
-        command:=[]string{compiler,"check",project.path(root,"game",allocator=context.temp_allocator),fmt.tprintf("-collection:mirai=%s",engine),fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES),"-no-entry-point"}
+        command:=[]string{compiler,"check",project.path(root,"game",allocator=context.temp_allocator),fmt.tprintf("-collection:mirai=%s",engine),fmt.tprintf("-collection:kai=%s",engine),fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES),"-no-entry-point"}
         state,_,errors,run_error:=subprocess.exec({command=command,env=child_environment(engine,context.temp_allocator)},context.temp_allocator)
         return run_error==nil && state.exit_code==0,string(errors)
     }

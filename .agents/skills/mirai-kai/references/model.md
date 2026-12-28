@@ -194,12 +194,11 @@ and close a connection on demand (no daemon). A failure leaves cause and fix in 
 
 ## The standalone kai
 
-- `mirai build kai` makes `bin/mirai-kai`, the program `kai`: every verb below and
-  [`serve`](server.md) over any folder, with no engine, project or manifest. `kai/cli` is the one
-  command line; `mirai kai` gives it Mirai's `Host`, cache policy and server (`cli.Setup`).
-- `-define:KAI_PROGRAM=kai` sets what the messages call it (`kai.PROGRAM`) and the names of its
-  variables: `KAI_SERVER`, `KAI_TOKEN`, `KAI_S3_*` where Mirai's are `MIRAI_KAI_SERVER`,
-  `MIRAI_KAI_TOKEN`, `MIRAI_S3_*`.
+- [mirai-engine/kai](https://github.com/mirai-engine/kai) builds the program `kai`
+  (`scripts/build.sh`): every verb below and [`serve`](server.md) over any folder, with no engine,
+  project or manifest. `kai/cli` is the one command line; `mirai kai` gives it Mirai's `Host`, cache
+  policy and server (`cli.Setup`).
+- Both read the same variables: `KAI_HOME`, `KAI_SERVER`, `KAI_TOKEN`, `KAI_S3_*`, `KAI_DDC_*`.
 - It shares the [store of the machine](../../mirai-store/SKILL.md#invariants) with Mirai, so both
   are one device with one login. Its `clean` expires no cache, since they are Mirai's.
 - With no `Host`, files merge as text or whole, a repository takes its folder's name, and `resolve`

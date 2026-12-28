@@ -5,10 +5,10 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:unicode/utf8"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:std/diff"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:std/diff"
+import "kai:store"
 
 WEB_TEXT_MAX :: 512<<10
 

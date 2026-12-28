@@ -5,8 +5,8 @@ import "core:crypto"
 import "core:os"
 import "core:strings"
 import "core:time"
-import "mirai:std/base"
-import "mirai:store"
+import "kai:std/base"
+import "kai:store"
 
 // What a machine is to Kai, in its store: the device's Ed25519 seed in an
 // owner-only file at the root of the store, made the first time it is asked,

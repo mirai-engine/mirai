@@ -1,6 +1,6 @@
 // The command line of Kai: every command over kai/client and, with serve, the
-// server of kai/hub. The kai of its own (tools/kai) runs it over any folder;
-// `mirai kai` runs it over the projects of Mirai, with what a Setup brings.
+// server of kai/hub. The kai of its own (tools/kai) runs it over any folder; a
+// program that embeds Kai runs it over its projects, with what a Setup brings.
 package cli
 
 import "core:fmt"
@@ -9,12 +9,12 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import vcs "mirai:kai"
-import "mirai:kai/client"
-import "mirai:kai/hub"
-import "mirai:kai/remote"
-import "mirai:std/base"
-import "mirai:store"
+import vcs "kai:kai"
+import "kai:kai/client"
+import "kai:kai/hub"
+import "kai:kai/remote"
+import "kai:std/base"
+import "kai:store"
 
 // What the program these commands run in brings to them.
 Setup :: struct {
@@ -23,7 +23,7 @@ Setup :: struct {
     serve:proc(store_root:string,args:[]string) -> int, // `serve` with the services it adds; nil: the server alone
 }
 
-// The kai of its own: the caches of the store it shares with Mirai are Mirai's to expire.
+// The kai of its own: the caches in the store of the machine are for the programs that fill them to expire.
 SETUP :: Setup{}
 
 // Runs a command of Kai (args[0]) and gives its exit code: the version control
@@ -32,60 +32,59 @@ SETUP :: Setup{}
 // (its parent), a branch, a shared branch, a person@device head or a prefix of
 // its id.
 run :: proc(args:[]string,setup:=SETUP) -> int {
-    if len(args)==0 {return usage_refuse()}
+    a:=&Args{host=setup.host}
+    if len(args)==0 {return usage_refuse(a)}
     verb:=args[0]
     if verb=="help" || help_asked(args) {
-        usage(os.stdout,verb)
+        usage(a,os.stdout,verb)
         return 0
     }
     store_root,rest,store_ok:=store_take(args[1:])
-    if !store_ok {fmt.eprintln(vcs.PROGRAM+": --store needs the folder of a store");return 2}
+    if !store_ok {say(a,os.stderr,"kai: --store needs the folder of a store");return 2}
     if verb=="serve" {return setup.serve!=nil?setup.serve(store_root,rest):hub.serve_command(rest,store_root)}
-    a:Args
-    if code:=args_read(verb,rest,&a);code!=0 {return code}
-    if code:=args_refuse(verb,&a);code!=0 {return code}
-    a.host=setup.host
+    if code:=args_read(verb,rest,a);code!=0 {return code}
+    if code:=args_refuse(verb,a);code!=0 {return code}
     if store_root=="" {store_root=vcs.store_root(context.temp_allocator)}
     s,store_error:=store.open(store_root)
-    if store_error!=.None {fmt.eprintfln(vcs.PROGRAM+": the store at %s does not open (%v): give another with --store",store_root,store_error);return 1}
+    if store_error!=.None {say(a,os.stderr,"kai: the store at %s does not open (%v): give another with --store",store_root,store_error);return 1}
     defer store.close(&s)
     t:remote.Machine
-    if e:=remote.machine_open(&t,&s);e!=.None {return fail_why(verb,&t)}
+    if e:=remote.machine_open(&t,&s);e!=.None {return fail_why(a,verb,&t)}
     defer remote.machine_close(&t)
     switch verb {
-    case "signup","login","approve","join","whoami": return cmd_account(verb,&t,&a)
-    case "team": return cmd_team(&t,&a)
-    case "clean": return cmd_clean(&s,&t,setup.cache,&a)
-    case "clone": return cmd_clone(&t,&a)
+    case "signup","login","approve","join","whoami": return cmd_account(verb,&t,a)
+    case "team": return cmd_team(&t,a)
+    case "clean": return cmd_clean(&s,&t,setup.cache,a)
+    case "clone": return cmd_clone(&t,a)
     }
     root:=client.path_absolute(a.folder)
     if !os.is_dir(root) {
-        fmt.eprintfln(vcs.PROGRAM+": %s is no folder: give a project's with --project",root)
+        say(a,os.stderr,"kai: %s is no folder: give a project's with --project",root)
         return 2
     }
     if above:=client.workspace_over(root);above!="" && !client.project_exists(root) {
-        fmt.eprintfln(vcs.PROGRAM+": %s is inside the workspace at %s: give that one with --project",root,above)
+        say(a,os.stderr,"kai: %s is inside the workspace at %s: give that one with --project",root,above)
         return 2
     }
     // It lasts, so it takes no lock of the workspace: an editor or another command works there meanwhile.
-    if verb=="watch" {return cmd_watch(&t,root,&a)}
+    if verb=="watch" {return cmd_watch(&t,root,a)}
     p:=new(client.Project,context.temp_allocator)
     if verb=="init" {
         if home,e:=os.user_home_dir(context.temp_allocator);e==nil && home==root {
-            fmt.eprintfln(vcs.PROGRAM+" init: %s is your home folder: give the folder of one project with --project",root)
+            say(a,os.stderr,"kai init: %s is your home folder: give the folder of one project with --project",root)
             return 2
         }
         if client.project_exists(root) {
             if e:=client.project_open(p,root,&s,a.host);e!=.Other_Store || .Reset not_in a.flags {
                 client.project_close(p)
-                fmt.eprintfln(vcs.PROGRAM+" init: %s",e==.None?fmt.tprintf("%s is a workspace already",root):client.open_why(root,e))
+                say(a,os.stderr,"kai init: %s",e==.None?fmt.tprintf("%s is a workspace already",root):client.open_why(root,e,a.host))
                 return 1
             }
-            if !client.project_forget(root) {fmt.eprintfln(vcs.PROGRAM+" init: the workspace of the other store at %s could not be removed",root);return 1}
+            if !client.project_forget(root) {say(a,os.stderr,"kai init: the workspace of the other store at %s could not be removed",root);return 1}
         }
         if e:=client.project_create(p,root,&s,a.host);e!=.None {
             at:=vcs.Workspace{root=root}
-            return fail_error("init",e,&at)
+            return fail_error(a,"init",e,&at)
         }
         defer client.project_close(p)
         fmt.printfln("%s is a Kai workspace: its files are commit %s.",root,client.commit_text(working_commit(p).id))
@@ -93,19 +92,19 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
         return 0
     }
     if e:=client.project_open(p,root,&s,a.host);e!=.None {
-        fmt.eprintfln(vcs.PROGRAM+" %s: %s",verb,client.open_why(root,e))
+        say(a,os.stderr,"kai %s: %s",verb,client.open_why(root,e,a.host))
         return 1
     }
     defer client.project_close(p)
-    code:=cmd_project(verb,p,&t,&a)
+    code:=cmd_project(verb,p,&t,a)
     w:=&p.workspace
-    if lost:=client.branch_lost_text(w);lost!="" {fmt.eprintfln(vcs.PROGRAM+": %s",lost)}
-    if taken:=client.branches_taken_text(w);taken!="" {fmt.fprintln(said_to(&a),taken)}
+    if lost:=client.branch_lost_text(w);lost!="" {say(a,os.stderr,"kai: %s",lost)}
+    if taken:=client.branches_taken_text(w);taken!="" {say(a,said_to(a),"%s",taken)}
     if code!=0 {return code}
-    if w.waiting!="" {fmt.fprintfln(said_to(&a),"The files of the working copy are not all written: %s.",w.waiting)}
+    if w.waiting!="" {say(a,said_to(a),"The files of the working copy are not all written: %s.",w.waiting)}
     switch verb {
     case "status","commit","push":
-        if skipped:=client.skipped_text(w);skipped!="" && .Ignored not_in a.flags {fmt.fprintln(said_to(&a),skipped)}
+        if skipped:=client.skipped_text(w);skipped!="" && .Ignored not_in a.flags {say(a,said_to(a),"%s",skipped)}
     }
     return code
 }
@@ -114,12 +113,18 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
 @(private)
 said_to :: proc(a:^Args) -> ^os.File {return .Json in a.flags?os.stderr:os.stdout}
 
+// Prints a message, the commands it names as whoever runs this program types them (vcs.named).
+@(private)
+say :: proc(a:^Args,out:^os.File,format:string,args:..any) {
+    fmt.fprintln(out,vcs.named(a.host.program,fmt.tprintf(format,..args)))
+}
+
 // Prints the report of a command given --json.
 @(private)
 print_report :: proc(report:any) -> int {
     text,e:=client.report_json(report)
     if e!=.None {
-        fmt.eprintfln(vcs.PROGRAM+": %s",vcs.error_text(e))
+        fmt.eprintln(vcs.error_text(e))
         return 1
     }
     fmt.println(text)
@@ -129,8 +134,8 @@ print_report :: proc(report:any) -> int {
 // Says a sentence, as a report under --json.
 @(private)
 print_said :: proc(a:^Args,said:string) -> int {
-    if .Json in a.flags {return print_report(client.Said_Report{said})}
-    fmt.println(said)
+    if .Json in a.flags {return print_report(client.Said_Report{vcs.named(a.host.program,said)})}
+    say(a,os.stdout,"%s",said)
     return 0
 }
 
@@ -180,15 +185,15 @@ transfer_stop :: proc(x:^Transfer) {
 }
 
 @(private)
-fail_said :: proc(command:string,e:vcs.Error,why:string,w:^vcs.Workspace=nil) -> int {
-    fmt.eprintfln(vcs.PROGRAM+" %s: %s",command,why!=""?why:vcs.workspace_why(w,e))
+fail_said :: proc(a:^Args,command:string,e:vcs.Error,why:string,w:^vcs.Workspace=nil) -> int {
+    say(a,os.stderr,"kai %s: %s",command,why!=""?why:vcs.workspace_why(w,e))
     return 1
 }
 
 @(private)
 refresh_account :: proc(t:^remote.Machine) -> vcs.Error {
     if t.user_id=={} {
-        t.why="sign in with "+vcs.PROGRAM+" login first, or make an account with "+vcs.PROGRAM+" signup --handle <name>"
+        t.why="sign in with kai login first, or make an account with kai signup --handle <name>"
         return .Unauthorized
     }
     se:remote.Session
@@ -211,14 +216,14 @@ cmd_clone :: proc(t:^remote.Machine,a:^Args) -> int {
         if set {os.set_env(client.TOKEN_ENV,env)} else {os.unset_env(client.TOKEN_ENV)}
     }
     if token!="" {
-        if _,e:=client.token_take(t,token);e!=.None {return fail_why("clone",t,e)}
+        if _,e:=client.token_take(t,token);e!=.None {return fail_why(a,"clone",t,e)}
     } else if t.user_id!={} {
-        if e:=refresh_account(t);e!=.None {return fail_why("clone",t,e)}
+        if e:=refresh_account(t);e!=.None {return fail_why(a,"clone",t,e)}
     } else {t.server=vcs.default_server(t.allocator)}
     owner,name,folder:="",args[0],""
     if len(args)>1 {folder=args[1]}
     if i:=strings.index_byte(name,'/');i>=0 {
-        if i==0 || i+1==len(name) {return usage_refuse()}
+        if i==0 || i+1==len(name) {return usage_refuse(a)}
         owner,name=name[:i],name[i+1:]
     } else if len(args)>=2 {
         _,e:=client.repo_find(t,"",name)
@@ -231,21 +236,21 @@ cmd_clone :: proc(t:^remote.Machine,a:^Args) -> int {
     repo,re:=client.repo_find(t,owner,name)
     if re!=.None && owner!="" && token=="" {
         se:remote.Session
-        if e:=remote.machine_connect(t,&se);e!=.None {return fail_why("clone",t,e)}
+        if e:=remote.machine_connect(t,&se);e!=.None {return fail_why(a,"clone",t,e)}
         defer remote.session_close(&se)
         if ids,e:=remote.repo_list(&se,owner);e==.None {
             for id in ids {remote.machine_repo_refresh(t,&se,id)}
             repo,re=client.repo_find(t,owner,name)
         }
     }
-    if re!=.None {return fail_why("clone",t,re)}
+    if re!=.None {return fail_why(a,"clone",t,re)}
     t.why=""
     root:=client.path_absolute(folder!=""?folder:repo.name)
     x:=Transfer{out=os.stdout}
     transfer_start(&x,"cloning")
     _,e:=client.project_clone_folder(t.store,t,root,repo.id,a.host,&x.progress,only=a.only[:])
     transfer_stop(&x)
-    if e!=.None {return fail_why("clone",t,e)}
+    if e!=.None {return fail_why(a,"clone",t,e)}
     fmt.printfln("Cloned %s/%s into %s.",client.owner_handle(t,&repo),repo.name,root)
     return 0
 }
@@ -258,10 +263,10 @@ cmd_clean :: proc(s:^store.Store,t:^remote.Machine,cache:store.Cache_Policy,a:^A
     if .Remote in a.flags {
         p:=new(client.Project,context.temp_allocator)
         root:=client.path_absolute(a.folder)
-        if e:=client.project_open(p,root,s,a.host);e!=.None {return fail_error("clean",e)}
+        if e:=client.project_open(p,root,s,a.host);e!=.None {return fail_error(a,"clean",e)}
         defer client.project_close(p)
         n,e:=client.heads_retire(p,t,len(a.positionals)==0?"all":a.positionals[0])
-        if e!=.None {return fail_why("clean",t,e)}
+        if e!=.None {return fail_why(a,"clean",t,e)}
         retired=n
         if .Json not_in a.flags {fmt.printfln("Retired %d remote backups.",n)}
         if !a.cache_given {
@@ -270,8 +275,8 @@ cmd_clean :: proc(s:^store.Store,t:^remote.Machine,cache:store.Cache_Policy,a:^A
         }
     }
     cleaned,pe:=client.clean(s,t,time.now()._nsec,cache,a.cache_max)
-    if pe==.Corrupt {return fail_said("clean",pe,"a record of the store does not read, as one a newer "+vcs.PRODUCT+" wrote: what the store still needs is not known, so no stored data was swept. Operations past the retention may have left the log. Update this program and clean again")}
-    if pe!=.None {return fail_error("clean",pe)}
+    if pe==.Corrupt {return fail_said(a,"clean",pe,"a record of the store does not read, as one a newer version wrote: what the store still needs is not known, so nothing was dropped. Update this program and clean again")}
+    if pe!=.None {return fail_error(a,"clean",pe)}
     if .Json in a.flags {return print_report(client.clean_report(&cleaned,retired))}
     result:=cleaned.swept
     if result.busy {
@@ -290,13 +295,13 @@ cmd_clean :: proc(s:^store.Store,t:^remote.Machine,cache:store.Cache_Policy,a:^A
 }
 
 @(private)
-fail_error :: proc(verb:string,e:vcs.Error,w:^vcs.Workspace=nil) -> int {
-    fmt.eprintfln(vcs.PROGRAM+" %s: %s",verb,vcs.workspace_why(w,e))
+fail_error :: proc(a:^Args,verb:string,e:vcs.Error,w:^vcs.Workspace=nil) -> int {
+    say(a,os.stderr,"kai %s: %s",verb,vcs.workspace_why(w,e))
     return 1
 }
 
 @(private)
-fail_why :: proc(verb:string,t:^remote.Machine,e:=vcs.Error.None,w:^vcs.Workspace=nil) -> int {
-    fmt.eprintfln(vcs.PROGRAM+" %s: %s",verb,t.why!=""?t.why:e!=.None?vcs.workspace_why(w,e):"it failed")
+fail_why :: proc(a:^Args,verb:string,t:^remote.Machine,e:=vcs.Error.None,w:^vcs.Workspace=nil) -> int {
+    say(a,os.stderr,"kai %s: %s",verb,t.why!=""?t.why:e!=.None?vcs.workspace_why(w,e):"it failed")
     return 1
 }

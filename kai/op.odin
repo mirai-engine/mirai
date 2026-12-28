@@ -5,7 +5,7 @@ import "core:slice"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
-import "mirai:store"
+import "kai:store"
 
 // The operation log: every change to what a repository shows is an operation
 // that points to its parent operations, the view after it and the commits it

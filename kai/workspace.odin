@@ -7,9 +7,9 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:std/base"
-import "mirai:std/jobs"
-import "mirai:store"
+import "kai:std/base"
+import "kai:std/jobs"
+import "kai:store"
 
 // A workspace: a folder whose files are the working copy of one commit of a
 // repository. What it keeps lives in <root>/.kai: its state (the
@@ -265,7 +265,7 @@ only_holds :: proc(only:[]string,path:string,exclude:[]string=nil,folder:=false)
 }
 
 Workspace_Options :: struct {
-    checkouts:[]string,     // folders from the root that another version control makes (Ignore.checkouts); read at each walk
+    checkouts:[]string,     // folders from the root that something else makes on each machine (Ignore.checkouts); read at each walk
     drivers:[]Driver,
     worker:jobs.Worker_Ref, // runs the files of a snapshot or a checkout when given (files_parallel)
     sibling:string,         // a workspace of the same repository whose clean files a switch clones
@@ -777,7 +777,7 @@ Found :: struct {
 // what: the command that wrote the files, when one did (commit_snapshot).
 workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,error:Error) {
     if w.closing {
-        text_set(w,&w.waiting,"closing this folder was cut short: "+PROGRAM+" branch <name> --close, from another folder of the project, ends it") or_return
+        text_set(w,&w.waiting,"closing this folder was cut short: kai branch <name> --close, from another folder of the project, ends it") or_return
         return report,.Blocked
     }
     w.bits_lost=executable_lost(w.root)
@@ -872,7 +872,7 @@ workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,err
     why:=""
     if merged!=root {
         if e:=checkout(w,merged);e!=.None {
-            why=fmt.tprintf("%s; any command after that writes the files, or "+PROGRAM+" undo takes the commit back",e==.Blocked?w.obstacle:error_text(e))
+            why=fmt.tprintf("%s; any command after that writes the files, or kai undo takes the commit back",e==.Blocked?w.obstacle:error_text(e))
         }
     }
     return report,text_set(w,&w.waiting,why)

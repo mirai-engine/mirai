@@ -146,7 +146,8 @@ odin_command :: proc(root:string,verb,target:string,attributes:=true,others:[]st
     command:=make([dynamic]string)
     append(&command,odin_executable(root),verb,target)
     append(&command,..others)
-    append(&command,fmt.aprintf("-collection:mirai=%s",root))
+    collections:=build.engine_collection_flags(root)
+    append(&command,..collections[:])
     if attributes {append(&command,fmt.aprintf("-custom-attribute:%s",build.CUSTOM_ATTRIBUTES))}
     if verb!="check" {platform_flags(root,&command)}
     if extra,found:=os.lookup_env("MIRAI_ODIN_FLAGS",context.allocator);found {
@@ -155,11 +156,10 @@ odin_command :: proc(root:string,verb,target:string,attributes:=true,others:[]st
     return command
 }
 
-Build_Target :: struct {name,package_path,output,define:string}
+Build_Target :: struct {name,package_path,output:string}
 BUILD_TARGETS :: [?]Build_Target{
-    {"tools","tools/mirai","mirai",""},
-    {"kai","tools/kai","mirai-kai","-define:KAI_PROGRAM=kai"}, // Kai by itself: its client and its server, of any folder
-    {"hub","tools/hub","mirai-hub",""},                        // what mirai kai serve runs, with what a server needs only
+    {"tools","tools/mirai","mirai"},
+    {"hub","tools/hub","mirai-hub"}, // what mirai kai serve runs, with what a server needs only
 }
 
 cmd_build :: proc(root:string,args:[]string) -> int {
@@ -171,7 +171,7 @@ cmd_build :: proc(root:string,args:[]string) -> int {
     cross:=""
     for i:=1;i<len(args);i+=1 {
         if value,matched,ok:=option_value(args,&i,"--target");matched {
-            if !ok || value!="linux_arm64" {fmt.eprintln("mirai build: --target is linux_arm64, a static executable of kai or hub");return 2}
+            if !ok || value!="linux_arm64" {fmt.eprintln("mirai build: --target is linux_arm64, a static executable of the hub");return 2}
             cross=value
             continue
         }
@@ -182,7 +182,7 @@ cmd_build :: proc(root:string,args:[]string) -> int {
         for target in BUILD_TARGETS {
             if target.name==args[0] && target.name!="tools" {return build_static_linux_arm64(root,target,debug)}
         }
-        fmt.eprintln("mirai build: --target builds the kai and hub targets only")
+        fmt.eprintln("mirai build: --target builds the hub alone")
         return 2
     }
     for target in BUILD_TARGETS {
@@ -194,7 +194,6 @@ cmd_build :: proc(root:string,args:[]string) -> int {
         staged_sources:=fmt.aprintf("%s.sources.json",staging)
         final:=join(root,"bin",fmt.aprintf("%s%s",target.output,project.EXECUTABLE_SUFFIX))
         command:=tool_command(root,target.package_path,debug?"-debug":"-o:speed",staging,staged_sources)
-        if target.define!="" {append(&command,target.define)}
         if code:=run_compiler(root,command[:],fmt.tprintf("mirai build %s",target.name));code!=0 {os.remove(staging);os.remove(staged_sources);return code}
         if !executable_publish(root,staging,final,staged_sources,build_sources_file(root,target.output)) {return 1}
         fmt.printfln("%s ready.",final)

@@ -2,9 +2,9 @@ package client
 
 import "core:os"
 import "core:strings"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // What an account is made with where a command does not say: the names of the
 // person and of this device. handle: as given, with no @.
@@ -49,7 +49,7 @@ join :: proc(t:^remote.Machine,server,code,handle,name,device:string) -> (x:remo
     resumed:=remote.machine_resume(t,server)
     if resumed!=.None && resumed!=.Unauthorized {return {},false,resumed}
     if resumed==.Unauthorized && h=="" {
-        t.why=strings.concatenate({"this device has no account on ",remote.server_host(server),": "+vcs.PROGRAM+" login joins yours, or make one with the invitation by giving its name (--handle <name>)"},context.temp_allocator)
+        t.why=strings.concatenate({"this device has no account on ",remote.server_host(server),": kai login joins yours, or make one with the invitation by giving its name (--handle <name>)"},context.temp_allocator)
         return {},false,.Unauthorized
     }
     t.why=""
@@ -76,13 +76,13 @@ push_link :: proc(p:^Project,t:^remote.Machine,options:Push_Options) -> (l:remot
     r:=&p.workspace.repo
     if held,ok:=remote.machine_link_of(t,r.id);ok {
         if options.team!={} || options.public {
-            t.why="already linked: use "+vcs.PROGRAM+" access to change ownership or visibility"
+            t.why="already linked: use kai access to change ownership or visibility"
             return {},.Invalid_Argument
         }
         return held,.None
     }
     if t.user_id=={} {
-        t.why="this device has no account yet: "+vcs.PROGRAM+" login joins yours, or "+vcs.PROGRAM+" signup --handle <name> makes one. Then push again"
+        t.why="this device has no account yet: kai login joins yours, or kai signup --handle <name> makes one. Then push again"
         return {},.Unauthorized
     }
     if options.public {secrets_refuse(r.s,&r.graph,t,"the push",nil,vcs.repo_working(r),vcs.repo_working(r)) or_return}

@@ -180,6 +180,6 @@ segments. Device heads and own locks are omitted. Admins read it with
   once as `kait...` and stored as a hash.
 - **Read only** (`new --read-only`, the scope `read` alone): a machine in no team clones with
   `mirai kai clone <team>/<repository> --token <text>` and pulls with the token in
-  `MIRAI_KAI_TOKEN`. It sees no member and publishes nothing.
-- CI passes `MIRAI_KAI_TOKEN` for the shared cache too ([the cache](sync.md#the-cache)). No token
+  `KAI_TOKEN`. It sees no member and publishes nothing.
+- CI passes `KAI_TOKEN` for the shared cache too ([the cache](sync.md#the-cache)). No token
   commits to a team or moves a branch.

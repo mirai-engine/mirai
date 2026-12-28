@@ -3,9 +3,9 @@ package client
 import "core:os"
 import "core:time"
 import "core:strings"
-import "mirai:kai/authority"
-import vcs "mirai:kai"
-import "mirai:kai/remote"
+import "kai:kai/authority"
+import vcs "kai:kai"
+import "kai:kai/remote"
 
 // A machine that is nobody's in a team (a deploy script, a web backend) bears a
 // token of it (TOKEN_ENV): one with read clones and pulls every repository of
@@ -27,7 +27,7 @@ repo_connect :: proc(t:^remote.Machine,l:remote.Link,se:^remote.Session,cancel:^
 token_take :: proc(t:^remote.Machine,text:string,cancel:^bool=nil) -> (team:vcs.Team_Id,error:vcs.Error) {
     server,of,secret,ok:=remote.token_parse(text,remote.TOKEN_MARK)
     if !ok {
-        t.why="that is no token of a team: copy all of it, as "+vcs.PROGRAM+" team token <team> new said it"
+        t.why="that is no token of a team: copy all of it, as kai team token <team> new said it"
         return {},.Invalid_Argument
     }
     se:remote.Session
@@ -50,7 +50,7 @@ token_bear :: proc(t:^remote.Machine,se:^remote.Session,team:vcs.Team_Id,secret:
     _,e:=remote.token_use(se,team,secret)
     if e==.None {return .None}
     remote.machine_said(t,se,e)
-    if e==.Missing || e==.Expired || e==.Unauthorized {t.why="the server takes that token no more: ask an admin of the team for another ("+vcs.PROGRAM+" team token <team> new --read-only)"}
+    if e==.Missing || e==.Expired || e==.Unauthorized {t.why="the server takes that token no more: ask an admin of the team for another (kai team token <team> new --read-only)"}
     remote.session_close(se)
     return e
 }

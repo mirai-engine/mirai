@@ -4,10 +4,10 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 import "core:sync"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
-import "mirai:store"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
+import "kai:store"
 
 // What is not committed, carried between machines through the server.
 // The working copy is a commit that every snapshot writes again, so a machine
@@ -123,15 +123,15 @@ wip_find :: proc(t:^remote.Machine,l:remote.Link,refs:^authority.Refs,name:strin
         if rest:=name[len(who):];rest!="" && rest!=fmt.tprintf("/%s",commit_text(c.id)) {continue}
         if !uncommitted {commits=true;continue}
         if found.target!={} && found.key!=h.key {
-            t.why=fmt.tprintf("%q names two machines: "+vcs.PROGRAM+" whoami gives one another name, and a longer start of its key names it now",name)
+            t.why=fmt.tprintf("%q names two machines: kai whoami gives one another name, and a longer start of its key names it now",name)
             return {},.Invalid_Argument
         }
         if found.target=={} || h.at>=found.at {found=h}
     }
     switch {
     case found.target!={}: return found.target,.None
-    case commits: t.why=fmt.tprintf("%s backed up commits and no uncommitted work: "+vcs.PROGRAM+" pull %s takes them",name,name)
-    case: t.why=fmt.tprintf("%q names no machine that backed up uncommitted work of this project: "+vcs.PROGRAM+" branch lists the machines, and "+vcs.PROGRAM+" push --wip there sends its changes",name)
+    case commits: t.why=fmt.tprintf("%s backed up commits and no uncommitted work: kai pull %s takes them",name,name)
+    case: t.why=fmt.tprintf("%q names no machine that backed up uncommitted work of this project: kai branch lists the machines, and kai push --wip there sends its changes",name)
     }
     return {},.Missing
 }
@@ -146,7 +146,7 @@ wip_pull :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]stri
     r:=&w.repo
     snapshot_said(w,t) or_return
     if len(w.state.conflicts)>0 {
-        t.why="files are in conflict: "+vcs.PROGRAM+" resolve settles them first"
+        t.why="files are in conflict: kai resolve settles them first"
         return {},.Invalid_Argument
     }
     l:=project_of(p,t) or_return
@@ -171,7 +171,7 @@ wip_pull :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]stri
     for parent in c.parents {
         if vcs.graph_is_ancestor(&r.graph,parent,pulled.revision) {continue}
         under:=vcs.commit_get(r.s,parent,context.temp_allocator) or_return
-        t.why=fmt.tprintf("the work of %s stands on commit %s, which this working copy does not hold: "+vcs.PROGRAM+" pull %s takes the commits first, then retry "+vcs.PROGRAM+" pull --wip %s",name,commit_text(under.id),name,name)
+        t.why=fmt.tprintf("the work of %s stands on commit %s, which this working copy does not hold: kai pull %s takes the commits first, then retry kai pull --wip %s",name,commit_text(under.id),name,name)
         return pulled,.Stale
     }
     // What it wrote over its first parent, of a merge what the others brought too.

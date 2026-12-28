@@ -8,10 +8,10 @@ import "core:strings"
 import "core:time"
 import "core:time/datetime"
 import "core:time/timezone"
-import "mirai:store"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import "kai:store"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // When ns was, in region's time (nil: UTC): YYYY-MM-DD HH:MM.
 when_text :: proc(ns:i64,region:^datetime.TZ_Region,allocator:=context.temp_allocator) -> string {
@@ -64,7 +64,7 @@ project_exists :: proc(root:string) -> bool {
 // commit holds its files, with the list of what it does not version
 // (ignore_default) when it has none.
 project_create :: proc(p:^Project,root:string,s:^store.Store,host:=Host{},allocator:=context.allocator) -> vcs.Error {
-    ignore_default(root) or_return
+    ignore_default(root,host) or_return
     return project_start(p,root,s,host,allocator)
 }
 
@@ -126,11 +126,11 @@ workspace_over :: proc(root:string) -> string {
 }
 
 // Why the workspace at root does not open, as the CLI and the editor say it.
-open_why :: proc(root:string,e:vcs.Error) -> string {
+open_why :: proc(root:string,e:vcs.Error,host:=Host{}) -> string {
     #partial switch e {
-    case .Missing: return fmt.tprintf("%s does not use Kai yet: "+HOW_INIT+" makes it a workspace",root)
+    case .Missing: return fmt.tprintf("%s does not use Kai yet: kai init%s makes it a workspace",root,host.hints.init)
     case .Locked: return fmt.tprintf("another process holds the workspace at %s: an editor or a command that has it open; do it from there, or close it",root)
-    case .Other_Store: return fmt.tprintf("the workspace at %s belongs to another store: give that store with --store, or start a new history here with "+vcs.PROGRAM+" init --reset",root)
+    case .Other_Store: return fmt.tprintf("the workspace at %s belongs to another store: give that store with --store, or start a new history here with kai init --reset",root)
     }
     return vcs.error_text(e)
 }
@@ -550,7 +550,7 @@ op_walk :: proc(w:^vcs.Workspace,steps:int,redo:bool,allocator:runtime.Allocator
 undo_why :: proc(w:^vcs.Workspace,e:vcs.Error,redo:bool) -> string {
     #partial switch e {
     case .Missing: if redo {return "nothing to redo: no undo stands since the last operation"}
-    case .Invalid_Argument: return "nothing to undo there: this workspace did nothing since it began, or since the operation given ("+vcs.PROGRAM+" log --ops lists them). Edits of files are not undone: "+vcs.PROGRAM+" restore @- drops them"
+    case .Invalid_Argument: return "nothing to undo there: this workspace did nothing since it began, or since the operation given (kai log --ops lists them). Edits of files are not undone: kai restore @- drops them"
     case .Pruned: return "the operation log was pruned there: an undo does not go past a prune"
     }
     return vcs.workspace_why(w,e)

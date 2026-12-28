@@ -6,11 +6,11 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time/timezone"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/client"
-import "mirai:kai/remote"
-import "mirai:std/base"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/client"
+import "kai:kai/remote"
+import "kai:std/base"
 
 // What a command does in the open workspace of a project.
 @(private)
@@ -24,7 +24,7 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
     }
     // Another device may have created the team since this one signed in.
     if verb=="push" && a.team!="" {
-        if e:=refresh_account(t);e!=.None {return fail_why(verb,t,e)}
+        if e:=refresh_account(t);e!=.None {return fail_why(a,verb,t,e)}
     }
     if .Wip in a.flags {return cmd_wip(verb,p,t,a)}
     switch verb {
@@ -42,13 +42,13 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
         if len(positionals)==2 {
             edit:=positionals[0]=="add"?vcs.private_add:vcs.private_remove
             changed,e:=edit(w.root,positionals[1])
-            if e!=.None {return fail_error(verb,e,w)}
+            if e!=.None {return fail_error(a,verb,e,w)}
             return print_said(a,changed?"Updated .kaiprivate.":".kaiprivate is unchanged.")
         }
         rules,valid:=vcs.private_load(w.root)
-        if !valid {return fail_error(verb,rules.error,w)}
+        if !valid {return fail_error(a,verb,rules.error,w)}
         files,e:=vcs.workspace_private_files(w,&rules)
-        if e!=.None {return fail_error(verb,e,w)}
+        if e!=.None {return fail_error(a,verb,e,w)}
         report:struct {patterns,files:[]string}
         report.patterns=make([]string,len(rules.rules),context.temp_allocator)
         report.files=make([]string,len(files),context.temp_allocator)
@@ -62,7 +62,7 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
     case "status":
         if .Json in a.flags && .Ignored not_in a.flags {
             report,e:=client.status_report(p,t)
-            if e!=.None {return fail_error(verb,e,w)}
+            if e!=.None {return fail_error(a,verb,e,w)}
             return print_report(report)
         }
         ignored:=make([dynamic]vcs.Ignored,context.temp_allocator)
@@ -70,7 +70,7 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
         e:vcs.Error
         if .Ignored in a.flags {e=vcs.workspace_ignored(w,&ignored)} else {st,e=vcs.workspace_status(w,context.temp_allocator)}
         if e!=.None {
-            fmt.eprintfln(vcs.PROGRAM+" status: %s",vcs.workspace_why(w,e))
+            say(a,os.stderr,"kai status: %s",vcs.workspace_why(w,e))
             return 1
         }
         if .Ignored in a.flags {
@@ -85,30 +85,30 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
         }
         c:=working_commit(p)
         on:=client.branch_current(w)
-        fmt.println(on!=""?fmt.tprintf("On branch %s.",on):client.branch_none_text(w))
+        say(a,os.stdout,"%s",on!=""?fmt.tprintf("On branch %s.",on):client.branch_none_text(w))
         fmt.printfln("Working copy %s %s",client.commit_text(c.id),description_line(c.description))
         rows:=make([dynamic]client.Changed,context.temp_allocator)
-        if e:=client.changes(w,st.revision,&rows);e!=.None {return fail_error(verb,e,w)}
+        if e:=client.changes(w,st.revision,&rows);e!=.None {return fail_error(a,verb,e,w)}
         changed_print(rows[:],"  ")
         if len(rows)==0 {fmt.println("  no changes")}
         if os.exists(client.path_join(w.root,vcs.PRIVATE_FILE)) {
             rules,valid:=vcs.private_load(w.root)
-            if !valid {return fail_error(verb,rules.error,w)}
+            if !valid {return fail_error(a,verb,rules.error,w)}
             files,fe:=vcs.workspace_private_files(w,&rules)
-            if fe!=.None {return fail_error(verb,fe,w)}
+            if fe!=.None {return fail_error(a,verb,fe,w)}
             fmt.printfln("  %d private %s (.kaiprivate)",len(files),len(files)==1?"file":"files")
         }
-        if st.conflicts>0 {fmt.printfln("%s: "+vcs.PROGRAM+" resolve lists and settles what is in conflict",conflicts_text(int(st.conflicts)))}
+        if st.conflicts>0 {say(a,os.stdout,"%s: kai resolve lists and settles what is in conflict",conflicts_text(int(st.conflicts)))}
         state:=client.project_sync_state(w.repo.s,t,w.root)
-        devices_print(p,t,false)
+        devices_print(p,t,a,false)
         if on=="" && state.sync!=.Unlinked {break}
         switch state.sync {
-        case .Unlinked: fmt.println("Not pushed yet. Run "+vcs.PROGRAM+" push to share it.")
-        case .Unpushed: fmt.printfln("Nobody pushed %s yet: "+vcs.PROGRAM+" push does.",on)
+        case .Unlinked: say(a,os.stdout,"Not pushed yet. Run kai push to share it.")
+        case .Unpushed: say(a,os.stdout,"Nobody pushed %s yet: kai push does.",on)
         case .Synced: fmt.printfln("It is shared %s.",on)
-        case .Ahead: fmt.printfln("Ahead of shared %s: "+vcs.PROGRAM+" push shares it.",on)
-        case .Behind: fmt.printfln("Behind shared %s: "+vcs.PROGRAM+" pull takes it.",on)
-        case .Diverged: fmt.printfln("Shared %s moved and this has work of its own: "+vcs.PROGRAM+" pull takes it, then push.",on)
+        case .Ahead: say(a,os.stdout,"Ahead of shared %s: kai push shares it.",on)
+        case .Behind: say(a,os.stdout,"Behind shared %s: kai pull takes it.",on)
+        case .Diverged: say(a,os.stdout,"Shared %s moved and this has work of its own: kai pull takes it, then push.",on)
         }
     case "commit":
         if .Amend in a.flags {
@@ -119,7 +119,7 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
             } else {
                 revision,e=client.amend(p,t,a.message)
             }
-            if e!=.None {return fail_why(verb,t,e,w)}
+            if e!=.None {return fail_why(a,verb,t,e,w)}
             c,_:=vcs.commit_get(w.repo.s,revision,context.temp_allocator)
             return committed(p,t,a,revision,fmt.tprintf("%s %s",client.commit_text(c.id),description_line(c.description)))
         }
@@ -127,13 +127,13 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
             return cmd_split(p,t,a)
         }
         revision,e:=client.commit(p,t,a.message,positionals,nil)
-        if e!=.None {return fail_why(verb,t,e,w)}
+        if e!=.None {return fail_why(a,verb,t,e,w)}
         c,_:=vcs.commit_get(w.repo.s,revision,context.temp_allocator)
         return committed(p,t,a,revision,client.committed_text(p,t,client.commit_text(c.id)))
     case "drop":
         said,e:=client.drop(p,t,positionals[0],nil)
-        if e!=.None {return fail_why(verb,t,e,w)}
-        fmt.println(said)
+        if e!=.None {return fail_why(a,verb,t,e,w)}
+        say(a,os.stdout,"%s",said)
         backup(p,t,a)
     case "undo","redo":
         steps:=1
@@ -143,27 +143,27 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
         on:=strings.clone(client.branch_current(w),context.temp_allocator)
         if verb=="redo" {done,e=client.redo(w,steps,nil)} else {done,e=client.undo(w,t,steps,a.to,nil)}
         if e!=.None {
-            fmt.eprintfln(vcs.PROGRAM+" %s: %s",verb,client.undo_why(w,e,verb=="redo"))
+            say(a,os.stderr,"kai %s: %s",verb,client.undo_why(w,e,verb=="redo"))
             return 1
         }
         word:=verb=="redo"?"Redid":"Undid"
         if done.steps==1 {fmt.printfln("%s: %s.",word,done.last)} else {fmt.printfln("%s %d operations, down to: %s.",word,done.steps,done.last)}
-        if verb=="undo" && done.changes {fmt.println("The working copy has changes, which an undo keeps: "+vcs.PROGRAM+" restore @- drops them.")}
-        if done.pushed {fmt.println("A commit this took back is pushed: the server still holds it, and "+vcs.PROGRAM+" pull brings it again.")}
-        if on!="" && client.branch_current(w)=="" {fmt.println(client.branch_none_text(w))}
+        if verb=="undo" && done.changes {say(a,os.stdout,"The working copy has changes, which an undo keeps: kai restore @- drops them.")}
+        if done.pushed {say(a,os.stdout,"A commit this took back is pushed: the server still holds it, and kai pull brings it again.")}
+        if on!="" && client.branch_current(w)=="" {say(a,os.stdout,"%s",client.branch_none_text(w))}
     case "branch":
         if len(positionals)>0 {
             name:=positionals[0]
             if on:=.Protect in a.flags;on || .Unprotect in a.flags {
                 e:vcs.Error
                 if .Remote not_in a.flags {
-                    if e=client.branch_protect(p,t,name,on);e!=.None {return fail_why(verb,t,e,w)}
-                    if on {return print_said(a,fmt.tprintf("%s stays on this machine when main takes it in: "+vcs.PROGRAM+" branch %s --unprotect ends that, and "+vcs.PROGRAM+" branch %s --remote --protect keeps the server's copy.",name,name,name))}
+                    if e=client.branch_protect(p,t,name,on);e!=.None {return fail_why(a,verb,t,e,w)}
+                    if on {return print_said(a,fmt.tprintf("%s stays on this machine when main takes it in: kai branch %s --unprotect ends that, and kai branch %s --remote --protect keeps the server's copy.",name,name,name))}
                     return print_said(a,fmt.tprintf("%s goes from this machine when main takes it in.",name))
                 }
                 l:remote.Link
                 if l,e=client.project_of(p,t);e==.None {e=client.team_branch_protect(t,l,name,on)}
-                if e!=.None {return fail_why(verb,t,e,w)}
+                if e!=.None {return fail_why(a,verb,t,e,w)}
                 if on {return print_said(a,fmt.tprintf("Remote %s stays when main takes it in, and nobody removes it, until an admin says --remote --unprotect.",name))}
                 return print_said(a,fmt.tprintf("Remote %s goes when main takes it in.",name))
             }
@@ -171,49 +171,49 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
                 l,e:=client.project_of(p,t)
                 said:string
                 if e==.None {said,e=client.team_branch_remove(w.repo.s,t,l,name,.Force in a.flags)}
-                if e!=.None {return fail_why(verb,t,e,w)}
+                if e!=.None {return fail_why(a,verb,t,e,w)}
                 return print_said(a,said)
             }
             if .Remove in a.flags {
                 backup,e:=client.branch_remove(p,t,name)
-                if e!=.None {return fail_why(verb,t,e,w)}
+                if e!=.None {return fail_why(a,verb,t,e,w)}
                 return print_said(a,client.branch_removed_text(name,backup))
             }
             if .Close in a.flags {
                 said,e:=client.branch_close(p,t,name)
-                if e!=.None {return fail_why(verb,t,e,w)}
+                if e!=.None {return fail_why(a,verb,t,e,w)}
                 return print_said(a,said)
             }
             if .Cow in a.flags {a.within=client.cow_workspace_path(w.repo.s,w.root,w.repo.id,name,a.host)}
             if a.within!="" {
                 folder:=client.path_absolute(a.within)
                 other:=new(client.Project,context.temp_allocator)
-                if e:=client.project_workspace_add(other,folder,w.repo.s,w.root,&t.why,a.host,branch=name,t=t);e!=.None {return fail_why(verb,t,e)}
+                if e:=client.project_workspace_add(other,folder,w.repo.s,w.root,&t.why,a.host,branch=name,t=t);e!=.None {return fail_why(a,verb,t,e)}
                 defer client.project_close(other)
-                return print_said(a,fmt.tprintf("%s is open in %s, its files cloned where the file system clones: "+vcs.PROGRAM+" branch %s --close ends that folder.",name,folder,name))
+                return print_said(a,fmt.tprintf("%s is open in %s, its files cloned where the file system clones: kai branch %s --close ends that folder.",name,folder,name))
             }
-            if e:=client.branch_new(p,t,name);e!=.None {return fail_why(verb,t,e,w)}
+            if e:=client.branch_new(p,t,name);e!=.None {return fail_why(a,verb,t,e,w)}
             return print_said(a,fmt.tprintf("On branch %s: a commit here moves it.",name))
         }
-        if _,e:=client.snapshot(w);e!=.None {return fail_error(verb,e,w)}
+        if _,e:=client.snapshot(w);e!=.None {return fail_error(a,verb,e,w)}
         if .Json in a.flags {
             report,e:=client.branch_report(p,t)
-            if e!=.None {return fail_error(verb,e,w)}
+            if e!=.None {return fail_error(a,verb,e,w)}
             return print_report(report)
         }
         own:=make([dynamic]client.Branch_View,context.temp_allocator)
-        if e:=client.branches(w,&own);e!=.None {return fail_error(verb,e,w)}
+        if e:=client.branches(w,&own);e!=.None {return fail_error(a,verb,e,w)}
         list:=make([dynamic]client.Shared_Branch,context.temp_allocator)
         _,linked:=remote.machine_link_of(t,w.repo.id)
         if linked {
-            if e:=client.branches_shared(p,t,&list);e!=.None {return fail_error(verb,e,w)}
+            if e:=client.branches_shared(p,t,&list);e!=.None {return fail_error(a,verb,e,w)}
         }
         shared:=make(map[string]client.Shared_Branch,context.temp_allocator)
         for b in list {if b.by=={} {shared[b.name]=b}}
         for b in own {
             fmt.printf("%s %s",b.current?"*":" ",b.name)
             switch {
-            case b.sides>1: fmt.printf(" (two workspaces moved it apart: "+vcs.PROGRAM+" switch %s merges its %d sides)",b.name,b.sides)
+            case b.sides>1: fmt.printf(" (two workspaces moved it apart: kai switch %s merges its %d sides)",b.name,b.sides)
             case b.commit=="": fmt.print(" (no commit yet)")
             case: fmt.printf(" %s",b.commit)
             }
@@ -228,10 +228,10 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
             if b.folder!="" {fmt.printf(" (open in %s)",b.folder)}
             fmt.println()
         }
-        if client.branch_current(w)=="" {fmt.println(client.branch_none_text(w))}
+        if client.branch_current(w)=="" {say(a,os.stdout,"%s",client.branch_none_text(w))}
         for b in list {
             if b.by=={} && b.name not_in shared {continue}
-            id:="(not here yet: "+vcs.PROGRAM+" pull brings it)"
+            id:="(not here yet: kai pull brings it)"
             if c,e:=vcs.commit_get(w.repo.s,b.target,context.temp_allocator);e==.None && b.here {id=client.commit_text(c.id)}
             fmt.printfln("  %s %s (%s)",b.name,id,b.by!={}?"backed up":b.protected?"remote only, protected":"remote only")
         }
@@ -241,10 +241,10 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
 
 // The commit text names: false, with why said, when it names none.
 @(private)
-commit_find :: proc(p:^client.Project,t:^remote.Machine,verb,text:string) -> (revision:vcs.Revision,ok:bool) {
+commit_find :: proc(p:^client.Project,t:^remote.Machine,a:^Args,verb,text:string) -> (revision:vcs.Revision,ok:bool) {
     e:vcs.Error
     if revision,e=client.revision_resolve(p,t,text);e!=.None {
-        fmt.eprintfln(vcs.PROGRAM+" %s: %s",verb,t.why)
+        say(a,os.stderr,"kai %s: %s",verb,t.why)
         return
     }
     return revision,true
@@ -263,13 +263,13 @@ changed_print :: proc(rows:[]client.Changed,indent:string) {
 @(private)
 cmd_log :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     w:=&p.workspace
-    if _,e:=client.snapshot(w);e!=.None {return fail_error("log",e,w)}
+    if _,e:=client.snapshot(w);e!=.None {return fail_error(a,"log",e,w)}
     region,_:=timezone.region_load("local",context.temp_allocator)
     if .Backups in a.flags {return cmd_backups(p,t,a)}
-    if .Json not_in a.flags {devices_print(p,t,true)}
+    if .Json not_in a.flags {devices_print(p,t,a,true)}
     if .Pushed in a.flags {
         list:=make([dynamic]client.Move_View,context.temp_allocator)
-        if client.moves(p,t,len(a.positionals)==1?a.positionals[0]:"",&list)!=.None {return fail_why("log",t)}
+        if client.moves(p,t,len(a.positionals)==1?a.positionals[0]:"",&list)!=.None {return fail_why(a,"log",t)}
         if .Json in a.flags {return print_report(client.moves_report(list[:min(len(list),a.limit)]))}
         words:=[authority.Move_Why]string{.Publish="pushed",.Create="made",.Obliterate="obliterated",.Merge="merged into main"}
         for m in list[:min(len(list),a.limit)] {
@@ -280,24 +280,24 @@ cmd_log :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     }
     if .Ops in a.flags {
         rows:=make([dynamic]vcs.Op_Row,context.temp_allocator)
-        if e:=vcs.op_log(&w.repo,a.limit,&rows,context.temp_allocator);e!=.None {return fail_error("log",e)}
+        if e:=vcs.op_log(&w.repo,a.limit,&rows,context.temp_allocator);e!=.None {return fail_error(a,"log",e)}
         if .Json in a.flags {return print_report(client.operations_report(rows[:]))}
         for row,i in rows {
             address:=row.address
-            fmt.printfln("%s %s %s %s%s",i==0?"@":"o",client.hex(address[:client.COMMIT_TEXT/2]),client.when_text(row.op.time,region),row.op.description,row.undone?" (undone: "+vcs.PROGRAM+" redo does it again)":"")
+            say(a,os.stdout,"%s %s %s %s%s",i==0?"@":"o",client.hex(address[:client.COMMIT_TEXT/2]),client.when_text(row.op.time,region),row.op.description,row.undone?" (undone: kai redo does it again)":"")
         }
         return 0
     }
     path:=len(a.positionals)==1?project_path(p,a.positionals[0]):""
     rows:=make([dynamic]client.Log_Row,context.temp_allocator)
-    if e:=client.log(w,t,a.limit,&rows,path=path);e!=.None {return fail_error("log",e,w)}
+    if e:=client.log(w,t,a.limit,&rows,path=path);e!=.None {return fail_error(a,"log",e,w)}
     if path!="" && len(rows)==0 {
-        fmt.eprintfln(vcs.PROGRAM+" log: no commit here touched %q: give the path of a file or a folder from the project's folder",path)
+        say(a,os.stderr,"kai log: no commit here touched %q: give the path of a file or a folder from the project's folder",path)
         return 1
     }
     if .Json in a.flags {
         report,e:=client.log_report(p,t,a.limit,path)
-        if e!=.None {return fail_error("log",e,w)}
+        if e!=.None {return fail_error(a,"log",e,w)}
         return print_report(report)
     }
     columns:=make([dynamic]vcs.Revision,context.temp_allocator)
@@ -349,7 +349,7 @@ cmd_resolve :: proc(p:^client.Project,a:^Args) -> int {
     resolved,e:=client.resolve(&p.workspace,p.host,ask,&list,&why)
     left:=len(list)==0?"no file is in conflict now":conflicts_text(len(list))
     switch {
-    case e!=.None: return fail_said("resolve",e,why)
+    case e!=.None: return fail_said(a,"resolve",e,why)
     case ask.all: fmt.printfln("%d files resolved as %s; %s.",resolved,ask.whole==.Ours?"ours":"theirs",left)
     case resolved>0: fmt.printfln("%s is resolved; %s.",ask.file,left)
     case len(list)==0: fmt.println("No conflicts in the working copy.")
@@ -381,20 +381,23 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         options.public=.Public in a.flags
         if a.team!="" {
             e:vcs.Error
-            if options.team,e=client.team_find(t,a.team);e!=.None {return fail_why(verb,t)}
+            if options.team,e=client.team_find(t,a.team);e!=.None {return fail_why(a,verb,t)}
         }
+        _,linked:=remote.machine_link_of(t,w.repo.id)
         transfer_start(&x,"pushing")
         revision,pushed,e:=client.push(p,t,options,nil,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return fail_why(verb,t,e,w)}
+        // Said also when the rest of the push failed: the repository is there.
+        if !linked {if said:=first_push_text(p,t);said!="" {fmt.fprintln(e!=.None?os.stderr:said_to(a),said)}}
+        if e!=.None {return fail_why(a,verb,t,e,w)}
         c,_:=vcs.commit_get(w.repo.s,revision,context.temp_allocator)
         if .Json in a.flags {return print_report(client.sent_report(p,revision,pushed))}
-        fmt.println(client.push_text(client.commit_text(c.id),pushed))
+        say(a,os.stdout,"%s",client.push_text(client.commit_text(c.id),pushed))
     case "pull":
         transfer_start(&x,"pulling")
         pulled,e:=client.pull(p,t,len(positionals)==1?positionals[0]:"",nil,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return fail_why(verb,t,e,w)}
+        if e!=.None {return fail_why(a,verb,t,e,w)}
         if .Json in a.flags {
             for path in w.left {fmt.eprintfln("%s was permanently removed by admin: it is left off the disk.",path)}
             return print_report(client.pull_report(p,pulled))
@@ -402,71 +405,71 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         if pulled.offline {fmt.printfln("The server does not answer: this is %s as the last pull brought it.",pulled.name)}
         c,_:=vcs.commit_get(w.repo.s,pulled.revision,context.temp_allocator)
         switch {
-        case pulled.conflicts>0 && t.why!="": fmt.println(t.why)
+        case pulled.conflicts>0 && t.why!="": say(a,os.stdout,"%s",t.why)
         case pulled.up_to_date: fmt.printfln("The working copy holds %s already.",pulled.name)
-        case pulled.conflicts>0: fmt.printfln("Working copy %s takes %s; %s: "+vcs.PROGRAM+" resolve lists and settles what is in conflict.",client.commit_text(c.id),pulled.name,conflicts_text(int(pulled.conflicts)))
+        case pulled.conflicts>0: say(a,os.stdout,"Working copy %s takes %s; %s: kai resolve lists and settles what is in conflict.",client.commit_text(c.id),pulled.name,conflicts_text(int(pulled.conflicts)))
         case: fmt.printfln("Working copy %s takes %s.",client.commit_text(c.id),pulled.name)
         }
     case "switch":
         name_fresh(p,t,positionals[0])
         plan,pe:=client.switch_plan(p,t,positionals[0])
-        if pe!=.None {return fail_why(verb,t,pe,w)}
+        if pe!=.None {return fail_why(a,verb,t,pe,w)}
         transfer_start(&x,"bringing files")
         done,e:=client.switch_to(p,t,plan,nil,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return fail_why(verb,t,e,w)}
-        fmt.println(client.switched_text(p,plan,done))
+        if e!=.None {return fail_why(a,verb,t,e,w)}
+        say(a,os.stdout,"%s",client.switched_text(p,plan,done))
         c,_:=vcs.commit_get(w.repo.s,done.revision,context.temp_allocator)
         totals,_:=vcs.tree_totals(w.repo.s,c.tree)
-        if totals.conflicts>0 {fmt.printfln("%s: "+vcs.PROGRAM+" resolve lists and settles what is in conflict.",conflicts_text(int(totals.conflicts)))}
+        if totals.conflicts>0 {say(a,os.stdout,"%s: kai resolve lists and settles what is in conflict.",conflicts_text(int(totals.conflicts)))}
     case "merge":
         name_fresh(p,t,positionals[0])
         transfer_start(&x,"bringing files")
         taken,e:=client.merge(p,t,positionals[0],nil,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return fail_why(verb,t,e,w)}
-        fmt.println(client.taken_text(p,taken))
+        if e!=.None {return fail_why(a,verb,t,e,w)}
+        say(a,os.stdout,"%s",client.taken_text(p,taken))
     case "revert":
         transfer_start(&x,"bringing files")
         taken,e:=client.revert(p,t,positionals[0],nil,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return fail_why(verb,t,e,w)}
-        fmt.println(client.taken_text(p,taken))
+        if e!=.None {return fail_why(a,verb,t,e,w)}
+        say(a,os.stdout,"%s",client.taken_text(p,taken))
     case "restore":
-        from,ok:=commit_find(p,t,verb,positionals[0])
+        from,ok:=commit_find(p,t,a,verb,positionals[0])
         if !ok {return 1}
         paths:=make([dynamic]string,context.temp_allocator)
         for text in positionals[1:] {append(&paths,project_path(p,text))}
         transfer_start(&x,"bringing files")
         e:=client.files_ensure(p,t,from,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return fail_why(verb,t,e,w)}
+        if e!=.None {return fail_why(a,verb,t,e,w)}
         changed:=make([dynamic]string,context.temp_allocator)
         refused:string
-        if e:=client.restore(w,from,paths[:],&changed,&refused);e!=.None {return fail_said("restore",e,refused,w)}
+        if e:=client.restore(w,from,paths[:],&changed,&refused);e!=.None {return fail_said(a,"restore",e,refused,w)}
         fmt.printfln("%d files written as %s has them.",len(changed),positionals[0])
     case "lock":
         paths:=make([dynamic]string,context.temp_allocator)
         for text in positionals {append(&paths,project_path(p,text))}
         if .Release in a.flags {
             released,e:=client.unlock(p,t,paths[:],.Force in a.flags)
-            if e!=.None {return fail_why(verb,t)}
+            if e!=.None {return fail_why(a,verb,t)}
             fmt.printfln("%d locks released.",released)
             return 0
         }
         for path in paths {
-            if _,e:=client.lock(p,t,path,.Force in a.flags);e!=.None {return fail_why(verb,t)}
-            fmt.printfln("You locked %s: nobody else pushes it until your push of it to main releases it, or "+vcs.PROGRAM+" lock --release.",path)
+            if _,e:=client.lock(p,t,path,.Force in a.flags);e!=.None {return fail_why(a,verb,t)}
+            say(a,os.stdout,"You locked %s: nobody else pushes it until your push of it to main releases it, or kai lock --release.",path)
         }
         if len(paths)>0 {return 0}
         list:=make([dynamic]client.Lock_View,context.temp_allocator)
-        if client.locks(p,t,&list)!=.None {return fail_why(verb,t)}
+        if client.locks(p,t,&list)!=.None {return fail_why(a,verb,t)}
         for l in list {fmt.printfln("%s %s%s%s",l.path,l.protected?"protected: ":"",l.holder,l.mine?" (you)":"")}
         if len(list)==0 {fmt.println("no locks")}
     case "only":
         if .Drop_Unused in a.flags {
             dropped,e:=client.only_drop(p,t)
-            if e!=.None {return fail_why(verb,t,e,w)}
+            if e!=.None {return fail_why(a,verb,t,e,w)}
             fmt.printfln("%d files the list leaves out left the disk; their entries stay.",dropped)
             return 0
         }
@@ -475,11 +478,11 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         transfer_start(&x,"bringing files")
         written,e:=client.only_set(p,t,paths[:],&x.progress)
         transfer_stop(&x)
-        if e!=.None {return fail_why(verb,t,e,w)}
+        if e!=.None {return fail_why(a,verb,t,e,w)}
         if len(paths)==0 {
             fmt.printfln("The workspace holds every file: %d came to disk.",written)
         } else {
-            fmt.printfln("The workspace holds %s and the manifest: %d files came to disk; "+vcs.PROGRAM+" only --drop-unused takes off the rest.",strings.join(paths[:],", ",context.temp_allocator),written)
+            say(a,os.stdout,"The workspace holds %s and the manifest: %d files came to disk; kai only --drop-unused takes off the rest.",strings.join(paths[:],", ",context.temp_allocator),written)
         }
     }
     for path in w.left {fmt.printfln("%s was permanently removed by admin: it is left off the disk.",path)}
@@ -494,14 +497,14 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
 @(private)
 cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     w:=&p.workspace
-    if _,e:=client.snapshot(w);e!=.None {return fail_error("diff",e,w)}
+    if _,e:=client.snapshot(w);e!=.None {return fail_error(a,"diff",e,w)}
     target:=vcs.repo_working(&w.repo)
     paths:=a.positionals[:]
     if len(paths)>0 {
         if r,e:=client.revision_resolve(p,t,paths[0]);e==.None {target,paths=r,paths[1:]}
     }
     rows:=make([dynamic]client.Changed,context.temp_allocator)
-    if e:=client.changes(w,target,&rows);e!=.None {return fail_error("diff",e,w)}
+    if e:=client.changes(w,target,&rows);e!=.None {return fail_error(a,"diff",e,w)}
     picks:=make([]string,len(paths),context.temp_allocator)
     for text,i in paths {
         picks[i]=project_path(p,text)
@@ -509,9 +512,9 @@ cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
         for x in rows {named||=vcs.path_under(x.path,picks[i])}
         if !named {
             if i>0 || len(paths)<len(a.positionals) {
-                fmt.eprintfln(vcs.PROGRAM+" diff: %q names no file or folder the project holds or the commit touched: give a path from the project's folder",text)
+                say(a,os.stderr,"kai diff: %q names no file or folder the project holds or the commit touched: give a path from the project's folder",text)
             } else {
-                fmt.eprintfln(vcs.PROGRAM+" diff: %q names no commit, and no file or folder the project holds or the commit touched: give @, @-, a branch, at least %d digits of a commit id, or a path from the project's folder",text,client.COMMIT_TEXT_MIN)
+                say(a,os.stderr,"kai diff: %q names no commit, and no file or folder the project holds or the commit touched: give @, @-, a branch, at least %d digits of a commit id, or a path from the project's folder",text,client.COMMIT_TEXT_MIN)
             }
             return 1
         }
@@ -583,11 +586,11 @@ name_fresh :: proc(p:^client.Project,t:^remote.Machine,name:string) {
 // Says a commit was made and backs it up.
 @(private)
 committed :: proc(p:^client.Project,t:^remote.Machine,a:^Args,revision:vcs.Revision,said:string,rest:="") -> int {
-    if .Json not_in a.flags {fmt.println(said)}
+    if .Json not_in a.flags {say(a,os.stdout,"%s",said)}
     sent,waits:=backup(p,t,a)
     if .Json not_in a.flags {return 0}
     report,e:=client.commit_report(p,t,revision)
-    if e!=.None {return fail_error("commit",e)}
+    if e!=.None {return fail_error(a,"commit",e)}
     return print_report(client.Commit_Done_Report{report.commit,report.revision,report.description,client.branch_current(&p.workspace),rest,sent,waits})
 }
 
@@ -611,10 +614,10 @@ backup :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> (reports:[]client
         #partial switch be {
         case .None:
             append(&list,client.sent_report(p,pending,pushed))
-            fmt.fprintln(out,client.backup_text(pushed))
+            say(a,out,"%s",client.backup_text(pushed))
             continue
-        case .Invalid_Argument: fmt.fprintfln(out,"Not backed up: %s.",t.why)
-        case: fmt.fprintfln(out,"Not backed up yet: %s. It goes up with the next commit or push.",t.why)
+        case .Invalid_Argument: say(a,out,"Not backed up: %s.",t.why)
+        case: say(a,out,"Not backed up yet: %s. It goes up with the next commit or push.",t.why)
         }
         waits=t.why
         break
@@ -631,8 +634,8 @@ cmd_split :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     if a.message!="" {description=a.message}
     refused:string
     first,second,e:=client.split(p,t,a.commit,paths,description,&refused)
-    if e==.Invalid_Argument && refused!="" {fmt.eprintfln(vcs.PROGRAM+" commit: %s",refused);return 1}
-    if e!=.None {return fail_error("commit",e,w)}
+    if e==.Invalid_Argument && refused!="" {say(a,os.stderr,"kai commit: %s",refused);return 1}
+    if e!=.None {return fail_error(a,"commit",e,w)}
     kept,_:=vcs.commit_get(w.repo.s,first,context.temp_allocator)
     rest,_:=vcs.commit_get(w.repo.s,second,context.temp_allocator)
     return committed(p,t,a,first,fmt.tprintf("%s %s keeps %d paths; %s holds the rest.",client.commit_text(kept.id),description_line(kept.description),len(paths),client.commit_text(rest.id)),client.commit_text(rest.id))
@@ -641,7 +644,7 @@ cmd_split :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
 @(private)
 cmd_backups :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     list:=make([dynamic]client.Head_View,context.temp_allocator)
-    if e:=client.heads(p,t,&list);e!=.None {return fail_why("log",t,e,&p.workspace)}
+    if e:=client.heads(p,t,&list);e!=.None {return fail_why(a,"log",t,e,&p.workspace)}
     slice.reverse(list[:])
     if len(list)>a.limit {resize(&list,a.limit)}
     if .Json in a.flags {return print_report(client.heads_report(list[:]))}
@@ -652,8 +655,17 @@ cmd_backups :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
         fmt.printfln("%s %s%s %s",h.commit,client.when_text(h.at,region),h.abandoned?" (abandoned)":"",description_line(h.description))
     }
     if len(list)==0 {fmt.println("The server keeps no head of this device: its branches hold every commit it has.")}
-    if left>0 {fmt.printfln("%d abandoned: "+vcs.PROGRAM+" clean --remote ends them on the server.",left)}
+    if left>0 {say(a,os.stdout,"%d abandoned: kai clean --remote ends them on the server.",left)}
     return 0
+}
+
+// Where a first push shared the project; "" while it is in no repository.
+@(private)
+first_push_text :: proc(p:^client.Project,t:^remote.Machine) -> string {
+    l,linked:=remote.machine_link_of(t,p.workspace.repo.id)
+    x,e:=remote.machine_repo(t,l.repo)
+    if !linked || e!=.None {return ""}
+    return fmt.tprintf("Repository: %s/%s (%s) on %s",client.owner_handle(t,&x),x.name,x.visibility==.Public?"public":"private",remote.server_host(l.server))
 }
 
 // kai push --wip, kai pull --wip: what is not committed, kept on the server
@@ -666,28 +678,28 @@ cmd_wip :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> int 
         transfer_start(&x,"backing up")
         revision,pushed,e:=client.wip_push(p,t,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return fail_why(verb,t,e,w)}
+        if e!=.None {return fail_why(a,verb,t,e,w)}
         if .Json in a.flags {return print_report(client.sent_report(p,revision,pushed))}
         switch {
         case revision=={} && pushed.ended>0: fmt.println("The working copy has no changes: what this machine had backed up of it before ended on the server.")
         case revision=={} && pushed.left>0: fmt.println("The working copy has no changes: there is nothing to back up.")
         case revision=={}: fmt.println("The working copy has no changes: there is nothing to back up, and the server keeps none of it.")
-        case: fmt.printfln("%s Nothing was committed: "+vcs.PROGRAM+" pull --wip %s takes the changes on another machine.",client.backup_text(pushed),t.device)
+        case: say(a,os.stdout,"%s Nothing was committed: kai pull --wip %s takes the changes on another machine.",client.backup_text(pushed),t.device)
         }
-        if pushed.left>0 {fmt.printfln("The server still keeps %d older %s of other changes of this machine: "+vcs.PROGRAM+" log --backups lists them.",pushed.left,pushed.left==1?"backup":"backups")}
+        if pushed.left>0 {say(a,os.stdout,"The server still keeps %d older %s of other changes of this machine: kai log --backups lists them.",pushed.left,pushed.left==1?"backup":"backups")}
         return 0
     }
     name:=len(a.positionals)>0?a.positionals[0]:""
     transfer_start(&x,"bringing")
     pulled,e:=client.wip_pull(p,t,name,nil,&x.progress)
     transfer_stop(&x)
-    if e!=.None {return fail_why(verb,t,e,w)}
+    if e!=.None {return fail_why(a,verb,t,e,w)}
     name=pulled.name
     if .Json in a.flags {return print_report(client.pull_report(p,pulled))}
     switch {
     case pulled.up_to_date: fmt.printfln("The working copy holds what %s had not committed already.",name)
-    case pulled.conflicts>0: fmt.printfln("Took what %s had not committed: %s. "+vcs.PROGRAM+" resolve lists and settles what is, and "+vcs.PROGRAM+" undo takes it all back.",name,conflicts_text(int(pulled.conflicts)))
-    case: fmt.printfln("Took what %s had not committed into the working copy: "+vcs.PROGRAM+" undo takes it back.",name)
+    case pulled.conflicts>0: say(a,os.stdout,"Took what %s had not committed: %s. kai resolve lists and settles what is, and kai undo takes it all back.",name,conflicts_text(int(pulled.conflicts)))
+    case: say(a,os.stdout,"Took what %s had not committed into the working copy: kai undo takes it back.",name)
     }
     return 0
 }
@@ -715,7 +727,7 @@ cmd_watch :: proc(t:^remote.Machine,root:string,a:^Args) -> int {
     repo,_:=vcs.workspace_repo_of(root)
     l,e:=client.repo_link_of(repo,t,root,a.host)
     if e==.None {e=client.watch(t,l,.Once in a.flags,told,a,root=root)}
-    if e!=.None {return fail_why("watch",t,e)}
+    if e!=.None {return fail_why(a,"watch",t,e)}
     return 0
 }
 
@@ -728,19 +740,19 @@ cmd_artifacts :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     switch len(positionals)>0?positionals[0]:"list" {
     case "record":
         made,e:=client.artifact_record(p,t,positionals[1],positionals[2],a.platform,a.label,u16(a.keep),u16(a.keep_days))
-        if e!=.None {return fail_why("artifacts",t,e,w)}
+        if e!=.None {return fail_why(a,"artifacts",t,e,w)}
         return print_said(a,fmt.tprintf("Recorded the %s build of %s: %s, BLAKE3 %s.",name,positionals[1],base.bytes_text(made.size),client.hex(made.digest[:])))
     case "drop":
         dropped,e:=client.artifact_drop(p,t,positionals[1],a.platform,a.label)
-        if e!=.None {return fail_why("artifacts",t,e,w)}
+        if e!=.None {return fail_why(a,"artifacts",t,e,w)}
         if !dropped {
-            fmt.eprintfln(vcs.PROGRAM+" artifacts: no %s build of %s is recorded: "+vcs.PROGRAM+" artifacts lists them",name,positionals[1])
+            say(a,os.stderr,"kai artifacts: no %s build of %s is recorded: kai artifacts lists them",name,positionals[1])
             return 1
         }
         return print_said(a,fmt.tprintf("The %s build of %s is recorded no more.",name,positionals[1]))
     case "list":
         list:=make([dynamic]client.Artifact_View,context.temp_allocator)
-        if e:=client.artifacts(p,t,len(positionals)==2?positionals[1]:"",a.platform,a.label,&list);e!=.None {return fail_why("artifacts",t,e,w)}
+        if e:=client.artifacts(p,t,len(positionals)==2?positionals[1]:"",a.platform,a.label,&list);e!=.None {return fail_why(a,"artifacts",t,e,w)}
         if .Json in a.flags {return print_report(client.artifacts_report(list[:]))}
         region,_:=timezone.region_load("local",context.temp_allocator)
         for x in list {fmt.printfln("%s %s%s %s %s by %s %s",x.commit,x.platform,x.label!=""?fmt.tprintf(" (%s)",x.label):"",base.bytes_text(x.size),x.digest,x.by,client.when_text(x.at,region))}
@@ -764,7 +776,7 @@ description_line :: proc(text:string) -> string {
 }
 
 @(private)
-devices_print :: proc(p:^client.Project,t:^remote.Machine,log:bool) {
+devices_print :: proc(p:^client.Project,t:^remote.Machine,a:^Args,log:bool) {
     work:=client.own_device_work(p,t)
     if len(work)==0 {return}
     if log {fmt.println("Other devices (unpushed):")}
@@ -774,8 +786,8 @@ devices_print :: proc(p:^client.Project,t:^remote.Machine,log:bool) {
     for x in work {
         if x.commits>0 {
             which:=count>1?fmt.tprintf(" %s",x.device):""
-            fmt.printfln("%s has %d unpushed %s on %s: "+vcs.PROGRAM+" pull%s takes %s.",x.device,x.commits,x.commits==1?"commit":"commits",on,which,x.commits==1?"it":"them")
+            say(a,os.stdout,"%s has %d unpushed %s on %s: kai pull%s takes %s.",x.device,x.commits,x.commits==1?"commit":"commits",on,which,x.commits==1?"it":"them")
         }
-        if x.wip!={} {fmt.printfln("%s has uncommitted work: "+vcs.PROGRAM+" pull --wip %s takes it.",x.device,x.device)}
+        if x.wip!={} {say(a,os.stdout,"%s has uncommitted work: kai pull --wip %s takes it.",x.device,x.device)}
     }
 }

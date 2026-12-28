@@ -11,9 +11,9 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 WEB_APP :: #load("web_app.html",string)
 HTTP_HEADER_MAX :: 16<<10

@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Compiles the mirai tool when it or the list of its sources is missing, then
+# Compiles the mirai tool when it or the list of its sources is missing, or Kai changed, then
 # runs it. The tool builds itself again when its sources changed, from that list.
 # The way to the tool forks nothing: under Git Bash a fork costs tens of
 # milliseconds, and Git Bash hands /c/... paths to native programs as C:/...
@@ -14,7 +14,8 @@ case "${OS:-}" in
     *) windows=; suffix= ;;
 esac
 exe="$root/bin/mirai$suffix"
-if [ ! -x "$exe" ] || [ ! -f "$exe.sources.json" ]; then
+# A tool older than the copy of Kai may not know how to compile it.
+if [ ! -x "$exe" ] || [ ! -f "$exe.sources.json" ] || [ "$root/kai.lock" -nt "$exe" ]; then
     mkdir -p "$root/bin"
     # MIRAI_ODIN, the Odin of .deps, the one of the main checkout of a worktree, or odin in PATH.
     common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
@@ -35,10 +36,10 @@ if [ ! -x "$exe" ] || [ ! -f "$exe.sources.json" ]; then
     # written on Windows, but it can be renamed, as executable_publish (tools/mirai) does.
     staging="$root/bin/.mirai-build-$$$suffix"
     # The attributes the engine reads in its sources mean nothing to the tool.
-    "${compiler:-odin}" run "$root/tools/mirai/deps.odin" -file -collection:mirai="$root" \
+    "${compiler:-odin}" run "$root/tools/mirai/deps.odin" -file -collection:mirai="$root" -collection:kai="$root" \
         -ignore-unknown-attributes -o:minimal -define:MIRAI_BOOTSTRAP=true \
         -out:"$root/bin/.bootstrap-$$$suffix" -- "$root" >&2
-    if "${compiler:-odin}" build "$root/tools/mirai" -collection:mirai="$root" -ignore-unknown-attributes -o:minimal -out:"$staging" \
+    if "${compiler:-odin}" build "$root/tools/mirai" -collection:mirai="$root" -collection:kai="$root" -ignore-unknown-attributes -o:minimal -out:"$staging" \
         -export-dependencies:json -export-dependencies-file:"$staging.sources.json" >&2 \
         && { mv -f "$staging" "$exe" 2>/dev/null || { mv "$exe" "$root/bin/.retired-$$$suffix" && mv "$staging" "$exe"; }; }; then
         mv -f "$staging.sources.json" "$exe.sources.json"

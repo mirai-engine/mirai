@@ -3,8 +3,8 @@ package store
 import "base:runtime"
 import "core:sync"
 import "core:time"
-import "mirai:std/compressor/data"
-import "mirai:std/jobs"
+import "kai:std/compressor/data"
+import "kai:std/jobs"
 
 // Puts cut bytes into chunks, look each one up and append only the missing
 // ones to this value's pack, gathered into one write per stage. A chunk found

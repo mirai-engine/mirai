@@ -8,9 +8,9 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // What `kai serve --verify` checks of a server's folder, with no server
 // running on it: after a death, before a start, or between two steps of a

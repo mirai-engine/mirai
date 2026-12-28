@@ -58,7 +58,7 @@ Api_Kai_Team :: struct {
 Api_Kai_Teams :: struct {
     name:string `mirai:"label=Of this machine's person; empty until kai.team names it"`,
     device:string,
-    default_server:string `mirai:"label=Where a device with no account signs in (MIRAI_KAI_SERVER or the official server)"`,
+    default_server:string `mirai:"label=Where a device with no account signs in (KAI_SERVER or the official server)"`,
     teams:[]Api_Kai_Team,
 }
 Api_Kai_Team_Params :: struct {
@@ -192,7 +192,7 @@ api_kai_machine :: proc(s:^Session,call:^api.Call) -> ^remote.Machine {
 // Fails the call with what the team says failed.
 @(private)
 api_kai_why :: proc(call:^api.Call,t:^remote.Machine,e:vcs.Error) {
-    why:=t.why!=""?t.why:vcs.error_text(e)
+    why:=ka.machine_said(t,e)
     api.call_fail(call,e==.Invalid_Argument?api.INVALID_PARAMS:api.SERVER_ERROR,why)
 }
 

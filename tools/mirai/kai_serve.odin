@@ -3,6 +3,8 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "mirai:cook/build"
+import ka "mirai:cook/kai"
 import "mirai:cook/shaders"
 import "mirai:kai/hub"
 import "mirai:online/service"
@@ -11,7 +13,7 @@ import "mirai:online/service"
 // matches of Mirai.
 kai_serve :: proc(store_root:string,args:[]string) -> int {
     v:service.Service
-    return hub.serve_command(args,store_root,service.extension(&v))
+    return hub.serve_command(args,store_root,service.extension(&v),ka.PROGRAM)
 }
 
 // The C library the static linux_arm64 node links: musl, prebuilt, from the
@@ -72,9 +74,10 @@ build_static_linux_arm64 :: proc(root:string,target:Build_Target,debug:bool) -> 
     os.make_directory_all(objects)
     defer os.remove_all(objects)
     command:=make([dynamic]string)
-    append(&command,odin_executable(root),"build",join(root,target.package_path),fmt.aprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes",
+    append(&command,odin_executable(root),"build",join(root,target.package_path),"-ignore-unknown-attributes",
         "-target:linux_arm64","-build-mode:obj",debug?"-debug":"-o:speed",fmt.aprintf("-out:%s",join(objects,fmt.tprintf("%s.o",output))))
-    if target.define!="" {append(&command,target.define)}
+    collections:=build.engine_collection_flags(root)
+    append(&command,..collections[:])
     if code:=run_compiler(root,command[:],what);code!=0 {return code}
     include:=join(shaders.prebuilt_folder(root,MUSL_PREBUILT),"usr","include")
     cc:=make([dynamic]string)

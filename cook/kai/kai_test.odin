@@ -362,8 +362,10 @@ ddc_requires_matching_toolchain_namespace_and_asset_id :: proc(t:^testing.T) {
 }
 
 // The checkout of a plugin from git the manifest names is git's, as the
-// project's .gitignore says: a workspace over the project tracks the
-// project's own plugins and never that checkout, which each machine makes.
+// project's .gitignore says, and .mirai is the engine's: a workspace over the
+// project tracks the project's own plugins and never what each machine makes,
+// whatever its list says. The list of a new project says .mirai too, for who
+// opens it with a kai that is not Mirai's.
 @(test)
 a_workspace_leaves_out_the_checkouts_of_plugins_from_git :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-git-plugins")
@@ -379,6 +381,8 @@ a_workspace_leaves_out_the_checkouts_of_plugins_from_git :: proc(t:^testing.T) {
     for file in ([?][2]string{
         {project.PROJECT_FILE,project.manifest_text(&m,context.temp_allocator)},
         {"assets/readme.txt","the game\n"},
+        {vcs.IGNORE_FILE,"# nothing more\n"},
+        {".mirai/cache/made","by the engine\n"},
         {"plugins/unreal/plugin.mirai","{\"name\": \"unreal\"}\n"},
         {"plugins/unreal/runtime/unreal.odin","package unreal\n"},
         {"plugins/unreal_tools/plugin.mirai","{\"name\": \"unreal_tools\"}\n"},
@@ -398,6 +402,14 @@ a_workspace_leaves_out_the_checkouts_of_plugins_from_git :: proc(t:^testing.T) {
     testing.expect_value(t,vcs.tree_files(w.repo.s,c.tree,&files,context.temp_allocator),vcs.Error.None)
     paths:=make([dynamic]string,context.temp_allocator)
     for f in files {append(&paths,f.path)}
-    testing.expectf(t,slice.equal(paths[:],[]string{".kaiignore","assets/readme.txt","plugins/mine/plugin.mirai","plugins/unreal_tools/plugin.mirai","project.mirai"}),"the checkout of unreal is left out: %v",paths)
+    testing.expectf(t,slice.equal(paths[:],[]string{".kaiignore","assets/readme.txt","plugins/mine/plugin.mirai","plugins/unreal_tools/plugin.mirai","project.mirai"}),"what each machine makes is left out: %v",paths)
     testing.expect_value(t,project_title(root),"Game")
+
+    fresh:=strings.concatenate({folder,"/fresh"},context.temp_allocator)
+    testing.expect(t,os.make_directory(fresh)==nil)
+    other:Project
+    if !testing.expect_value(t,project_create(&other,fresh,&s),vcs.Error.None) {return}
+    defer project_close(&other)
+    list,_:=os.read_entire_file(strings.concatenate({fresh,"/",vcs.IGNORE_FILE},context.temp_allocator),context.temp_allocator)
+    testing.expect(t,strings.has_suffix(string(list),"\n/.mirai/\n"),string(list))
 }

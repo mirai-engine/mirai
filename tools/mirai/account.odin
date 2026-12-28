@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import ka "mirai:cook/kai"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
@@ -78,7 +79,7 @@ account_command :: proc(args:[]string,friends:bool) -> int {
     p,ok:=account_parse(args,friends)
     if !ok {fmt.eprintfln("Usage: mirai %s",friends?FRIENDS_USAGE:ACCOUNT_USAGE);return 2}
     out,why:=account_run(store.default_root(context.temp_allocator),p)
-    if why!="" {fmt.eprintln(why);return 1}
+    if why!="" {fmt.eprintln(ka.said(why));return 1}
     fmt.println(out)
     return 0
 }
@@ -93,7 +94,7 @@ account_run :: proc(machine:string,p:Account_Options) -> (out,why:string) {
     if e:=remote.machine_open(&m,&s);e!=.None {return "",m.why!=""?m.why:kai.error_text(e)}
     defer remote.machine_close(&m)
     server:=p.server!=""?p.server:m.server!=""?m.server:kai.default_server()
-    if _,_,ok:=kai.server_parse(server);!ok {return "","Pass --server host:port#key or set MIRAI_KAI_SERVER"}
+    if _,_,ok:=kai.server_parse(server);!ok {return "","Pass --server host:port#key or set KAI_SERVER"}
     l:remote.Session
     if e:=remote.machine_dial(&m,server,&l);e!=.None {return "",m.why}
     defer remote.session_close(&l)

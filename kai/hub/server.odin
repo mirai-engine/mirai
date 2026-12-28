@@ -10,9 +10,9 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // The Kai server: the one authority of its teams. It keeps who is in each team
 // and where each repository's branches are (kai/authority, over a folder of

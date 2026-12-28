@@ -242,7 +242,7 @@ an_address_has_two_connections_of_eight_requests_and_ten_seconds :: proc(t:^test
     sv:Rig
     folder:=base.test_folder(t,"play-connections")
     sv.config.play_port=-1
-    why,ok:=hub.server_start(&sv.own,{root=hub.rig_root(folder),host="::",port=-1,extension=extension(&sv.v)})
+    why,ok:=hub.server_start(&sv.own,{root=rig_root(folder),host="::",port=-1,extension=extension(&sv.v)})
     if !testing.expectf(t,ok,"dual-stack Play port: %s",why) {return}
     defer rig_stop(&sv)
     clients:[4]^wire.Play_Client

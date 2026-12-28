@@ -100,7 +100,7 @@ social_state_is_checkpointed_and_verified :: proc(t:^testing.T) {
     rig_stop(&sv)
     running=false
     testing.expect_value(t,rig_verify(folder),0)
-    path:=fmt.tprintf("%s/accounts.db",hub.rig_root(folder))
+    path:=fmt.tprintf("%s/accounts.db",rig_root(folder))
     testing.expect(t,os.remove(path)==nil)
     testing.expect(t,rig_verify(folder)>0)
     testing.expect(t,os.write_entire_file(path,"bad")==nil)

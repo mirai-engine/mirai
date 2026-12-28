@@ -1,7 +1,7 @@
 package kai
 
-import "mirai:store"
-import "mirai:transport"
+import "kai:store"
+import "kai:transport"
 
 // What two machines say on a connection (link.odin): messages of at most
 // FRAME_MAX bytes, a kind and its body. Nothing here is trusted: a message

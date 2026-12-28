@@ -4,8 +4,8 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // A device asks to join an account: it starts a request over UDP and shows its
 // code, and who holds the account approves the code from a device of it (UDP)

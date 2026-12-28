@@ -149,8 +149,7 @@ library holds only the generated world.
 
 Made by `mirai package engine --out <folder>`, or by CI on a `v<version>` tag, and marked by
 `engine.mirai`. It compiles projects, never itself. Packaging needs clean sources, so its manifest
-names their commit. The release also carries the static [Kai
-server](../../mirai-kai/references/server.md#deployment) for Linux ARM64.
+names their commit.
 
 - **Finding the root:** `--engine`, `MIRAI_ROOT`, or the nearest folder above with `engine.mirai` or
   a checkout.
@@ -190,7 +189,7 @@ working across several. Builds are [dev](../../../../AGENTS.md#common-commands) 
 | --- | --- |
 | New worktree | `mirai worktree new <name> [--from <branch>]` |
 | Edit / Play | `mirai edit\|play [project] [--release] [--store dir] [args]` |
-| Build targets | `mirai build editor\|game\|server\|engine\|kai [project] [--target linux_arm64] [--release] [--verbose] [--out dir] [--store dir] [--force]` |
+| Build targets | `mirai build editor\|game\|server\|engine\|hub [project] [--target linux_arm64] [--release] [--verbose] [--out dir] [--store dir] [--force]` |
 | Generate / Content | `mirai generate [project]` / `mirai content [project] [-- args]` |
 | Migrate older assets | [`mirai migrate <project>`](../../mirai-assets/references/formats.md#versions) with the editor closed |
 | Import | `mirai import <file>... [--project P] [--folder F] [--rebuild]` |
@@ -265,7 +264,7 @@ shaders.
 - **CI.** Linux runs the shared suites. Windows and macOS ARM64 run `mirai test --native --no-gpu`,
   the tests built there and absent on Linux, plus `mirai check --all`. Add a shared test whose
   behavior depends on the system in `.github/workflows/checks.yml`. To repeat the concurrency of the
-  Windows runner: `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 store net`.
+  Windows runner: `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 net`.
 
 ## Paths in Git Bash
 

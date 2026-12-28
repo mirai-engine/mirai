@@ -10,7 +10,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:std/base"
+import "kai:std/base"
 
 // A pack is packs/<writer>-<seq>.pack: a Pack_Head, then frames, each a
 // Frame_Head and its data at an offset aligned to 1<<align, appended only by

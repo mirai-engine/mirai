@@ -4,10 +4,10 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/client"
-import "mirai:kai/hub"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/client"
+import "kai:kai/hub"
 
 USAGE ::
     "kai status [--ignored] | " +
@@ -127,9 +127,9 @@ TOKEN_SCOPE :: "read,cache-read"
 TOKEN_DAYS :: 30
 
 // Prints the forms of verb, one a line; those of every command when it is none.
-usage :: proc(out:^os.File,verb:="") {
+usage :: proc(a:^Args,out:^os.File,verb:="") {
     if verb=="serve" {
-        fmt.fprintfln(out,"Usage: %s",hub.SERVE_USAGE)
+        say(a,out,"Usage: %s",hub.SERVE_USAGE)
         return
     }
     of_verb:=0
@@ -140,7 +140,7 @@ usage :: proc(out:^os.File,verb:="") {
             for form in strings.split_iterator(&rest," | kai ") {
                 text:=strings.trim_prefix(form,"kai ")
                 if only && (verb=="" || !strings.has_prefix(text,verb) || (len(text)>len(verb) && text[len(verb)]!=' ')) {continue}
-                fmt.fprintfln(out,"%s %s %s",first?"Usage:":"      ",vcs.PROGRAM,text)
+                say(a,out,"%s kai %s",first?"Usage:":"      ",text)
                 first=false
                 of_verb+=1
             }
@@ -159,8 +159,8 @@ help_asked :: proc(args:[]string) -> bool {
 }
 
 @(private)
-usage_refuse :: proc() -> int {
-    usage(os.stderr)
+usage_refuse :: proc(a:^Args) -> int {
+    usage(a,os.stderr)
     return 2
 }
 
@@ -201,14 +201,14 @@ store_take :: proc(args:[]string) -> (store_root:string,rest:[]string,ok:bool) {
 
 // Refuses an argument command does not take, with the usage: 2, the exit code of misuse.
 @(private)
-argument_unknown :: proc(command,arg:string) -> int {
-    fmt.eprintfln("%s %s: '%s' is not an option of %s; a name or path that starts with '-' goes as ./%s",vcs.PROGRAM,command,arg,command,arg)
-    return usage_refuse()
+argument_unknown :: proc(a:^Args,command,arg:string) -> int {
+    say(a,os.stderr,"kai %s: '%s' is not an option of %s; a name or path that starts with '-' goes as ./%s",command,arg,command,arg)
+    return usage_refuse(a)
 }
 
 @(private)
 args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
-    a^={folder=".",limit=20,cache_max=client.CACHE_MAX}
+    a^={host=a.host,folder=".",limit=20,cache_max=client.CACHE_MAX}
     a.positionals=make([dynamic]string,context.temp_allocator)
     a.picks=make([dynamic]string,context.temp_allocator)
     a.only=make([dynamic]string,context.temp_allocator)
@@ -220,7 +220,7 @@ args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
     for o in OPTIONS {
         if o[0]==command {allowed,known=o[1],true}
     }
-    if !known {return usage_refuse()}
+    if !known {return usage_refuse(a)}
     flags:=FLAGS
     next: for i:=0;i<len(args);i+=1 {
         arg:=args[i]
@@ -232,11 +232,11 @@ args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
         if cut:=strings.index_byte(arg,'=');cut>0 {name=arg[:cut]}
         takes:=false
         for word in strings.fields(allowed,context.temp_allocator) {takes||=word==name}
-        if !takes {return argument_unknown(command,arg)}
+        if !takes {return argument_unknown(a,command,arg)}
         for text,flag in flags {
             if name!=text {continue}
             if arg!=name {
-                fmt.eprintfln(vcs.PROGRAM+" %s: %s takes no value: give it alone",command,name)
+                say(a,os.stderr,"kai %s: %s takes no value: give it alone",command,name)
                 return 2
             }
             a.flags+={flag}
@@ -244,7 +244,7 @@ args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
         }
         value,_,ok:=option_value(args,&i,name)
         if !ok || value=="" {
-            fmt.eprintfln(vcs.PROGRAM+" %s: %s needs a value",command,name)
+            say(a,os.stderr,"kai %s: %s needs a value",command,name)
             return 2
         }
         switch name {
@@ -255,7 +255,7 @@ args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
         case "--file": a.proposal.path=value
         case "--solution","--line":
             n,valid:=proposal_number(value)
-            if !valid || name=="--solution" && n>authority.PROPOSAL_SOLUTIONS_MAX {return usage_refuse()}
+            if !valid || name=="--solution" && n>authority.PROPOSAL_SOLUTIONS_MAX {return usage_refuse(a)}
             if name=="--solution" {a.proposal.solution=u16(n)} else {a.proposal.line=n}
         case "--split","--commit": a.commit=value
         case "--confirm": a.confirm=value
@@ -269,13 +269,13 @@ args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
         case "-n":
             parsed:bool
             if a.limit,parsed=strconv.parse_int(value);!parsed || a.limit<1 {
-                fmt.eprintfln(vcs.PROGRAM+" %s: -n takes a number from 1",command)
+                say(a,os.stderr,"kai %s: -n takes a number from 1",command)
                 return 2
             }
         case "--days":
             parsed:bool
             if a.days,parsed=strconv.parse_int(value);!parsed || a.days<1 || a.days>authority.TOKEN_SECONDS_MAX/(24*3600) {
-                fmt.eprintfln(vcs.PROGRAM+" %s: --days takes a number from 1 to %d",command,authority.TOKEN_SECONDS_MAX/(24*3600))
+                say(a,os.stderr,"kai %s: --days takes a number from 1 to %d",command,authority.TOKEN_SECONDS_MAX/(24*3600))
                 return 2
             }
         case "--team": a.team=value
@@ -285,7 +285,7 @@ args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
         case "--device": a.device=value
         case "--uses":
             uses,ok:=strconv.parse_int(value)
-            if !ok || uses<0 || uses>int(max(u16)) {return usage_refuse()}
+            if !ok || uses<0 || uses>int(max(u16)) {return usage_refuse(a)}
             a.uses,a.uses_given=uses,true
         case "--server": a.server=value
         case "--operator": a.operator=value
@@ -298,20 +298,20 @@ args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
             a.cache_given=true
             parsed:bool
             if a.cache_max,parsed=strconv.parse_i64(value);!parsed || a.cache_max<0 {
-                fmt.eprintfln(vcs.PROGRAM+" %s: --cache-max takes a number of bytes from 0",command)
+                say(a,os.stderr,"kai %s: --cache-max takes a number of bytes from 0",command)
                 return 2
             }
         case "--keep","--keep-days":
             count,parsed:=strconv.parse_int(value)
             if !parsed || count<1 || count>int(max(u16)) {
-                fmt.eprintfln(vcs.PROGRAM+" %s: %s takes a number from 1 to %d",command,name,max(u16))
+                say(a,os.stderr,"kai %s: %s takes a number from 1 to %d",command,name,max(u16))
                 return 2
             }
             if name=="--keep" {a.keep=count} else {a.keep_days=count}
         case "--since":
             parsed:bool
             if a.since,parsed=strconv.parse_int(value);!parsed || a.since<1 || a.since>36500 {
-                fmt.eprintfln(vcs.PROGRAM+" %s: --since takes a number of days from 1",command)
+                say(a,os.stderr,"kai %s: --since takes a number of days from 1",command)
                 return 2
             }
         }
@@ -417,6 +417,6 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
             }
         }
     }
-    if !fits {return usage_refuse()}
+    if !fits {return usage_refuse(a)}
     return 0
 }

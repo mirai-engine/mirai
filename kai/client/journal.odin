@@ -3,10 +3,10 @@ package client
 import "core:fmt"
 import "core:strings"
 import "core:time"
-import "mirai:store"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import "kai:store"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // What is pushed only moves forward: a shared branch goes to a commit
 // that comes from where it is, and the server keeps the journal of its last
