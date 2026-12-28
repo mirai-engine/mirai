@@ -1,4 +1,4 @@
-package terrain
+package serial
 
 import "base:intrinsics"
 import "base:runtime"
@@ -17,8 +17,11 @@ import "mirai:std/base"
 // from a file is saved again as it is and edits do not drift.
 HEIGHT_STEP :: 1.0/1024
 
+// The most values along a side of a row or a column of a page, and in one.
+PAGE_SIDE :: 64
+PAGE_VALUES :: PAGE_SIDE*PAGE_SIDE
+
 // The first byte of a coded page.
-@(private)
 Page_Code :: enum u8 {
     Values,  // the values as they are: what the others would not make smaller
     Bytes,   // each byte of a value from the plane of the same byte of its neighbors
@@ -28,7 +31,7 @@ Page_Code :: enum u8 {
 
 // The code, the bytes of a value, the values of a row and the rows of a slice, before the
 // coded values.
-@(private) PAGE_HEADER :: 4
+PAGE_HEADER :: 4
 // The most bytes a coded page takes: those of a page of Values.
 PAGE_BYTES_MAX :: PAGE_HEADER+PAGE_VALUES*4
 
@@ -44,7 +47,6 @@ height_quantize :: proc "contextless" (value:f32) -> f32 {return lattice_value(l
 
 // Whether every value has a step on the lattice, and whether each is, bit for bit, the
 // multiple of HEIGHT_STEP it lands on.
-@(private)
 page_lattice :: proc "contextless" (values:[]f32) -> (within,on:bool) {
     on=true
     for value in values {
@@ -480,13 +482,12 @@ bytes_uncode :: proc "contextless" (r:^Bits_In,out:[]u8,size,width,height:int) #
 // The values of a page of extent samples (grid_page_extent), coded into out, of
 // PAGE_BYTES_MAX bytes. quantize puts f32 values on the lattice of HEIGHT_STEP;
 // otherwise a page comes back bit for bit.
-@(private)
 page_code :: proc(values:[]$T,extent:[3]int,quantize:bool,out:[]u8) -> []u8 {
     n:=len(values)
     width,height:=extent.x,extent.y>1?extent.y:extent.z
     coded:=out[:PAGE_HEADER+n*size_of(T)]
     coded[0],coded[1],coded[2],coded[3]=u8(Page_Code.Values),size_of(T),u8(width),u8(height)
-    if n>0 && n<=PAGE_VALUES && width>=1 && height>=1 && width<=PAGE && height<=PAGE && n%(width*height)==0 {
+    if n>0 && n<=PAGE_VALUES && width>=1 && height>=1 && width<=PAGE_SIDE && height<=PAGE_SIDE && n%(width*height)==0 {
         code:=Page_Code.Bytes
         w:Bits_Out
         out_init(&w,coded[PAGE_HEADER:len(coded)-1])
@@ -518,7 +519,6 @@ page_code :: proc(values:[]$T,extent:[3]int,quantize:bool,out:[]u8) -> []u8 {
 
 // The values of a coded page into out, all of them: false when coded is not a page of
 // that many.
-@(private)
 page_uncode :: proc(coded,out:[]u8) -> bool {
     if len(coded)<PAGE_HEADER {return false}
     size,width,height:=int(coded[1]),int(coded[2]),int(coded[3])
@@ -543,17 +543,14 @@ page_uncode :: proc(coded,out:[]u8) -> bool {
 }
 
 // Room for the block of a page read from its file.
-@(private)
 Page_Reader :: struct {block:[]u8}
 
-@(private)
 page_reader_init :: proc(r:^Page_Reader,allocator:runtime.Allocator) -> bool {
     error:runtime.Allocator_Error
     r.block,error=make([]u8,PAGE_BYTES_MAX,allocator)
     return error==nil
 }
 
-@(private)
 page_reader_destroy :: proc(r:^Page_Reader,allocator:runtime.Allocator) {
     delete(r.block,allocator)
     r^={}
@@ -561,7 +558,6 @@ page_reader_destroy :: proc(r:^Page_Reader,allocator:runtime.Allocator) {
 
 // The values of a block into out, those of its page: false when the block is not the one
 // hashed or does not hold them.
-@(private)
 page_decode :: proc(block:[]u8,hash:u64,out:[]u8) -> bool {
     return base.hash64(block)==hash && page_uncode(block,out)
 }

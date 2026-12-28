@@ -13,6 +13,7 @@ import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
+import "mirai:std/serial"
 
 // One call of terrain_update in a phase, and the physics that follows it.
 @(private="file")
@@ -643,7 +644,7 @@ a_paged_heightfield_reads_its_coarse_data_and_loses_a_layer_without_holding_its_
             testing.expect_value(t,grid_get(&a.coarse.heights,i,j),grid_get(&b.coarse.heights,i,j))
             testing.expect_value(t,grid_get(&a.coarse.weights,i,j),grid_get(&b.coarse.weights,i,j))
         }}
-        for range,i in a.coarse.ranges {testing.expect(t,abs(range.x-b.coarse.ranges[i].x)<=HEIGHT_STEP && abs(range.y-b.coarse.ranges[i].y)<=HEIGHT_STEP)}
+        for range,i in a.coarse.ranges {testing.expect(t,abs(range.x-b.coarse.ranges[i].x)<=serial.HEIGHT_STEP && abs(range.y-b.coarse.ranges[i].y)<=serial.HEIGHT_STEP)}
     }
     same(t,&paged,&whole)
     testing.expect(t,source_layer_remove(&paged,1) && source_layer_remove(&whole,1))
@@ -1066,12 +1067,13 @@ a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing
 // Each job reads the blocks of its own: both run at once when what they read fits
 // together in the budget, else in turn, and the source they show holds none.
 @(test)
-volume_roots_build_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.T) {
+volume_chunks_build_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{323,325}
     pipeline_source(t,root,.Volume,{129,9,9},16,id)
-    ONE :: (5*BLOCK+1)*9*9
-    BOTH :: 2*ONE // each reads the block they share
+    // What a chunk reads: its field and its weights, a block past it each way.
+    ONE :: 2*(3*BLOCK+1)*9*9
+    BOTH :: 2*ONE
     Case :: struct {samples:u32,jump,near:bool}
     for c in ([]Case{{BOTH,false,false},{ONE,false,false},{BOTH,true,false},{ONE,true,false},{BOTH,false,true}}) {
         counter:=Terrain_Test_Allocator{owner=runtime.heap_allocator()}
@@ -1113,22 +1115,23 @@ volume_roots_build_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing
         if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
         if !testing.expect_value(t,len(v.resident.sources),1) {return}
         source:=&v.resident.sources[0]
-        roots:=test_rows(&source.chunks)[source.quad.first[source.quad.depth]:]
-        if !testing.expect_value(t,len(roots),2) {return}
-        for chunk in roots {testing.expect(t,chunk.reach>URGENT_REACH && chunk.urgent)}
-        testing.expect(t,roots[0].working)
-        testing.expect_value(t,roots[1].working,c.samples!=ONE)
+        top:=slot_at(&source.chunks,source.quad.first[source.quad.depth])
+        testing.expect(t,top.reach>URGENT_REACH && top.urgent && top.working)
+        view.position={-40,3,0}
+        source_place(&w,view.position)
         view.cut=c.jump
-        for call in 0..<16 {
+        for call in 0..<64 {
             for slot in v.data.work {work_await(&v.data,&app.jobs,&slot.counter)}
             test_visual(&v,&w,&app,settings,view)
             read:=0
             for slot in v.data.work {read+=slot.samples}
-            testing.expectf(t,read<=int(c.samples) && source_cost(&v.data.entries[0].source)==0,"call %d: the jobs read %d samples of %d",call,read,c.samples)
+            testing.expectf(t,read<=int(c.samples) && grid_dense(&v.data.entries[0].source.field)==0,"call %d: the jobs read %d samples of %d",call,read,c.samples)
             view.cut=false
             if !work_busy(&v.data) && len(source.pending)==0 {break}
         }
-        for chunk in roots {testing.expect(t,chunk.shown && chunk.mesh!={})}
+        shown:=0
+        for chunk in test_rows(&source.chunks)[:source.quad.first[1]] {shown+=int(chunk.shown && chunk.mesh!={} && chunk.visible)}
+        testing.expectf(t,shown>=3 && top.shown,"%d chunks show",shown)
         testing.expect_value(t,len(source.pending),0)
         testing.expect_value(t,w.problems.count,0)
         calls:=counter.requests
@@ -1281,7 +1284,7 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
         for stop in c.stops {
             view.position={f32(stop)*c.apart,4,0}
             source_place(&w,view.position)
-            covers,shows,waiting:=-1,-1,0
+            covers,shows:=-1,-1
             for n in 1..=c.calls {
                 call(t,&c,&w,&fixed,&v,&app,settings,view)
                 testing.expectf(t,int(data.samples)<=int(data.settings.samples),"%s, at %d: %d samples of %d",c.name,stop,data.samples,data.settings.samples)
@@ -1289,20 +1292,13 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
                 owner:=&resident.owners[stop]
                 source:=resident_source_find(resident,owner.source,owner.entity)
                 at:=chunk_index(&data_find(data,owner.source).source,{4,1,4})
-                if covers<0 && slot_at(&owner.nodes,at).covered {
-                    covers=n
-                    waiting=len(resident_source_find(resident,resident.owners[0].source,resident.owners[0].entity).pending)
-                }
+                if covers<0 && slot_at(&owner.nodes,at).covered {covers=n}
                 if slot_at(&owner.nodes,at).visible && slot_at(&source.chunks,at).shown {shows=n;break}
             }
             testing.expectf(t,covers>0 && covers<=c.covers,"%s: source %d covers the viewer in call %d, not in %d",c.name,stop,covers,c.covers)
-            if c.samples==0 {testing.expectf(t,waiting>0,"%s: the far roots still wait",c.name)}
             testing.expectf(t,shows>0,"%s: the chunk under the viewer of source %d never shows in %d calls: %v",c.name,stop,c.calls,resident.stats.pending)
         }
-        if c.samples==0 {
-            testing.expectf(t,app.building>0,"%s: a capture waits for them",c.name)
-            continue
-        }
+        if c.samples==0 {continue}
         for _ in 0..<512 {
             call(t,&c,&w,&fixed,&v,&app,settings,view)
             if !work_drawing(data) && resident.stats.pending=={} {break}
@@ -1355,7 +1351,7 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
         terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
     }
     if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
-    waited,directories:=0,0
+    waited:=0
     settled:=false
     chosen:=v.resident.stats.visual.chosen
     for _ in 0..<512 {
@@ -1365,13 +1361,9 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
         settled=!work_busy(&v.data)
         for &source in v.resident.sources {settled&&=len(source.pending)==0}
         if settled {break}
-        for &source in v.resident.sources {for index in source.pending {
-            chunk:=slot_at(&source.chunks,index)
-            if chunk.surface!=0 && chunk.surface==data_version(data_find(&v.data,source.id),int(index)) {directories+=1}
-        }}
     }
     testing.expect(t,settled && v.data.stats.pages_read==0 && v.resident.stats.built>16)
-    testing.expectf(t,waited>0 && directories>0,"pieces wait for a slot with their directory known: %d, %d",waited,directories)
+    testing.expect(t,waited>0,"pieces wait for a slot")
     testing.expectf(t,v.resident.stats.visual.chosen-chosen<=2,"%d evaluations of levels for %d pieces",v.resident.stats.visual.chosen-chosen,v.resident.stats.built)
     if !testing.expect_value(t,len(fixed.sources),2) {return}
     for &source in fixed.sources {
@@ -1404,7 +1396,7 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
             if ground.seen!=fixed.pass {continue}
             looked+=1
             low,high:=node_box(s,&source.quad,s.coarse.ranges,i)
-            for axis in 0..<3 {testing.expectf(t,max(low[axis]-view.position[axis],view.position[axis]-high[axis])<=(VOLUME_REACH+VOLUME_LEAD)*VOLUME_NODE_CELLS*LOD_HYSTERESIS,"tile %d, %v to %v, cannot collide",i,low,high)}
+            for axis in 0..<3 {testing.expectf(t,max(low[axis]-view.position[axis],view.position[axis]-high[axis])<=(VOLUME_REACH+VOLUME_LEAD)*VOLUME_TILE_CELLS*LOD_HYSTERESIS,"tile %d, %v to %v, cannot collide",i,low,high)}
         }
     }
     testing.expect(t,looked>0)
@@ -1458,23 +1450,22 @@ only_the_materials_of_a_terrain_make_its_draws_again :: proc(t:^testing.T) {
     resident_texture_release(&v.resident,v.resident.sources[0].table)
 }
 
-// A root that no budget of samples makes room for holds nothing back: a viewer comes to a Volume of which only
+// A piece that no budget of samples makes room for holds nothing back: a viewer comes to a Volume of which only
 // the root showed, and its detail is built as without the other, in Play as out of it. While anything that fits is still to come a capture
 // waits for it (App.building), and for nothing once only what does not fit is left, which the budget reports.
 @(test)
-a_root_that_never_fits_starves_no_detail_and_holds_no_capture :: proc(t:^testing.T) {
+a_piece_that_never_fits_starves_no_detail_and_holds_no_capture :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     near,far:=base.Asset_Id{361,1},base.Asset_Id{361,2}
     pipeline_hills(t,root,"near",{33,17,33},8,near)
-    pipeline_hills(t,root,"far",{65,17,65},8,far)
+    pipeline_hills(t,root,"far",{65,17,65},32,far)
     NEAR :: 33*17*33
     FAR :: 65*17*65
     Case :: struct {name:string,samples:u32,apart:f32,reported:bool}
     for c in ([]Case{
         {"both fit",NEAR+FAR,300,false},
-        {"the far root never fits",NEAR+NEAR/8,300,true},
-        {"a near root never fits",NEAR+NEAR/8,60,true},
-        {"the far root fits alone",FAR+FAR/64,300,false},
+        {"the far root reads none",NEAR+NEAR/8,300,false},
+        {"a near chunk never fits",NEAR+NEAR/8,60,true},
     }) {
         for playing in ([]bool{false,true}) {
             context.allocator=runtime.heap_allocator()

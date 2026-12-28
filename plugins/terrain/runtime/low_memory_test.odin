@@ -85,6 +85,7 @@ the_slots_build_again_in_the_room_they_had_within_one_budget :: proc(t:^testing.
     mem.tracking_allocator_init(&track,context.allocator)
     defer mem.tracking_allocator_destroy(&track)
     q:=quad_of(&s)
+    testing.expect(t,source_coarse_build(&s))
     slots:[3]Work_Slot
     work:[3]^Work_Slot
     for &slot,i in slots {

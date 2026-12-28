@@ -6,17 +6,12 @@ import "mirai:std/base"
 // order of chunk_index, and above them the nodes of each depth, in rows, up
 // to its roots. A node covers the chunks of its children. A Heightfield has a
 // quadtree over x and z, up to one root that covers every chunk; a node of
-// it is of lower resolution. A Volume has an octree, as deep as a node of
-// VOLUME_NODE_CELLS cells a side allows and of one depth at least, with many
-// roots: a node of it is the
-// surface of its region as one mesh, extracted at a coarser level the deeper
-// it is (node_build). Every piece a terrain shows is a node of the tree: a
-// chunk, or a node above.
+// it is of lower resolution. A Volume has an octree, up to one root too: a node
+// of it is the surface of its region as one mesh, from its coarse grid
+// (node_build). Every piece a terrain shows is a node of the tree: a chunk, or
+// a node above.
 
 QUAD_DEPTH_MAX :: 13
-// The cells a side of the largest node of a Volume, and of the tiles a node
-// of larger chunks is extracted in: what one window of samples holds.
-VOLUME_NODE_CELLS :: 64
 
 Quad :: struct {
     depth:int,                       // of the roots: 1 or more
@@ -30,13 +25,8 @@ quad_of :: proc "contextless" (s:^Source) -> (q:Quad) {
     q.counts[0]={n.x,n.z}
     q.tall[0]=n.y
     q.first[1]=n.x*n.y*n.z
-    limit:=QUAD_DEPTH_MAX
-    if s.kind==.Volume {
-        limit=1
-        for limit<QUAD_DEPTH_MAX && int(s.chunk_cells)<<uint(limit+1)<=VOLUME_NODE_CELLS {limit+=1}
-    }
     // A terrain of one chunk has a root too: what stays when the chunk goes.
-    for q.depth<limit && (q.depth==0 || q.counts[q.depth]!={1,1} || q.tall[q.depth]!=1) {
+    for q.depth<QUAD_DEPTH_MAX && (q.depth==0 || q.counts[q.depth]!={1,1} || q.tall[q.depth]!=1) {
         c:=q.counts[q.depth]
         t:=q.tall[q.depth]
         q.depth+=1
@@ -288,10 +278,22 @@ node_lod_max :: proc "contextless" (s:^Source,q:^Quad,i:int) -> u8 {
     return u8(level)
 }
 
-// The finest level node i of depth above 0 shows: a node of a Heightfield is
-// built from the coarse grid, never finer than it.
+// The level a node of a Volume shows: that of its coarse grid, or of more than
+// VOLUME_NODE_SPAN cells a side the next, as far as the band of that grid
+// reaches from one point to the next.
+VOLUME_NODE_SPAN :: 128
+volume_node_level :: proc "contextless" (s:^Source,q:^Quad,i:int) -> (level:u8) {
+    level=COARSE_LEVEL
+    span:=int(s.chunk_cells)<<uint(quad_depth(q,i))
+    for span>>level>VOLUME_NODE_SPAN && f32(int(2)<<level)<=COARSE_BAND_CELLS {level+=1}
+    return
+}
+
+// The finest level node i of depth above 0 shows: a node is built from the
+// coarse grid, never finer than it.
 node_lod_min :: proc "contextless" (s:^Source,q:^Quad,i:int) -> u8 {
     depth,_:=quad_coord(q,i)
-    if depth==0 || s.kind==.Volume {return 0}
+    if depth==0 {return 0}
+    if s.kind==.Volume {return volume_node_level(s,q,i)}
     return min(u8(max(depth,COARSE_LEVEL)),node_lod_max(s,q,i))
 }

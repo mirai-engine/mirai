@@ -1,9 +1,12 @@
 package terrain
 
 import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
+import "mirai:std/geom"
 
 // The bytes a grid takes in memory besides the values of its pages: its
 // tables of pages and blocks and its directory.
@@ -11,83 +14,113 @@ grid_tables_bytes :: proc "contextless" (g:^Grid($T)) -> int {
     return cap(g.pages)*size_of(Page(T))+cap(g.blocks)*size_of(Page_Block)+cap(g.encoded)*size_of(Page_Encoded)+len(g.top)*size_of(Tile)+len(g.tables)*(size_of([TABLE_SLABS]Tile)+size_of(rawptr))+cap(g.slabs)*size_of([3]i32)
 }
 
-// A Volume has an octree over its chunks: every chunk is under one root, and
-// a node is the surface of its region extracted once at its level, about the
-// cells of a chunk whatever its depth (512 chunks under a node of chunks of 8
-// cells), from a window of samples no larger than a node of
-// VOLUME_NODE_CELLS. On the sides it shares it builds what a chunk or another
-// node beside it builds there, vertex for vertex: no crack opens between them.
-@(test)
-a_volume_node_is_its_surface_at_its_level_and_meets_its_neighbors_on_the_sides_they_share :: proc(t:^testing.T) {
-    Case :: struct {samples:[3]int,cells:int,depth:int,children:int}
-    for c in ([2]Case{{{129,33,129},16,2,4*2*4},{{129,65,129},8,3,8*8*8}}) {
-    s:Source;defer source_destroy(&s)
-    if !testing.expect(t,source_make(&s,.Volume,c.samples,1,c.cells)) {return}
-    // A hill and a pit, so the surface is not flat across the sides of the nodes.
-    testing.expect(t,source_edit(&s,{kind=.Add,center={0,0,0},radius=9,amount=1}).changed)
-    testing.expect(t,source_edit(&s,{kind=.Carve,center={20,0,-12},radius=7,amount=1}).changed)
-    q:=quad_of(&s)
-    chunks:=q.first[1]
-    testing.expect_value(t,q.depth,c.depth)
-    // Every chunk is one of the chunks of each node over it, up to a root.
-    for i in 0..<chunks {
-        coord:=chunk_coord(&s,i)
-        at,depth:=i,0
-        for parent:=quad_parent(&q,at);parent>=0;parent=quad_parent(&q,at) {
-            at=parent
-            depth+=1
-            low,high:=quad_chunks3(&q,at)
-            inside:=true
-            for axis in 0..<3 {inside&&=int(coord[axis])>=low[axis] && int(coord[axis])<high[axis]}
-            if !inside {testing.expectf(t,false,"chunk %v is not under node %d",coord,at);return}
-        }
-        testing.expect_value(t,depth,q.depth)
-    }
-    piece,node,other:Chunk_Mesh
-    chunk_mesh_init(&piece);chunk_mesh_init(&node);chunk_mesh_init(&other)
-    defer chunk_mesh_destroy(&piece);defer chunk_mesh_destroy(&node);defer chunk_mesh_destroy(&other)
-    first:=q.first[q.depth]
-    if !testing.expect(t,node_build(&s,&q,first,{},nil,&node)) {return}
-    low,high:=quad_chunks3(&q,first)
-    triangles,children:=0,0
-    for z in low.z..<high.z {for y in low.y..<high.y {for x in low.x..<high.x {
-        testing.expect(t,chunk_build(&s,{i32(x),i32(y),i32(z)},&piece))
-        triangles+=len(piece.geometry.indices)/3
-        children+=1
+// A Volume in memory with rock, caves and a cliff everywhere, as a World holds
+// it: its coarse grid, its tree, and what shows of it, no chunk yet.
+@(private="file")
+Tree_World :: struct {data:Terrain_Data,resident:Terrain_Resident}
+
+@(private="file")
+tree_world :: proc(t:^testing.T,w:^Tree_World,samples:[3]int,cells:int) -> bool {
+    entry:=Data_Source{id={461,9},change=1}
+    s:=&entry.source
+    if !testing.expect(t,source_make(s,.Volume,samples,1,cells) && grid_prepare(&s.field,{},samples-1,s.allocator)) {return false}
+    for z in 0..<samples.z {for y in 0..<samples.y {for x in 0..<samples.x {
+        p:=[3]f32{f32(x),f32(y),f32(z)}
+        // Hills with a cliff, and caves some cells wide.
+        d:=p.y-f32(samples.y)*0.55-7*math.sin(p.x*0.07)*math.cos(p.z*0.05)-(p.x+p.z>f32(samples.x)?9:0)
+        cave:=9*(math.sin(p.x*0.16)*math.cos(p.y*0.13)+math.sin(p.y*0.15)*math.cos(p.z*0.14)+math.sin(p.z*0.17)*math.cos(p.x*0.12)+0.9)
+        block_set(&s.field,{x,y,z},clamp(max(d,-cave),-4,4))
     }}}
-    testing.expect_value(t,children,c.children)
-    shown:=len(node.geometry.indices)/3
-    testing.expectf(t,shown>0 && shown*4<triangles,"depth %d: the node shows %d triangles of the %d of its chunks",c.depth,shown,triangles)
-    testing.expect_value(t,len(node.geometry.uvs),len(node.geometry.positions))
-    halo:=node_volume_halo(&q,first)
-    testing.expectf(t,len(node.samples)<=(VOLUME_NODE_CELLS+2*halo+1)*(VOLUME_NODE_CELLS+2*halo+1)*(VOLUME_NODE_CELLS+2*halo+1),"one window of %d samples",len(node.samples))
-    // Its +X side, which the root beside it and that root's first chunk share.
-    _,region_high:=quad_region3(&s,&q,first)
-    face:=source_origin(&s).x+f32(region_high.x)*s.cell
-    on_face :: proc(mesh:^Chunk_Mesh,face:f32,out:^[dynamic][3]f32) {
-        for position in mesh.geometry.positions {if p:=position+mesh.origin;p.x==face {append(out,p)}}
-    }
-    mine,theirs,chunk_side:[dynamic][3]f32
-    defer delete(mine);defer delete(theirs);defer delete(chunk_side)
-    on_face(&node,face,&mine)
-    if !testing.expect(t,node_build(&s,&q,first+1,{},nil,&other)) {return}
-    on_face(&other,face,&theirs)
-    beside:=[3]i32{i32(high.x),0,0}
-    testing.expect(t,chunk_build(&s,beside,&piece))
-    on_face(&piece,face,&chunk_side)
-    testing.expectf(t,len(mine)>0 && len(mine)==len(theirs),"depth %d: %d vertices on the side, %d on the node beside",c.depth,len(mine),len(theirs))
-    for p in mine {
-        found:=false
-        for q in theirs {if p==q {found=true;break}}
-        testing.expect(t,found,"the node beside has the vertex on their side")
-    }
-    // The chunk beside reaches only the bottom of the side: each of its vertices there is one of the node.
-    testing.expect(t,len(chunk_side)>0)
-    for p in chunk_side {
-        found:=false
-        for q in mine {if p==q {found=true;break}}
-        testing.expect(t,found,"the chunk beside has a vertex the node lacks on their side")
-    }
+    grid_settle(&s.field,{},samples-1,s.allocator)
+    if !testing.expect(t,data_chunks_allocate(&entry,context.allocator) && coarse_ready(s)) {return false}
+    append(&w.data.entries,entry)
+    append(&w.resident.owners,Resident_Owner{source=entry.id,quad=entry.quad,sides={0..<SIDES=OWNER_SIDE_NONE}})
+    append(&w.resident.sources,Resident_Source{id=entry.id,quad=entry.quad,deep=make([]bool,entry.quad.first[1])})
+    held:=&w.resident.sources[0].chunks
+    testing.expect(t,slots_init(held,quad_total(&entry.quad),context.allocator))
+    for i in 0..<entry.quad.first[1] {slots_hold(held,i)}
+    return true
+}
+@(private="file")
+tree_world_free :: proc(w:^Tree_World) {
+    for &source in w.resident.sources {delete(source.deep);slots_free(&source.chunks)}
+    delete(w.resident.sources);delete(w.resident.owners)
+    for &entry in w.data.entries {data_entry_free(&entry)}
+    delete(w.data.entries)
+}
+
+// The tree of a Volume has every chunk under one root. Whatever pieces of it
+// show, chunks beside nodes of any depth, near enough to a viewer to share
+// their samples or not, all of them together are one closed surface, vertex
+// for vertex, with one normal at each vertex a chunk shares with a node. A
+// node takes far fewer triangles than its chunks and stays by their surface.
+@(test)
+any_cut_of_the_tree_of_a_volume_closes_as_one_surface :: proc(t:^testing.T) {
+    Case :: struct {samples:[3]int,cells,depth:int}
+    // The last one ends off the points of its coarse grid.
+    for c in ([]Case{{{129,65,97},16,3},{{97,65,97},8,4},{{129,65,129},32,2},{{94,59,70},16,3}}) {
+        w:Tree_World
+        defer tree_world_free(&w)
+        if !tree_world(t,&w,c.samples,c.cells) {return}
+        s,q:=&w.data.entries[0].source,&w.data.entries[0].quad
+        owner,source:=&w.resident.owners[0],&w.resident.sources[0]
+        testing.expect_value(t,q.depth,c.depth)
+        testing.expect_value(t,quad_total(q)-q.first[q.depth],1)
+        for i in 0..<q.first[1] {
+            at:=i
+            for parent:=quad_parent(q,at);parent>=0;parent=quad_parent(q,at) {at=parent}
+            testing.expect_value(t,at,q.first[q.depth])
+        }
+        mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
+        whole,welded:geom.Mesh_Buffer
+        geom.mesh_buffer_init(&whole);defer geom.mesh_buffer_destroy(&whole)
+        geom.mesh_buffer_init(&welded);defer geom.mesh_buffer_destroy(&welded)
+        state:=u32(1234567)
+        full,volume:=0,f32(0)
+        for round in 0..<8 {
+            next :: proc(state:^u32) -> f32 {state^=state^*1664525+1013904223;return f32(state^>>8)/f32(1<<24)}
+            // Every chunk, near; the root alone; then any cut.
+            open:=make([]bool,quad_total(q),context.temp_allocator)
+            cut:=make([dynamic]int,context.temp_allocator)
+            for i:=quad_total(q)-1;i>=0;i-=1 {
+                parent:=quad_parent(q,i)
+                if parent>=0 && !open[parent] {continue}
+                open[i]=i>=q.first[1] && round!=1 && (round==0 || i==quad_total(q)-1 || next(&state)<0.7)
+                if !open[i] {append(&cut,i)}
+            }
+            for &deep in source.deep {deep=false}
+            for i in cut {if i<q.first[1] {source.deep[i]=round==0 || next(&state)<0.7}}
+            geom.mesh_buffer_clear(&whole)
+            normals:=make(map[[3]f32][3]f32,context.temp_allocator)
+            coarse,shared:=0,0
+            for i in cut {
+                chunk:=i<q.first[1]
+                beside:Volume_Beside
+                if chunk {beside=volume_beside(&w.resident,&w.data,owner,linalg.to_int(chunk_coord(s,i)))}
+                coarse+=int(beside!=0)
+                testing.expect(t,round>0 || beside==0)
+                if !testing.expect(t,chunk?chunk_build(s,chunk_coord(s,i),&mesh,{},{},beside):node_build(s,q,i,{},nil,&mesh)) {return}
+                first:=u32(len(whole.positions))
+                for p,k in mesh.geometry.positions {
+                    // In samples, exact.
+                    place:=linalg.round((p+mesh.origin-source_origin(s))*4096)/4096
+                    append(&whole.positions,place)
+                    if !mesh.locked[k] || !chunk && beside!=0 {continue}
+                    if held,found:=normals[place];found {shared+=int(linalg.length(held-mesh.geometry.normals[k])<1e-3)} else {normals[place]=mesh.geometry.normals[k]}
+                }
+                for index in mesh.geometry.indices {append(&whole.indices,first+index)}
+            }
+            if !testing.expect(t,geom.mesh_weld(geom.mesh_buffer_view(&whole),0,&welded)) {return}
+            topology:=geom.mesh_topology(welded.positions[:],welded.indices[:],by_position=false)
+            testing.expectf(t,geom.mesh_topology_is_closed(topology),"%v by %d, round %d: %d pieces, %d chunks beside a node: %v",c.samples,c.cells,round,len(cut),coarse,topology)
+            holds:=geom.mesh_volume(welded.positions[:],welded.indices[:])
+            triangles:=len(welded.indices)/3
+            if round==0 {full,volume=triangles,holds}
+            if round==1 {testing.expectf(t,triangles*8<full,"the root takes %d triangles of %d",triangles,full)}
+            if round>1 {testing.expect(t,coarse>0 && shared>0)}
+            testing.expectf(t,abs(holds-volume)<0.15*volume,"%v by %d, round %d: it holds %v of %v",c.samples,c.cells,round,holds,volume)
+            free_all(context.temp_allocator)
+        }
     }
 }
 

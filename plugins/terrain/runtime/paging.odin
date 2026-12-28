@@ -6,7 +6,7 @@ import "core:math/linalg"
 import "core:mem"
 import "core:sync"
 import "mirai:std/base"
-import "mirai:std/geom"
+import "mirai:std/serial"
 
 // The pages of the grids of a source, its field, weights and holes, read
 // from its file when a resident chunk needs them and let go when none does; a
@@ -100,29 +100,21 @@ chunk_pages_region :: proc "contextless" (s:^Source,index:int) -> (low,high:[3]i
 // around them: their normals and the slope of the rules of layers.
 @(private) BORDER_HALO :: max(1<<COARSE_LEVEL,LAYER_RULE_SAMPLES)+1
 
-// The samples a build of node index reads: those of its chunks, and past them
-// what the gradients of its level reach (node_volume_level), or its border.
-@(private)
-node_pages_region :: proc "contextless" (s:^Source,q:^Quad,index:int) -> (low,high:[3]int) {
-    low,high=quad_region3(s,q,index)
-    halo:=s.kind==.Volume?node_volume_halo(q,index):BORDER_HALO
-    for axis in 0..<3 {low[axis],high[axis]=max(low[axis]-halo,0),min(high[axis]+halo,int(s.samples[axis])-1)}
-    return
-}
-
-// The samples the build of any piece reads: a chunk, or a node above them.
+// The samples the build of any piece reads: those of a chunk, or of a node of
+// a Heightfield with its border; a node of a Volume reads none (0, -1).
 @(private)
 piece_pages_region :: proc "contextless" (s:^Source,q:^Quad,index:int) -> (low,high:[3]int) {
-    if index>=q.first[1] {return node_pages_region(s,q,index)}
-    low,high,_=chunk_pages_region(s,index)
-    return
+    if index<q.first[1] {low,high,_=chunk_pages_region(s,index);return}
+    if s.kind==.Volume {return 0,-1}
+    low,high=quad_region3(s,q,index)
+    return linalg.max(low-BORDER_HALO,0),linalg.min(high+BORDER_HALO,grid_size(s,.Field)-1)
 }
 
-// The pieces of a depth whose build reads some sample from low to high, by
-// their place among those of the depth, inclusive: none where to is below from.
+// The pieces of a depth over some sample from low to high, by their place
+// among those of the depth, inclusive: none where to is below from. halo: or
+// that read one, as far past their own.
 @(private)
-pieces_reading :: proc "contextless" (s:^Source,q:^Quad,depth:int,low,high:[3]int) -> (from,to:[3]int) {
-    halo:=depth==0?chunk_halo(s):volume_level_halo(depth)
+pieces_over :: proc "contextless" (s:^Source,q:^Quad,depth:int,low,high:[3]int,halo:=0) -> (from,to:[3]int) {
     span:=int(s.chunk_cells)<<uint(depth)
     count:=[3]int{q.counts[depth].x,q.tall[depth],q.counts[depth].y}
     for axis in 0..<3 {
@@ -132,37 +124,12 @@ pieces_reading :: proc "contextless" (s:^Source,q:^Quad,depth:int,low,high:[3]in
     return
 }
 
-// Whether the build of piece i of a Volume finds no surface: its directory
-// says so without reading a block. It is looked at once per change of the piece.
-@(private)
-piece_empty :: proc "contextless" (entry:^Data_Source,chunk:^Resident_Chunk,i:int,closed:bool) -> bool {
-    first:=entry.quad.first[entry.quad.depth]
-    if closed && i>=first && entry.edits[i]==0 {return !base.bits_test(entry.roots,i-first)}
-    if version:=data_version(entry,i);chunk.surface!=version {
-        low,high:=piece_pages_region(&entry.source,&entry.quad,i)
-        chunk.surface,chunk.empty=version,volume_region_sign(&entry.source,low,high,closed)!=0
-    }
-    return chunk.empty
-}
-
-// The level a node of a Volume extracts its surface at: every 2^depth-th
-// sample, about the cells of one chunk a side whatever its depth.
-@(private)
-node_volume_level :: proc "contextless" (q:^Quad,index:int) -> u8 {return u8(clamp(quad_depth(q,index),0,geom.ISO_LEVELS_MAX))}
-
-// The samples the build of a node of a Volume reads past its region.
-@(private)
-node_volume_halo :: proc "contextless" (q:^Quad,index:int) -> int {return volume_level_halo(int(node_volume_level(q,index)))}
-@(private)
-volume_level_halo :: #force_inline proc "contextless" (level:int) -> int {return max(VOLUME_HALO,1<<uint(min(level,geom.ISO_LEVELS_MAX)))}
-
-// What the Volume holds in an inclusive region of samples, as far as its
+// What the field of a Volume, or its coarse grid, holds in an inclusive region, as far as its
 // directory tells without reading a block: 1 all air, -1 all solid, or 0 a
 // surface: a block with values of its own, or blocks on both sides of it.
 // closed: the end of the source is air, whatever it holds, as a build closes it.
 @(private)
-volume_region_sign :: proc "contextless" (s:^Source,low,high:[3]int,closed:=false) -> (sign:int) {
-    g:=&s.field
+volume_region_sign :: proc "contextless" (g:^Grid(f32),low,high:[3]int,closed:=false) -> (sign:int) {
     if closed {for axis in 0..<3 {if low[axis]<=0 || high[axis]>=g.size[axis]-1 {sign=1}}}
     from,to:=grid_pages(g,low,high)
     for pz in from.z..=to.z {for py in from.y..=to.y {for px:=from.x;px<=to.x; {
@@ -255,7 +222,7 @@ source_page_region :: proc "contextless" (s:^Source,grid:Grid_Kind,index:int) ->
 // does: false when the block cannot be read or does not hold valid values, or
 // without memory.
 @(private)
-grid_page_read :: proc(g:^Grid($T),id:int,file:string,room:^Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,memo:^Page_Memo=nil) -> bool {
+grid_page_read :: proc(g:^Grid($T),id:int,file:string,room:^serial.Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,memo:^Page_Memo=nil) -> bool {
     if !grid_absent(g,id) {return true}
     _,count:=grid_page_extent(g,id)
     block:=grid_block(g,id)
@@ -263,7 +230,7 @@ grid_page_read :: proc(g:^Grid($T),id:int,file:string,room:^Page_Reader,valid:pr
     if values==nil {
         made:bool
         values,made=shared_make(T,count,memo!=nil?runtime.heap_allocator():allocator)
-        if !made || room.block==nil && !page_reader_init(room,context.temp_allocator) {shared_free(values);return false}
+        if !made || room.block==nil && !serial.page_reader_init(room,context.temp_allocator) {shared_free(values);return false}
         if !page_load(block,file,room,mem.slice_to_bytes(values)) || !page_valid(values,valid) {shared_free(values);return false}
         page_memo_keep(memo,block.hash,values)
     }
@@ -273,9 +240,9 @@ grid_page_read :: proc(g:^Grid($T),id:int,file:string,room:^Page_Reader,valid:pr
 
 // Reads the block of a page and decodes it into out; what a job of a page runs.
 @(private)
-page_load :: proc(block:Page_Block,file:string,read:^Page_Reader,out:[]u8) -> bool {
+page_load :: proc(block:Page_Block,file:string,read:^serial.Page_Reader,out:[]u8) -> bool {
     bytes,ok:=page_block_read(block,file,read.block)
-    return ok && page_decode(bytes,block.hash,out)
+    return ok && serial.page_decode(bytes,block.hash,out)
 }
 
 @(private)
@@ -304,7 +271,7 @@ grid_page_install :: proc(g:^Grid($T),id:int,values:[]T) -> bool {
 // given, the chunks that read it (data_pages_arrived). grids: of these alone.
 source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil,grids:=GRIDS_ALL,memo:^Page_Memo=nil) -> bool {
     if !source_paged(s) {return true}
-    read :: proc(g:^Grid($T),low,high:[3]int,file:string,room:^Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,entry:^Data_Source,memo:^Page_Memo,wanted:bool,limit:f32=0) -> bool {
+    read :: proc(g:^Grid($T),low,high:[3]int,file:string,room:^serial.Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,entry:^Data_Source,memo:^Page_Memo,wanted:bool,limit:f32=0) -> bool {
         if !g.paged || !wanted {return true}
         from,to:=grid_pages(g,low,high)
         for pz in from.z..=to.z {for py in from.y..=to.y {for px:=from.x;px<=to.x; {
@@ -333,8 +300,8 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil,grid
         }}}
         return true
     }
-    room:Page_Reader // of every page it reads
-    defer page_reader_destroy(&room,context.temp_allocator)
+    room:serial.Page_Reader // of every page it reads
+    defer serial.page_reader_destroy(&room,context.temp_allocator)
     return read(&s.field,low,high,s.file,&room,value_finite,s.allocator,entry,memo,.Field in grids,field_limit(s.info)) &&
         read(&s.weights,low,high,s.file,&room,weights_full,s.allocator,entry,memo,.Weights in grids) &&
         read(&s.holes,low,high,s.file,&room,hole_valid,s.allocator,entry,memo,.Holes in grids) &&
@@ -400,10 +367,10 @@ Away_Page :: struct($T:typeid) {slot:int,block:Page_Block,fill:T}
 @(private)
 grid_away_map :: proc(g:^Grid($T),file:string,valid:proc "contextless" (value:T) -> bool,user:rawptr,change:proc(user:rawptr,value:T) -> T,out:^[dynamic]Away_Page(T),allocator:runtime.Allocator) -> bool {
     if !g.paged {return true}
-    read:Page_Reader
-    if !page_reader_init(&read,context.temp_allocator) {return false}
-    defer page_reader_destroy(&read,context.temp_allocator)
-    coded:[PAGE_BYTES_MAX]u8=---
+    read:serial.Page_Reader
+    if !serial.page_reader_init(&read,context.temp_allocator) {return false}
+    defer serial.page_reader_destroy(&read,context.temp_allocator)
+    coded:[serial.PAGE_BYTES_MAX]u8=---
     scratch,error:=make([]T,PAGE_VALUES,context.temp_allocator)
     if error!=nil {return false}
     for slot in 0..<len(g.pages) {
@@ -415,7 +382,7 @@ grid_away_map :: proc(g:^Grid($T),file:string,valid:proc "contextless" (value:T)
         for &value in values {value=change(user,value)}
         away:=Away_Page(T){slot=slot,fill=values[0]}
         if !page_uniform(values) {
-            encoded:=page_code(values,extent,false,coded[:])
+            encoded:=serial.page_code(values,extent,false,coded[:])
             own,made:=shared_make(u8,len(encoded),allocator)
             if !made {return false}
             copy(own,encoded)
@@ -450,9 +417,9 @@ grid_page_leave :: proc(g:^Grid($T),slot:int,allocator:runtime.Allocator) -> boo
             shared_free(block.own)
             page.fill,block^=page.values[0],{}
         } else {
-            coded:[PAGE_BYTES_MAX]u8=---
+            coded:[serial.PAGE_BYTES_MAX]u8=---
             extent,_:=grid_page_extent(g,grid_id(g,slot))
-            encoded:=page_code(page.values,extent,false,coded[:])
+            encoded:=serial.page_code(page.values,extent,false,coded[:])
             own,made:=shared_make(u8,len(encoded),allocator)
             if !made {return false}
             copy(own,encoded)
@@ -522,6 +489,7 @@ PAGES_LEAVING :: 32
 // of their pages, but of those something else reads.
 @(private)
 pages_let_go :: proc "contextless" (entry:^Data_Source,low,high:[3]int) {
+    if high.x<low.x {return}
     for region in entry.leaving[:entry.leaving_count] {if region[0]==linalg.min(region[0],low) && region[1]==linalg.max(region[1],high) {return}}
     if entry.leaving_count==len(entry.leaving) {entry.whole=true;return}
     entry.leaving[entry.leaving_count]={low,high}
@@ -536,7 +504,7 @@ source_let_go :: proc "contextless" (entry:^Data_Source) {pages_let_go(entry,{},
 // look again, those whose build reads its samples, low to high, and no other.
 @(private)
 pages_wake :: proc(resident:^Terrain_Resident,entry:^Data_Source,low,high:[3]int) {
-    from,to:=pieces_reading(&entry.source,&entry.quad,0,low,high)
+    from,to:=pieces_over(&entry.source,&entry.quad,0,low,high,chunk_halo(&entry.source))
     for &source in resident.sources {
         if source.id!=entry.id || source.chunks.count!=len(entry.dirty) {continue}
         for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {
@@ -611,8 +579,8 @@ grid_take :: proc(next,g:^Grid($T),quantize:bool) -> (low,high:[3]int,changed:bo
                     same=old_block.size>0 && old_block.hash==block.hash
                 } else {
                     extent,_:=grid_page_extent(g,id)
-                    coded:[PAGE_BYTES_MAX]u8=---
-                    same=base.hash64(page_code(old.values,extent,quantize,coded[:]))==block.hash
+                    coded:[serial.PAGE_BYTES_MAX]u8=---
+                    same=base.hash64(serial.page_code(old.values,extent,quantize,coded[:]))==block.hash
                 }
                 if same {
                     if grid_page_install(next,id,old.values) {grid_at(g,grid_slot(g,id)).values=nil} else {same=false}

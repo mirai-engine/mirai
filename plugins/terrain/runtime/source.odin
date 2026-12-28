@@ -53,7 +53,7 @@ Source :: struct {
     dug:Dug,               // what the last edit took out
     file:string,           // Heightfield and Volume: where the pages of its grids in blocks are read from
     origin:u64,            // the content hash of the file it was read from or last saved to; 0: none. Its pages and sections tell whether they were written since (altered)
-    coarse:Coarse,         // Heightfield of a world: kept with its samples (coarse.odin)
+    coarse:Coarse,         // of a world: kept with its samples (coarse.odin, coarse_volume.odin)
     edit_heights:[EDITS_MAX]Grid(f32), // what each edit layer adds to the field, of the size of the field
     edit_under:Grid(Weights),          // the weights under what the layer of splines painted; none where it painted nothing
 }
@@ -68,7 +68,8 @@ source_valid :: proc "contextless" (info:Source_Info) -> bool {
     for n in info.samples {if n>SAMPLES_MAX {return false}}
     switch info.kind {
     case .Heightfield: if !(info.samples.y==1 && info.samples.x>=2 && info.samples.z>=2) {return false}
-    case .Volume:      if !(info.samples.x>=3 && info.samples.y>=3 && info.samples.z>=3) {return false}
+    // Its chunks meet the nodes beside them on the points of its coarse grid.
+    case .Volume:      if !(info.samples.x>=3 && info.samples.y>=3 && info.samples.z>=3) || info.chunk_cells%COARSE!=0 {return false}
     case:              return false
     }
     chunks:=u64(1)
@@ -80,9 +81,9 @@ field_limit :: proc "contextless" (info:Source_Info) -> f32 {return info.kind==.
 
 // The samples a build of a chunk reads past its own: the gradients of a Volume and the cells its
 // collider looks at across its faces, or what the normals, the rules of layers and the borders of the
-// collider of a Heightfield reach.
+// collider of a Heightfield reach. Beside a node, the first cells of a chunk of a Volume are as wide as its.
 @(private)
-chunk_halo :: proc "contextless" (s:^Source) -> int {return s.kind==.Volume?VOLUME_HALO:max(int(s.chunk_cells)/2,LAYER_RULE_SAMPLES)+2}
+chunk_halo :: proc "contextless" (s:^Source) -> int {return s.kind==.Volume?COARSE:max(int(s.chunk_cells)/2,LAYER_RULE_SAMPLES)+2}
 
 // What the field of a new source holds: heights at zero, or air.
 @(private)
@@ -112,10 +113,11 @@ chunk_cells_of :: proc "contextless" (samples:[3]int) -> int {
     return cells
 }
 
-// A flat source; chunk_cells 0: chunk_cells_of its samples.
+// A flat source; chunk_cells 0: chunk_cells_of its samples. A Volume takes the next multiple of COARSE.
 source_make :: proc(s:^Source,kind:Source_Kind,samples:[3]int,cell:f32,chunk_cells:int,allocator:=context.allocator) -> bool {
     for n in samples {if n<1 || n>SAMPLES_MAX {return false}}
     chunk_cells:=chunk_cells!=0?chunk_cells:chunk_cells_of(samples)
+    if kind==.Volume {chunk_cells=(chunk_cells+COARSE-1)/COARSE*COARSE}
     if chunk_cells<CHUNK_CELLS_MIN || chunk_cells>CHUNK_CELLS_MAX {return false}
     info:=Source_Info{kind=kind,samples={u32(samples.x),u32(samples.y),u32(samples.z)},cell=cell,chunk_cells=u32(chunk_cells),layer_count=1,layers={0=LAYER_DEFAULT}}
     return source_allocate(s,info,allocator) && (kind!=.Volume || volume_box(s))
@@ -146,7 +148,8 @@ source_clone :: proc(dst,src:^Source,allocator:=context.allocator,region:=[2][3]
     temporary:Source
     if !source_allocate(&temporary,src.info,allocator) {return false}
     hold :: proc(dst,src:^Grid($T),region:[2][3]int,allocator:runtime.Allocator,wanted:bool) -> bool {
-        return !wanted || grid_none(src) || region[1]==max(int)?grid_clone(dst,src,allocator):grid_part(dst,src,region[0],region[1],allocator)
+        if !wanted {return true}
+        return grid_none(src) || region[1]==max(int)?grid_clone(dst,src,allocator):grid_part(dst,src,region[0],region[1],allocator)
     }
     if !hold(&temporary.field,&src.field,region,allocator,.Field in grids) || !hold(&temporary.holes,&src.holes,region,allocator,.Holes in grids) || !hold(&temporary.weights,&src.weights,region,allocator,.Weights in grids) || !hold(&temporary.paint,&src.paint,region,allocator,.Paint in grids) || !edits_clone(&temporary,src,allocator) {source_destroy(&temporary);return false}
     if src.file!="" {
@@ -169,8 +172,7 @@ source_load :: proc(s:^Source,path:string,types:^asset.Types,allocator:=context.
 // The source an open .terrain holds; s is replaced only when it is valid. With
 // pages, the path of file, a Heightfield or Volume leaves the values of its
 // pages in that file (asset_load_front opens it without them), read when
-// needed. coarse: a Heightfield reads its coarse data too, as the source of a
-// world keeps it.
+// needed. coarse: with its coarse data too, as the source of a world keeps it.
 source_read :: proc(s:^Source,file:^asset.Asset,types:^asset.Types,allocator:=context.allocator,pages:="",coarse:=false) -> (id:base.Asset_Id,ok:bool) {
     if asset.kind_check(file,TERRAIN_KIND,TERRAIN_VERSION)!=.None {return}
     info,error:=asset.asset_row(file,types,"terrain",Source_Info)
@@ -224,20 +226,18 @@ source_bytes :: proc(s:^Source,id:base.Asset_Id,types:^asset.Types,allocator:=co
     source_weights_put(&document,types,s,keep) or_return
     source_holes_put(&document,types,s,keep) or_return
     source_paint_put(&document,types,s,keep) or_return
-    if s.kind==.Heightfield {
-        // A source without its coarse data (one of the editor) measures it for the file and lets it go.
-        if coarse_ready(s) {
-            coarse_put(&document,types,&s.coarse) or_return
-        } else {
-            held:=s.coarse
-            s.coarse={}
-            built:=source_coarse_build(s)
-            measured:=s.coarse
-            s.coarse=held
-            defer coarse_destroy(&measured,s.allocator)
-            if !built {return nil,.Out_Of_Memory}
-            coarse_put(&document,types,&measured) or_return
-        }
+    // A source without its coarse data (one of the editor) measures it for the file and lets it go.
+    if coarse_ready(s) {
+        coarse_put(&document,types,&s.coarse) or_return
+    } else {
+        held:=s.coarse
+        s.coarse={}
+        built:=source_coarse_build(s)
+        measured:=s.coarse
+        s.coarse=held
+        defer coarse_destroy(&measured,s.allocator)
+        if !built {return nil,.Out_Of_Memory}
+        coarse_put(&document,types,&measured) or_return
     }
     edits_put(&document,types,s,keep) or_return
     asset.import_put(&document,types,import_info) or_return
@@ -245,7 +245,7 @@ source_bytes :: proc(s:^Source,id:base.Asset_Id,types:^asset.Types,allocator:=co
 }
 
 // What a source counts against Terrain_Settings.samples: the samples its
-// grids hold in memory, with the coarse grid of a Heightfield.
+// grids hold in memory, with its coarse grid.
 source_cost :: proc(s:^Source) -> int {
     return grid_dense(&s.field)+grid_dense(&s.weights)+grid_dense(&s.holes)+grid_dense(&s.paint)+grid_dense(&s.coarse.heights)+edits_cost(s)
 }

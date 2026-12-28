@@ -1,6 +1,7 @@
 package terrain
 
 import "core:math"
+import "core:math/linalg"
 import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
@@ -94,29 +95,32 @@ join_height :: proc "contextless" (g:^Source,x,z:int) -> f32 {
 }
 
 // The distance of a sample of a Volume to the ground of the Heightfield it
-// joins: its height over the ground, within the band.
-join_ground_distance :: proc "contextless" (s:^Source,join:Chunk_Join,p:[3]int) -> f32 {
+// joins: its height over the ground, within the band. coarse: of the coarse
+// grid of the ground, within that of the coarse grid of the Volume.
+join_ground_distance :: proc "contextless" (s:^Source,join:Chunk_Join,p:[3]int,coarse:=false) -> f32 {
     g:=join.ground
+    p:=linalg.min(p,grid_size(s,.Field)-1)
     x,z:=join.offset.x+p.x,join.offset.y+p.z
-    h:=join_height(g,x,z)
-    band:=s.cell*SDF_BAND_CELLS
+    h:=coarse?coarse_height(g,clamp(x,0,int(g.samples.x)-1),clamp(z,0,int(g.samples.z)-1)):join_height(g,x,z)
+    band:=s.cell*(coarse?COARSE_BAND_CELLS:SDF_BAND_CELLS)
     // Along y, not the normal: linear between samples, so on the sides of the
     // box the surface runs on the edges of the Heightfield.
     return clamp(join.lift+f32(p.y)*s.cell-h,-band,band)
 }
 
 // Blends the samples of a window of a Volume that lie in the band of its
-// sides toward the ground: the ground alone on the sides.
-join_blend :: proc "contextless" (s:^Source,join:Chunk_Join,samples:[]f32,first,extent:[3]int) {
-    n:=[2]int{int(s.samples.x),int(s.samples.z)}
+// sides toward the ground: the ground alone on the sides. coarse: of a window
+// of the coarse grid, toward that of the Heightfield.
+join_blend :: proc "contextless" (s:^Source,join:Chunk_Join,samples:[]f32,first,extent:[3]int,coarse:=false) {
+    n,step:=volume_field(s,coarse).size.xz,coarse?COARSE:1
     at:=0
     for z in first.z..<first.z+extent.z {for y in first.y..<first.y+extent.y {for x in first.x..<first.x+extent.x {
         defer at+=1
-        side:=min(x,z,n.x-1-x,n.y-1-z)
+        side:=min(x,z,n.x-1-x,n.y-1-z)*step
         if side>=JOIN_BAND {continue}
         t:=f32(side)/JOIN_BAND
         w:=t*t*(3-2*t)
-        ground:=join_ground_distance(s,join,{x,y,z})
+        ground:=join_ground_distance(s,join,{x,y,z}*step,coarse)
         samples[at]=ground+(samples[at]-ground)*w
     }}}
 }

@@ -16,8 +16,9 @@ import "mirai:std/spatial"
 // names the neighbor: where the terrains stand says it.
 //
 // The levels of the borders along a side of a Heightfield are chosen over
-// both; a node of a Volume builds a side it shares at every sample, as a chunk
-// does, so whatever shows on each side has the same vertices there.
+// both, and so are those of the chunks of a Volume (volume_beside); its nodes
+// build a side they share at COARSE_LEVEL, from the coarse grid of the one that
+// owns it, so whatever shows on each side has the same vertices there.
 //
 // The outermost samples of a Volume close it: they are air, and its edits
 // leave them so (volume_writes). On a side another Volume goes on from, edits
@@ -379,19 +380,31 @@ edge_owner :: proc "contextless" (s:^Source,edges:^[SIDES]Edge_Read,p:[3]int) ->
     return
 }
 
+// Where the first sample of the Volume beside another stands among those of it
+// (Edge_Read.offset), or the first point of its coarse grid among its points:
+// both grids have points on the side.
+@(private)
+edge_offset :: proc "contextless" (e:^Edge_Read,coarse:bool) -> (offset:[3]int) {
+    if !coarse {return e.offset}
+    for d,axis in e.offset {offset[axis]=d<0?-((COARSE-1-d)/COARSE):(d+COARSE-1)/COARSE}
+    return
+}
+
 // Of the samples low to high of a Volume, held on this side, what a build of
 // them reads of the Volume beside a side, in the samples of that one: those
 // within VOLUME_HALO past the side, and those of the side where it owns them.
-// ok false where low to high does not reach the side.
+// ok false where low to high does not reach the side. coarse: all in the
+// points of their coarse grids.
 @(private)
-edge_region :: proc "contextless" (s:^Source,e:^Edge_Read,side:int,low,high:[3]int) -> (from,to:[3]int,ok:bool) {
+edge_region :: proc "contextless" (s:^Source,e:^Edge_Read,side:int,low,high:[3]int,coarse:=false) -> (from,to:[3]int,ok:bool) {
     axis:=side_axis(side)
-    face:=side&1==0?0:int(s.samples[axis])-1
+    face:=side&1==0?0:volume_field(s,coarse).size[axis]-1
     if e.s==nil || low[axis]>face || high[axis]<face {return}
     from,to=low,high
     if side&1==0 {from[axis],to[axis]=-VOLUME_HALO,e.owns?0:-1} else {from[axis],to[axis]=e.owns?face:face+1,face+VOLUME_HALO}
+    offset,size:=edge_offset(e,coarse),volume_field(e.s,coarse).size
     for a in 0..<3 {
-        from[a],to[a]=max(from[a]-e.offset[a],0),min(to[a]-e.offset[a],int(e.s.samples[a])-1)
+        from[a],to[a]=max(from[a]-offset[a],0),min(to[a]-offset[a],size[a]-1)
         if from[a]>to[a] {return}
     }
     return from,to,true
@@ -401,11 +414,12 @@ edge_region :: proc "contextless" (s:^Source,e:^Edge_Read,side:int,low,high:[3]i
 // two axes along it: those inside what they share, and at an end of both, its
 // own where both go on there too. Each builds the rest closed, both alike.
 @(private)
-edge_cover :: proc "contextless" (s:^Source,e:^Edge_Read,side:int) -> (low,high:[3]int) {
+edge_cover :: proc "contextless" (s:^Source,e:^Edge_Read,side:int,coarse:=false) -> (low,high:[3]int) {
     if e.s==nil {return 0,-1}
+    offset:=edge_offset(e,coarse)
     for axis in 0..<3 {
         if axis==side_axis(side) {continue}
-        n,first,last:=int(s.samples[axis]),e.offset[axis],e.offset[axis]+int(e.s.samples[axis])-1
+        n,first,last:=volume_field(s,coarse).size[axis],offset[axis],offset[axis]+volume_field(e.s,coarse).size[axis]-1
         low[axis]=first==0 && axis_side(axis,false) in e.open?0:max(first,0)+1
         high[axis]=last==n-1 && axis_side(axis,true) in e.open?n-1:min(last,n-1)-1
     }
@@ -486,9 +500,10 @@ borders_mark :: proc(entry:^Data_Source,change:Change,fingerprint:u64) {
 // comes and an edit away from the side leave as they were. What shows of a
 // Heightfield reads farther at its coarser levels, and samples whose page may
 // not be in memory: by the versions of the chunks along it. edits: of what
-// collides, which reads neither.
+// collides, which reads neither. depth: of a piece of a Volume that reads the
+// coarse grids, above 0: by the versions of the nodes it faces (data_mark).
 @(private)
-edge_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,s:^Source,low,high:[3]int,edits:=false) -> (key:u64) {
+edge_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,s:^Source,low,high:[3]int,edits:=false,depth:=0) -> (key:u64) {
     cells:=int(s.chunk_cells)
     // The gradients of a Volume read a side from a chunk that stops short of it.
     reach:=s.kind==.Volume?VOLUME_HALO:0
@@ -512,6 +527,13 @@ edge_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_O
                 if index>=0 && index<len(entry.versions) {key=base.hash_mix(key,u64(entry.versions[index]))}
             }}
             continue
+        }
+        if depth>0 {
+            d:=min(depth,entry.quad.depth)
+            face:=i&1==0?int(o.samples[axis])-1:0
+            a[axis],b[axis]=face,face
+            from,to:=pieces_over(o,&entry.quad,d,a,b)
+            for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {key=base.hash_mix(key,u64(data_version(entry,quad_index3(&entry.quad,d,{x,y,z}))))}}}
         }
         if len(entry.borders)==0 {continue}
         // The chunks of the other this piece faces, and those next to them: along a side both begin at a whole chunk.
@@ -540,6 +562,58 @@ side_origin :: proc "contextless" (side:Owner_Side,i:int,here,there:[2]int) -> [
     case 2: return {side.shift,-there.y}
     }
     return {side.shift,here.y}
+}
+
+// Which of the chunks about chunk at of a Volume, or of the Volumes beside it,
+// hold a surface and are not deep (Volume_Beside), where the chunk may have one
+// in the cells beside what it shares with them.
+@(private)
+volume_beside :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,at:[3]int) -> (beside:Volume_Beside) {
+    entry,own:=owner_entry(data,owner),owner_source(resident,owner)
+    s:=&entry.source
+    cells:=int(s.chunk_cells)
+    counts:=chunk_counts(s)
+    index:=at.x+counts.x*(at.y+counts.y*at.z)
+    // Where it may have one follows its samples alone: found once a change.
+    chunk:=slot_at(&own.chunks,index)
+    if version:=data_version(entry,index);chunk.borders_seen!=version {
+        chunk.borders_seen,chunk.borders=version,{}
+        low:=at*cells
+        high:=linalg.min(low+cells,grid_size(s,.Field)-1)
+        for z in -1..=1 {for y in -1..=1 {for x in -1..=1 {
+            from,to:=low,high
+            for d,axis in ([3]int{x,y,z}) {if d<0 {to[axis]=low[axis]+COARSE} else if d>0 {from[axis]=high[axis]-COARSE}}
+            if volume_region_sign(&s.field,from,to,true)==0 {chunk.borders|=beside_bit({x,y,z})}
+        }}}
+    }
+    borders:=piece_shared(owner,s,own,index)?~Volume_Beside(0):chunk.borders
+    if borders==0 {return}
+    for z in -1..=1 {for y in -1..=1 {next: for x in -1..=1 {
+        if borders&beside_bit({x,y,z})==0 {continue}
+        o,held,source,p:=owner,entry,own,at+{x,y,z}
+        n:=counts
+        // Past a side it is one of the Volume there, and past a corner, of one beside that.
+        for step:=0;p!=linalg.clamp(p,0,n-1);step+=1 {
+            over:=0
+            for ;over<SIDES;over+=1 {
+                axis:=side_axis(over)
+                if o.sides[over].owner>=0 && (over&1==0?p[axis]<0:p[axis]>=n[axis]) {break}
+            }
+            if over==SIDES || step==3 {continue next}
+            side:=o.sides[over]
+            o=&resident.owners[side.owner]
+            held,source=owner_entry(data,o),owner_source(resident,o)
+            if held==nil || source==nil {continue next}
+            m:=chunk_counts(&held.source)
+            axis:=side_axis(over)
+            across:=over&1==1?p[axis]-n[axis]:p[axis]+m[axis]
+            p-=side.offset/cells
+            p[axis],n=across,m
+        }
+        i:=p.x+n.x*(p.y+n.y*p.z)
+        if !source.deep[i] && piece_shows(o,held,source,i) {beside|=beside_bit({x,y,z})}
+    }}}
+    return
 }
 
 // What the borders of the pieces of a source are built from, for its owner:

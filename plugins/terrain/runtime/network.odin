@@ -7,6 +7,7 @@ import "mirai:asset"
 import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
+import "mirai:std/serial"
 
 // Edits another library orders, as a bridge of the network does: terrain
 // does not know the network. While a tick is routed (Terrain_Replays.routed,
@@ -160,7 +161,7 @@ data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush) -> (change:
     previous_cost=source_cost(&entry.source)
     change=source_edit(&entry.source,brush)
     if change.error!=.None || !change.changed {return}
-    if !source_coarse_update(&entry.source,change.low,change.high) {return {error=.Out_Of_Memory}}
+    if !source_coarse_update(&entry.source,change.low,change.high,data.memo) {return {error=.Out_Of_Memory}}
     data.samples=u32(int(data.samples)-previous_cost+source_cost(&entry.source))
     a,b:=change.low,change.high
     data_mark(entry,change,source_check(&entry.source,{i32(a.x),i32(a.y),i32(a.z)},{i32(b.x),i32(b.y),i32(b.z)}))
@@ -207,7 +208,7 @@ grid_size :: proc "contextless" (s:^Source,kind:Grid_Kind) -> [3]int {
     return {}
 }
 
-// Writes page i of a grid whole: its values coded (page_code), or fill alone
+// Writes page i of a grid whole: its values coded (serial.page_code), or fill alone
 // when values is empty; with a span above 1, fill for every page of the box
 // that many pages a side from it. low..high is the region of samples it
 // covers. False when the page is not one of the grid, the values are not
@@ -239,7 +240,7 @@ grid_page_put :: proc(s:^Source,entry:^Data_Source,g:^Grid($T),size:[3]int,i:int
     decoded:[PAGE_VALUES]T=---
     held:=decoded[:count]
     if len(values)>0 {
-        if !page_uncode(values,mem.slice_to_bytes(held)) {return}
+        if !serial.page_uncode(values,mem.slice_to_bytes(held)) {return}
         if !page_valid(held,valid) {return}
         when T==f32 {if limit>0 && !values_within(held,limit) {return}}
     } else if !valid(fill) {return}
@@ -282,7 +283,7 @@ replay_page :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay) -> (cha
     if !ok {return {error=.Invalid}}
     if high.x<low.x {return}
     change={changed=true,low=low,high=high}
-    if !source_coarse_update(s,low,high) {return {error=.Out_Of_Memory}}
+    if !source_coarse_update(s,low,high,data.memo) {return {error=.Out_Of_Memory}}
     data_mark(entry,change,base.hash64(replay.values,u64(replay.fill)<<32|u64(replay.span)<<8|u64(replay.grid)))
     return
 }
@@ -461,7 +462,7 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
     s:=&next.source
     grid:=[6]u32{u32(s.kind),s.samples.x,s.samples.y,s.samples.z,s.chunk_cells,transmute(u32)s.cell}
     next.content=base.hash64(mem.ptr_to_bytes(&grid),layers_check(s))
-    for &edit in next.edits {edit=next.content}
+    for list in ([2][]u64{next.edits,next.spreads}) {for &edit in list {edit=next.content}}
     borders_seed(&next,next.content)
     if entry!=nil {
         work_wait(data,entry.id)
@@ -533,17 +534,17 @@ terrain_grid_pages :: proc(data:core.Ref(Terrain_Data),id:base.Asset_Id,kind:Gri
 
 // The values of page i of a grid of a loaded source, wherever they are (in
 // memory, or in a block of its own or of its file), into out coded as they
-// are (page_code), or the bits of the one value of a uniform page (size 0).
-// out holds PAGE_BYTES_MAX bytes.
+// are (serial.page_code), or the bits of the one value of a uniform page (size 0).
+// out holds serial.PAGE_BYTES_MAX bytes.
 terrain_page_bytes :: proc(data:core.Ref(Terrain_Data),id:base.Asset_Id,kind:Grid_Kind,i:int,out:[]u8) -> (size:int,fill:u32,ok:bool) {
     s:=terrain_source(data,id)
-    if s==nil || len(out)<PAGE_BYTES_MAX {return}
+    if s==nil || len(out)<serial.PAGE_BYTES_MAX {return}
     read :: proc(g:^Grid($T),i:int,file:string,out:[]u8) -> (size:int,fill:u32,ok:bool) {
         if grid_none(g) || i<0 || i>=g.counts.x*g.counts.y*g.counts.z {return}
         page:=grid_page(g,i)
         if page.values!=nil {
             extent,_:=grid_page_extent(g,i)
-            return len(page_code(page.values,extent,false,out)),0,true
+            return len(serial.page_code(page.values,extent,false,out)),0,true
         }
         if !grid_absent(g,i) {
             value:=page.fill

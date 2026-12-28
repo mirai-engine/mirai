@@ -6,6 +6,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
 import mm "mirai:std/math"
+import "mirai:std/serial"
 
 @(private="file")
 edits_source :: proc(t:^testing.T,s:^Source) {
@@ -54,7 +55,7 @@ edit_layers_hold_what_their_strokes_add_through_hide_show_save_and_remove :: pro
     // Taken out, the field is the base with the stroke on it.
     testing.expect(t,source_edit_layer_remove(&loaded,0).changed)
     testing.expect_value(t,loaded.edit_count,u32(0))
-    testing.expect(t,abs(grid_get(&loaded.field,16,16)-grid_get(&base_field,16,16))<=HEIGHT_STEP)
+    testing.expect(t,abs(grid_get(&loaded.field,16,16)-grid_get(&base_field,16,16))<=serial.HEIGHT_STEP)
     testing.expect(t,source_edit_layer_remove(&loaded,0).error==.Layer)
     volume:Source;defer source_destroy(&volume)
     testing.expect(t,source_make(&volume,.Volume,{9,9,9},1,4))

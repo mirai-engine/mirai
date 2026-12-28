@@ -346,16 +346,16 @@ staged_fresh :: proc "contextless" (entry:^Data_Source,chunk:^Resident_Chunk,i:i
     return chunk.next.ready && chunk.resident && chunk.next.built==chunk.wanted && chunk.next.revision==data_version(entry,i)
 }
 
-// Whether two builds of piece i of a Heightfield build its edges alike: the
-// levels of the sides and corners of a chunk, the border of a node.
+// Whether two builds of a piece build its edges alike: of a Heightfield, the
+// levels of the sides and corners of a chunk, the border of a node; or of a
+// chunk of a Volume, the nodes beside it.
 @(private)
-edges_alike :: proc "contextless" (q:^Quad,i:int,a,b:Chunk_Key) -> bool {
-    if i<q.first[1] {return a.lod.sides==b.lod.sides && a.lod.corners==b.lod.corners}
-    return a.border==b.border
+edges_alike :: proc "contextless" (a,b:Chunk_Key) -> bool {
+    return a.lod.sides==b.lod.sides && a.lod.corners==b.lod.corners && a.border==b.border
 }
 
 // Shows the builds that wait in the pieces of every terrain. A piece of a
-// Heightfield whose shown edges change, or that did not show, shows together
+// Heightfield, or a chunk of a Volume, whose shown edges change, or that did not show, shows together
 // with the pieces shown beside it whose edges change too, and theirs, once
 // every one of them waits with what its owner wants now: no frame shows two
 // pieces built against other levels along the edge they share. The rest wait
@@ -368,11 +368,12 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
         entry:=data_find(data,source.id)
         if entry==nil || source.chunks.count!=len(entry.dirty) {continue}
         owner:=resident_owner_find(resident,source.owner,source.id)
-        grouped:=entry.source.kind==.Heightfield && owner!=nil && owner.nodes.count==source.chunks.count
+        field:=entry.source.kind==.Heightfield
+        grouped:=owner!=nil && owner.nodes.count==source.chunks.count
         // A carve spanning Volume chunks changes both sides of their shared
         // surface. Keep the previous cut until the edited pieces can swap together.
         waiting:=false
-        if entry.source.kind==.Volume && owner!=nil && len(source.staged)>0 {
+        if !field && owner!=nil && len(source.staged)>0 {
             waiting=volume_waits(resident,data,owner)
             // An edit over a side writes both Volumes.
             for side in owner.sides {if side.owner>=0 && side.owner<len(resident.owners) {waiting||=volume_waits(resident,data,&resident.owners[side.owner])}}
@@ -385,8 +386,9 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
                 source_pending(&source,i)
             }
             if !chunk.next.ready || chunk.group>start {continue}
-            if !grouped {
-                if waiting && chunk.visible && chunk.edits!=data_edits(entry,i) {continue}
+            if waiting && chunk.visible && chunk.revision!=data_version(entry,i) {continue}
+            // A node of a Volume shares the same edges whatever is beside it.
+            if !grouped || !field && i>=source.quad.first[1] {
                 piece_show(resident,entry,&source,i)
                 continue
             }
@@ -406,7 +408,8 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
     }
 }
 
-// Whether a piece of a Volume that shows and was edited is still to be built.
+// Whether a piece of a Volume that shows and was edited is still to be built:
+// a node, also by an edit beside it, which its coarse grid follows.
 @(private)
 volume_waits :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner) -> bool {
     entry:=data_find(data,owner.source)
@@ -414,7 +417,7 @@ volume_waits :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     if entry==nil || source==nil || source.chunks.count!=len(entry.dirty) {return false}
     for i in owner.visit {
         piece:=slot_at(&source.chunks,i)
-        if !piece.visible || !piece.resident || !piece.shown || piece.edits==data_edits(entry,int(i)) {continue}
+        if !piece.visible || !piece.resident || !piece.shown || piece.revision==data_version(entry,int(i)) {continue}
         if !staged_fresh(entry,piece,int(i)) {return true}
     }
     return false
@@ -443,12 +446,13 @@ group_gather :: proc(resident:^Terrain_Resident,data:^Terrain_Data,first:Draw_Me
         chunk:=slot_at(&m.source.chunks,at)
         if !staged_fresh(m.entry,chunk,at) {return false}
         q:=&m.source.quad
-        edited:=chunk.shown && chunk.visible && chunk.edits!=data_edits(m.entry,at)
-        edges:=!chunk.shown || !edges_alike(q,at,chunk.built,chunk.next.built)
+        edited:=m.entry.source.kind==.Heightfield && chunk.shown && chunk.visible && chunk.edits!=data_edits(m.entry,at)
+        edges:=!chunk.shown || !edges_alike(chunk.built,chunk.next.built)
         if !edges && !edited {continue}
-        low,high:=quad_chunks(q,at)
-        for z in low.y-1..=high.y {for x in low.x-1..=high.x {
-            if z>=low.y && z<high.y && x>=low.x && x<high.x {continue}
+        low3,high3:=quad_chunks3(q,at)
+        low,high:=low3.xz,high3.xz
+        for y in max(low3.y-1,0)..=min(high3.y,q.tall[0]-1) {for z in low.y-1..=high.y {for x in low.x-1..=high.x {
+            if y>=low3.y && y<high3.y && z>=low.y && z<high.y && x>=low.x && x<high.x {continue}
             next:=m
             p:=[2]int{x,z}
             counts:=q.counts[0]
@@ -465,23 +469,23 @@ group_gather :: proc(resident:^Terrain_Resident,data:^Terrain_Data,first:Draw_Me
                 p-=side_origin(side,side_index,counts,next.source.quad.counts[0])
             }
             neighbor:=&next.source.quad
-            beside:=chunk_index(&next.entry.source,{i32(p.x),0,i32(p.y)})
+            beside:=chunk_index(&next.entry.source,{i32(p.x),i32(y),i32(p.y)})
             for beside>=0 && (slot_at(&next.owner.nodes,beside)==nil || !slot_at(&next.owner.nodes,beside).visible) {beside=quad_parent(neighbor,beside)}
             if beside<0 {continue}
             other:=slot_at(&next.source.chunks,beside)
             if other.group==pass || !other.shown || !other.resident {continue}
             if next.source==m.source {
                 // A node over it gives way to it.
-                a,b:=quad_chunks(q,beside)
-                if a.x<=low.x && a.y<=low.y && b.x>=high.x && b.y>=high.y {continue}
+                a,b:=quad_chunks3(q,beside)
+                if linalg.min(a,low3)==a && linalg.max(b,high3)==b {continue}
             }
             changed:=edited && other.edits!=data_edits(next.entry,beside)
-            if !changed && (!edges || next.source!=m.source || edges_alike(q,beside,other.built,other.wanted)) {continue}
+            if !changed && (!edges || next.source!=m.source || edges_alike(other.built,other.wanted)) {continue}
             if other.group>start {return false}
             other.group=pass
             next.index=beside
             if append(&resident.members,next)!=1 {return false}
-        }}
+        }}}
     }
     return true
 }
@@ -930,13 +934,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
     // Whether a Volume can start another build of each, and the samples those that run read together.
     builds:=[2]bool{true,true}
     reading:=0
-    // An unloaded section may start one Volume root while no other
-    // background Volume detail is waiting to be taken, even without workers.
-    background:=false
-    for slot in data.work {
-        reading+=slot.samples
-        background||=slot.kind==.Build && slot.private && !slot.covers
-    }
+    for slot in data.work {reading+=slot.samples}
     entry:^Data_Source
     for piece in resident.order {
         if asked {free,asked=[2]bool{work_room(data),work_slot(data,true,false)!=nil},false}
@@ -970,22 +968,17 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
             chunk.waits=0
             room:=urgent || covers && s.kind==.Volume || free[0]
             // Where its directory holds no surface a piece is empty: nothing is read or built.
-            empty:=s.kind==.Volume && chunk.wanted.join==0 && piece_empty(entry,chunk,i,source.join.ground=={})
+            empty:=s.kind==.Volume && chunk.wanted.join==0 && !base.bits_test(entry.surfaces,i)
             // Most of a Volume that streams waits here for a slot, in every call: nothing else is looked at.
             if s.kind==.Volume && !empty && !(room && free[int(covers)] && builds[int(covers)]) {keep=true;waiting.slots+=1;break build}
             asked=room && s.kind==.Heightfield
             border:^Piece_Border
             edges:[SIDES]Edge_Read
             owner:=resident_owner_find(resident,source.owner,source.id)
-            if s.kind==.Volume && !empty && background && owner!=nil && owner.far {
-                keep=true
-                waiting.slots+=1
-                break build
-            }
             if owner!=nil && (s.kind==.Heightfield || chunk.wanted.join!=0) {edges=owner_edges(resident,data,owner)}
             if s.kind==.Volume {
                 if empty {
-                    if chunk.mesh!={} && chunk.visible && chunk.edits!=data_edits(entry,i) {
+                    if chunk.mesh!={} && chunk.visible && chunk.revision!=data_version(entry,i) {
                         chunk.next={revision=data_version(entry,i),built=chunk.wanted,ready=true}
                         if !chunk.listed {chunk.listed=true;append(&source.staged,u32(i))}
                     } else {piece_take_empty(resident,entry,source,i)}
@@ -1051,7 +1044,6 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
                 keep=true
                 break build
             }
-            background||=slot.private && !covers
             slot.samples=reads
             reading+=reads
             asked=true
@@ -1087,16 +1079,14 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
                 continue
             }
             // The ground is asked of the resident chunks. What a Volume collides with reads pages of its own.
-            for depth in 0..=(s.kind==.Volume?q.depth:0) {
-                from,to:=pieces_reading(s,q,depth,region[0],region[1])
-                for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {
-                    i:=quad_index3(q,depth,{x,y,z})
-                    chunk:=slot_at(&source.chunks,i)
-                    if !(chunk!=nil && (depth==0 && chunk.resident || chunk.working) || ground_reads(resident,slot_at(&source.grounds,i))) {continue}
-                    low,high:=piece_pages_region(s,q,i)
-                    region_pages_mark(s,linalg.max(low,region[0]),linalg.min(high,region[1]))
-                }}}
-            }
+            from,to:=pieces_over(s,q,0,region[0],region[1],chunk_halo(s))
+            for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {
+                i:=quad_index3(q,0,{x,y,z})
+                chunk:=slot_at(&source.chunks,i)
+                if !(chunk!=nil && (chunk.resident || chunk.working) || ground_reads(resident,slot_at(&source.grounds,i))) {continue}
+                low,high:=piece_pages_region(s,q,i)
+                region_pages_mark(s,linalg.max(low,region[0]),linalg.min(high,region[1]))
+            }}}
         }
         if !shown {return false}
         left,freed:=source_pages_leave(s,low=region[0],high=region[1])

@@ -795,11 +795,13 @@ ground_covers :: proc "contextless" (source:^Resident_Source,q:^Quad,i:int) -> b
     return false
 }
 
-// The depth of the nodes a Volume collides with: tiles of VOLUME_NODE_CELLS
+// The cells a side of the tiles a Volume collides with, whatever its nodes show.
+VOLUME_TILE_CELLS :: 64
+// The depth of the nodes a Volume collides with: tiles of VOLUME_TILE_CELLS
 // cells a side, or its chunks where those are as large.
 @(private)
 ground_depth :: proc "contextless" (s:^Source,q:^Quad) -> (depth:int) {
-    for depth<q.depth && int(s.chunk_cells)<<uint(depth+1)<=VOLUME_NODE_CELLS {depth+=1}
+    for depth<q.depth && int(s.chunk_cells)<<uint(depth+1)<=VOLUME_TILE_CELLS {depth+=1}
     return
 }
 
@@ -889,7 +891,7 @@ volume_cover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,data:^Terrain_Da
         ground.wanted=wanted
         region:=volume_ground_region(s,q,i)
         // No block of its own there: no surface, and nothing to build.
-        if wanted==0 && volume_region_sign(s,region[0],region[1],source.join.ground=={})!=0 {
+        if wanted==0 && volume_region_sign(&s.field,region[0],region[1],source.join.ground=={})!=0 {
             volume_set_empty(c,resident,source,i,edits)
             continue
         }

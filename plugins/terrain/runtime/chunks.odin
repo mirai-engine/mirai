@@ -134,12 +134,13 @@ chunk_region :: proc "contextless" (s:^Source,coord:[3]i32) -> (low,high:[3]int,
     return low,high,true
 }
 
-// lod: the level of the chunk and of what it shares. What a terrain collides
+// lod: the level of the chunk and of what it shares; beside: of a Volume, the
+// nodes it meets. What a terrain collides
 // with is built apart (chunk_ground_build, volume_ground_build). The chunk
 // is in its own space (chunk_place): its entity stands at mesh.origin of its
 // terrain.
-chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_Lod{},join:=Chunk_Join{}) -> bool {
-    chunk_build_terrain(s,coord,mesh,lod,join) or_return
+chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_Lod{},join:=Chunk_Join{},beside:Volume_Beside={}) -> bool {
+    chunk_build_terrain(s,coord,mesh,lod,join,beside) or_return
     chunk_place(s,coord,mesh)
     return true
 }
@@ -149,11 +150,11 @@ chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_Lod{},joi
 // from the coarse grid, joined by its border; the vertices on the sides of
 // its region that another piece shares are locked, so the levels the
 // renderer makes of it meet whatever is beside it. A Volume node is the
-// surface of its region extracted once at its level (node_volume_level),
-// about the cells of a chunk, but on the sides it shares with other pieces,
-// of its source or of the Volume beside it, which every piece extracts at
-// level 0: it meets a chunk or a node of any depth beside it without a crack,
-// and needs no levels of the renderer.
+// surface of its region extracted once at its level (volume_node_level) from
+// the coarse grid, but on the sides it shares with other pieces, of its source
+// or of the Volume beside it, which are at COARSE_LEVEL: it meets a node of any
+// depth or a chunk beside it (Volume_Beside) without a crack, and needs no
+// levels of the renderer.
 node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Border,mesh:^Chunk_Mesh,join:=Chunk_Join{},tiles:u64=0,preview:=false) -> bool {
     chunk_mesh_clear(mesh)
     if index<q.first[1] || index>=quad_total(q) {return false}
@@ -170,64 +171,133 @@ node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Borde
         if !piece_build(s,{low=low,high=high,level=lod.level,coarse=true,tiles=tiles,
                            border=border,holes=holes,cuts=join.cuts,spacing=spacing,edges=&edges},mesh) {return false}
     case .Volume:
-        edges:=join.edges
-        low,high:=quad_region3(s,q,index)
-        if !source_region_held(s,low,high) || !node_volume_surface(s,q,index,mesh,join) || !volume_palette(s,mesh,&edges) {return false}
+        if !coarse_ready(s) || !node_volume_surface(s,q,index,mesh,join) || !volume_palette(s,mesh,coarse=true) {return false}
     }
     chunk_place(s,quad_place(s,q,index),mesh)
     return true
 }
 
-// The surface of node index of a Volume into mesh.geometry, welded: what it
-// shows. Its region is extracted in tiles of at
-// most VOLUME_NODE_CELLS cells a side, each from a window of its own
-// samples: the sides between two tiles at the level of the node, those of
-// the region at level 0.
+// The surface of node index of a Volume into mesh.geometry, welded: from its
+// coarse grid alone, in tiles of a window each. The sides of its region that
+// another piece shares are at COARSE_LEVEL, as every piece extracts them there,
+// whatever its own level.
 @(private)
 node_volume_surface :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Chunk_Join) -> bool {
-    m:=&mesh.geometry
-    level:=node_volume_level(q,index)
-    halo:=node_volume_halo(q,index)
+    TILE :: 64 // cells of the coarse grid a side
+    level:=volume_node_level(s,q,index)-COARSE_LEVEL
     region_low,region_high:=quad_region3(s,q,index)
-    from,to:=quad_chunks3(q,index)
-    cells:=int(s.chunk_cells)
-    span:=max(VOLUME_NODE_CELLS/cells,1) // chunks a side of a tile
-    joined:=&mesh.halo
+    from,to:=region_low/COARSE,(region_high+COARSE-1)/COARSE
+    tile,joined:=&mesh.welded,&mesh.halo
     geom.mesh_buffer_clear(joined)
-    for tz:=from.z;tz<to.z;tz+=span {for ty:=from.y;ty<to.y;ty+=span {for tx:=from.x;tx<to.x;tx+=span {
-        tile:=[3]int{tx,ty,tz}
-        low,high:[3]int
-        lod:=geom.Iso_Lod{level=level}
+    for z:=from.z;z<to.z;z+=TILE {for y:=from.y;y<to.y;y+=TILE {for x:=from.x;x<to.x;x+=TILE {
+        low:=[3]int{x,y,z}
+        high:=linalg.min(low+TILE,to)
+        lod:=geom.Iso_Lod{level=level,edges=level}
         for axis in 0..<3 {
-            low[axis]=tile[axis]*cells
-            high[axis]=min(min(tile[axis]+span,to[axis])*cells,int(s.samples[axis])-1)
-            // What another piece shares is extracted as every piece extracts it; the end of the source is no one's without a Volume beside it.
-            shared_low:=low[axis]==region_low[axis] && (low[axis]>0 || join.edges[axis_side(axis,false)].s!=nil)
-            shared_high:=high[axis]==region_high[axis] && (high[axis]<int(s.samples[axis])-1 || join.edges[axis_side(axis,true)].s!=nil)
-            lod.faces[axis*2]=shared_low?0:level
-            lod.faces[axis*2+1]=shared_high?0:level
+            shared_low:=low[axis]==from[axis] && (low[axis]>0 || join.edges[axis_side(axis,false)].s!=nil)
+            shared_high:=high[axis]==to[axis] && (region_high[axis]<int(s.samples[axis])-1 || join.edges[axis_side(axis,true)].s!=nil)
+            lod.faces[axis*2],lod.faces[axis*2+1]=shared_low?0:level,shared_high?0:level
         }
-        for &edge in lod.edges {edge=level}
         grid:geom.Scalar_Grid
-        shift,surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join,halo)
+        shift,surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join,coarse=true)
         if !ok {return false}
         if !surface {continue}
-        if geom.isosurface(grid,low+shift,high+shift,joined,0,lod,joined=true)!=.None {return false}
+        if geom.isosurface(grid,low+shift,high+shift,&mesh.geometry,0,lod,bare=true)!=.None {return false}
+        if len(mesh.geometry.indices)==0 {continue}
+        if !geom.mesh_weld(geom.mesh_buffer_view(&mesh.geometry),0,tile) || resize(&tile.normals,len(tile.positions))!=nil {return false}
+        for p,i in tile.positions {tile.normals[i]=coarse_volume_normal(&grid,coarse_volume_point(s,p)+linalg.to_f32(shift))}
+        first:=u32(len(joined.positions))
+        if append(&joined.positions,..tile.positions[:])!=len(tile.positions) || append(&joined.normals,..tile.normals[:])!=len(tile.normals) || reserve(&joined.indices,len(joined.indices)+len(tile.indices))!=nil {return false}
+        for index in tile.indices {append(&joined.indices,first+index)}
     }}}
-    if len(joined.indices)>0 && !geom.mesh_weld(geom.mesh_buffer_view(joined),0,m) {return false}
+    geom.mesh_buffer_clear(&mesh.geometry)
+    if len(joined.indices)>0 && !geom.mesh_weld(geom.mesh_buffer_view(joined),0,&mesh.geometry) {return false}
     return volume_place(s,region_low,region_high,mesh)
 }
 
-// The surface of the chunk low..high of a Volume into mesh.geometry, welded:
-// every sample.
+// The chunks about one that show as part of a node, or as chunks too far to
+// share their samples yet, itself too: a bit each, that of the chunk o away,
+// each axis from -1 to 1, beside_bit.
+Volume_Beside :: distinct u32
+beside_bit :: #force_inline proc "contextless" (o:[3]int) -> Volume_Beside {return Volume_Beside(1)<<uint(o.x+1+3*(o.y+1)+9*(o.z+1))}
+
+// The level of what a chunk shares, or not, with the chunks from to to away: a
+// point, an edge or a face on its sides, or the cells beside them. At
+// COARSE_LEVEL, from the coarse grid, where one of those is of beside; every
+// sample elsewhere, and in what it shares with none. Every chunk around it
+// finds the same.
 @(private)
-chunk_volume_surface :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,join:Chunk_Join) -> bool {
+beside_level :: proc "contextless" (beside:Volume_Beside,from,to:[3]int) -> u8 {
+    if from==to {return 0}
+    for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {if beside&beside_bit({x,y,z})!=0 {return COARSE_LEVEL}}}}
+    return 0
+}
+
+// The surface of the chunk low..high of a Volume into mesh.geometry, welded:
+// every sample. Where a node is beside it (beside), its cells there are as wide
+// as those of the node, with the values of the coarse grid on the points they
+// share: it meets the node without a crack, and what is inside keeps its samples.
+@(private)
+chunk_volume_surface :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,join:Chunk_Join,beside:Volume_Beside={}) -> bool {
     m:=&mesh.geometry
     grid:geom.Scalar_Grid
-    shift,surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join)
+    shift,surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join,beside!=0?COARSE:VOLUME_HALO)
     if !ok {return false}
     if !surface {return true}
-    if geom.isosurface(grid,low+shift,high+shift,m)!=.None {return false}
+    if beside==0 {
+        if geom.isosurface(grid,low+shift,high+shift,m)!=.None {return false}
+    } else {
+        coarse:geom.Scalar_Grid
+        coarse_shift,_,read:=chunk_volume_window(s,low/COARSE,(high+COARSE-1)/COARSE,&mesh.heights,&coarse,join,coarse=true,whole=true)
+        if !read {return false}
+        // The sides of the chunk a point is on, as the chunks away it is shared with.
+        sides :: proc "contextless" (p,low,high:[3]$T) -> (from,to:[3]int) {
+            for axis in 0..<3 {from[axis],to[axis]=p[axis]==low[axis]?-1:0,p[axis]==high[axis]?1:0}
+            return
+        }
+        last:=(high-low+COARSE-1)/COARSE
+        for z in 0..=last.z {for y in 0..=last.y {for x in 0..=last.x {
+            p:=linalg.min(low+[3]int{x,y,z}*COARSE,high)
+            from,to:=sides(p,low,high)
+            if beside_level(beside,from,to)==0 {continue}
+            a,b:=p+shift-grid.first,low/COARSE+[3]int{x,y,z}+coarse_shift-coarse.first
+            grid.values[a.x+grid.extent.x*(a.y+grid.extent.y*a.z)]=coarse.values[b.x+coarse.extent.x*(b.y+coarse.extent.y*b.z)]
+        }}}
+        // The chunk in its first cell of the coarse grid along each axis, its last, and what is between.
+        cuts:[3][4]int
+        for axis in 0..<3 {cuts[axis]={low[axis],min(low[axis]+COARSE,high[axis]),max(low[axis]+(last[axis]-1)*COARSE,min(low[axis]+COARSE,high[axis])),high[axis]}}
+        for part in 0..<27 {
+            a,b,from,to:[3]int
+            empty:=false
+            for axis,k in ([3]int{part%3,part/3%3,part/9}) {
+                a[k],b[k]=cuts[k][axis],cuts[k][axis+1]
+                from[k],to[k]=a[k]==low[k]?-1:0,b[k]==high[k]?1:0
+                empty||=a[k]==b[k]
+            }
+            if empty {continue}
+            lod:=geom.Iso_Lod{level=beside_level(beside,from,to)}
+            if lod.level>0 {
+                at :: #force_inline proc "contextless" (from,to:^[3]int,axis,side:int) {if side==0 {to[axis]=0} else {from[axis]=0}}
+                // A side between two parts is of neither chunk beside it.
+                for axis in 0..<3 {for side in 0..<2 {
+                    f,t:=from,to
+                    at(&f,&t,axis,side)
+                    lod.faces[axis*2+side]=beside_level(beside,f,t)
+                }}
+                for axis in 0..<3 {for corner in 0..<4 {
+                    f,t:=from,to
+                    at(&f,&t,axis==0?1:0,corner&1);at(&f,&t,axis==2?1:2,corner>>1)
+                    lod.edges[axis*4+corner]=beside_level(beside,f,t)
+                }}
+            }
+            if geom.isosurface(grid,a+shift,b+shift,m,0,lod,joined=true)!=.None {return false}
+        }
+        a,b:=linalg.to_f32(low),linalg.to_f32(high)
+        for p,i in m.positions {
+            if beside_level(beside,sides(p,a,b))>0 {m.normals[i]=coarse_volume_normal(&coarse,coarse_volume_point(s,p)+linalg.to_f32(coarse_shift))}
+        }
+    }
+    if len(m.indices)==0 {return true}
     if !geom.mesh_weld(geom.mesh_buffer_view(m),0,&mesh.welded) {return false}
     previous:=mesh.geometry
     mesh.geometry=mesh.welded
@@ -296,14 +366,14 @@ chunk_detail_build :: proc(s:^Source,coord:[3]i32,lod:Chunk_Lod,detail:u8,fine:[
 }
 
 @(private)
-chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_Lod{},join:=Chunk_Join{}) -> bool {
+chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_Lod{},join:=Chunk_Join{},beside:Volume_Beside={}) -> bool {
     chunk_mesh_clear(mesh)
     low,high,valid:=chunk_region(s,coord)
     if !valid {return false}
     // Every sample: what is far shows through the nodes above, at the levels the renderer makes of them.
     if s.kind==.Volume {
         edges:=join.edges
-        return source_region_held(s,low,high) && chunk_volume_surface(s,low,high,mesh,join) && volume_palette(s,mesh,&edges)
+        return source_region_held(s,low,high) && chunk_volume_surface(s,low,high,mesh,join,beside) && volume_palette(s,mesh,&edges)
     }
     m:=&mesh.geometry
     columns,rows:=high.x-low.x+1,high.z-low.z+1
@@ -488,37 +558,41 @@ heightfield_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]E
 // samples it holds from there on, and on that side where it owns them. The
 // rest of the outermost samples of a Volume that joins no ground are air,
 // whatever they hold: it is closed there. surface is false when every block
-// there is all air or all solid alike: there is none to extract.
+// there is all air or all solid alike: there is none to extract. whole: its
+// samples are wanted all the same. coarse: all of it, low and high too, in the
+// points of the coarse grids; the points of grid stay in samples.
 @(private)
-chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid:^geom.Scalar_Grid,join:=Chunk_Join{},halo:=VOLUME_HALO) -> (shift:[3]int,surface,ok:bool) {
-    count:=grid_size(s,.Field)
+chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid:^geom.Scalar_Grid,join:=Chunk_Join{},halo:=VOLUME_HALO,coarse:=false,whole:=false) -> (shift:[3]int,surface,ok:bool) {
+    field:=volume_field(s,coarse)
+    count,step:=field.size,coarse?COARSE:1
     first,last:[3]int
-    grid^={cell=1}
+    grid^={cell=f32(step)}
     for axis in 0..<3 {
         before:=join.edges[axis_side(axis,false)].s!=nil?VOLUME_HALO:0
         after:=join.edges[axis_side(axis,true)].s!=nil?VOLUME_HALO:0
         first[axis],last[axis]=max(low[axis]-halo,-before),min(high[axis]+halo,count[axis]-1+after)
         shift[axis]=before
-        grid.samples[axis],grid.origin[axis]=before+count[axis]+after,-f32(before)
+        grid.samples[axis],grid.origin[axis]=before+count[axis]+after,-f32(before*step)
+        grid.end[axis],grid.trim[axis]=before+count[axis]-1,f32((count[axis]-1)*step-int(s.samples[axis])+1)
     }
     from,to:=linalg.max(first,0),linalg.min(last,count-1)
-    if grid_region_absent(&s.field,from,to) {return}
+    if grid_region_absent(field,from,to) {return}
     closed:=join.ground==nil
     edges:=join.edges
-    sign:=volume_region_sign(s,from,to,closed)
+    sign:=volume_region_sign(field,from,to,closed)
     surface=sign==0
     for &e,side in edges {
-        a,b:=edge_region(s,&e,side,from,to) or_continue
-        surface||=volume_region_sign(e.s,a,b,true)!=sign
+        a,b:=edge_region(s,&e,side,from,to,coarse) or_continue
+        surface||=volume_region_sign(volume_field(e.s,coarse),a,b,true)!=sign
     }
     // The ground the band of a joined Volume reads may cross it anywhere.
     banded:=!closed && (first.x<JOIN_BAND || first.z<JOIN_BAND || last.x>count.x-1-JOIN_BAND || last.z>count.z-1-JOIN_BAND)
-    if !surface && !banded {return shift,false,true}
+    if !surface && !banded && !whole {return shift,false,true}
     grid.first,grid.extent=first+shift,last-first+1
     extent:=grid.extent
     if resize(samples,extent.x*extent.y*extent.z)!=nil {return}
     grid.values=samples[:]
-    volume_read(&s.field,from,to,grid.values,extent,from-first)
+    volume_read(field,from,to,grid.values,extent,from-first)
     at :: #force_inline proc "contextless" (p,first,extent:[3]int) -> int {
         q:=p-first
         return q.x+extent.x*(q.y+extent.y*q.z)
@@ -531,16 +605,31 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
         }}}
     }
     for &e,side in edges {
-        a,b:=edge_region(s,&e,side,from,to) or_continue
-        a,b=linalg.max(a,first-e.offset),linalg.min(b,last-e.offset)
-        if a.x>b.x || a.y>b.y || a.z>b.z || grid_region_absent(&e.s.field,a,b) {continue}
-        volume_read(&e.s.field,a,b,grid.values,extent,a+e.offset-first)
+        a,b:=edge_region(s,&e,side,from,to,coarse) or_continue
+        offset,beside:=edge_offset(&e,coarse),volume_field(e.s,coarse)
+        a,b=linalg.max(a,first-offset),linalg.min(b,last-offset)
+        if a.x>b.x || a.y>b.y || a.z>b.z || grid_region_absent(beside,a,b) {continue}
+        volume_read(beside,a,b,grid.values,extent,a+offset-first)
     }
+    // Around a corner several Volumes share the points of their sides, each with
+    // distances past the band of its samples found from its own: within it they are one.
+    if coarse {for &e,side in edges {
+        axis:=side_axis(side)
+        face:=side&1==0?0:count[axis]-1
+        if e.s==nil || from[axis]>face || to[axis]<face {continue}
+        a,b:=first,last
+        a[axis],b[axis]=face,face
+        band:=field_limit(s.info)
+        for z in a.z..=b.z {for y in a.y..=b.y {for x in a.x..=b.x {
+            value:=&grid.values[at({x,y,z},first,extent)]
+            value^=clamp(value^,-band,band)
+        }}}
+    }}
     if closed {for side in 0..<SIDES {
         axis:=side_axis(side)
         face:=side&1==0?0:count[axis]-1
         if from[axis]>face || to[axis]<face {continue}
-        open_low,open_high:=edge_cover(s,&edges[side],side)
+        open_low,open_high:=edge_cover(s,&edges[side],side,coarse)
         open_low[axis],open_high[axis]=face,face
         a,b:=from,to
         a[axis],b[axis]=face,face
@@ -551,14 +640,18 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
             value^=max(value^,s.cell)
         }}}
     }}
-    if banded {join_blend(s,join,grid.values,first,extent)}
+    if banded {join_blend(s,join,grid.values,first,extent,coarse)}
     return shift,true,true
 }
 
-// The samples low to high of the field of a Volume into a window of extent
+// The distances of a Volume, every sample or its coarse grid.
+@(private)
+volume_field :: #force_inline proc "contextless" (s:^Source,coarse:bool) -> ^Grid(f32) {return coarse?&s.coarse.heights:&s.field}
+
+// The samples low to high of a grid of a Volume into a window of extent
 // samples, from its sample at on: row by row, a run of each block at a time.
-@(private="file")
-volume_read :: proc "contextless" (g:^Grid(f32),low,high:[3]int,values:[]f32,extent,at:[3]int) {
+@(private)
+volume_read :: proc "contextless" (g:^Grid($T),low,high:[3]int,values:[]T,extent,at:[3]int) {
     for z in low.z..=high.z {for y in low.y..=high.y {
         row:=at.x+extent.x*(at.y+y-low.y+extent.y*(at.z+z-low.z))
         for x:=low.x;x<=high.x; {

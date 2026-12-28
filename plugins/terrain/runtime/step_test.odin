@@ -640,7 +640,7 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
         if !testing.expect(t,len(play.sources)==1 && play.sources[0].chunks.count==len(edited)) {return}
         for chunk,i in test_rows(&play.sources[0].chunks) {testing.expect(t,chunk.mesh==edited[i],"Play shows the mesh the edited World built")}
         hit,ok:=phys.raycast({&played.state},{point.x+0.25,40,point.z+0.25},{0,-1,0})
-        testing.expect(t,ok && piece_depth(played,hit)==(kind==.Volume?2:0),"what the edited World collides with, Play collides with")
+        testing.expect(t,ok && piece_depth(played,hit)==(kind==.Volume?1:0),"what the edited World collides with, Play collides with")
         // A dig in Play: pieces of its own, the edited World as it was.
         brush:=kind==.Heightfield?Brush{kind=.Raise,center=point,radius=1,amount=1}:Brush{kind=.Carve,center=point,radius=2,amount=1}
         dig(&played.terrain_requests,brush,owner)

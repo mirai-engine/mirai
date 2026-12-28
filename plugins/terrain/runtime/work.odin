@@ -10,6 +10,7 @@ import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/jobs"
 import phys "plugins:physics/runtime"
+import "mirai:std/serial"
 
 // Builds of chunks and readings of pages run in std/jobs. A job reads the
 // live source through views of its own (Work_Slot.views), which hold where
@@ -75,7 +76,7 @@ Work_Slot :: struct {
     grid:Grid_Kind,   // Page
     block:Page_Block, // Page: the block it reads, its own borrowed
     file:string,      // Page: borrowed from the source
-    read:Page_Reader, // Page: room for a block
+    read:serial.Page_Reader, // Page: room for a block
     page:[]u8,        // Page: the values it decodes, until they go to the grid (shared_make)
     band:f32,         // Page of a Volume: how far its distances may reach
     allocator:runtime.Allocator,      // of the slot
@@ -180,7 +181,7 @@ work_free :: proc(data:^Terrain_Data) {
         phys.collider_volume_free(&slot.volume)
         piece_border_destroy(&slot.border)
         delete(slot.cuts)
-        page_reader_destroy(&slot.read,slot.allocator)
+        serial.page_reader_destroy(&slot.read,slot.allocator)
         shared_free(slot.page)
     }
     if len(data.work)>0 {
@@ -378,7 +379,11 @@ work_views_own :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,reg
     slot.private,slot.reads,slot.regions=true,slot.kind==.Build && slot.join.ground!=nil,{}
     slot.grids,slot.memo=slot.kind==.Build?GRIDS_ALL:{.Field},data.memo
     slot.views[0],slot.reading[0],slot.regions[0]={},{},region
-    held:=source_clone(&slot.views[0],&entry.source,region=region,grids=slot.grids)
+    // A node reads the coarse grids alone, and a chunk those too where a node is beside it.
+    node:=region[1].x<region[0].x
+    coarse:=slot.kind==.Build && (node || slot.key.border!=0)
+    if node {slot.grids={}}
+    held:=source_clone(&slot.views[0],&entry.source,region=region,grids=slot.grids) && (!coarse || coarse_copy(&slot.views[0].coarse,&entry.source.coarse,context.allocator))
     for edge,k in edges {
         if edge.s==nil {continue}
         slot.views[1+k],slot.reading[1+k]={},{}
@@ -386,7 +391,7 @@ work_views_own :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,reg
         beside:=edge
         from,to,reached:=edge_region(&entry.source,&beside,k,region[0],region[1])
         slot.regions[1+k]={from,to} if reached else {{},-1}
-        held=held && source_clone(&slot.views[1+k],edge.s,region=reached?{from,to}:{},grids=slot.grids)
+        held=held && source_clone(&slot.views[1+k],edge.s,region=reached?{from,to}:{},grids=slot.grids) && (!coarse || coarse_copy(&slot.views[1+k].coarse,&edge.s.coarse,context.allocator))
     }
     if g:=slot.join.ground;g!=nil && !slot.reads {
         // Under the samples it reads.
@@ -455,7 +460,7 @@ work_volume :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:
 @(private)
 work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase,urgent:=false,waited:=false) -> bool {
     s:=&entry.source
-    if slot.read.block==nil && !page_reader_init(&slot.read,slot.allocator) {return false}
+    if slot.read.block==nil && !serial.page_reader_init(&slot.read,slot.allocator) {return false}
     block:Page_Block
     size,count:=4,0
     switch grid {
@@ -515,7 +520,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
         if !work_views_read(slot) {
             slot.ok=false
         } else if slot.index<q.first[1] {
-            slot.ok=chunk_build(s,chunk_coord(s,slot.index),&slot.mesh,slot.key.lod,slot.join)
+            slot.ok=chunk_build(s,chunk_coord(s,slot.index),&slot.mesh,slot.key.lod,slot.join,s.kind==.Volume?Volume_Beside(slot.key.border):{})
         } else {
             slot.ok=node_build(s,&q,slot.index,slot.key.lod,&slot.border,&slot.mesh,slot.join,slot.key.tiles,slot.key.preview)
         }

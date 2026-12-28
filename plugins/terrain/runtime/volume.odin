@@ -112,7 +112,7 @@ volume_ray :: proc(s:^Source,origin,d,low:[3]f32,near,far:f32) -> (point,normal:
             block=at
             first,last:[3]int
             for axis in 0..<3 {first[axis],last[axis]=at[axis]*BLOCK,min(at[axis]*BLOCK+BLOCK,int(s.samples[axis])-1)}
-            clear=!grid_region_absent(&s.field,first,last) && volume_region_sign(s,first,last)!=0
+            clear=!grid_region_absent(&s.field,first,last) && volume_region_sign(&s.field,first,last)!=0
         }
         next:=[3]f32{1e9,1e9,1e9}
         if clear {

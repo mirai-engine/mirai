@@ -227,18 +227,18 @@ box_info :: proc(chunks:[3]int,cell:f32,cells:int) -> (s:Source) {
     return
 }
 
-// Rock with caves that reach everywhere, by its place in the world.
+// Rock with caves that reach everywhere, by its place in the world, wide times as large.
 @(private="file")
-cave_field :: proc(p:[3]int) -> f32 {
-    x,y,z:=f32(p.x)*0.61+0.3,f32(p.y)*0.57+0.2,f32(p.z)*0.53+0.7
-    return clamp(3*(math.sin(x)*math.cos(y)+math.sin(y)*math.cos(z)+math.sin(z)*math.cos(x))+0.4,-4,4)
+cave_field :: proc(p:[3]int,wide:=f32(1)) -> f32 {
+    x,y,z:=f32(p.x)/wide*0.61+0.3,f32(p.y)/wide*0.57+0.2,f32(p.z)/wide*0.53+0.7
+    return clamp((3*(math.sin(x)*math.cos(y)+math.sin(y)*math.cos(z)+math.sin(z)*math.cos(x))+0.4)*wide,-4,4)
 }
 
-// Whether a place on a side of a box is within a cell of its end along the side.
+// Whether a place on a side of a box is within some cells of its end along the side.
 @(private="file")
-box_ends :: proc(box:Box,place:[3]f32) -> bool {
+box_ends :: proc(box:Box,place:[3]f32,cells:=f32(1)) -> bool {
     ends:=0
-    for axis in 0..<3 {if d:=place[axis]-f32(box.at[axis]);d<=1 || d>=f32(box.chunks[axis]*BOX_CELLS-1) {ends+=1}}
+    for axis in 0..<3 {if d:=place[axis]-f32(box.at[axis]);d<=cells || d>=f32(box.chunks[axis]*BOX_CELLS)-cells {ends+=1}}
     return ends>1
 }
 
@@ -251,40 +251,47 @@ box_ends :: proc(box:Box,place:[3]f32) -> bool {
 volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
     // Two Volumes hold a point between samples at other places of theirs: it is the same to the last bits.
     SAME :: 1e-5
-    Case :: struct {name:string,boxes:[]Box,sides:int} // sides: how many go on, over all of them
+    Case :: struct {name:string,boxes:[]Box,sides:int,wide:f32} // sides: how many go on, over all of them; wide: its caves, which nodes show too
     for c in ([]Case{
-        {"along x",{{{0,0,0},{2,2,2}},{{16,0,0},{2,2,2}}},2},
-        {"along y",{{{0,0,0},{2,2,2}},{{0,16,0},{2,2,2}}},2},
-        {"along z",{{{0,0,0},{2,2,2}},{{0,0,16},{2,2,2}}},2},
-        {"one chunk thick",{{{0,0,0},{1,2,2}},{{8,0,0},{1,2,2}},{{16,0,0},{1,2,2}}},4},
-        {"shifted by a chunk",{{{0,0,0},{2,2,2}},{{16,8,-8},{2,2,2}}},2},
-        {"a low one beside a tall one",{{{0,0,0},{2,3,2}},{{16,8,0},{1,1,1}}},2},
-        {"four around an edge",{{{0,0,0},{1,2,1}},{{8,0,0},{2,2,1}},{{0,0,8},{1,2,2}},{{8,0,8},{2,2,2}}},8},
-        {"three around an edge",{{{0,0,0},{2,2,2}},{{16,0,0},{2,2,2}},{{0,16,0},{2,2,2}}},4},
-        {"eight around a corner",{{{0,0,0},{1,1,1}},{{8,0,0},{1,1,1}},{{0,8,0},{1,1,1}},{{8,8,0},{1,1,1}},{{0,0,8},{1,1,1}},{{8,0,8},{1,1,1}},{{0,8,8},{1,1,1}},{{8,8,8},{1,1,1}}},24},
+        {"along x",{{{0,0,0},{2,2,2}},{{16,0,0},{2,2,2}}},2,0},
+        {"along y",{{{0,0,0},{2,2,2}},{{0,16,0},{2,2,2}}},2,0},
+        {"along z",{{{0,0,0},{2,2,2}},{{0,0,16},{2,2,2}}},2,0},
+        {"one chunk thick",{{{0,0,0},{1,2,2}},{{8,0,0},{1,2,2}},{{16,0,0},{1,2,2}}},4,0},
+        {"shifted by a chunk",{{{0,0,0},{2,2,2}},{{16,8,-8},{2,2,2}}},2,0},
+        {"a low one beside a tall one",{{{0,0,0},{2,3,2}},{{16,8,0},{1,1,1}}},2,0},
+        {"four around an edge",{{{0,0,0},{1,2,1}},{{8,0,0},{2,2,1}},{{0,0,8},{1,2,2}},{{8,0,8},{2,2,2}}},8,0},
+        {"three around an edge",{{{0,0,0},{2,2,2}},{{16,0,0},{2,2,2}},{{0,16,0},{2,2,2}}},4,0},
+        {"eight around a corner",{{{0,0,0},{1,1,1}},{{8,0,0},{1,1,1}},{{0,8,0},{1,1,1}},{{8,8,0},{1,1,1}},{{0,0,8},{1,1,1}},{{8,0,8},{1,1,1}},{{0,8,8},{1,1,1}},{{8,8,8},{1,1,1}}},24,0},
         // One side goes on in one other: the lowest. The one above it stays closed.
-        {"two against one side",{{{0,0,0},{1,2,1}},{{8,8,0},{1,1,1}},{{8,0,0},{1,1,1}}},4},
+        {"two against one side",{{{0,0,0},{1,2,1}},{{8,8,0},{1,1,1}},{{8,0,0},{1,1,1}}},4,0},
+        {"large ones along x",{{{0,0,0},{8,8,8}},{{64,0,0},{8,8,8}}},2,7},
+        {"large ones around an edge",{{{0,0,0},{4,8,8}},{{32,0,0},{4,8,8}},{{0,0,64},{4,8,8}},{{32,0,64},{4,8,8}}},8,7},
     }) {
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
         defer {for &entry in w.data.entries {data_entry_free(&entry)};delete(w.data.entries);w.data.entries={}}
         resident:Terrain_Resident
-        defer resident_pieces_free(&resident)
+        defer {delete(resident.sources);resident.sources={};resident_pieces_free(&resident)}
         for box,k in c.boxes {
-            entry:=Data_Source{id={501,u64(k+1)},allocator=context.allocator}
+            entry:=Data_Source{id={501,u64(k+1)},change=1,allocator=context.allocator}
             s:=&entry.source
             if !testing.expect(t,source_make(s,.Volume,box.chunks*BOX_CELLS+1,1,BOX_CELLS)) {return}
             for z in 0..<int(s.samples.z) {for y in 0..<int(s.samples.y) {for x in 0..<int(s.samples.x) {
                 p:=[3]int{x,y,z}
-                value:=cave_field(p+box.at)
+                value:=cave_field(p+box.at,max(c.wide,1))
                 // What a side holds that another owns is not read.
                 if len(c.boxes)==2 && k==1 {for side in 0..<SIDES {if edge_on(s,side,p) {value=clamp(value*0.3-0.5,-4,4)}}}
                 testing.expect(t,source_set(s,p,value))
             }}}
             e:=core.create(&w.entities)
+            if !testing.expect(t,data_chunks_allocate(&entry,context.allocator)) {return}
             append(&w.data.entries,entry)
-            append(&resident.owners,Resident_Owner{entity=e,source=entry.id})
+            append(&resident.owners,Resident_Owner{entity=e,source=entry.id,quad=entry.quad})
+            append(&resident.sources,Resident_Source{id=entry.id,owner=e,quad=entry.quad,deep=make([]bool,entry.quad.first[1],context.temp_allocator)})
+            held:=&resident.sources[len(resident.sources)-1].chunks
+            testing.expect(t,slots_init(held,quad_total(&entry.quad),context.temp_allocator))
+            for i in 0..<entry.quad.first[1] {slots_hold(held,i)}
             core.add(&w.terrains,e,Terrain{source=entry.id})
             core.add(&w.worlds,e,core.World_Transform{transform={position=[3]f32{f32(box.at.x),f32(box.at.y),f32(box.at.z)}-source_origin(s),rotation=1,scale=1}})
         }
@@ -301,6 +308,7 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
             Seen :: struct {box:int,place,normal:[3]f32}
             seams:=make([dynamic]Seen,context.temp_allocator)
             met,smooth:=0,0
+            for &source,k in resident.sources {for &deep in source.deep {deep=shown==0 || shown==2 && k%2==0}}
             mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
             for &owner,k in resident.owners {
                 s:=&w.data.entries[k].source
@@ -309,7 +317,7 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
                 nodes:=shown==1 || shown==2 && k%2==1
                 from,to:=nodes?q.first[q.depth]:0,nodes?quad_total(&q):q.first[1]
                 for i in from..<to {
-                    built:=nodes?node_build(s,&q,i,{},nil,&mesh,join):chunk_build(s,chunk_coord(s,i),&mesh,{},join)
+                    built:=nodes?node_build(s,&q,i,{},nil,&mesh,join):chunk_build(s,chunk_coord(s,i),&mesh,{},join,volume_beside(&resident,&w.data,&owner,linalg.to_int(chunk_coord(s,i))))
                     if !testing.expectf(t,built && len(mesh.locked)==len(mesh.geometry.positions),"%s: box %d, piece %d",c.name,k,i) {return}
                     first:=u32(len(whole.positions))
                     at:=[3]f32{f32(c.boxes[k].at.x),f32(c.boxes[k].at.y),f32(c.boxes[k].at.z)}-source_origin(s)+mesh.origin
@@ -323,8 +331,9 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
                             for seen in seams {
                                 if seen.box==k || linalg.length(seen.place-place)>SAME {continue}
                                 met+=1
-                                // Within a cell of an end of the two, the normals are those of what closes each.
-                                if box_ends(c.boxes[k],place) || box_ends(c.boxes[seen.box],place) {continue}
+                                // Within a cell of what they show of an end of the two, the normals are those of what closes each.
+                                cells:=f32(shown==0?1:2*COARSE)
+                                if box_ends(c.boxes[k],place,cells) || box_ends(c.boxes[seen.box],place,cells) {continue}
                                 smooth+=1
                                 testing.expectf(t,linalg.length(seen.normal-normal)<1e-4,"%s: one normal at %v: %v and %v",c.name,place,seen.normal,normal)
                             }
@@ -334,9 +343,10 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
                     for index in mesh.geometry.indices {append(&whole.indices,first+index)}
                 }
             }
-            testing.expectf(t,met>20 && smooth>5,"%s: %d vertices meet, %d with one normal",c.name,met,smooth)
+            // The caves of the small ones are narrower than what a node shows.
+            testing.expectf(t,shown>0 && c.wide==0 || met>20 && smooth>5,"%s: %d vertices meet, %d with one normal",c.name,met,smooth)
             if !testing.expect(t,geom.mesh_weld(geom.mesh_buffer_view(&whole),SAME,&welded)) {return}
-            testing.expectf(t,geom.mesh_is_closed(welded.positions[:],welded.indices[:]),"%s, shown as %d: the surface of all the Volumes closes",c.name,shown)
+            testing.expectf(t,len(whole.indices)==0 && shown==1 && c.wide==0 || geom.mesh_is_closed(welded.positions[:],welded.indices[:]),"%s, shown as %d: the surface of all the Volumes closes",c.name,shown)
         }
     }
 }
@@ -602,7 +612,8 @@ terrains_beside_each_other_are_those_of_every_pair :: proc(t:^testing.T) {
 }
 
 // What a piece of the first of two terrains is built as, across the side it
-// shares with the other: what shows of a Volume and what collides.
+// shares with the other: what shows of a Volume, or past the count of its
+// pieces, what the tile that far past them collides with.
 @(private="file")
 beside_digest :: proc(t:^testing.T,data:^Terrain_Data,resident:^Terrain_Resident,q:^Quad,i:int,mesh:^Chunk_Mesh) -> (h:u64) {
     s:=&data.entries[0].source
@@ -611,20 +622,21 @@ beside_digest :: proc(t:^testing.T,data:^Terrain_Data,resident:^Terrain_Resident
         testing.expect(t,chunk_ground_build(s,chunk_coord(s,i),mesh,join))
         return base.hash64(mesh.holes[:],base.hash64(mesh.disabled_borders[:],base.hash64(slice.to_bytes(mesh.heights[:]),1)))
     }
+    if i>=quad_total(q) {
+        solid:phys.Collider_Volume;defer phys.collider_volume_free(&solid)
+        testing.expect(t,volume_ground_build(s,q,i-quad_total(q)+q.first[ground_depth(s,q)],&mesh.samples,join,&solid))
+        return base.hash64(slice.to_bytes(solid.blocks),base.hash64(slice.to_bytes(solid.directory),1))
+    }
     testing.expect(t,i<q.first[1]?chunk_build(s,chunk_coord(s,i),mesh,{},join):node_build(s,q,i,{},nil,mesh,join))
     h=base.hash64(slice.to_bytes(mesh.geometry.positions[:]),1)
     h=base.hash64(slice.to_bytes(mesh.geometry.normals[:]),h)
-    h=base.hash64(slice.to_bytes(mesh.geometry.uvs[:]),base.hash64(slice.to_bytes(mesh.uv1s[:]),h))
-    depth:=ground_depth(s,q)
-    if i<q.first[depth] || i>=q.first[depth+1] {return}
-    solid:phys.Collider_Volume;defer phys.collider_volume_free(&solid)
-    testing.expect(t,volume_ground_build(s,q,i,&mesh.samples,join,&solid))
-    return base.hash64(slice.to_bytes(solid.blocks),base.hash64(slice.to_bytes(solid.directory),h))
+    return base.hash64(slice.to_bytes(mesh.geometry.uvs[:]),base.hash64(slice.to_bytes(mesh.uv1s[:]),h))
 }
 
 // An edit of a terrain builds again every piece of the one beside it that it
-// changes, and none for what it digs away from the side they share; an edit
-// within what one chunk faces, only the pieces that face it.
+// changes, and none for what it digs away from the side they share but nodes,
+// whose coarse grid reaches farther; an edit within what one chunk faces, only
+// the pieces that face it.
 @(test)
 an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
     Case :: struct {name:string,kind:Source_Kind,chunks:[2][3]int,at:[3]int,side:int}
@@ -667,10 +679,13 @@ an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
         s,entry:=&w.data.entries[0].source,&w.data.entries[1]
         o:=&entry.source
         q:=quad_of(s)
-        pieces:=c.kind==.Volume?quad_total(&q):q.first[1]
+        depth:=ground_depth(s,&q)
+        pieces:=c.kind==.Volume?quad_total(&q)+q.first[depth+1]-q.first[depth]:q.first[1]
+        node :: proc(q:^Quad,i:int) -> bool {return i>=q.first[1] && i<quad_total(q)}
         key_of :: proc(data:^Terrain_Data,resident:^Terrain_Resident,q:^Quad,i:int) -> u64 {
-            low,high:=quad_region3(&data.entries[0].source,q,i)
-            return edge_key(resident,data,&resident.owners[0],&data.entries[0].source,low,high,true)
+            s:=&data.entries[0].source
+            low,high:=quad_region3(s,q,i<quad_total(q)?i:i-quad_total(q)+q.first[ground_depth(s,q)])
+            return edge_key(resident,data,&resident.owners[0],s,low,high,!node(q,i),node(q,i)?quad_depth(q,i):0)
         }
         before:=make([]struct {key,digest:u64},pieces,context.allocator);defer delete(before)
         for &b,i in before {b={key_of(&w.data,&resident,&q,i),beside_digest(t,&w.data,&resident,&q,i,&mesh)}}
@@ -695,14 +710,17 @@ an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
                     if !change.changed {continue}
                 }
             }
+            testing.expect(t,source_coarse_update(o,change.low,change.high))
             data_mark(entry,change)
             for &b,i in before {
                 now:=key_of(&w.data,&resident,&q,i)
                 digest:=beside_digest(t,&w.data,&resident,&q,i,&mesh)
                 if digest!=b.digest {changed+=1;if now==b.key {stale+=1}}
-                if deep>SIDE_HALO {inside+=int(now!=b.key)}
-                again+=int(now!=b.key)
-                kept+=int(now==b.key)
+                if !node(&q,i) {
+                    if deep>SIDE_HALO {inside+=int(now!=b.key)}
+                    again+=int(now!=b.key)
+                    kept+=int(now==b.key)
+                }
                 b={now,digest}
             }
             free_all(context.temp_allocator)
@@ -717,15 +735,15 @@ an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
         data_mark(entry,{changed=true,low=middle,high=middle})
         facing:=0
         for b,i in before {
-            if key_of(&w.data,&resident,&q,i)==b.key {continue}
+            if node(&q,i) || key_of(&w.data,&resident,&q,i)==b.key {continue}
             facing+=1
-            low,high:=quad_region3(s,&q,i)
+            low,high:=quad_region3(s,&q,i<quad_total(&q)?i:i-quad_total(&q)+q.first[depth])
             for a in 0..<3 {
                 at:=middle[a]+c.at[a]
                 testing.expectf(t,a==axis || c.kind==.Heightfield && a==1 || low[a]<=at && at<=high[a],"%s: piece %d does not face it",c.name,i)
             }
         }
-        testing.expectf(t,facing==(c.kind==.Volume?1+q.depth:1),"%s: %d pieces face it",c.name,facing)
+        testing.expectf(t,facing==(c.kind==.Volume?2:1),"%s: %d pieces face it",c.name,facing)
     }
 }
 
@@ -746,7 +764,7 @@ a_tile_holds_the_samples_of_what_is_beside_it :: proc(t:^testing.T) {
     join:=Chunk_Join{edges={1={s=&boxes[1],offset={SIZE.x-1,0,0},owns=true,open={0}}}}
     q:=quad_of(s)
     depth:=ground_depth(s,&q)
-    testing.expect(t,BOX_CELLS<<uint(depth)==VOLUME_NODE_CELLS)
+    testing.expect(t,BOX_CELLS<<uint(depth)==VOLUME_TILE_CELLS)
     samples:=make([dynamic]f32,context.temp_allocator)
     looked,past,tiles:=0,0,0
     for i in q.first[depth]..<q.first[depth+1] {

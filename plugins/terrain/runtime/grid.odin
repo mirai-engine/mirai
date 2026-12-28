@@ -8,10 +8,10 @@ import "mirai:std/base"
 import "mirai:std/serial"
 
 // Samples per side of a page of an X/Z grid.
-PAGE :: 64
+PAGE :: serial.PAGE_SIDE
 // Samples per side of a block of a Volume: its page of BLOCK³ samples.
 BLOCK :: 16
-PAGE_VALUES :: PAGE*PAGE
+PAGE_VALUES :: serial.PAGE_VALUES
 #assert(BLOCK*BLOCK*BLOCK==PAGE_VALUES)
 // A grid in blocks holds its pages in slabs of SLAB pages a side, and names
 // its slabs in tables of TABLE slabs a side: a slab or a table is there only
@@ -843,7 +843,7 @@ grid_items :: proc(g:^Grid($T),items:^[dynamic]Grid_Item) -> bool {
 // pages that follow one another with one value and none: what a grid holds
 // of pages that read one value does not change its file. A page in its block
 // in file is copied from there. valid checks each value. quantize stores f32
-// values on the lattice of HEIGHT_STEP (page_code): a page in a block of its
+// values on the lattice of serial.HEIGHT_STEP (serial.page_code): a page in a block of its
 // own, which keeps them as they were, is coded again.
 // With keep, the grid keeps each block it makes (encoded), and a page that
 // still holds the values of its kept block is not compressed again.
@@ -859,10 +859,10 @@ grid_put_document :: proc(document:^asset.Document,types:^asset.Types,g:^Grid($T
     defer delete(runs)
     blocks:=make([dynamic]u8,allocator)
     defer delete(blocks)
-    reader:Page_Reader
-    if !page_reader_init(&reader,allocator) {return .Out_Of_Memory}
-    defer page_reader_destroy(&reader,allocator)
-    coded:[PAGE_BYTES_MAX]u8=---
+    reader:serial.Page_Reader
+    if !serial.page_reader_init(&reader,allocator) {return .Out_Of_Memory}
+    defer serial.page_reader_destroy(&reader,allocator)
+    coded:[serial.PAGE_BYTES_MAX]u8=---
     decoded,decoded_error:=make([]T,PAGE_VALUES,allocator)
     if decoded_error!=nil {return .Out_Of_Memory}
     defer delete(decoded,allocator)
@@ -891,18 +891,18 @@ grid_put_document :: proc(document:^asset.Document,types:^asset.Types,g:^Grid($T
         extent,count:=grid_page_extent(g,id)
         if g.paged && values==nil && g.blocks[slot].size>0 {
             read,read_ok:=page_block_read(g.blocks[slot],file,reader.block)
-            if !read_ok || !page_decode(read,g.blocks[slot].hash,mem.slice_to_bytes(decoded[:count])) {return .IO}
+            if !read_ok || !serial.page_decode(read,g.blocks[slot].hash,mem.slice_to_bytes(decoded[:count])) {return .IO}
             values=decoded[:count]
             if !quantize || g.blocks[slot].own==nil {block=read}
         }
         fill:=page.fill
         when T==f32 {
             if quantize {
-                fill=height_quantize(fill)
+                fill=serial.height_quantize(fill)
                 if values!=nil {
                     for value,k in values {
                         if !valid(value) {return .Invalid}
-                        decoded[k]=height_quantize(value)
+                        decoded[k]=serial.height_quantize(value)
                     }
                     values=decoded[:count]
                 }
@@ -921,7 +921,7 @@ grid_put_document :: proc(document:^asset.Document,types:^asset.Types,g:^Grid($T
             raw:=base.hash64(mem.slice_to_bytes(values))
             kept:=&g.encoded[slot]
             if kept.block==nil || kept.raw!=raw {
-                encoded:=page_code(values,extent,quantize,coded[:])
+                encoded:=serial.page_code(values,extent,quantize,coded[:])
                 delete(kept.block,allocator)
                 copied,error:=make([]u8,len(encoded),allocator)
                 if error!=nil {kept^={};return .Out_Of_Memory}
@@ -930,7 +930,7 @@ grid_put_document :: proc(document:^asset.Document,types:^asset.Types,g:^Grid($T
             }
             block=kept.block
         }
-        if block==nil {block=page_code(values,extent,quantize,coded[:])}
+        if block==nil {block=serial.page_code(values,extent,quantize,coded[:])}
         if _,error:=append(&runs,Page_Run{count=1,fill=fill_bits(fill),size=u64(len(block)),offset=u64(len(blocks)),hash=base.hash64(block)});error!=nil {return .Out_Of_Memory}
         if append(&blocks,..block)!=len(block) {return .Out_Of_Memory}
     }
@@ -1031,7 +1031,7 @@ grid_read_document :: proc(g:^Grid($T),file:^asset.Asset,types:^asset.Types,size
     total:=u64(0)
     for run in runs {
         if run.count==0 || !valid(fill_of(T,run.fill)) {return false}
-        if run.size!=0 && (run.count!=1 || run.offset>stored || run.size>stored-run.offset || run.size>PAGE_BYTES_MAX) {return false}
+        if run.size!=0 && (run.count!=1 || run.offset>stored || run.size>stored-run.offset || run.size>serial.PAGE_BYTES_MAX) {return false}
         total+=u64(run.count)
     }
     if total!=u64(counts.x)*u64(counts.y)*u64(counts.z) {return false}
@@ -1077,7 +1077,7 @@ grid_read_document :: proc(g:^Grid($T),file:^asset.Asset,types:^asset.Types,size
         page,made:=shared_make(T,count,r.allocator)
         if !made {return false}
         g.pages[slot].values=page
-        if !page_decode(r.blocks[run.offset:][:run.size],run.hash,mem.slice_to_bytes(page)) {return false}
+        if !serial.page_decode(r.blocks[run.offset:][:run.size],run.hash,mem.slice_to_bytes(page)) {return false}
         for value in page {if !r.valid(value) {return false}}
         return true
     }

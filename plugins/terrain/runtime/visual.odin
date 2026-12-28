@@ -268,7 +268,7 @@ visual_follow :: proc(data,input:^Terrain_Data) -> bool {
         if !same || held.content!=entry.content {
             kept:[]u32
             if shaped {kept=make([]u32,len(entry.edits),context.temp_allocator)}
-            if same {for edit,k in entry.edits {if edit==held.edits[k] {kept[k]=data_version(held,k)}}}
+            if same {for &version,k in kept {if data_shown(&entry,k)==data_shown(held,k) {version=data_version(held,k)}}}
             if shaped {work_wait(data,entry.id)} else {work_drop(data,entry.id)}
             if !entry_copy(held,&entry) {return false}
             if shaped {

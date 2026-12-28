@@ -7,8 +7,9 @@ import "core:mem"
 import "core:slice"
 import "mirai:asset"
 import "mirai:std/jobs"
+import "mirai:std/serial"
 
-// What a Heightfield of a world keeps of its samples so that what is far
+// What a Heightfield of a world keeps (a Volume, coarse_volume.odin) of its samples so that what is far
 // needs no page: its heights, the weights of its layers and what is painted
 // every COARSE samples and at its last row and column, the share of each of
 // its cells that is holes, and of each piece of its quadtree the heights its
@@ -25,11 +26,11 @@ COARSE :: 1<<COARSE_LEVEL
 
 Coarse :: struct {
     size:[2]int,
-    heights:Grid(f32),
+    heights:Grid(f32),   // or the distances of a Volume, coarse_size
     weights:Grid(Weights),
     holes:Grid(u8),      // of each cell, by its lowest point (the last row and column hold none): from 0 none to 255 all holes; none while the source has no holes
     paint:Grid(Paint),   // none while the source has no paint
-    ranges:[][2]f32,     // of each piece, chunks first: the lowest and highest of its samples
+    ranges:[][2]f32,     // of a Heightfield, of each piece, chunks first: the lowest and highest of its samples
 }
 
 coarse_count :: #force_inline proc "contextless" (samples:int) -> int {return (samples-1+COARSE-1)/COARSE+1}
@@ -59,35 +60,44 @@ coarse_copy :: proc(dst,src:^Coarse,allocator:runtime.Allocator) -> bool {
     return true
 }
 
-// Whether a Heightfield holds its coarse data, read from its file or measured.
+// Whether a source holds its coarse data, read from its file or measured.
 coarse_ready :: proc "contextless" (s:^Source) -> bool {
+    if s.kind==.Volume {return !grid_none(&s.coarse.heights)}
     q:=quad_of(s)
-    return s.kind==.Heightfield && !grid_none(&s.coarse.heights) && len(s.coarse.ranges)==quad_total(&q)
+    return !grid_none(&s.coarse.heights) && len(s.coarse.ranges)==quad_total(&q)
 }
 
-// The tables of the coarse data in a .terrain: the points of the grid, row
-// after row, and the pieces of the quadtree.
+// The tables of the coarse data in a .terrain: the points of the grid, X
+// first, then Y and Z, and the pieces of the quadtree of a Heightfield.
 @(private) COARSE_TABLE :: "coarse"
 @(private) PIECES_TABLE :: "pieces"
 
-// Writes the coarse data of a Heightfield; heights on the lattice of the samples (page_code.odin).
+// Writes the coarse data of a source; heights on the lattice of the samples (serial.page_code), distances as they are.
 @(private)
 coarse_put :: proc(document:^asset.Document,types:^asset.Types,c:^Coarse) -> asset.Error {
-    count:=c.size.x*c.size.y
+    size:=c.heights.size
+    count:=size.x*size.y*size.z
     heights,e0:=make([]f32,count,context.temp_allocator)
     weights,e1:=make([]Weights,count,context.temp_allocator)
     holes,e2:=make([]u8,count,context.temp_allocator)
     paint,e3:=make([]Paint,count,context.temp_allocator)
     if e0!=nil || e1!=nil || e2!=nil || e3!=nil {return .Out_Of_Memory}
+    grid:=asset.document_table_add(document,COARSE_TABLE) or_return
+    asset.document_resize(document,grid,count) or_return
+    if size.y>1 {
+        volume_read(&c.heights,{},size-1,heights,size,{})
+        volume_read(&c.weights,{},size-1,weights,size,{})
+        asset.document_column_put(document,types,grid,"heights",heights,{}) or_return
+        asset.document_column_put(document,types,grid,"weights",weights,{}) or_return
+        return .None
+    }
     for j in 0..<c.size.y {for i in 0..<c.size.x {
         at:=i+c.size.x*j
-        heights[at]=height_quantize(grid_get(&c.heights,i,j))
+        heights[at]=serial.height_quantize(grid_get(&c.heights,i,j))
         weights[at]=grid_get(&c.weights,i,j)
         holes[at]=grid_none(&c.holes)?0:grid_get(&c.holes,i,j)
         paint[at]=grid_none(&c.paint)?PAINT_NEUTRAL:grid_get(&c.paint,i,j)
     }}
-    grid:=asset.document_table_add(document,COARSE_TABLE) or_return
-    asset.document_resize(document,grid,count) or_return
     asset.document_column_put(document,types,grid,"heights",heights,{}) or_return
     asset.document_column_put(document,types,grid,"weights",weights,{}) or_return
     asset.document_column_put(document,types,grid,"holes",holes,{}) or_return
@@ -98,16 +108,20 @@ coarse_put :: proc(document:^asset.Document,types:^asset.Types,c:^Coarse) -> ass
     return .None
 }
 
-// Reads the coarse data of a Heightfield from its file into s, after its
+// Reads the coarse data of a source from its file into s, after its
 // holes and paint; false when the file lacks it, holds it of another shape or
 // holds a value out of range.
 @(private)
 coarse_read :: proc(s:^Source,file:^asset.Asset,types:^asset.Types) -> bool {
-    if s.kind!=.Heightfield {return true}
-    size:=[2]int{coarse_count(int(s.samples.x)),coarse_count(int(s.samples.z))}
-    q:=quad_of(s)
     heights,e0:=asset.asset_rows(file,types,COARSE_TABLE,"heights",f32)
     weights,e1:=asset.asset_rows(file,types,COARSE_TABLE,"weights",Weights)
+    whole:=coarse_size(s)
+    if s.kind==.Volume {
+        if e0!=.None || e1!=.None || len(heights)!=whole.x*whole.y*whole.z || len(weights)!=len(heights) || !values_within(heights,COARSE_BAND_CELLS*s.cell) || !page_valid(weights,weights_full) {return false}
+        return coarse_volume_give(&s.coarse,whole,heights,weights,s.allocator)
+    }
+    size:=whole.xz
+    q:=quad_of(s)
     ranges,e2:=asset.asset_rows(file,types,PIECES_TABLE,"ranges",[2]f32)
     holes,e4:=asset.asset_rows(file,types,COARSE_TABLE,"holes",u8)
     paint,e5:=asset.asset_rows(file,types,COARSE_TABLE,"paint",Paint)
@@ -273,7 +287,7 @@ coarse_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]Edge_R
 // The values of page i of a grid, from memory or read from its block into
 // scratch; a uniform page gives its fill.
 @(private)
-coarse_page :: proc(g:^Grid($T),i:int,file:string,read:^Page_Reader,scratch:[]T) -> (values:[]T,fill:T,ok:bool) {
+coarse_page :: proc(g:^Grid($T),i:int,file:string,read:^serial.Page_Reader,scratch:[]T) -> (values:[]T,fill:T,ok:bool) {
     page:=&g.pages[i]
     if page.values!=nil {return page.values,{},true}
     if !grid_absent(g,i) {return nil,page.fill,true}
@@ -282,16 +296,15 @@ coarse_page :: proc(g:^Grid($T),i:int,file:string,read:^Page_Reader,scratch:[]T)
     return scratch[:count],{},true
 }
 
-// Measures the coarse data of a Heightfield from every sample, reading the
+// Measures the coarse data of a source from every sample; of a Heightfield, reading the
 // pages in their blocks by rows of chunks: the grid, and of each chunk the
 // lowest and highest of its samples, then those of the nodes. The rows of chunks run in jobs of js when there is one: each
 // reads its own pages and writes its chunks and the lines of the coarse grid
 // in its rows. False, s as it was, when a page cannot be read or without
 // memory.
 source_coarse_build :: proc(s:^Source,js:^jobs.Job_System=nil,worker:=jobs.OWNER) -> bool {
-    if s.kind!=.Heightfield {return true}
-    nx,nz:=int(s.samples.x),int(s.samples.z)
-    size:=[2]int{coarse_count(nx),coarse_count(nz)}
+    if s.kind==.Volume {return coarse_volume_build(s)}
+    size:=coarse_size(s).xz
     q:=quad_of(s)
     chunks:=q.first[1]
     next:=Coarse{size=size}
@@ -304,9 +317,9 @@ source_coarse_build :: proc(s:^Source,js:^jobs.Job_System=nil,worker:=jobs.OWNER
     count:=chunk_counts(s).z
     if js!=nil && jobs.worker_count(js)>1 && count>1 {jobs.parallel_for(js,worker,count,1,coarse_rows,&rows)} else {coarse_rows(&rows,0,count,worker)}
     if intrinsics.atomic_load(&rows.failed) {return false}
-    read:Page_Reader
-    if !page_reader_init(&read,context.temp_allocator) {return false}
-    defer page_reader_destroy(&read,context.temp_allocator)
+    read:serial.Page_Reader
+    if !serial.page_reader_init(&read,context.temp_allocator) {return false}
+    defer serial.page_reader_destroy(&read,context.temp_allocator)
     if !coarse_grid(&next.weights,size,s.allocator) || !coarse_weights_fill(s,&next,&read) || !coarse_extras_fill(s,&next,&read) {return false}
     coarse_destroy(&s.coarse,s.allocator)
     s.coarse=next
@@ -366,9 +379,9 @@ coarse_rows :: proc(rows:^Coarse_Rows,first,last:int,worker:int) {
     counts:=chunk_counts(s)
     // The rows of a row of chunks, from the line of the coarse grid below it to the one above.
     band_rows:=cells+2*COARSE+1
-    read:Page_Reader
-    read_ok:=page_reader_init(&read,context.temp_allocator)
-    defer page_reader_destroy(&read,context.temp_allocator)
+    read:serial.Page_Reader
+    read_ok:=serial.page_reader_init(&read,context.temp_allocator)
+    defer serial.page_reader_destroy(&read,context.temp_allocator)
     heights,heights_error:=make([]f32,PAGE*PAGE,context.temp_allocator)
     band,band_error:=make([]f32,band_rows*nx,context.temp_allocator)
     if !read_ok || heights_error!=nil || band_error!=nil {intrinsics.atomic_store(&rows.failed,true);return}
@@ -397,7 +410,7 @@ coarse_rows :: proc(rows:^Coarse_Rows,first,last:int,worker:int) {
 }
 
 @(private)
-coarse_weights_fill :: proc(s:^Source,c:^Coarse,read:^Page_Reader) -> bool {
+coarse_weights_fill :: proc(s:^Source,c:^Coarse,read:^serial.Page_Reader) -> bool {
     weights,error:=make([]Weights,PAGE*PAGE,context.temp_allocator)
     if error!=nil {return false}
     nx,nz:=int(s.samples.x),int(s.samples.z)
@@ -423,7 +436,7 @@ coarse_weights_fill :: proc(s:^Source,c:^Coarse,read:^Page_Reader) -> bool {
 // The share of holes of each cell of the coarse grid and what is painted at
 // its samples, of a source that has them, reading each page once.
 @(private)
-coarse_extras_fill :: proc(s:^Source,c:^Coarse,read:^Page_Reader) -> bool {
+coarse_extras_fill :: proc(s:^Source,c:^Coarse,read:^serial.Page_Reader) -> bool {
     nx,nz:=int(s.samples.x),int(s.samples.z)
     if !grid_none(&s.paint) {
         paint,error:=make([]Paint,PAGE*PAGE,context.temp_allocator)
@@ -459,19 +472,21 @@ coarse_extras_fill :: proc(s:^Source,c:^Coarse,read:^Page_Reader) -> bool {
 
 // The weights of the coarse grid again, after the layers of a source changed.
 source_coarse_weights :: proc(s:^Source) -> bool {
-    if grid_none(&s.coarse.heights) {return true}
+    // Those of a Volume change with its samples (source_layer_remove).
+    if grid_none(&s.coarse.heights) || s.kind==.Volume {return true}
     c:=&s.coarse
-    read:Page_Reader
-    if !page_reader_init(&read,context.temp_allocator) {return false}
-    defer page_reader_destroy(&read,context.temp_allocator)
+    read:serial.Page_Reader
+    if !serial.page_reader_init(&read,context.temp_allocator) {return false}
+    defer serial.page_reader_destroy(&read,context.temp_allocator)
     return coarse_grid(&c.weights,c.size,s.allocator) && coarse_weights_fill(s,c,&read)
 }
 
 // The coarse grid over the inclusive region of samples of an edit, whose
 // pages are in memory, and the ranges of the pieces it touched. Its pages
 // there take values of their own first; false without memory for them.
-source_coarse_update :: proc(s:^Source,low,high:[3]int) -> bool {
+source_coarse_update :: proc(s:^Source,low,high:[3]int,memo:^Page_Memo=nil) -> bool {
     if grid_none(&s.coarse.heights) {return true}
+    if s.kind==.Volume {return coarse_volume_update(s,low,high,memo)}
     c:=&s.coarse
     ranges:=c.ranges
     nx,nz:=int(s.samples.x),int(s.samples.z)
@@ -496,9 +511,9 @@ source_coarse_update :: proc(s:^Source,low,high:[3]int) -> bool {
     // What is painted or holed since the coarse grid was made takes grids of its own.
     if !grid_none(&s.paint) {
         if grid_none(&c.paint) {
-            read:Page_Reader
-            if !page_reader_init(&read,context.temp_allocator) {return false}
-            defer page_reader_destroy(&read,context.temp_allocator)
+            read:serial.Page_Reader
+            if !serial.page_reader_init(&read,context.temp_allocator) {return false}
+            defer serial.page_reader_destroy(&read,context.temp_allocator)
             if !coarse_extras_fill(s,c,&read) {return false}
         } else if first.x<=last.x && first.y<=last.y {
             if !grid_prepare(&c.paint,{first.x,0,first.y},{last.x,0,last.y},s.allocator) {return false}

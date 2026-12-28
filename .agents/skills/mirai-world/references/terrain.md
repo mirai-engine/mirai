@@ -22,6 +22,13 @@ Pages for heights and blocks for volumes. A uniform one stores nothing. Copies o
 pages until one writes: whoever writes calls `grid_prepare` first. Heights are rounded only when
 saved.
 
+Both kinds also store a coarse grid, one value every 8 samples (`COARSE_LEVEL`), which a world keeps
+in memory so that what is far reads no page. Its distances in a Volume have a band of their own of
+32 cells (`coarse_volume.odin`): the samples stop at 4, less than its points are apart, and a
+surface through them alone would come out in steps. Its weights are those of the surface beside each
+point. Every value follows from the samples about it alone, so an edit leaves the grid that a new
+measure would give. The chunks of a Volume are of a multiple of 8 cells.
+
 ## Geometry and collision
 
 - What is drawn never collides. Collision is chosen each tick only from the state of the world
@@ -41,7 +48,10 @@ saved.
   source may touch (`VOLUME_TOUCH`), those an edit changed and the opening of the world. The rest
   comes in turns, a few at a time (`VOLUME_TAKES`), and collides with nothing until then. A dig
   gives its tiles other distances, and the navigation looks again at those tiles alone.
-- Different levels of detail share their borders, so there are no cracks.
+- Different levels of detail share their borders, so there are no cracks. Two pieces share a side
+  at every sample only between chunks well within the reach of a viewer (`Resident_Source.deep`).
+  Anywhere else it is at `COARSE_LEVEL`, from the coarse grid: `Border_Levels` in a Heightfield,
+  `Volume_Beside` in a Volume, whose chunk widens the cells beside such a side to meet it.
 - In a section that is `Loaded` and off, its terrain already collides: a Volume fills in turns,
   and the ground under its bodies turns exact before they are on. The tick that activates it
   waits only for what they stand on. Keep the terrain at the root of its scene: what hangs from an
@@ -121,9 +131,9 @@ whatever still comes, with a job or without.
 
 A streamed world keeps thousands of pieces waiting, so no call looks at them all again. A page or a
 piece of a streamed Volume that arrives does not choose the levels again (`levels_follow`), a piece
-without a free slot is passed over, and the directory indexes possible Volume surfaces by root.
-Uniform roots take no visual slots or chunk budget unless edited, joined or reached by the
-simulation or brush. Only what changed is made or looked at again:
+without a free slot is passed over, and the directory says which pieces of a Volume may hold a
+surface (`Data_Source.surfaces`): nothing under the others is looked at unless edited, joined, on a
+side another Volume shares or under the brush. Only what changed is made or looked at again:
 
 - A page of a Heightfield that ends wakes the chunks whose build reads it (`pages_wake`).
 - What stops reading pages names their region (`pages_let_go`), and `pages_leave` looks only there.
@@ -141,10 +151,13 @@ Counters and jobs:
   `wait_ns`).
 - A job reads its source through views of its own, never through the table of the sources. A change
   waits for the readers of that source alone (`work_wait`, `visual_follow`).
-- The build of a piece of a Volume, and a collision job that outlives its tick, read their pages
+- The build of a chunk of a Volume, and a collision job that outlives its tick, read their pages
   into private copies of the region they need (`work_views_own`, `grid_part`), so no edit waits for
   them. What collides enters the world only in the tick that needs it: when its job ends decides
-  nothing. A collision job reads the field alone (`Work_Slot.grids`).
+  nothing. A collision job reads the field alone (`Work_Slot.grids`), and a node of a Volume the
+  coarse grid alone.
+- An edit builds again the nodes its coarse grid reaches (`COARSE_SPREAD`), which are more than
+  those over the chunks it changed: `Data_Source.spreads` tells them, `edits` what collides.
 - Those copies overlap, so the pages decoded last are kept by the hash of their block (`Page_Memo`)
   and go to every job and edit that reads them again. It saves decoding and nothing else: which
   pages a world holds never depends on it, or a rollback would find another ground.
@@ -156,13 +169,12 @@ Counters and jobs:
 
 ## Tree and nodes
 
-A quadtree, or an octree for volumes, within the number of chunks of `Terrain_Settings`. What covers
+A quadtree, or an octree for volumes, up to one root, within the number of chunks of
+`Terrain_Settings`. The nodes come from the coarse grid. What covers
 an area stays until its replacement is ready. With `resident_distance` pages stream too; at 0 they
 do once the pages of every source pass `Terrain_Settings.samples`, as far as fits, and below 0 never
 (`reach.odin`, from the sources as they were loaded, the same on every end). An unloaded section
-keeps its far nodes without collision. Its unjoined Volume roots follow the camera frusta with a
-chunk of margin. A turn or a lens change updates that choice. All such sections share one background
-Volume build and leave cover slots for loaded terrain.
+keeps its far nodes without collision: of a Volume, its root, built from memory at once.
 
 ## Limits in open worlds
 

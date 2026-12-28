@@ -152,9 +152,10 @@ piece_triangle_holes :: proc(s:^Source,p:Piece,mesh:^Chunk_Mesh,low,high:[2]int)
 
 // The layers of a piece of a Volume: the four that weigh most over its
 // vertices, each vertex with their shares in its uv0 and uv1. On a side the
-// Volume beside it owns, what that one painted there.
+// Volume beside it owns, what that one painted there. coarse: of a node, the
+// weights of the coarse grid.
 @(private)
-volume_palette :: proc(s:^Source,mesh:^Chunk_Mesh,edges:^[SIDES]Edge_Read=nil) -> bool {
+volume_palette :: proc(s:^Source,mesh:^Chunk_Mesh,edges:^[SIDES]Edge_Read=nil,coarse:=false) -> bool {
     m:=&mesh.geometry
     if resize(&m.uvs,len(m.positions))!=nil || resize(&mesh.uv1s,len(m.positions))!=nil {return false}
     // Most pieces have no Volume beside them: their samples look for none.
@@ -163,7 +164,7 @@ volume_palette :: proc(s:^Source,mesh:^Chunk_Mesh,edges:^[SIDES]Edge_Read=nil) -
     mixes:=make([]Layer_Mix,len(m.positions),context.temp_allocator)
     total:Layer_Mix
     for position,i in m.positions {
-        mixes[i]=layers_vertex(s,source_weights_at(s,position,beside),i<len(m.normals)?m.normals[i]:{0,1,0},position.y)
+        mixes[i]=layers_vertex(s,coarse?coarse_volume_weights(s,position):source_weights_at(s,position,beside),i<len(m.normals)?m.normals[i]:{0,1,0},position.y)
         total+=mixes[i]
     }
     palette:[4]int

@@ -34,7 +34,7 @@ Create_Params :: struct {
     samples:u32 `mirai:"optional,min=3,max=16385,label=Samples on a side over x and z"`,
     depth:u32 `mirai:"optional,min=3,max=16385,label=Samples along y of a volume"`,
     spacing:f32 `mirai:"optional,min=0.01,max=100,unit=m,label=Between two samples"`,
-    chunk_cells:u32 `mirai:"optional,min=4,max=256,label=Cells on a side of a chunk; omitted: 32, or more where the terrain has too many of those"`,
+    chunk_cells:u32 `mirai:"optional,min=4,max=256,label=Cells on a side of a chunk; omitted: 32, or more where the terrain has too many of those; a Volume takes the next multiple of 8"`,
     heightmap:[512]u8 `mirai:"text,optional,label=A .png (16-bit too), .tga, .bmp, .r16 or .raw (0 to 1) or .r32 (as they are) of the project whose values it takes scaled and offset in place of samples"`,
     height_scale:f32 `mirai:"optional,unit=m,label=How far the white of the heightmap stands over its black"`,
     height_offset:f32 `mirai:"optional,unit=m,label=The height of its black"`,

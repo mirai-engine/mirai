@@ -11,6 +11,7 @@ import input "mirai:engine/input"
 import "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/base"
+import "mirai:std/serial"
 import multiplayer "plugins:multiplayer/runtime"
 import terrain "plugins:terrain/runtime"
 
@@ -582,7 +583,7 @@ same_layers :: proc(a,b:^End) -> bool {
     if sa==nil || sb==nil || sa.layer_count!=sb.layer_count || sa.layers!=sb.layers {return false}
     _,_,counts,ok:=terrain.terrain_grid_pages(core.ref(&a.data),SOURCE,.Weights,{},{-1,-1,-1})
     if !ok {return sa.layer_count==0}
-    ra,rb:=make([]u8,terrain.PAGE_BYTES_MAX,context.temp_allocator),make([]u8,terrain.PAGE_BYTES_MAX,context.temp_allocator)
+    ra,rb:=make([]u8,serial.PAGE_BYTES_MAX,context.temp_allocator),make([]u8,serial.PAGE_BYTES_MAX,context.temp_allocator)
     for i in 0..<counts.x*counts.y*counts.z {
         size_a,fill_a,read_a:=terrain.terrain_page_bytes(core.ref(&a.data),SOURCE,.Weights,i,ra)
         size_b,fill_b,read_b:=terrain.terrain_page_bytes(core.ref(&b.data),SOURCE,.Weights,i,rb)

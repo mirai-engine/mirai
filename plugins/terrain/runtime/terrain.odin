@@ -102,9 +102,10 @@ Data_Source :: struct {
     change:u32,     // advances with each change of the source: an edit, a layer, a reading of its file
     versions:[]u32, // of each chunk: the change it last took
     quad:Quad,
-    nodes:[]u32,     // of each node of the quadtree above the chunks: the last change of a chunk it covers
-    roots:[]u64, // bits from the first Volume root: a possible surface or an edit
+    nodes:[]u32,     // of each node of the tree above the chunks: the last change of what it shows
+    surfaces:[]u64, // of a Volume, a bit each piece: its samples may hold a surface, or did since it was read
     edits:[]u64, // fingerprints of the changes affecting each piece, independent of page residency
+    spreads:[]u64, // of a Volume, of each node above the chunks: those of the changes its coarse grid takes to it (COARSE_SPREAD)
     borders:[]u32, // and of those a terrain beside it reads, by zone of each chunk on a side (border_first)
     content:u64, // the same changes over the whole source
     whole_cost:int, // source_whole_cost as it was loaded
@@ -277,7 +278,6 @@ Terrain_Resident :: struct {
     shown:[2]core.Seen, // Terrain and Material_Values after the owners last showed their chunks
     stats:Terrain_Resident_Stats,
     lod_views:[LOD_VIEWS][3]f32, // where the views were at the last evaluation of levels
-    lod_lenses:[LOD_VIEWS]mm.Mat4, // clip from camera-relative world space for far Volumes
     lod_view_count:int,
     looked:bool, // at least one view had a viewport over a terrain at the last evaluation
     entering:bool, // this call evaluated the first view, or one that jumped
@@ -383,8 +383,8 @@ Resident_Chunk :: struct {
     dirty:bool,             // in Resident_Source.pending
     listed:bool,            // in Resident_Source.staged
     group:u64,              // Terrain_Resident.group when pieces_show last looked at it
-    surface:u32,            // data_version when the directory of its Volume was last looked at there; 0: not yet
-    empty:bool,             // it held no surface then (piece_empty)
+    borders:Volume_Beside,  // of a Volume: what it shares with which chunks about it may hold a surface, at data_version borders_seen (volume_beside)
+    borders_seen:u32,
     waits:u64,              // coming_stamp while jobs read every page it lacks, until one of them ends (pages_wake); pages_stamp when the budget had no room for them, or budget_stamp when they would never fit: looked at again once it changes (terrain_schedule)
 }
 // What a node collides with, whatever piece shows there: its entity and the
@@ -404,7 +404,9 @@ Ground_Piece :: struct {
 // neighbors whose shared edges change with it.
 Staged_Piece :: struct {mesh:base.Asset_Id,maps:Piece_Maps,shape:Piece_Shape,revision:u32,built:Chunk_Key,ready:bool,shared:bool,bare:bool} // shared: maps are those the piece shows; bare: as Resident_Chunk.bare
 // A piece is built again when its level, its border or what it joins changes.
-// border: a hash of the levels of the border of a node (Piece_Border).
+// border: a hash of the levels of the border of a node of a Heightfield
+// (Piece_Border), or of a chunk of a Volume the nodes beside it (Volume_Beside)
+// and, where there is one, the version of the node over it.
 Chunk_Key :: struct {
     lod:Chunk_Lod,
     preview:bool, // temporary coverage until the chunks arrive, without cluster levels
@@ -418,7 +420,7 @@ Resident_Source :: struct {
     quad:Quad,
     chunks:Slots(Resident_Chunk) `mirai:"generated"`, // by node: the chunks, then the nodes of the quadtree
     grounds:Slots(Ground_Piece) `mirai:"generated"`,  // by node: what it collides with there
-    deep:[]bool,             // by chunk: it shows well within the reach of a viewer
+    deep:[]bool,             // by chunk: it shows as one, well within the reach of a viewer
     changed:[dynamic]u32,    // nodes published or let go since the owner last showed them
     pending:[dynamic]u32,    // nodes whose mesh may show something else than what is wanted
     staged:[dynamic]u32,     // nodes whose next build waits to show
@@ -552,7 +554,7 @@ data_find :: proc(data:^Terrain_Data,id:base.Asset_Id) -> ^Data_Source {
 data_entry_free :: proc(entry:^Data_Source) {
     source_destroy(&entry.source)
     allocator:=entry.allocator if entry.allocator.procedure!=nil else context.allocator
-    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.roots,allocator);delete(entry.edits,allocator);delete(entry.borders,allocator);delete(entry.dirty,allocator);delete(entry.pending)
+    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.surfaces,allocator);delete(entry.spreads,allocator);delete(entry.edits,allocator);delete(entry.borders,allocator);delete(entry.dirty,allocator);delete(entry.pending)
     entry^={}
 }
 terrain_data_free :: proc(data:^Terrain_Data) {
@@ -661,16 +663,14 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     // A source read again in another shape has no edits either.
     borders_seed(entry,u64(s.samples.x)|u64(s.samples.y)<<20|u64(s.samples.z)<<40)
     if s.kind==.Volume {
-        first:=entry.quad.first[entry.quad.depth]
-        entry.roots,error=make([]u64,base.bits_words(total-first),allocator)
+        entry.surfaces,error=make([]u64,base.bits_words(total),allocator)
         if error!=nil {return false}
-        for i in first..<total {
-            low,high:=piece_pages_region(s,&entry.quad,i)
-            if volume_region_sign(s,low,high,true)==0 {base.bits_set(entry.roots,i-first)}
-        }
+        entry.spreads,error=make([]u64,total-chunks,allocator)
+        if error!=nil {return false}
+        for i in 0..<chunks {data_mark_surface(entry,i)}
     }
     data_ground_mark(entry,{},{int(s.samples.x)-1,int(s.samples.y)-1,int(s.samples.z)-1})
-    return entry.source.kind!=.Heightfield || coarse_ready(&entry.source) || source_coarse_build(&entry.source,js,worker)
+    return coarse_ready(&entry.source) || source_coarse_build(&entry.source,js,worker)
 }
 
 @(private)
@@ -770,6 +770,13 @@ data_version :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u
 @(private)
 data_edits :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u32 {return i<len(entry.edits)?u32(entry.edits[i]):0}
 
+// The fingerprints of the changes to what piece i shows.
+@(private)
+data_shown :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u64 {
+    chunks:=len(entry.versions)
+    return i>=chunks && len(entry.spreads)>0?entry.spreads[i-chunks]:entry.edits[i]
+}
+
 @(private)
 data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=context.allocator) -> bool {
     if data.ready {return true}
@@ -784,8 +791,7 @@ data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=conte
     return true
 }
 // Every chunk of the inclusive region of samples of change takes the next
-// change of the source.
-// The nodes above take it too.
+// change of the source, and the nodes that show them.
 @(private)
 data_mark :: proc(entry:^Data_Source,change:Change,digest:u64=0) {
     // A corrected stroke may have the same revision as the one it replaces.
@@ -797,14 +803,37 @@ data_mark :: proc(entry:^Data_Source,change:Change,digest:u64=0) {
         data_ground_mark(entry,change.low,change.high)
         borders_mark(entry,change,fingerprint)
     }
-    low,high:=chunk_range(&entry.source,change)
+    s,q:=&entry.source,&entry.quad
+    low,high:=chunk_range(s,change)
     for z in low.z..=high.z {for y in low.y..=high.y {for x in low.x..=high.x {
-        if index:=chunk_index(&entry.source,{i32(x),i32(y),i32(z)});index>=0 {
+        if index:=chunk_index(s,{i32(x),i32(y),i32(z)});index>=0 {
             data_mark_chunk(entry,index)
-            data_mark_nodes(entry,index)
-            for at:=index;at>=0;at=quad_parent(&entry.quad,at) {entry.edits[at]=base.hash_mix(entry.edits[at],fingerprint)}
+            if s.kind==.Volume {data_mark_surface(entry,index)}
+            for at:=index;at>=0;at=quad_parent(q,at) {entry.edits[at]=base.hash_mix(entry.edits[at],fingerprint)}
         }
     }}}
+    // What a node of a Volume shows changes farther, as its coarse grid does.
+    wide:=change
+    if s.kind==.Volume {wide.low-=COARSE_SPREAD;wide.high+=COARSE_SPREAD}
+    low,high=chunk_range(s,wide)
+    for depth in 1..=q.depth {
+        d:=uint(depth)
+        for z in low.z>>d..=high.z>>d {for y in low.y>>d..=high.y>>d {for x in low.x>>d..=high.x>>d {
+            at:=quad_index3(q,depth,{x,y,z})
+            if at<0 {continue}
+            entry.nodes[at-q.first[1]]=entry.change
+            if s.kind==.Volume {entry.spreads[at-q.first[1]]=base.hash_mix(entry.spreads[at-q.first[1]],fingerprint)}
+            if !entry.dirty[at] {entry.dirty[at]=true;append(&entry.pending,u32(at))}
+        }}}
+    }
+}
+// Whether the samples a chunk of a Volume reads hold a surface, by its
+// directory: then those above it may too (Data_Source.surfaces).
+@(private)
+data_mark_surface :: proc(entry:^Data_Source,index:int) {
+    low,high,_:=chunk_pages_region(&entry.source,index)
+    if volume_region_sign(&entry.source.field,low,high,true)!=0 {return}
+    for at:=index;at>=0 && !base.bits_test(entry.surfaces,at);at=quad_parent(&entry.quad,at) {base.bits_set(entry.surfaces,at)}
 }
 // A chunk takes the change of the source: a page that came into memory marks
 // only the chunks, whose build reads it.
@@ -812,16 +841,6 @@ data_mark :: proc(entry:^Data_Source,change:Change,digest:u64=0) {
 data_mark_chunk :: #force_inline proc(entry:^Data_Source,index:int) {
     entry.versions[index]=entry.change
     if !entry.dirty[index] {entry.dirty[index]=true;append(&entry.pending,u32(index))}
-}
-@(private)
-data_mark_nodes :: proc(entry:^Data_Source,index:int) {
-    q:=&entry.quad
-    chunks:=q.first[1]
-    for at:=quad_parent(q,index);at>=0;at=quad_parent(q,at) {
-        entry.nodes[at-chunks]=entry.change
-        if at>=q.first[q.depth] {base.bits_set(entry.roots,at-q.first[q.depth])}
-        if !entry.dirty[at] {entry.dirty[at]=true;append(&entry.pending,u32(at))}
-    }
 }
 @(private)
 data_mark_all :: proc(entry:^Data_Source) {
@@ -1018,7 +1037,7 @@ resident_source :: proc(resident:^Terrain_Resident,entry:^Data_Source,e:core.Ent
     next.pending=make([dynamic]u32,allocator)
     next.staged=make([dynamic]u32,allocator)
     error:runtime.Allocator_Error
-    if entry.source.kind==.Heightfield {next.deep,error=make([]bool,chunks,allocator)}
+    next.deep,error=make([]bool,chunks,allocator)
     if error!=nil || !slots_init(&next.chunks,count,allocator) || !slots_init(&next.grounds,count,allocator) || found==nil && append(&resident.sources,Resident_Source{})!=1 {
         resident_source_free(resident,&next)
         source_memory(problems,e,resident.assets,entry.id)

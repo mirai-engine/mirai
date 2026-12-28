@@ -21,7 +21,7 @@ distant_empty_volumes_schedule_only_edited_roots :: proc(t:^testing.T) {
         entry:=Data_Source{id={981,u64(i+1)},change=1}
         info:=Source_Info{kind=.Volume,samples={417,65,473},cell=1,chunk_cells=8,layer_count=1,layers={0=LAYER_DEFAULT}}
         if !testing.expect(t,source_allocate(&entry.source,info) && data_chunks_allocate(&entry,context.allocator)) {return}
-        testing.expect_value(t,quad_total(&entry.quad),28110)
+        testing.expect_value(t,quad_total(&entry.quad),28131)
         append(&data.entries,entry)
         core.add(&w.worlds,e,core.World_Transform{transform={position={1000*f32(i),0,0},rotation=1,scale=1}})
         core.add(&w.terrains,e,Terrain{source=entry.id})
@@ -49,6 +49,7 @@ distant_empty_volumes_schedule_only_edited_roots :: proc(t:^testing.T) {
         for &owner in r.owners {owner.drawing=true;clear(&owner.changed)}
         for &source in r.sources {clear(&source.changed)}
         if frame==4 {
+            testing.expect(t,source_set(&data.entries[1].source,{8,8,8},-2))
             data_mark(&data.entries[1],{changed=true,low={8,8,8},high={8,8,8}})
             data_pending_spread(data,r)
         }
@@ -66,7 +67,7 @@ distant_empty_volumes_schedule_only_edited_roots :: proc(t:^testing.T) {
         changed:=0
         for &source in r.sources {
             changed+=len(source.changed)
-            if frame<8 {testing.expect(t,len(source.chunks.held)<=(frame<4?0:1) && len(source.grounds.held)==0)}
+            if frame<8 {testing.expect(t,len(source.chunks.held)<=(frame<4?1:3) && len(source.grounds.held)==0)}
         }
         if frame==0 {
             testing.expect(t,tracking.current_memory_allocated<512*1024)
@@ -74,14 +75,14 @@ distant_empty_volumes_schedule_only_edited_roots :: proc(t:^testing.T) {
         }
         if frame>=8 {
             testing.expect(t,r.stats.visited<4096 && len(r.order)<=int(r.stats.visited))
-            if frame==8 {testing.expect(t,r.stats.visited>168 && changed>0)}
-            if frame==23 {testing.expect_value(t,r.stats.visited,1)}
+            // Only the one that was edited holds what to look at under its root.
+            testing.expect(t,(r.stats.visited>8)==(frame>=12 && frame<16))
             continue
         }
-        expected:=frame==4?1:0
-        testing.expect_value(t,r.stats.visited,frame<4?0:1)
-        testing.expect_value(t,len(r.order),expected)
-        testing.expect_value(t,changed,expected)
+        // The roots, empty, once; that of the edit waits for a slot from then on.
+        testing.expect_value(t,r.stats.visited,3)
+        testing.expect_value(t,len(r.order),frame==0?3:frame<4?0:1)
+        testing.expect_value(t,changed,frame==0?3:0)
     }
     // With the camera still, rewind to before the edit. The brush alone
     // then opens a column through solid or air, up to its circular edge.
@@ -95,9 +96,9 @@ distant_empty_volumes_schedule_only_edited_roots :: proc(t:^testing.T) {
         focus:=Terrain_Focus{source=entry.id,center=origin+{60,32,60},radius=radius}
         resident_lod(r,data,core.read(&w.worlds),lod_views_of(view,{},nil),core.ref(&w.streaming),core.ref(&w.simulation),data.settings,&w.terrains,&c,&w.problems,false,focus)
         resident_cut(r,data)
-        roots:=0
-        for i in r.owners[1].visit {if int(i)>=entry.quad.first[entry.quad.depth] {roots+=1}}
-        testing.expect_value(t,roots,radius==0?0:radius==5?3:4)
+        columns:=0
+        for i in r.owners[1].visit {if int(i)<entry.quad.first[1] && focus_reaches(focus,node_box(&entry.source,&entry.quad,nil,int(i))) {columns+=int(slot_at(&r.owners[1].nodes,i).cut)}}
+        testing.expectf(t,(columns>0)==(radius>0) && columns%entry.quad.tall[0]==0,"a brush of %v m opens %d chunks",radius,columns)
     }
     testing.expect(t,r.lod_pass>=4 && w.problems.count==0)
     testing.expect(t,bytes<512*1024)
@@ -215,18 +216,15 @@ sparse_volume_roots_leave_room_for_the_viewer :: proc(t:^testing.T) {
             node:=slot_at(&owner.nodes,i)
             testing.expect(t,node!=nil && node.cut)
         } else if o==1 {
-            testing.expect_value(t,len(owner.visit),168)
-            for at in owner.visit {
-                piece:=slot_at(&source.chunks,at)
-                if !testing.expect(t,!piece.covers && !piece.urgent) {break}
-            }
-        } else if !testing.expect(t,len(owner.visit)==0 && len(source.pending)==0 && len(source.chunks.held)==0) {break}
+            testing.expect_value(t,len(owner.visit),1)
+            testing.expect(t,!slot_at(&source.chunks,owner.visit[0]).urgent)
+        } else if !testing.expect(t,len(owner.visit)==1 && len(source.chunks.held)==1) {break}
     }
     // Even when every section loads, only the surface layers take slots.
     owners_sync(&c,&r,data,&w.terrains,nil,&w.problems)
     resident_lod(&r,data,core.read(&w.worlds),lod_views_of(view,{},nil),core.ref(&w.streaming),core.ref(&w.simulation),data.settings,&w.terrains,&c,&w.problems,false)
     testing.expect_value(t,w.problems.count,0)
-    testing.expect(t,r.stats.visited<4096 && len(r.owners[19].visit)==168)
+    testing.expect(t,r.stats.visited<4096 && len(r.owners[19].visit)==1)
     i:=chunk_index(&data.entries[0].source,{12,10,7})
     testing.expect(t,slot_at(&r.owners[0].nodes,i).cut)
 }

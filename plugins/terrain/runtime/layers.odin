@@ -340,18 +340,19 @@ source_layer_set :: proc(s:^Source,index:int,layer:Terrain_Layer) -> bool {
 source_layer_remove :: proc(s:^Source,index:int) -> bool {
     count:=int(s.layer_count)
     if index<0 || index>=count || count==1 {return false}
-    if !grid_private(&s.weights,s.allocator) {return false}
     // Each page takes values no other grid holds before they change.
-    for &page in s.weights.pages {
-        if page.values==nil || shared_alone(page.values) {continue}
-        values,made:=shared_make(Weights,len(page.values),s.allocator)
-        if !made {return false}
-        copy(values,page.values)
-        shared_free(page.values)
-        page.values=values
+    grids:=[2]^Grid(Weights){&s.weights,&s.coarse.weights}
+    for g in grids {
+        if !grid_private(g,s.allocator) {return false}
+        for &page in g.pages {
+            if page.values==nil || shared_alone(page.values) {continue}
+            values,made:=shared_make(Weights,len(page.values),s.allocator)
+            if !made {return false}
+            copy(values,page.values)
+            shared_free(page.values)
+            page.values=values
+        }
     }
-    c:=&s.coarse
-    if !grid_none(&c.weights) && !grid_prepare(&c.weights,{},{c.size.x-1,0,c.size.y-1},s.allocator) {return false}
     Removed :: struct {index,count:int}
     removed:=Removed{index,count}
     remove :: proc(user:rawptr,w:Weights) -> Weights {
@@ -360,18 +361,16 @@ source_layer_remove :: proc(s:^Source,index:int) -> bool {
     }
     away:=make([dynamic]Away_Page(Weights),context.temp_allocator)
     if !grid_away_map(&s.weights,s.file,weights_full,&removed,remove,&away,s.allocator) {grid_away_free(away[:]);return false}
-    for &page in s.weights.pages {
-        page.altered=true
-        page.fill=weights_remove(page.fill,index,count)
-        for &value in page.values {value=weights_remove(value,index,count)}
+    for g in grids {
+        for &page in g.pages {
+            page.altered=true
+            page.fill=weights_remove(page.fill,index,count)
+            for &value in page.values {value=weights_remove(value,index,count)}
+        }
+        grid_tiles_map(g,&removed,remove)
     }
     grid_away_install(&s.weights,away[:])
-    grid_tiles_map(&s.weights,&removed,remove)
     s.weights.filled=true
-    if !grid_none(&c.weights) {for &page in c.weights.pages {
-        page.fill=weights_remove(page.fill,index,count)
-        for &value in page.values {value=weights_remove(value,index,count)}
-    }}
     copy(s.layers[index:count],s.layers[index+1:count])
     s.layers[count-1]={}
     s.layer_count-=1

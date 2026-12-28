@@ -10,6 +10,7 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import multiplayer "plugins:multiplayer/runtime"
 import terrain "plugins:terrain/runtime"
+import "mirai:std/serial"
 
 // Edits of terrain over the network, as a journal (multiplayer.Journal) keyed
 // by source. The server decides: the edits and layer changes of its game and
@@ -482,7 +483,7 @@ serve_write :: proc(j:^multiplayer.Journal,sv:^multiplayer.Journal_Serve,c:^Serv
     for {
         if !c.fills {
             if index,found:=serve_next(sv,c,data);found {
-                raw,ok:=multiplayer.journal_buffer(j,HEAD+terrain.PAGE_BYTES_MAX)
+                raw,ok:=multiplayer.journal_buffer(j,HEAD+serial.PAGE_BYTES_MAX)
                 if !ok {return false}
                 size,fill,read:=terrain.terrain_page_bytes(data,source,c.grid,index,raw[HEAD:])
                 if !read {continue}

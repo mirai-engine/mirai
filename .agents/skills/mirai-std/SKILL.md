@@ -34,9 +34,9 @@ description: Standard library of Mirai - `std/base` (allocators, handles, contai
   [minds](references/ai.md#decisions-minds-mindodin).
 - `std/input` (`mirai_input`): device enums and action bindings —
   [actions](references/input.md#actions-inputodin).
-- `std/geom`: surface edit, booleans, isosurface, hull, slice, Voronoi fracture, triangulation,
-  simplification, cluster DAG, convex decomposition & tangents —
-  [data & memory](references/geom.md#data-and-memory),
+- `std/geom`: surface edit, booleans, isosurface, distances, hull, slice, Voronoi fracture,
+  triangulation, simplification, cluster DAG, convex decomposition & tangents — [data &
+  memory](references/geom.md#data-and-memory),
   [clusters](references/geom.md#clusters-and-dag-clusterodin-partitionodin-cluster_dagodin).
 - `std/spatial`: uniform grid, spatial hash and loose octree —
   [grid](references/spatial.md#grid-uniform-grid-and-spatial-hash),

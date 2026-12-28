@@ -403,7 +403,7 @@ create_test_heightmap :: proc(t:^testing.T,kind:terrain.Source_Kind) {
     values:=[6]u16{0,1,255,256,32768,65535}
     testing.expect_value(t,source.samples,[3]u32{3,1,2})
     // Its file keeps them to the step of its heights, finer than 8 bits.
-    for value,i in values {testing.expect_value(t,terrain.source_value(&source,{i%3,0,i/3}) or_else 0,terrain.height_quantize(f32(value)/65535*20-3))}
+    for value,i in values {testing.expect_value(t,terrain.source_value(&source,{i%3,0,i/3}) or_else 0,serial.height_quantize(f32(value)/65535*20-3))}
     testing.expect(t,history.undo(&edits,ref,&selection))
     testing.expect_value(t,len(world.terrains.values),0)
     testing.expect(t,!editor.file_exists(&s,saved))

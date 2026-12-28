@@ -8,6 +8,8 @@ Scalar_Grid :: struct {
     cell,origin:Vec3,
     values:[]f32,
     first,extent:[3]int,
+    end:[3]int,  // with trim, the sample that stands nearer the one before it than a cell, as do those after it
+    trim:Vec3,   // by how much; zero: every sample is a cell from the next
 }
 
 Iso_Error :: enum u8 {None,Invalid_Grid,Invalid_Region,Out_Of_Memory}
@@ -139,6 +141,10 @@ iso_grade :: proc "contextless" (r:^Iso_Region,v:^Iso_Vertex) -> bool {
         count+=1
     }}}
     v.point=g.origin+(count==1?[3]f32{f32(v.at.x/2),f32(v.at.y/2),f32(v.at.z/2)}:[3]f32{f32(v.at.x),f32(v.at.y),f32(v.at.z)}*0.5)*g.cell
+    if g.trim!={} {for axis in 0..<3 {
+        // Between two samples a point is in their middle.
+        if v.at[axis]>=2*g.end[axis] {v.point[axis]-=g.trim[axis]} else if v.at[axis]>2*(g.end[axis]-1) {v.point[axis]-=g.trim[axis]*0.5}
+    }}
     v.gradient=count==1?gradient:gradient/f32(count)
     v.graded=true
     return true
@@ -325,7 +331,7 @@ isosurface :: proc(g:Scalar_Grid,low,high:[3]int,out:^Mesh_Buffer,isolevel:f32=0
     if g.extent=={} {g.first,g.extent={},g.samples}
     if int(lod.level)>ISO_LEVELS_MAX {return .Invalid_Region}
     // The gradients of what the region shares reach a step of its level past it.
-    reach:=1<<uint(lod.level)
+    reach:=bare?0:1<<uint(lod.level)
     count:=1
     for axis in 0..<3 {
         n,first,extent:=g.samples[axis],g.first[axis],g.extent[axis]
