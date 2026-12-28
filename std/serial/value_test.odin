@@ -854,6 +854,40 @@ schema_persistent_lays_types_out_without_their_transient_fields :: proc(t:^testi
     testing.expect(t,slice.equal(writer_bytes(&w),writer_bytes(&again)))
 }
 
+// The bounds of a field are as precise as its numbers: the decimal a tag says is in the range as
+// the float nearest to it, over or under the f64 of the tag, and the next float out is not.
+@(test)
+a_float_at_the_decimal_bound_of_its_field_is_in_range :: proc(t:^testing.T) {
+    Bounded :: struct {
+        half:f16 `mirai:"min=-0.1,max=0.1"`,
+        single:f32 `mirai:"min=-0.1,max=0.1"`,
+        under:f32 `mirai:"min=-0.7,max=0.7"`,
+        double:f64 `mirai:"min=-0.1,max=0.1"`,
+    }
+    s:Schema;schema_init(&s);defer schema_destroy(&s)
+    type,_:=schema_add(&s,Bounded)
+    half,single,under,double:=f16(0.1),f32(0.1),f32(0.7),f64(0.1)
+    next_half:=transmute(f16)(transmute(u16)half+1)
+    next_single:=transmute(f32)(transmute(u32)single+1)
+    next_under:=transmute(f32)(transmute(u32)under+1)
+    next_double:=transmute(f64)(transmute(u64)double+1)
+    path:[16]u8
+    for sign in ([2]int{1,-1}) {
+        out:=Value_Fault.Above_Max if sign>0 else Value_Fault.Below_Min
+        for c in ([]struct{value:Bounded,path:string}{
+            {{half,single,under,double},""},
+            {{half=next_half},"half"},
+            {{single=next_single},"single"},
+            {{under=next_under},"under"},
+            {{double=next_double},"double"},
+        }) {
+            value:=Bounded{c.value.half*f16(sign),c.value.single*f32(sign),c.value.under*f32(sign),c.value.double*f64(sign)}
+            problem:=value_check(&s,type,bytes_of(&value),path[:])
+            testing.expectf(t,problem.fault==(c.path==""?.None:out) && problem.path==c.path,"%v: %v at %q",value,problem.fault,problem.path)
+        }
+    }
+}
+
 // A number out of the range of an angle says so, for the caller to name its
 // bound in radians and degrees; that of another field does not.
 @(test)

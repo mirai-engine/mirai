@@ -709,11 +709,11 @@ value_check_part :: proc(c:^Value_Check,index:Type_Index,offset:u32,field:^Field
     case .Float:
         number:=scalar_float(bytes)
         if math.is_nan(number) || math.is_inf(number) {return value_fail(c,.Not_Finite,offset,type.kind,number)}
-        return value_range(c,field,offset,type.kind,number)
+        return value_range(c,field,offset,type,number)
     case .Int:
-        return value_range(c,field,offset,type.kind,f64(scalar_signed(bytes)))
+        return value_range(c,field,offset,type,f64(scalar_signed(bytes)))
     case .Uint:
-        return value_range(c,field,offset,type.kind,f64(scalar_unsigned(bytes)))
+        return value_range(c,field,offset,type,f64(scalar_unsigned(bytes)))
     case .Bool:
         if value:=scalar_unsigned(bytes);value>1 {return value_fail(c,.Not_A_Choice,offset,type.kind,f64(value))}
     case .Enum:
@@ -736,15 +736,28 @@ value_check_part :: proc(c:^Value_Check,index:Type_Index,offset:u32,field:^Field
 }
 
 @(private="file")
-value_range :: proc(c:^Value_Check,field:^Field,offset:u32,kind:Type_Kind,number:f64) -> bool {
+value_range :: proc(c:^Value_Check,field:^Field,offset:u32,type:Type,number:f64) -> bool {
     if field==nil {return true}
-    switch {
-    case field.has_min && number<field.min: value_fail(c,.Below_Min,offset,kind,number,field.min)
-    case field.has_max && number>field.max: value_fail(c,.Above_Max,offset,kind,number,field.max)
-    case: return true
-    }
+    fault:=field_range(field,type,number)
+    if fault==.None {return true}
+    value_fail(c,fault,offset,type.kind,number,field.min if fault==.Below_Min else field.max)
     c.problem.angle=.Angle in field.flags
     return false
+}
+
+// Whether a number of a type is in the range of its field: None, Below_Min or Above_Max. A bound
+// is as precise as the numbers it holds: 0.1 as an f32 is over the f64 0.1, and is the maximum.
+field_range :: proc "contextless" (field:^Field,type:Type,number:f64) -> Value_Fault {
+    low,high:=field.min,field.max
+    if type.kind==.Float {
+        switch type.size {
+        case 2: low,high=f64(f16(low)),f64(f16(high))
+        case 4: low,high=f64(f32(low)),f64(f32(high))
+        }
+    }
+    if field.has_min && number<low {return .Below_Min}
+    if field.has_max && number>high {return .Above_Max}
+    return .None
 }
 
 @(private="file")

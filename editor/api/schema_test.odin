@@ -207,6 +207,29 @@ a_value_of_another_schema_is_checked_like_the_params_of_a_method :: proc(t:^test
     testing.expect_value(t,message,"x.flags has bits that are not members of its set")
 }
 
+// The bound a tag says in decimal is of the field: a material that stores its maximum as an f32
+// passes, and the message of the next float says the bound as the tag does.
+@(test)
+an_f32_at_the_decimal_bound_of_its_field_is_allowed :: proc(t:^testing.T) {
+    Subsurface :: struct {radius:f32 `mirai:"min=0,max=0.1"`}
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    type,added:=serial.schema_add(&schema,Subsurface)
+    testing.expect(t,added)
+    most:=f32(0.1)
+    for c in ([]struct{radius:f32,says:string}{
+        {0,""},
+        {most,""},
+        {transmute(f32)(transmute(u32)most+1),"subsurface.radius must be at most 0.1"},
+        {-most,"subsurface.radius must be at least 0"},
+    }) {
+        value:=Subsurface{c.radius}
+        message,ok:=value_check(&schema,type,(cast([^]u8)&value)[:size_of(Subsurface)],"subsurface",context.temp_allocator)
+        testing.expectf(t,ok==(c.says=="") && message==c.says,"%v: %s",c.radius,message)
+    }
+}
+
 // A value in degrees where its schema asks radians is refused with both units of the bound.
 @(test)
 an_angle_out_of_its_range_is_said_in_radians_and_degrees :: proc(t:^testing.T) {

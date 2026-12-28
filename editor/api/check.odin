@@ -176,14 +176,14 @@ load_f64 :: proc(bytes:[]u8) -> f64 {
 // The bound of an angle is said in radians and degrees, as a value in degrees
 // is the usual mistake.
 @(private)
-check_bounds :: proc(c:^Checker,value:f64,field:^serial.Field,clamp:[]u8=nil) -> bool {
+check_bounds :: proc(c:^Checker,value:f64,type:serial.Type,field:^serial.Field,clamp:[]u8=nil) -> bool {
     if field==nil {return true}
     angle:=.Angle in field.flags
-    if field.has_min && value<field.min {
+    #partial switch serial.field_range(field,type,value) {
+    case .Below_Min:
         if angle {return check_fail(c,"must be at least %v radians (%.4g°): angles are in radians",field.min,math.to_degrees(field.min))}
         return check_fail(c,"must be at least %v",field.min)
-    }
-    if field.has_max && value>field.max {
+    case .Above_Max:
         if angle {return check_fail(c,"must be at most %v radians (%.4g°): angles are in radians",field.max,math.to_degrees(field.max))}
         if clamp==nil {return check_fail(c,"must be at most %v",field.max)}
         serial.scalar_store(clamp,transmute(u64)i64(field.max),field.max<0)
@@ -199,13 +199,13 @@ check_value :: proc(c:^Checker,index:serial.Type_Index,bytes:[]u8,field:^serial.
     switch type.kind {
     case .Bool,.Entity,.Entity_Id,.Asset:
     case .Int:
-        if type.size<=8 {return check_bounds(c,f64(load_i64(bytes)),field,clamp?bytes:nil)}
+        if type.size<=8 {return check_bounds(c,f64(load_i64(bytes)),type,field,clamp?bytes:nil)}
     case .Uint:
-        if type.size<=8 {return check_bounds(c,f64(load_u64(bytes)),field,clamp?bytes:nil)}
+        if type.size<=8 {return check_bounds(c,f64(load_u64(bytes)),type,field,clamp?bytes:nil)}
     case .Float:
         value:=load_f64(bytes)
         if math.is_nan(value) || math.is_inf(value) {return check_fail(c,"must be finite")}
-        return check_bounds(c,value,field)
+        return check_bounds(c,value,type,field)
     case .Enum:
         signed,unsigned:=load_i64(bytes),i64(load_u64(bytes))
         for choice in s.choices[type.first:][:type.count] {
