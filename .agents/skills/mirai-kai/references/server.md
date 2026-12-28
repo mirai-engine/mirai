@@ -25,6 +25,8 @@ cache. An unknown flag prints the usage (`hub.SERVE_USAGE` and the extension's).
   nonempty ask `?after=<next>`, a cursor the proxy must pass unchanged. The cover comes from the
   verified package; an operator overrides it with a 128x128 PNG up to 64 KiB at
   `catalog/<game_id>.png`.
+- **Without Mirai.** `GET /api/v1/games/<game>/releases/<release>/artifacts/<target>` sends a public
+  release as a ZIP made on the way, which plays once unpacked: at most two at once for an address.
 - **Who publishes.** Any device of an account, up to `--release-account-quota` (500 MB by default)
   for the current releases of all its games. Earlier releases stay for rollback while they fit
   beside those; the oldest give way first, but for one a match is on. What was uploaded and never

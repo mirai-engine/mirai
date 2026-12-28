@@ -70,7 +70,8 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     defer store.close(&s)
     m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=user,created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public}
-    online.release_sample(t,&s,&m,{{online.RELEASE_ABOUT,about},{online.RELEASE_COVER,png},{"a",hub.rig_noise(100_000)}})
+    program:=hub.rig_noise(100_000)
+    online.release_sample(t,&s,&m,{{online.RELEASE_ABOUT,about},{online.RELEASE_COVER,png},{"a",program}})
     testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
     if !testing.expect_value(t,online.release_publish(&p,&s,&m),kai.Error.None) {return}
     game:=fmt.tprintf("/api/v1/games/%s",hub.id_text(m.game_id))
@@ -92,6 +93,19 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(manifest,"iVBORw0KGgo=") &&
                      strings.contains(manifest,hub.id_text(sv.identity.key)))
     play_request(t,&sv,fmt.tprintf("%s/releases",game),"",404)
+    // The release is a ZIP for who has no Mirai, whose files are where its end says.
+    download:=fmt.tprintf("%s/releases/%s/artifacts/linux_x86_64",game,hub.id_text(m.release_id))
+    zip:=play_request(t,&sv,download)
+    if testing.expect(t,len(zip)>100_000 && strings.has_prefix(zip,"PK\x03\x04")) {
+        end:=zip[len(zip)-22:]
+        r:=kai.Reader{data=transmute([]u8)end[8:]}
+        _=kai.read_value(&r,u16le)
+        testing.expect_value(t,int(kai.read_value(&r,u16le)),3)
+        size,from:=int(kai.read_value(&r,u32le)),int(kai.read_value(&r,u32le))
+        testing.expect(t,strings.has_prefix(end,"PK\x05\x06") && from+size+22==len(zip) && strings.has_prefix(zip[from:],"PK\x01\x02"))
+        testing.expect(t,strings.contains(zip,program) && strings.contains(zip,about))
+    }
+    play_request(t,&sv,fmt.tprintf("%s/releases/%s/artifacts/windows_x86_64",game,hub.id_text(m.release_id)),"",404)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/index.html",folder),"landing")==nil)
     testing.expect_value(t,play_request(t,&sv,"/play/sample"),"landing")
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/mark.svg",folder),"<svg/>")==nil)
@@ -192,6 +206,7 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     testing.expect(t,!strings.contains(catalog,"iVBORw0KGgo="))
     testing.expect(t,!strings.contains(catalog,hub.id_text(m.game_id)))
     testing.expect(t,!strings.contains(catalog,hub.id_text(m.release_id)))
+    play_request(t,&sv,download,"",404)
     play_request(t,&sv,game,"",404)
 }
 

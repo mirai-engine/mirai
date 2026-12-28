@@ -26,6 +26,7 @@ Play_Http :: struct {
     accept:^thread.Thread,
     jobs:[HTTP_JOBS]Http_Job,
     lock:sync.Mutex,
+    downloads:[16]Download_Job,
     reads:hub.Rate_Table,
 }
 
@@ -34,6 +35,7 @@ Http_Job :: struct {
     sv:^Service,
     socket:net.TCP_Socket,
     ip:kai.Ip,
+    handed_off:bool, // a download goes on with the socket
     worker:^thread.Thread,
 }
 
@@ -72,6 +74,7 @@ http_stop :: proc(sv:^Service) {
         net.close(h.listener)
         for &j in h.jobs {hub.connection_join(&j.worker)}
     }
+    for &d in h.downloads {hub.connection_join(&d.worker)}
 }
 
 @(private)
@@ -188,7 +191,7 @@ http_json :: proc(j:^Http_Job,data:any,status:=200) -> int {
 @(private)
 http_run :: proc(j:^Http_Job) {
     defer kai.thread_end()
-    defer net.close(j.socket)
+    defer {if !j.handed_off {net.close(j.socket)}}
     net.set_option(j.socket,.TCP_Nodelay,true)
     if net.set_option(j.socket,.Receive_Timeout,3*time.Second)!=nil ||
        net.set_option(j.socket,.Send_Timeout,3*time.Second)!=nil {return}
@@ -247,7 +250,7 @@ http_dispatch :: proc(j:^Http_Job,q:Http_Request) -> int {
     case "games":
         game:online.Game_Id
         if !kai.hex_parse(id,game[:]) || game=={} {return 404}
-        if path!="" {return 404}
+        if path!="" {return http_download(j,game,path)}
         x,e:=public_release(j.sv.backing,game)
         if e!=.None {return 404}
         return http_json(j,online.Public_Game_Detail{hub.id_text(game),hub.id_text(x.release_id),hub.id_text(x.publisher),
