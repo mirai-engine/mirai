@@ -100,6 +100,7 @@ State :: struct {
     scrub_at:int,
     hooks:^Hooks,
     lender:Lender, // zero: the store keeps the bytes of all its chunks
+    lent:i64,      // bytes its lent chunks take there, as the file LENT_FILE says
     coders:[dynamic]^Coder,
     packs_listed:i64, // the time of the packs folder when its listing can be trusted while it keeps it; 0: list it
 }

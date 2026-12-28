@@ -85,6 +85,7 @@ Server :: struct {
     membership_lock:sync.Mutex, // membership changes and device bindings
     options:Server_Options,
     root:string,
+    pool:Pool,   // the bytes of its stores
     blobs:Blobs, // what an extension seals
     s3:S3_Client, // zero without a bucket
     disk_said:time.Tick, // when the log last said the disk is at its reserve; under lock
@@ -136,6 +137,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         server_free(sv)
         return why,false
     }
+    if !pool_open(sv) {return fail(sv,fmt.tprintf("the store %s does not open: check the disk and the rights of its folder",pool_root(sv)))}
     if !blobs_open(sv,options.s3) {return fail(sv,"invalid S3 configuration")}
     if options.s3_repos && options.s3=={} {return fail(sv,"--s3-repos needs the bucket --s3-endpoint and --s3-bucket name")}
     if options.s3!={} {
@@ -311,6 +313,7 @@ server_free :: proc(sv:^Server) {
     if x:=&sv.options.extension;x.close!=nil {x.close(x.data,sv)}
     sv.s3={}
     blobs_close(sv)
+    pool_close(sv)
     delete(sv.slots,sv.allocator)
     delete(sv.threads,sv.allocator)
     delete(sv.open.made)

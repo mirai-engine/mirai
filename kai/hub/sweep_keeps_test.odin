@@ -543,8 +543,9 @@ only_a_large_store_keeps_a_reserve :: proc(t:^testing.T) {
     team,small,_:=rig_team(t,&a)
     large:=kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.repo_create(&a.l,{owner=test_owner(team),id=large,name="large"}),kai.Error.None)
+    // The large bytes are in the pool, whichever repository holds them.
     file :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> string {
-        return strings.concatenate({team_store_root(sv,team,repo),"/reserve"},context.temp_allocator)
+        return strings.concatenate({repo=={}?pool_root(sv):team_store_root(sv,team,repo),"/reserve"},context.temp_allocator)
     }
     sizes:=[2]struct{repo:kai.Repo_Id,bytes:int}{{small,100},{large,256<<10}}
     for x in sizes {
@@ -554,6 +555,7 @@ only_a_large_store_keeps_a_reserve :: proc(t:^testing.T) {
     testing.expect(t,os.write_entire_file(file(&sv,team,small),make([]u8,100,context.temp_allocator))==nil)
     testing.expect_value(t,server_sweep(&sv).incomplete,0)
     testing.expect(t,!os.exists(file(&sv,team,small)),"a small store keeps none")
-    held,e:=os.stat(file(&sv,team,large),context.temp_allocator)
+    testing.expect(t,!os.exists(file(&sv,team,large)))
+    held,e:=os.stat(file(&sv,team,{}),context.temp_allocator)
     testing.expect(t,e==nil && held.size==64<<10,"a large one keeps its own")
 }

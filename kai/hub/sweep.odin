@@ -219,6 +219,7 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
         sync.mutex_unlock(&sv.lock)
         swept.duration+=one.duration
     }
+    pool_sweep(sv,at,&swept)
     return
 }
 
@@ -384,7 +385,12 @@ sweep_reclaim :: proc(sv:^Server,m:^Mark,team:kai.Team_Id,at:time.Time,swept:^Sw
     append(&live,..span.commits[:])
     append(&live,..span.folders[:])
     append(&live,..span.files[:])
+    before,_:=store.usage(&m.k.s)
     sweep_store(&m.k.s,live[:],options,swept)
+    // What it held in the pool counts as its own, as its quota does.
+    after,_:=store.usage(&m.k.s)
+    swept.bytes+=max(0,before.lent-after.lent)
+    swept.live+=after.lent
 }
 
 @(private)

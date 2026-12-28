@@ -1,5 +1,6 @@
 package store
 
+import "core:os"
 import "core:sync"
 import "core:time"
 
@@ -23,8 +24,37 @@ Lender :: struct {
     read:proc(data:rawptr,address:Hash,buffer:[]u8) -> (stored:[]u8,codec:u8,raw:int,error:Error),
 }
 
+@(private) LENT_FILE :: "lent" // of a root: an i64le, what Usage.lent says of it
+
 // Whoever opened s says so before anything else uses it.
-lender_set :: proc(s:^Store,l:Lender) {s.state.lender=l}
+lender_set :: proc(s:^Store,l:Lender) -> Error {
+    s.state.lender=l
+    buffer:[PATH_BYTES]u8
+    if _,e:=os.stat(join(&buffer,s.root,LENT_FILE) or_return,context.temp_allocator);e==nil {
+        s.state.lent=lent_at(s.root) or_return
+        return .None
+    }
+    s.state.lent=lent(s,nil) or_return
+    return .None
+}
+
+@(private)
+lent_at :: proc(root:string) -> (bytes:i64,error:Error) {
+    buffer:[PATH_BYTES]u8
+    data,e:=os.read_entire_file(join(&buffer,root,LENT_FILE) or_return,context.temp_allocator)
+    if e!=nil || len(data)!=8 {return 0,.None}
+    return max(0,i64((^i64le)(raw_data(data))^)),.None
+}
+
+// Says to who asks without opening the store what it holds lent. A sweep counts it again.
+@(private)
+lent_save :: proc(s:^Store) {
+    buffer:[PATH_BYTES]u8
+    path,e:=join(&buffer,s.root,LENT_FILE)
+    if e!=.None {return}
+    bytes:=transmute([8]u8)i64le(s.state.lent)
+    _=os.write_entire_file(path,bytes[:])
+}
 
 // Whether bytes, encoded or not, are of a chunk that is lent.
 @(private)
@@ -37,6 +67,7 @@ lends :: proc(s:^Store,raw:[]u8) -> bool {
 @(private)
 lend :: proc(s:^Store,address:Hash,codec:u8,stored,raw:[]u8) -> (payload:[4]u8,error:Error) {
     size:=s.state.lender.put(s.state.lender.data,address,codec,stored,raw) or_return
+    sync.atomic_add(&s.state.lent,i64(size))
     return transmute([4]u8)u32le(size),.None
 }
 
@@ -67,10 +98,15 @@ lends_copy :: proc(s:^Store,pack:int,l:Location) -> bool {
 // bytes: what they take at the lender together.
 lent :: proc(s:^Store,into:^map[Hash]struct{}) -> (bytes:i64,error:Error) {
     if s==nil || s.state==nil {return 0,.Invalid_Argument}
-    state:=s.state
-    sync.mutex_lock(&state.lock)
-    defer sync.mutex_unlock(&state.lock)
+    sync.mutex_lock(&s.state.lock)
+    defer sync.mutex_unlock(&s.state.lock)
     refresh_locked(s) or_return
+    return lent_locked(s,into)
+}
+
+@(private)
+lent_locked :: proc(s:^Store,into:^map[Hash]struct{}) -> (bytes:i64,error:Error) {
+    state:=s.state
     add :: proc(s:^Store,into:^map[Hash]struct{},pack:int,l:Location,address:Hash) -> (bytes:i64,error:Error) {
         if l.codec!=CODEC_LENT || location_dead(s,pack,l) {return}
         buffer:[4]u8

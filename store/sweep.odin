@@ -61,6 +61,7 @@ Sweep_Result :: struct {
 Usage :: struct {
     bytes:i64,
     packs:int,
+    lent:i64, // what the chunks it holds lent take at the lender
 }
 
 @(private)
@@ -72,7 +73,9 @@ usage :: proc(s:^Store) -> (total:Usage,error:Error) {
     buffer:[PATH_BYTES]u8
     entries:=io_list(s,join(&buffer,s.root,"packs") or_return) or_return
     defer os.file_info_slice_delete(entries,s.state.allocator)
-    return usage_of(entries),.None
+    total=usage_of(entries)
+    total.lent=sync.atomic_load(&s.state.lent)
+    return total,.None
 }
 
 // What the packs folder of the store at root holds, asked without opening
@@ -81,7 +84,9 @@ usage_at :: proc(root:string) -> (total:Usage,error:Error) {
     buffer:[PATH_BYTES]u8
     entries,e:=os.read_all_directory_by_path(join(&buffer,root,"packs") or_return,context.temp_allocator)
     if e!=nil {return {},os_error(e)}
-    return usage_of(entries),.None
+    total=usage_of(entries)
+    total.lent=lent_at(root) or_return
+    return total,.None
 }
 
 @(private)
@@ -230,6 +235,10 @@ sweep_run :: proc(s:^Store,live:[]Hash,options:Sweep_Options) -> (result:Sweep_R
         if compacted && !state.packs[i].gone {pack_remove(&w,i)}
     }
     refresh_locked(s) or_return
+    if state.lender.put!=nil {
+        state.lent=lent_locked(s,nil) or_return
+        lent_save(s)
+    }
     generations_prune(s) or_return
     w.result.bytes_freed=max(w.result.bytes+w.result.held-w.written,0)
     return w.result,.None

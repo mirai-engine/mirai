@@ -244,6 +244,9 @@ store_take :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,open:=true,priva
         if listed {
             e:store.Error
             k.s,e=store.open(team_store_root(sv,team,repo,private_store),sv.allocator)
+            if e==.None && !private_store && repo!=kai.CACHE {
+                if e=pool_lend(sv,&k.s);e!=.None {store.close(&k.s)}
+            }
             refusal=e==.None?.None:.Failed
         }
         sync.mutex_lock(&sv.lock)
@@ -355,7 +358,7 @@ team_holds :: proc(sv:^Server,team:kai.Team_Id,space:Space) -> (bytes:i64,known:
             usage,e:=store.usage_at(team_store_root(sv,team,repo,overlay))
             if e==.Missing {continue}
             if e!=.None {return}
-            measured+=usage.bytes
+            measured+=usage.bytes+usage.lent // whole, whoever else holds the same
         }
     }
     sync.mutex_lock(&sv.lock)
@@ -859,6 +862,7 @@ server_checkpoint :: proc(sv:^Server,dest:string) -> (error:authority.Error) {
     }
     sync.rw_mutex_lock(&sv.fence)
     defer sync.rw_mutex_unlock(&sv.fence)
+    if sv.pool.open && store.commit(&sv.pool.s)!=.None {return .Io}
     for _,o in sv.teams {
         for _,k in o.repos {
             if k.open && store.commit(&k.s)!=.None {return .Io}

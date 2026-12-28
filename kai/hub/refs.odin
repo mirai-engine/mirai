@@ -507,7 +507,16 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         if added>0 {server_event(sv,team,.Refs,repo)}
         if added>0 || here {
             swept:Swept
+            // Named while the store still says which they are; the pool lets go of
+            // those no other store holds.
+            dead:=make(map[store.Hash]struct{},context.temp_allocator)
+            chunks:=make([dynamic]store.Hash,context.temp_allocator)
+            scratch:=kai.scratch_make()
+            for o in objects {
+                if store.chunk_here(&k.s,o) {_=kai.object_chunks(&k.s,o,scratch,&dead,&chunks)}
+            }
             sweep_repo_locked(sv,k,team,repo,time.now(),&swept,reclaim=true)
+            pool_sweep(sv,time.now(),&swept,dead,reclaim=true)
         }
         n:=u16le(added)
         return answer(se,id,mem.ptr_to_bytes(&n))

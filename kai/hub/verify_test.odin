@@ -186,7 +186,6 @@ a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one :: proc(t:^testing.
     _,pe:=remote.cache_put(&a.l,team,store.address_of_bytes({1}),output)
     testing.expect_value(t,pe,kai.Error.None)
     big:=rig_file(&a.s,first,1<<20)
-    repo_root:=strings.clone(team_store_root(&sv,team,repo),context.temp_allocator)
     cache_root:=strings.clone(team_store_root(&sv,team,kai.CACHE),context.temp_allocator)
     machine_close(&a)
     server_stop(&sv)
@@ -198,7 +197,7 @@ a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one :: proc(t:^testing.
     s,_:=store.open(strings.concatenate({folder,"/a"},context.temp_allocator))
     kai.object_chunks(&s,big,kai.scratch_make(),nil,&leaves)
     store.close(&s)
-    if !chunk_damage(t,repo_root,leaves[0]) {return}
+    if !chunk_damage(t,strings.concatenate({rig_root(folder),"/content"},context.temp_allocator),leaves[0]) {return}
     problems,text=verify_text(folder)
     gone:=fmt.tprintf("team %s repository %s ref main: object %s does not read",id_text(team),id_text(repo),id_text(big))
     testing.expectf(t,problems>=1 && strings.contains(text,gone),"a damaged chunk is named by its ref and its object: want %q in\n%s",gone,text)

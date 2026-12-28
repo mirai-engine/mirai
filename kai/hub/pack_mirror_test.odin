@@ -125,7 +125,7 @@ a_large_download_reads_the_bucket :: proc(t:^testing.T) {
     testing.expect(t,se==.None && left==1,"a repository that went leaves only what the start wrote")
 }
 
-@(private="file")
+@(private)
 server_kept :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> ^Kept {
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)

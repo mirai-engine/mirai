@@ -19,6 +19,7 @@ import "mirai:store"
 Blobs :: struct {
     root:string,
     bucket:^S3_Client, // nil: the disk keeps every chunk
+    of:^Server,
     lock:sync.Mutex,   // of the opening
     open:bool,
     s:store.Store,
@@ -291,7 +292,7 @@ blobs_used :: proc(d:^Blobs) -> (bytes:i64,error:kai.Error) {
     s,e:=blobs_store(d,false)
     if e!=.None {return 0,e==.Missing?.None:e}
     held,ue:=store.usage(s)
-    bytes=held.bytes
+    bytes=held.bytes+held.lent
     sync.rw_mutex_shared_lock(&d.packs_lock)
     defer sync.rw_mutex_shared_unlock(&d.packs_lock)
     for _,x in d.packs {bytes+=i64(x.entry.size)}
@@ -381,6 +382,7 @@ blobs_open :: proc(sv:^Server,cfg:S3_Config) -> bool {
         if !s3_init(&sv.s3,cfg) {return false}
         sv.blobs.bucket=&sv.s3
     }
+    sv.blobs.of=sv
     root,e:=strings.concatenate({sv.root,"/blobs"},sv.allocator)
     sv.blobs.root=root
     return e==nil
@@ -406,6 +408,12 @@ blobs_store :: proc(d:^Blobs,make:bool) -> (s:^store.Store,error:kai.Error) {
     e:store.Error
     d.s,e=store.open(d.root,runtime.heap_allocator())
     if e!=.None {return nil,kai.store_error(e)}
+    if d.of.pool.open {
+        if e=pool_lend(d.of,&d.s);e!=.None {
+            store.close(&d.s)
+            return nil,kai.store_error(e)
+        }
+    }
     if pe:=blob_packs_read(d);pe!=.None {
         store.close(&d.s)
         return nil,pe

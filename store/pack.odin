@@ -559,6 +559,7 @@ commit_frame_locked :: proc(s:^Store,now:i64) -> Error {
     w.frames,w.heads,w.pending=0,0,0
     p:=&state.packs[w.pack]
     p.size,p.last=w.committed,now
+    if state.lender.put!=nil {lent_save(s)}
     return .None
 }
 
