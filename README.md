@@ -18,7 +18,7 @@
     src="https://img.shields.io/badge/Windows%20%26%20Linux-Vulkan-7a44ff">
   <img alt="macOS ARM64" src="https://img.shields.io/badge/macOS_ARM64-Metal-7a44ff">
   <img alt="Odin" src="https://img.shields.io/badge/written_in-Odin-3882d2">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-2ea44f">
+  <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2ea44f">
 </p>
 
 ---
@@ -110,5 +110,11 @@ or [sponsor development](https://github.com/sponsors/tomaszbk).
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Third-party notices live
-in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Mirai Engine is licensed under [Apache-2.0](LICENSE) with the following exceptions.
+
+- The data compressor in [std/compressor/data](std/compressor/data/LICENSE) uses MPL-2.0.
+- The server code in [kai/hub](kai/hub/LICENSE), [online/service](online/service/LICENSE)
+  and [tools/hub](tools/hub/LICENSE) uses AGPL-3.0.
+
+See [NOTICE](NOTICE) for attribution and [third-party notices](THIRD_PARTY_NOTICES.md)
+for the licenses of included third-party work.

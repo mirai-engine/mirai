@@ -1,8 +1,13 @@
 # Third-party notices
 
-Mirai is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
-option. It includes, or is derived from, the third-party work listed here, which keeps its own
-license. Each entry says where it ends up:
+Mirai Engine is licensed under [Apache-2.0](LICENSE) with the following exceptions.
+
+- The data compressor in [std/compressor/data](std/compressor/data/LICENSE) uses MPL-2.0.
+- The server code in [kai/hub](kai/hub/LICENSE), [online/service](online/service/LICENSE)
+  and [tools/hub](tools/hub/LICENSE) uses AGPL-3.0.
+
+The third-party work listed below retains its own licenses.
+Each entry says where it ends up:
 
 - **game**: in the binary of a game built with Mirai;
 - **editor**: in the editor and the `mirai` tool, not in a game;
@@ -398,7 +403,7 @@ the user's data folder; Mirai does not ship them, and each comes with its own te
 
 ### Apache-2.0
 
-The text is in [LICENSE-APACHE](LICENSE-APACHE).
+The text is in [LICENSE](LICENSE).
 
 ### ltc_code
 

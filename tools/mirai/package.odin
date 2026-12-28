@@ -25,7 +25,8 @@ PACKAGE_USAGE :: "package engine --out <folder>"
 @(private="file")
 PACKAGE_TRACKED :: [?]string{
     "plugins",
-    "shaders","templates","recipes","assets/fonts",".agents/skills","docs/game","LICENSE-MIT","LICENSE-APACHE","THIRD_PARTY_NOTICES.md",
+    "shaders","templates","recipes","assets/fonts",".agents/skills","docs/game",
+    "LICENSE","NOTICE","THIRD_PARTY_NOTICES.md",
 }
 // Generated from those sources, and kept by git in no checkout.
 @(private="file")

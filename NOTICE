@@ -1,0 +1,12 @@
+Mirai Engine
+Copyright 2026 Tomas Zbk and contributors
+
+The Apache License 2.0 applies except where indicated below or in THIRD_PARTY_NOTICES.md.
+
+Mozilla Public License 2.0 (MPL-2.0)
+    std/compressor/data
+
+GNU Affero General Public License v3.0 (AGPL-3.0)
+    kai/hub
+    online/service
+    tools/hub
