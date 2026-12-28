@@ -325,16 +325,6 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         defer store.close(&s)
         identity,ie:=kai.machine_identity(&s)
         if !testing.expect_value(t,ie,kai.Error.None) {return}
-        device:remote.Session
-        l:=i==0?&desktop:&device
-        if !testing.expect_value(t,remote.session_open(l,server,identity),kai.Error.None) {return}
-        defer if i!=0 {remote.session_close(l)}
-        if i>0 {
-            q,e:=remote.pair_start(l,name)
-            if !testing.expect_value(t,e,kai.Error.None) {return}
-            _,err:=remote.pair_approve(&desktop,q.code)
-            if !testing.expect_value(t,err,kai.Error.None) {return}
-        }
         target:=targets[i]
         windows:=target==.Windows_X86_64
         bin:=project.path(ship,windows?"Pilot.exe":"Pilot",allocator=a)
@@ -344,16 +334,22 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner,""),
                                                    target,true))
         scratch:=project.path(owner,".mirai",allocator=a)
+        labels:=online.RELEASE_TARGETS
+        building:=Release_Options{target=labels[target]}
         if i==0 {
             alone:=state
             why:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&alone,target,&s)
             testing.expectf(t,strings.contains(why,"mirai kai login"),"a device with no account hears how to get one: %s",why)
             // It hears it before the build, which here has no tool to run.
             alone=state
-            labels:=online.RELEASE_TARGETS
-            building:=Release_Options{target=labels[target]}
             why=release_publish_game("",owner,scratch,game,identity,building,&alone,target,&s)
             testing.expectf(t,strings.contains(why,"mirai kai login"),"no build comes first: %s",why)
+        }
+        device:remote.Session
+        l:=i==0?&desktop:&device
+        if !testing.expect_value(t,remote.session_open(l,server,identity),kai.Error.None) {return}
+        defer if i!=0 {remote.session_close(l)}
+        if i==0 {
             made,e:=remote.user_register(l,"pilot","Pilot",name)
             if !testing.expect_value(t,e,kai.Error.None) {return}
             publisher=made.user
@@ -376,6 +372,11 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
                                 "quota %d: %s",quota,why)
                 testing.expect_value(t,os.exists(kept),quota==1)
             }
+        } else {
+            q,e:=remote.pair_start(l,name)
+            if !testing.expect_value(t,e,kai.Error.None) {return}
+            _,err:=remote.pair_approve(&desktop,q.code)
+            if !testing.expect_value(t,err,kai.Error.None) {return}
         }
         error:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&state,target,&s)
         if !testing.expectf(t,error=="","%s: %s",name,error) {return}
