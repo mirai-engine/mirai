@@ -461,11 +461,11 @@ Numbered layers; a package only imports lower layers.
   machine's store. A `Host` adds what the program knows of its projects (their title and manifest,
   drivers, fields in conflict, what keeps one from being published); with none it is any folder.
 - **7** `kai/hub`: the Kai server, the authority for users and teams: `kai/authority` over a folder
-  of documents, one store per repository and one per team cache, the introductions and the sweep.
-  Any S3 bucket can hold its heavy content in [sealed MPAK files](../kai/hub/packs.odin), which
-  large downloads read directly. What an extension seals is a [blob](../kai/hub/blob.odin), whose
-  equal chunks are kept once. It has no service of the game platform: a
-  `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
+  of documents, one store per repository, per team cache and per account that publishes, the
+  introductions and the sweep. The bytes repositories and releases hold are in one
+  [pool](../kai/hub/pool.odin), each chunk once; any S3 bucket can keep them, in
+  [packs](../kai/hub/packs.odin) large downloads read directly. It has no service of the game
+  platform: a `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
 - **8** `kai/cli`: the command line of Kai over `kai/client` and `kai/hub`, for `tools/kai` and
   `mirai kai`.
 - **7** `online`: Mirai's game platform as a client of a Kai server: friends, releases and match
@@ -476,7 +476,8 @@ Numbered layers; a package only imports lower layers.
   [Play service](../online/service/play.odin) is an endpoint of `transport` with a port of its own,
   which introduces the host of a match to the guests it admitted and never relays. The read-only
   Play HTTP API returns the same join code as the host. The
-  [packages of releases](../online/service/object_store.odin) are blobs of the hub. Authority
+  [files of a release](../online/service/releases.odin) are a folder as a commit of Kai has them,
+  in the store of its account. Authority
   documents and SQLite need their own consistent checkpoint.
 - **7** `kai/cache` (package `kai_cache`): the client of a team's build cache, keys to outputs,
   as a member or a token's bearer. After a local miss it tries authorized producers over LAN,

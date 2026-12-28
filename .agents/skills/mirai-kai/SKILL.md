@@ -96,21 +96,23 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
   `--visibility public` lists the game in Explore; pass `--dev` or `--release` to choose build mode
   (defaults to release for public, dev for private). The account and its room
   ([quota](references/server.md#the-server)) are checked before the build. If publishing fails
-  afterwards, `.mirai/release_build.json` keeps the packages and the next try with the same inputs sends
-  them.
+  afterwards, `.mirai/release_build.json` says what was packed in the machine's store, and the next
+  try with the same inputs sends that.
 - **Targets.** Every artifact of a manifest signs the same revision of project, engine and build
   mode. A comma-separated `--target` updates some platforms and keeps the others from the current
   head; if revisions differ, rebuild all. For prebuilt packages use `--shipped DIR` (native) or
   repeat `--shipped TARGET=DIR` (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). `--drop-targets`
   removes omitted platforms.
-- **Artifacts.** An archive is a tree of content-defined chunks that the manifest signs, cut anew
-  where the bulk of an asset begins (`asset.bulk_offset`). An installed game keeps its tree
-  (`mirai.tree`) and is verified by it. An update reads only the chunks no installed version holds,
-  from the bucket of the server when it has one, and each is checked before it is written.
+- **Artifacts.** A build is published as a push is: its shipped folder is a folder of Kai
+  (`kai.tree_build`), put in the machine's store with the strongest compression, and the manifest
+  signs its address for each system. Only the chunks the account's store lacks are sent, so a file
+  that a project, another system or another game has alike is on the server once. An installed game
+  is verified by the address of its folder. An update reads only the chunks no installed version
+  holds, from the bucket of the server when it has one, each checked.
 - **Remove.** `mirai release remove GAME_ID` takes a game of the account out with all its releases
   and frees their room; its id stays the account's. With `--operator SECRET` it takes out anyone's
   and bars the id until `--allow`.
-- **Play endpoint.** Each archive pins it from `--play-service host:port`, then
+- **Play endpoint.** Each build pins it from `--play-service host:port`, then
   `MIRAI_PLAY_SERVICE`, then the Kai host on UDP 7351: use the same on every machine. Verification
   checks it before launch.
 - **Installs.** Explore installs and verifies as a guest and never launches by itself. Saves live
@@ -187,7 +189,7 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 | Authority documents & roles | `mirai test kai/authority --no-gpu` |
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
 | Hub server, sweep, verify & introductions | `mirai test kai/hub --no-gpu` |
-| Buckets, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
+| Buckets, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin bucket_test.odin ddc_peers_test.odin --no-gpu` |
 | Quotas and server folder step | `mirai test kai/hub quota_test.odin migrate_test.odin --no-gpu` |
 | Friends, releases, matches and HTTP routes | `mirai test online online/service --no-gpu` |
 | Workspace & flows | `mirai test kai/client --no-gpu` |

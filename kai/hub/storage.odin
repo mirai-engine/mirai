@@ -882,7 +882,7 @@ server_checkpoint :: proc(sv:^Server,dest:string) -> (error:authority.Error) {
             if k.open && store.commit(&k.s)!=.None {return .Io}
             if k.overlay!=nil && k.overlay.open && store.commit(&k.overlay.s)!=.None {return .Io}
         }
-        if o.cache.open && store.commit(&o.cache.s)!=.None {return .Io}
+        for k in ([2]^Kept{&o.cache,&o.releases}) {if k.open && store.commit(&k.s)!=.None {return .Io}}
     }
     if os.exists(dest) {return .Exists}
     state:=strings.concatenate({dest,".state"},context.temp_allocator)

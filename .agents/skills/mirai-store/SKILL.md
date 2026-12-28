@@ -56,6 +56,9 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
   `object_open` until `object_close`.
 - **Liveness.** `store` never invents liveness: only refs, OS-locked leases, caller roots and
   `GRACE` keep chunks alive. Ref namespaces and names are lowercase ASCII (`a-z0-9._-`).
+- **Lending.** `lender_set` has a store keep the bytes of its chunks of 1 KB or more elsewhere, once
+  for several stores (`store.lender_of`), while it still says alone what it holds. Whoever sweeps
+  the lender passes what each store has lent (`store.lent`, `Sweep_Options.chunks`).
 - **Reserve.** `Sweep_Options.reserve` keeps a file `reserve` that only takes room (`RESERVE`,
   64 MiB, for a machine), which a sweep gives up to compact a full volume.
 - **What a sweep did.** `Sweep_Result` counts the bytes that live and those freed, the packs

@@ -29,19 +29,14 @@ cache. An unknown flag prints the usage (`hub.SERVE_USAGE` and the extension's).
   for the current releases of all its games. Earlier releases stay for rollback while they fit
   beside those; the oldest give way first, but for one a match is on. What was uploaded and never
   published goes after a day. `--release-quota` (32 GB) bounds the whole server.
-- **Shared content counts and is stored once**, across platforms, releases, games and accounts:
-  packages are objects of the [store](../../mirai-store/SKILL.md) at `blobs/`, or of a bucket. A
-  publisher sends once what its own packages share, and again what only another account has: the
-  server never says that another holds it. Each frame
-  of an archive is a chunk of the store, so small files are shared too. The
-  bulk of an asset is cut apart from what is before it, so two projects that import one source with
-  the same engine and settings share it, although each gives the asset ids of its own.
-
-- **Releases go up in parts.** `remote.release_publish_file` reads a package from disk, continues
-  an upload that was cut off and has the server copy what the game's current release already holds
-  or another package of the account (`Release_Upload_Copy`); the server checks the digest of the
-  whole. A download to a file resumes from its `.part` and replaces the file only once the digest
-  matches.
+- **Shared content is stored once**, across projects, platforms, releases, games and accounts, and
+  counts once for each account. Every store says what it holds and grants; the bytes are in one pool
+  (`kai/hub/pool.odin`). A publisher sends what only another account has: the server never says that
+  another holds it, and an address alone gives nothing.
+- **Releases go up as a push does.** `online.release_publish` sends the chunks the account's store
+  lacks (`kai.RELEASES`) and then the signed manifest, which is taken once all of it is there. One
+  that was cut off goes on from what arrived. Who may play a release reads its chunks and no others
+  (`Release_Get`).
 - **Tokens.** One that reads clones and pulls every repository of its team, sees no member and
   writes nothing. One that writes the cache also records builds.
 - **Shaders** in the cache are kept apart: only an admin or a token that writes the cache puts one
@@ -73,9 +68,12 @@ Under `--root`, with one server process per root because the
   friendships, blocks, match invitations and who shows presence. Handles, names and devices are in
   `state/` alone. The server opens only the version it writes: to start with no friends, move the
   file and `accounts.required` away.
-- `releases/uploads` stages resumable uploads and the store `blobs/` holds sealed artifacts.
-  `state/release_removed/` keeps whose the id of a game that was removed is.
-- `repos/<repo>` and `cache/<owner>`: isolated stores.
+- `content/`: the bytes of what repositories and releases hold, each chunk once, and which pack of
+  the bucket has what is not there.
+- `releases/<account>`: what each account publishes. `state/release_removed/` keeps whose the id of
+  a game that was removed is.
+- `repos/<repo>` and `cache/<owner>`: a store each. Caches and private overlays keep their own
+  bytes.
 
 Back up one checkpoint of all of it together: `scripts/kai_backup_restore.py`, with writers stopped.
 
@@ -87,21 +85,20 @@ Any S3 service, as AWS S3 or Cloudflare R2, can hold the heavy content: `--s3-en
 starts, the server writes and reads back an object, so wrong settings, rights or clock end it there.
 Pass the same settings to offline verification.
 
-- **Games** (`kai/hub/blob.odin`). The frames of packages go to the bucket in packs of up to 64 MiB,
-  each once; the disk keeps their trees and which pack holds what, and needs its backup still.
-  Whoever may download a release asks where its frames are (`Release_Locate`) and reads them from
-  the bucket, several ranges at once. Each URL is signed for its bytes alone and some minutes, so a
-  pack shared by games tells nothing of a private one. What the bucket does not give the server
-  sends. The HTTP API and the server's own reads go through it.
-- **Repositories** with `--s3-repos` (off by default): the files that branches reach are in the
-  bucket too, brought up to date after each sweep, and a large pull reads them from there.
+The bytes of repositories and releases go there in packs of up to 48 MiB, seconds after an upload
+ends (what is under 8 MiB waits on the disk for more), and leave the disk at the next sweep. Whoever
+may download asks where its chunks are and reads them from the bucket, several ranges at once. Each
+URL is signed for those bytes alone and some minutes, so a pack shared by many tells nothing of a
+private one. What the bucket does not give, the server reads there and sends.
 
-`backend_conformance_test.odin` holds what blobs do on the disk and in a bucket.
+- The disk keeps the documents, what names the files, and which pack has each chunk; without it the
+  bucket is only bytes. The bucket has the only copy of what left the disk: back up both.
+- A server starts only with the bucket its packs are in. Give each server a prefix of its own
+  (`--s3-prefix`).
+- What `obliterate` removes is offered no more at once, and leaves the bucket at the next pass.
+- Private overlays and caches stay on the disk.
 
-- The disk stays the authority: the packs are a copy, and refs, accounts and membership come only
-  from the checkpoint.
-- Give each server a prefix of its own (`--s3-prefix`): it deletes the packs it does not know.
-- Packs hold chunks uncompressed. What `obliterate` removes leaves the bucket at the next pass.
+`bucket_test.odin` holds what the pool does with a bucket.
 
 ## Checking a server's folder
 
@@ -185,11 +182,11 @@ them.
 
 ## Deployment
 
-Upgrade the hub, launcher and publishing clients together: wire `kai/31`, manifest v3 and MREL v3
-archives, `mirai-play/3`. Back up first. Install a signed release from Explore before reopening
-publishing. Older manifests lack a signed tree and cannot be reused, installed or rolled back to:
-republish all three targets with the same game ID and publisher account. A game is published by a
-device of an account, and its `publisher` is that user.
+Upgrade the hub, launcher and publishing clients together: wire `kai/31`, release manifest v4,
+`mirai-play/3`. Back up first. Install a signed release from Explore before reopening
+publishing. Release documents of an earlier version do not read:
+move `state/releases/` away and republish all three targets with the same game ID and publisher
+account. A game is published by a device of an account, and its `publisher` is that user.
 
 - `mirai build hub` builds `bin/mirai-hub`, the server with Mirai's services; `mirai build kai`
   builds `bin/mirai-kai`, the [standalone `kai`](model.md#the-standalone-kai). With

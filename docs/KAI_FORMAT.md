@@ -251,6 +251,11 @@ Public history, packs, proposal diffs and commit diffs never follow it. Only act
 members can read its tip and objects. Anonymous access, a public read grant and
 build tokens confer no overlay access. Private writes require writer access.
 
+What an account publishes is in `<root>/releases/<account_id>/`, and the bytes that it and the
+repositories hold are in `<root>/content/`, each chunk once: a frame of codec 255
+([lender](../store/lend.odin)) says that a store holds a chunk whose bytes are there. A private
+overlay and the caches keep their own.
+
 Workspace state lives under `.kai/`, outside every tree. The local store defaults
 to `~/.kai/store`. Set `KAI_HOME` to relocate the parent directory. A Told record tracks overlay
 synchronization, rules and conflicts. The tracked `.kaiprivate` patterns themselves are public.
