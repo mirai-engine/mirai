@@ -420,6 +420,74 @@ a_rider_that_mounts_as_it_would_cross_keeps_its_mount :: proc(t:^testing.T) {
     testing.expect_value(t,parent.entity,b)
 }
 
+// A rollback to any tick and the ticks run again give the state of the straight run: what the
+// crossings keep of the tables is not state, and it says the same however much of it is looked at.
+@(test)
+a_rollback_repeats_the_crossings_of_the_straight_run :: proc(t:^testing.T) {
+    TICKS :: 7
+    Case :: struct {
+        name:string,
+        x:[TICKS]f32, // of the mover, which begins in the box of inner, itself in that of outer
+        off:int,      // the tick inner stops being a section, -1: never
+        ends:int,     // the section it hangs from at the end: outer, inner, far or none
+    }
+    for c in ([]Case{
+        {"stays in its section",{0,1,2,3,2,1,0},-1,1},
+        {"crosses to another and stops",{0,2,50,50,50,50,50},-1,2},
+        {"crosses, comes back and leaves",{0,50,50,0,0,200,200},-1,3},
+        {"its section goes, so it is of the one around",{0,1,2,2,2,50,50},2,2},
+    }) {
+        w,stage:Streaming_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        if !test_world_init(t,&stage) {return}
+        defer test_world_destroy(&stage)
+        info,ref:=test_world_info(&w),test_world_ref(&w)
+        history:core.Prediction_History
+        if !testing.expect(t,core.prediction_init(&history,info,TICKS,context.allocator)) {return}
+        defer core.prediction_destroy(&history)
+        sections:[3]core.Entity
+        for &e,i in sections {
+            e=core.create(&w.entities)
+            at:=[3]f32{i==2?50:0,0,0}
+            core.add(&w.references,e,scene.Scene_Reference{scene={1,u64(i+1)},extents=i==1?{5,5,5}:{20,20,20},loaded={1,u64(i+1)}})
+            core.add(&w.transforms,e,core.Transform{at,1,1})
+            core.add(&w.worlds,e,core.World_Transform{transform={position=at,rotation=1,scale=1}})
+        }
+        mover:=core.create(&w.entities)
+        core.add(&w.parents,sections[1],core.Parent{sections[0],0})
+        core.add(&w.parents,mover,core.Parent{sections[1],0})
+        core.add(&w.motions,mover,core.Motion{awake=true})
+        core.add(&w.transforms,mover,core.TRANSFORM_IDENTITY)
+        core.add(&w.worlds,mover,core.World_Transform{transform=mm.TRANSFORM_IDENTITY})
+        test_world_settle(&w)
+        tick :: proc(w:^Streaming_World,c:^Case,at:int,mover,inner:core.Entity) -> u64 {
+            if at==c.off {core.remove(&w.references,inner)}
+            streaming_crossings(core.read(&w.motions),core.read(&w.references),core.read(&w.worlds),core.read(&w.roaming),core.read(&w.carried),core.ref(&w.hierarchy),&w.parents,&w.transforms,&w.places,&w.members,&w.crossings,nil)
+            // The loop marks the storages a step writes, for the history to copy them again.
+            for &revision in w.storage_revisions {revision+=1}
+            // The solver runs after it and writes only a pose that changes: the next tick crosses.
+            if at==0 || c.x[at]!=c.x[at-1] {core.edit(&w.worlds,mover).position.x=c.x[at]}
+            test_world_settle(w)
+            return core.world_state_hash(w,test_world_info(w))
+        }
+        c:=c
+        hashes:[TICKS]u64
+        for &hash,at in hashes {
+            if !testing.expect(t,core.prediction_save(&history,at,ref)) {return}
+            hash=tick(&w,&c,at,mover,sections[1])
+        }
+        parent,_:=core.get(&w.parents,mover)
+        testing.expectf(t,parent.entity==(c.ends<3?sections[c.ends]:core.NONE),"%s: it hangs from %v",c.name,parent.entity)
+        for from:=TICKS-1;from>=0;from-=1 {
+            if !testing.expect(t,core.prediction_restore(&history,from,ref,&stage)) {return}
+            for at in from..<TICKS {
+                testing.expectf(t,tick(&w,&c,at,mover,sections[1])==hashes[at],"%s: back to tick %d, tick %d differs",c.name,from,at)
+            }
+        }
+    }
+}
+
 @(private)
 SECTION_COUNT :: 5000
 

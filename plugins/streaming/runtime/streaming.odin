@@ -244,15 +244,17 @@ within_reach :: proc "contextless" (sources:^scene.Streaming_Sources,center:[3]f
     return false
 }
 
-// Where each entity that moves was last found to hang, and what it looked at.
+// Where each entity that moves was last found to hang, and what it looked at. It goes back with
+// the World, for a rollback to look again at what moved since; all of it follows from the tables,
+// so a tick run again may find more of it again and the state of the World is the same.
 @(storage)
 Streaming_Crossings :: struct {
-    homes:[dynamic]Home, // by entity index
+    homes:[dynamic]Home `mirai:"transient"`, // by entity index
     hierarchy:u64 `mirai:"transient"`, // the version of the hierarchy the homes are of
     references:core.Seen, // the table of Scene_Reference it looked at
     worlds:core.Seen,
-    boxes:scene.Section_Boxes, // of the sections, as of references and worlds
-    holding:[dynamic]scene.Section_Box, // the boxes that hold a point, while one is looked at
+    boxes:scene.Section_Boxes `mirai:"transient"`, // of the sections, as of references and worlds
+    holding:[dynamic]scene.Section_Box `mirai:"transient"`, // the boxes that hold a point, while one is looked at
 }
 
 // The section an entity hangs in, unless it moves with something that moves.
@@ -265,7 +267,7 @@ Home :: struct {entity,section:core.Entity}
 // What roams (scene.Roaming) and hangs from the root, on or off, hangs again
 // from a section that is loaded and on where it is. Only what moved, or what
 // a section that changed may hold, is looked at, and where each hangs is
-// looked up again only when the hierarchy changed.
+// looked up again only when the hierarchy or a section changed.
 //
 // The other step that writes Parent is inp.input_mounts, which hangs a rider
 // from its mount and marks it core.Carried: the Parent of what is carried is
@@ -284,12 +286,12 @@ streaming_crossings :: proc(
         crossings.worlds,crossings.references={},{}
         return
     }
-    if hierarchy.ptr.version!=crossings.hierarchy {
+    moved:=core.changes(worlds,&crossings.worlds)
+    sections:=core.touched(references,&crossings.references)
+    if sections || hierarchy.ptr.version!=crossings.hierarchy {
         clear(&crossings.homes)
         crossings.hierarchy=hierarchy.ptr.version
     }
-    moved:=core.changes(worlds,&crossings.worlds)
-    sections:=core.touched(references,&crossings.references)
     if !moved.written && !sections {return}
     // The boxes follow the references and where they are.
     reshaped:=sections || moved.all
