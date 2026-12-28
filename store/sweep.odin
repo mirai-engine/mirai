@@ -110,6 +110,7 @@ Sweep :: struct {
     reclaim:bool,
     since:i64,              // what was written or touched from then on stays; max(i64): nothing by that
     dead:map[Hash]struct{}, // the caller's: Sweep_Options.dead
+    chunks:map[Hash]struct{}, // and Sweep_Options.chunks
 }
 
 // The pack a sweep copies into.
@@ -138,6 +139,9 @@ Sweep_Options :: struct {
     // Chunks that go unless a root reaches them, however fresh, whoever wrote
     // them and whatever since says: what was removed for good.
     dead:map[Hash]struct{},
+    // Chunks that stay although no root reaches them: what other stores hold of
+    // this one (Lender). One that is not here is incomplete, as under a root.
+    chunks:map[Hash]struct{},
     // The sweep waits for the edge of a batch instead of returning busy: for
     // the operations of this value that run to end, and for the root's lock
     // while a batch of another value or another sweep holds it. It holds back
@@ -195,7 +199,7 @@ sweep_run :: proc(s:^Store,live:[]Hash,options:Sweep_Options) -> (result:Sweep_R
         writer_seal_locked(s) or_return
         state.writer.seq+=1
     }
-    w:=Sweep{s=s,now=at._nsec,reclaim=options.reclaim,since=max(i64),dead=options.dead}
+    w:=Sweep{s=s,now=at._nsec,reclaim=options.reclaim,since=max(i64),dead=options.dead,chunks=options.chunks}
     if since,given:=options.since.?;given {w.since=since._nsec}
     w.live=make(Live_Set,s.state.allocator)
     defer {
@@ -219,6 +223,7 @@ sweep_run :: proc(s:^Store,live:[]Hash,options:Sweep_Options) -> (result:Sweep_R
         slice.fill(w.marks_table,true)
     }
     sweep_compact(&w) or_return
+    if state.lender.commit!=nil {state.lender.commit(state.lender.data) or_return}
     generation_publish(&w) or_return
     // Removed only once the generation that no longer names them is published.
     for compacted,i in w.compacted {
@@ -338,6 +343,9 @@ sweep_mark :: proc(w:^Sweep) -> Error {
     }) or_return
     live_add(&w.live,targets[:]) or_return
     for target in w.live {walk(w,target,-1,0) or_return}
+    for address in w.chunks {
+        if _,stored:=mark(w,address);!stored {w.result.incomplete=true}
+    }
     own:=state.writer.id
     reclaim:=w.reclaim && own!=({})
     for l,i in g.locations {
@@ -512,13 +520,22 @@ sweep_compact :: proc(w:^Sweep) -> Error {
         if w.marks_table[i] {live[pack]+=i64(l.stored);copies[pack]+=copy_bytes(l)}
     }
     for bytes in live {w.result.bytes_live+=bytes}
+    // What a store with a lender still keeps itself is written again to give it.
+    own:=make([]bool,count,context.temp_allocator)
+    defer delete(own,context.temp_allocator)
+    if state.lender.put!=nil {
+        for l in g.locations {own[g.map_pack[l.pack]]||=lends_copy(s,g.map_pack[l.pack],l)}
+        for k,i in state.table.keys {
+            if l:=state.table.values[i];k!={} && int(l.pack)<count {own[l.pack]||=lends_copy(s,int(l.pack),l)}
+        }
+    }
     small:=0
     for &p,i in state.packs {
         if pack_foldable(&p) && total[i]<PACK_SMALL && live[i]==total[i] {small+=1}
     }
     for &p,i in state.packs {
         if !pack_foldable(&p) {continue}
-        w.compacted[i]=p.dead || live[i]*2<total[i] || total[i]==0 || (small>=2 && total[i]<PACK_SMALL) || (w.reclaim && live[i]<total[i])
+        w.compacted[i]=p.dead || live[i]*2<total[i] || total[i]==0 || (small>=2 && total[i]<PACK_SMALL) || (w.reclaim && live[i]<total[i]) || own[i]
         // A pack of the generation that holds nothing live goes before anything
         // is written, which frees space on a full volume: the generation keeps
         // its refs, and what it held is dead to every reader.
@@ -639,6 +656,20 @@ sweep_copy :: proc(w:^Sweep,address:Hash,pack:int,l:Location) -> Error {
     if e!=nil {return .Out_Of_Memory}
     defer delete(buffer,context.temp_allocator)
     bytes:=location_bytes_locked(s,pack,l,buffer) or_return
+    if s.state.lender.put!=nil && l.codec!=CODEC_LENT && l.raw>=LENT_MIN {
+        // A store that had its own copy gives it to the lender as it is written again.
+        c:=coder_locked(s) or_return
+        defer coder_give_locked(s,c)
+        raw,re:=make([]u8,l.raw,context.temp_allocator)
+        if re!=nil {return .Out_Of_Memory}
+        defer delete(raw,context.temp_allocator)
+        if frame_decode(c,l.codec,bytes,raw)==.None && address_of_bytes(raw)==address && lends(s,raw) {
+            payload:=lend(s,address,l.codec,bytes,raw) or_return
+            at:=l
+            at.codec=CODEC_LENT
+            return sweep_out_add(w,address,payload[:],at)
+        }
+    }
     return sweep_out_add(w,address,bytes,l)
 }
 

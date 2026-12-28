@@ -217,6 +217,7 @@ head_valid :: proc "contextless" (head:^Frame_Head) -> bool {
 sizes_valid :: proc "contextless" (codec:u8,stored,raw:u32) -> bool {
     if stored<1 || stored>CHUNK_MAX {return false}
     if codec==CODEC_NONE {return raw==stored}
+    if codec==CODEC_LENT {return stored==4 && raw>=LENT_MIN && raw<=CHUNK_MAX}
     return codec==CODEC_MDC3 && raw>stored && raw<=CHUNK_MAX
 }
 
@@ -542,6 +543,8 @@ commit_frame_locked :: proc(s:^Store,now:i64) -> Error {
     w:=&state.writer
     if w.frames==0 {return .None}
     foreign_flush_locked(s) or_return
+    // Before a frame says that a chunk is at the lender, it is there for good.
+    if state.lender.commit!=nil {state.lender.commit(state.lender.data) or_return}
     payload:=Commit_Payload{frames=w.frames,heads=w.heads,time=now}
     head:=Frame_Head{kind=.Commit,align=ALIGN_FRAME,stored=size_of(Commit_Payload),raw=size_of(Commit_Payload)}
     head_seal(&head)

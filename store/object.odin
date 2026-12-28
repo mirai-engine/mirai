@@ -302,8 +302,23 @@ put_chunk :: proc(p:^Put,address:Hash,bytes:[]u8) -> Error {
     }
     sync.mutex_unlock(&state.lock)
     if found {
-        if touch {return stage_frame(p.stage,.Touch,address,nil)}
-        return .None
+        if !touch {return .None}
+        if location.codec==CODEC_LENT { // it is touched there too
+            _=lend(s,address,CODEC_NONE,bytes,bytes) or_return
+        }
+        return stage_frame(p.stage,.Touch,address,nil)
+    }
+    if lends(s,bytes) {
+        codec,stored:=p.codec,p.stored
+        if codec==CODEC_NONE {
+            stored=bytes
+            if !p.plain {
+                if p.stage.coder==nil {p.stage.coder=coder_new(s) or_return}
+                codec,stored=frame_encode(p.stage.coder,bytes)
+            }
+        }
+        payload:=lend(s,address,codec,stored,bytes) or_return
+        return stage_frame(p.stage,.Chunk,address,payload[:],0,CODEC_LENT,len(bytes))
     }
     if p.codec!=CODEC_NONE {
         // What a peer sent encoded is kept so; it is a node only if it decoded to one.
@@ -364,7 +379,14 @@ chunk_stored :: proc(s:^Store,address:Hash) -> (bytes:int,found:bool) {
     if s==nil || s.state==nil {return}
     sync.mutex_lock(&s.state.lock)
     defer sync.mutex_unlock(&s.state.lock)
-    _,location:=lookup_locked(s,address) or_return
+    pack,location:=lookup_locked(s,address) or_return
+    if location.codec==CODEC_LENT {
+        buffer:[4]u8
+        size,e:=location_bytes_locked(s,pack,location,buffer[:])
+        if e!=.None || len(size)!=4 {return 0,false}
+        copy(buffer[:],size)
+        return int(transmute(u32le)buffer),true
+    }
     return int(location.stored),true
 }
 
@@ -482,6 +504,10 @@ chunk_read :: proc(s:^Store,address:Hash,buffer:[]u8) -> (bytes:[]u8,error:Error
     if s==nil || s.state==nil {return nil,.Invalid_Argument}
     stored,location,c:=chunk_locate(s,address,buffer,false) or_return
     if location.codec==CODEC_NONE {return stored,.None}
+    if location.codec==CODEC_LENT {
+        if len(buffer)<int(location.raw) {return nil,.Invalid_Argument}
+        return buffer[:location.raw],lent_read(s,address,buffer[:location.raw])
+    }
     defer coder_give(s,c)
     if len(buffer)<int(location.raw) {return nil,.Invalid_Argument}
     frame_decode(c,location.codec,stored,buffer[:location.raw]) or_return
@@ -492,6 +518,11 @@ chunk_read :: proc(s:^Store,address:Hash,buffer:[]u8) -> (bytes:[]u8,error:Error
 chunk_read_frame :: proc(s:^Store,address:Hash,buffer:[]u8) -> (bytes:[]u8,codec:u8,raw:int,error:Error) {
     if s==nil || s.state==nil {return nil,0,0,.Invalid_Argument}
     stored,location,_:=chunk_locate(s,address,buffer,true) or_return
+    if location.codec==CODEC_LENT {
+        l:=&s.state.lender
+        if l.read==nil {return nil,0,0,.Missing}
+        return l.read(l.data,address,buffer)
+    }
     return stored,location.codec,int(location.raw),.None
 }
 
@@ -515,7 +546,7 @@ chunk_locate :: proc(s:^Store,address:Hash,buffer:[]u8,keep_encoded:bool) -> (st
         location=found_location
         if !found {return nil,{},c,.Missing}
         into:=buffer
-        if location.codec!=CODEC_NONE && !keep_encoded {
+        if location.codec!=CODEC_NONE && location.codec!=CODEC_LENT && !keep_encoded {
             if c==nil {c=coder_locked(s) or_return}
             into=c.scratch
         }
