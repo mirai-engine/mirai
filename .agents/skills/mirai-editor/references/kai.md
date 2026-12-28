@@ -15,17 +15,18 @@ the editor's part: the Kai tab, the launcher's repositories and the `kai.*` meth
   allocate.
 - **Operations** flush the editor and snapshot first, then reload the open files that changed. Kai's
   undo and redo are of the repository, not of the document.
-- **BRANCHES** marks the [branch](../../mirai-kai/references/model.md#branches) the project is on
-  (its tab says `main @ <commit>`). A click switches branches with `kai.switch`. When local and
-  server branches share a name, `<name>@remote` selects the server tip. Use a bare branch name
-  with `kai.branch` and one action per call. Use `folder` with `new`, or `close` to end a workspace.
-  Set `remote` to true with `remove`, `protect` or `unprotect` to act on the server. Only remote
-  removal accepts `force`. The push button names the current branch and is off on no branch.
-  `kai.status` reports `branch` and `shared`, the server side of it.
+- **Changes** has the current branch picker and a menu for undo, redo, new branches, refresh
+  and discard. Picking a [branch](../../mirai-kai/references/model.md#branches) switches with
+  `kai.switch`. When local and server branches share a name, `<name>@remote` selects the server
+  tip. Use a bare branch name with `kai.branch` and one action per call. Use `folder` with `new`,
+  or `close` to end a workspace. Set `remote` to true with `remove`, `protect` or `unprotect` to
+  act on the server. Only remote removal accepts `force`. Push requires a branch. `kai.status`
+  reports `branch` and `shared`, the server side of it.
 - **Permissions.** An AI chat asks before `kai.branch`, as before every method that takes something
   away (`AI_DELETING_TOOLS`, `editor/ai_permissions.odin`), whatever the arguments.
-- A picked commit of the log offers Switch, Merge (`kai.merge`), Revert (`kai.revert`)
-  and Drop (`kai.drop`), and the last one Amend (`kai.commit` with `amend`).
+- **History** shows a graph with branch labels. Pick a commit for Switch, Merge (`kai.merge`),
+  Revert (`kai.revert`) and Drop (`kai.drop`). The latest commit also offers Amend
+  (`kai.commit` with `amend`).
 - Each file of CHANGES has a checkbox; unchecking some splits the commit (`kai.commit` with
   `files`).
 - **Game release** is there without a workspace too: Build (`release.build`) leaves local files,
@@ -44,18 +45,19 @@ the editor's part: the Kai tab, the launcher's repositories and the `kai.*` meth
 - **Sharing.** Account signs in ([accounts](../../mirai-kai/references/team.md#accounts)).
   `kai.push` creates a private personal project by default. The launcher lists personal, invited and
   team projects.
-- **Where things are.** The launcher's Teams shows every team of the machine; the project's Team,
-  only the linked one. Account creates an account, signs in, links and revokes devices, and is the
-  login of the machine in Kai. Friends joins matches by
-  code and always shows the network privacy warning first. One-time secrets show once with a copy
-  button.
+- **Where things are.** The launcher's Teams shows all teams. The project's Access shows its
+  team, personal owner and collaborators, or first push options for local workspaces.
+  Account handles sign-in, account creation and device access. Friends joins matches by code
+  and shows the network privacy warning first. One-time secrets appear once with a copy button.
 - **Projects** can pull, push, download, clean caches (keeping `.kai`) or move a project to
   the Trash after a snapshot; it refuses unsafe, open and engine paths.
-- **Automatic locks.** An edited file that no driver merges is locked once by itself. When the
-  server refuses because another holds it, the editor takes the edit back and names the holder: it
-  could not be pushed. The edit is recorded first, so Undo brings it back. Only an edit seen as
-  it was made goes; many files at once, or one written again within `KAI_UNDONE_QUIET`, is a tool's
-  work and stays with a warning.
+- **Automatic locks.** Each changed unmergeable file has its own lock result. A stale file
+  offers Update from main (`kai.pull` targeting `main`), even on a feature branch. Failed locks
+  retry on reconnect. A lock held by another member leaves external saves on disk. For an editor
+  write, choose Discard or Keep local copy once for that file. The server still enforces locks.
+  Restore and revert release this device's lock when the file matches its merge base with remote
+  `main`. A committed branch change therefore keeps its lock. The Content Browser shows cached
+  lock badges and offers Lock file or Release lock in the context menu for unmergeable files.
 - Builds and imports use the team's shared cache when the project is linked.
 
 ## Conflicts

@@ -14,6 +14,7 @@ import "mirai:std/subprocess"
 Api_Release_Params :: struct {
     server:string `mirai:"optional,label=Pinned host:port#key. Defaults to the last server, MIRAI_KAI_SERVER or the official server"`,
     visibility:string `mirai:"optional,label=Publish as public or private. Private on first publish unless requested"`,
+    mode:string `mirai:"optional,label=Build mode: dev or release. Defaults to release for public and dev for private"`,
     target:string `mirai:"optional,label=Build all or a comma-separated list of desktop targets"`,
     shipped:string `mirai:"optional,label=Publish a previously shipped directory instead of building"`,
     additional:[online.Release_Target]string `mirai:"optional,label=Extra shipped directories in Linux, Windows and macOS order"`,
@@ -26,7 +27,7 @@ Api_Release_Params :: struct {
 }
 
 Api_Release_Result :: struct {
-    game_id,release_id,visibility,action,server:string,
+    game_id,release_id,visibility,mode,action,server:string,
     can_play,update_needed:bool,
     releases:[]string,
     installed_dir,saves_dir,publisher,build_dir:string,
@@ -97,20 +98,26 @@ api_release :: proc(s:^Session,call:^api.Call) {
             return
         }
     }
+    if p.mode!="" && p.mode!="dev" && p.mode!="release" {
+        api.call_fail(call,api.INVALID_PARAMS,"mode must be dev or release")
+        return
+    }
     a:=context.temp_allocator
     tool:=project.path(s.engine_root,"bin","mirai"+project.EXECUTABLE_SUFFIX,allocator=a)
     command:=make([dynamic]string,a)
     if verb=="build" {
-        if p^!=(Api_Release_Params{target=p.target}) {
-            api.call_fail(call,api.INVALID_PARAMS,"release.build only accepts target")
+        if p^!=(Api_Release_Params{target=p.target,mode=p.mode}) {
+            api.call_fail(call,api.INVALID_PARAMS,"release.build only accepts target and mode")
             return
         }
         append(&command,tool,"build","game",s.project_root)
         if p.target=="" {append(&command,"--target","all")}
+        if p.mode=="release" {append(&command,"--release")}
     } else {
         append(&command,tool,"release",verb)
         if verb=="rollback" {append(&command,p.release)}
         append(&command,"--project",s.project_root)
+        if verb=="publish" && p.mode!="" {append(&command,p.mode=="release"?"--release":"--dev")}
     }
     if s.store.root!="" {append(&command,"--store",s.store.root)}
     if p.server!="" {append(&command,"--server",p.server)}

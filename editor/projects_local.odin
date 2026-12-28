@@ -217,7 +217,8 @@ projects_row_menu :: proc(s:^Session) {
                     small,muted:=ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted")
                     if row.kai[0]!=0 {
                         ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),muted,14)
-                        ui.label(ctx,base.text_get(p.rows[index].kai[:]),small,muted,0,fade=true)
+                        branch:=base.text_get(p.rows[index].kai[:])
+                        ui.label(ctx,kai_hex_id(branch)?"No branch":branch,small,muted,0,fade=true)
                     } else {ui.spacer(ctx)}
                     if row.has_size {ui.label(ctx,base.text_get(p.rows[index].size[:]),small,muted)}
                 }
@@ -229,6 +230,11 @@ projects_row_menu :: proc(s:^Session) {
         ui.menu_separator(ctx)
         if !row.missing && ui.menu_item(ctx,ui.id(ctx,"open"),"Open",{icon=.Play,disabled=busy}) {
             if message:=projects_open(s,folder);message!="" {notify(s,message)}
+        }
+        if !row.missing && row.kai[0]!=0 && row.sync==.Unlinked &&
+            ui.menu_item(ctx,ui.id(ctx,"share"),"Push to Kai…",
+                {icon=ui.icon_user(u8(User_Icon.Up)),disabled=busy}) {
+            base.text_set(p.sharing[:],folder)
         }
         if !row.missing && ui.menu_item(ctx,ui.id(ctx,"clean"),"Clean build cache",{icon=.Refresh,disabled=busy}) {
             if message:=projects_cache_clean(s,folder);message!="" {notify(s,message)} else {notify(s,fmt.tprintf("The build cache of %s was removed: its next opening builds it again",base.text_get(row.name[:])))}
@@ -280,6 +286,41 @@ projects_remove_build :: proc(s:^Session) {
             there:=strings.clone(folder,context.temp_allocator)
             p.removing=nil
             if message:=projects_remove_local(s,there);message!="" {notify(s,message)} else {notify(s,fmt.tprintf("%s moved to the Trash",filepath.base(there)))}
+        }
+    }
+}
+
+projects_share_build :: proc(s:^Session) {
+    p,ctx:=s.projects,s.gui.ctx
+    folder:=base.text_get(p.sharing[:])
+    if folder=="" {return}
+    i:=projects_find(p,folder)
+    if i<0 || p.rows[i].sync!=.Unlinked || s.kai==nil || s.kai.team==nil {
+        p.sharing={}
+        return
+    }
+    closed:=false
+    defer if closed {p.sharing={}}
+    if ui.modal(ctx,shell_id(s.gui,"projects_share"),{width=420,padding=16,gap=12,close=&closed}) {
+        t:=s.kai.team
+        name:=base.text_get(p.rows[i].name[:])
+        text:[256]u8
+        ui.label(ctx,fmt.bprintf(text[:],"Push %s to Kai?",name),ui.metric(ctx,"font_heading"),
+            ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
+        signed:=t.machine.user_id!={}
+        kai_line(ctx,signed?"Create a private personal repository and push the current branch.":
+            "Sign in to Kai before sharing this project.")
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_x=.End}) {
+            if launcher_button(ctx,shell_id(s.gui,"share_cancel"),{label="Cancel",variant="field"}).clicked {
+                closed=true
+            }
+            label:[vcs.NAME_MAX+16]u8
+            if launcher_button(ctx,shell_id(s.gui,"share_push"),{variant="accent",
+                disabled=kai_job_busy(&t.job),
+                label=signed?fmt.bprintf(label[:],"Push to @%s",t.machine.handle):"Sign in"}).clicked {
+                if signed {kai_launcher_push(s,folder)} else {projects_view_set(s,.Account)}
+                closed=true
+            }
         }
     }
 }

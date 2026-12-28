@@ -58,7 +58,14 @@ projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
     switch sync.atomic_load(&j.state) {
     case .Done:
         if j.kind==.Clone {return fmt.tprintf("%s is ready to open",string(j.name[:j.name_length]))}
-        if j.kind==.Push_Folder {return "Changes pushed to the team"}
+        if j.kind==.Push_Folder {
+            p:=s.projects
+            if i:=projects_find(p,string(j.folder[:j.folder_length]));i>=0 {
+                owner:=base.text_get(p.rows[i].team_name[:])
+                if owner!="" {return fmt.tprintf("Changes pushed to %s",owner)}
+            }
+            return "Changes pushed to Kai"
+        }
         if j.conflicts>0 {
             return j.offline?"Offline. Open the project to resolve conflicts in your local copy.":
                              "Open the project to resolve conflicts in the downloaded changes."
@@ -67,9 +74,9 @@ projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
         return "Project is up to date"
     case .Failed:
         switch j.reason {
-        case .Stale: return "Pull the latest team changes before pushing."
-        case .Offline: return "Can't reach the team. Check your connection and try again."
-        case .Unauthorized: return "This device needs access. Contact a team administrator."
+        case .Stale: return "Pull the latest changes before pushing."
+        case .Offline: return "Can't reach Kai. Check your connection and try again."
+        case .Unauthorized: return "This device needs access. Contact the repository owner."
         case .Conflicts: return "Open the project to resolve conflicts before pushing."
         case .None,.Locked,.Other:
         }
@@ -128,7 +135,7 @@ projects_unpulled_count :: proc(s:^Session) -> int {
 
 // Pull of a repository into the folder of the location, or Open once it is
 // pulled there; disabled, it says why on hover.
-kai_repo_pull_button :: proc(s:^Session,x:^ka.Repo_View,id:ui.Id,height:f32) {
+kai_repo_pull_button :: proc(s:^Session,x:^ka.Repo_View,id:ui.Id,height:f32,cover:=false) {
     ctx:=s.gui.ctx
     if row:=projects_repository_local(s,x);row!=nil {
         folder:=base.text_get(row.path[:])
@@ -147,7 +154,14 @@ kai_repo_pull_button :: proc(s:^Session,x:^ka.Repo_View,id:ui.Id,height:f32) {
     case s.projects!=nil && (projects_opening(s.projects) || s.projects.next): why="A project is opening"
     }
     tip:=why if why!="" else fmt.tprintf("Download to %s",folder)
-    if launcher_icon_button(ctx,id,.Import,"Download",size=height,tip=tip,disabled=why!="").clicked {
+    clicked:=false
+    if cover {
+        clicked=launcher_button(ctx,id,{label="Download",icon=.Import,height=height,variant="field",
+            tip=tip,disabled=why!=""}).clicked
+    } else {
+        clicked=launcher_icon_button(ctx,id,.Import,"Download",size=height,tip=tip,disabled=why!="").clicked
+    }
+    if clicked {
         kai_ask(s,"kai.clone",`{{"repository":%s,"folder":%s}}`,kai_quote(ka.hex(x.id[:])),kai_quote(folder))
     }
 }
@@ -160,10 +174,13 @@ projects_repository_card :: proc(s:^Session,owner:string,x:^ka.Repo_View,offline
     pulling:=projects_pulling(t,x)
     running,failed:=pulling && kai_job_busy(j),pulling && !kai_job_busy(j)
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding={0,0,0,5}}) {
-        launcher_cover(ctx,1.7,1,{},.Cube,fluid=true)
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,aspect=1.7,radius=8,fill=LAUNCHER_CARD,
+            stroke=LAUNCHER_LINE,stroke_width=1,align_x=.Center,align_y=.Center}) {
+            if running {ui.icon(ctx,.Import,LAUNCHER_DIM,28)}
+            else {kai_repo_pull_button(s,x,ui.id(ctx,"repository_pull"),32,cover=true)}
+        }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(29),align_y=.Center,padding={0,9,0,0}}) {
             projects_card_title(ctx,x.name)
-            if !running {kai_repo_pull_button(s,x,ui.id(ctx,"repository_pull"),28)}
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(pulling?28:23),align_y=.Center,gap=7}) {
             if running {

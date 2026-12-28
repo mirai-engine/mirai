@@ -103,24 +103,21 @@ locked_why :: proc(t:^remote.Machine,se:^remote.Session,l:remote.Link) {
     }
 }
 
-// The address the file path has where the working copy stands on main
-// (zero: none): in main when the working copy comes from it, else in where
-// the two meet; zero when this machine does not hold main, which a lock of a
-// file main has refuses as Stale. The caller brought main's history.
-@(private)
-lock_base :: proc(s:^store.Store,g:^vcs.Graph_Index,working,main:vcs.Revision,path:string) -> store.Hash {
-    if main=={} {return {}}
-    if vcs.graph_extend(g,s,{working,main})!=.None {return {}}
+// Both acquisition and release compare against the same ancestor of remote main.
+// An unreadable tree must never count as a missing file when releasing a lock.
+lock_base :: proc(s:^store.Store,g:^vcs.Graph_Index,working,main:vcs.Revision,
+                  path:string) -> (address:store.Hash,known:bool) {
+    if main=={} || vcs.graph_extend(g,s,{working,main})!=.None {return}
     stand:=main
     if !vcs.graph_is_ancestor(g,main,working) {
         bases:=make([dynamic]vcs.Revision,context.temp_allocator)
-        if vcs.graph_merge_bases(g,working,main,&bases)!=.None || len(bases)==0 {return {}}
+        if vcs.graph_merge_bases(g,working,main,&bases)!=.None || len(bases)==0 {return}
         stand=bases[0]
     }
     c,e:=vcs.commit_get(s,stand,context.temp_allocator)
-    if e!=.None {return {}}
-    entry,_:=vcs.tree_entry(s,c.tree,path)
-    return entry.address
+    if e!=.None {return}
+    entry,err:=vcs.tree_entry(s,c.tree,path)
+    return entry.address,err==.None
 }
 
 // Takes the lock of a file of repo at working, or leaves it this device's, on
@@ -136,7 +133,7 @@ lock_at :: proc(s:^store.Store,repo:vcs.Repo_Id,working:vcs.Revision,t:^remote.M
     main:=authority.refs_branch(&refs,vcs.BRANCH_DEFAULT)
     g:vcs.Graph_Index
     vcs.graph_init(&g,context.temp_allocator)
-    base:=lock_base(s,&g,working,main,path)
+    base,_:=lock_base(s,&g,working,main,path)
     e:=remote.lock_set(&se,l.repo,path,base,force)
     if e==.Locked {
         locked_why(t,&se,l)

@@ -200,10 +200,12 @@ User_Icon :: enum u8 {
     Pin,Pin_Filled, // a thumbtack: what keeps a chip of the composer, and the same when it keeps one
     Cut,           // scissors
     Paste,         // a clipboard
-    Lock,          // a padlock: a file of the team someone holds
+    Lock,Unlock,Kai_Graph,
     Profiler,      // a pulse: the times of the frames
     Windows,Linux,MacOS,
     Account,Teams,Compass,Gamepad,More,Block,Laptop,Mail,Folder_Outline,
+    Sort,          // lines that shorten beside an arrow down
+    Slash,         // a diagonal over an icon: what it names is left out
 }
 
 DRAWING_CAPACITY :: 16 // areas plugins draw in one frame
@@ -497,11 +499,10 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         ui.draw_polyline(ctx,prompt[:],1.3*s,color)
         ui.draw_line(ctx,c+{0,4.67*s},c+{5.33*s,4.67*s},1.3*s,color)
     case .Tree:
-        for box in ([3][2]f32{{-2,-6.67},{-6.67,2.67},{2.67,2.67}}) {ui.draw_rounded_stroke(ctx,{c.x+box.x*s,c.y+box.y*s,4*s,4*s},0.67*s,1.3*s,color)}
-        branch:=[6][2]f32{{-4.67,2.67},{-4.67,0.67},{-4,0},{4,0},{4.67,0.67},{4.67,2.67}}
-        for &p in branch {p=c+p*s}
-        ui.draw_polyline(ctx,branch[:],1.3*s,color)
-        ui.draw_line(ctx,c,c+{0,-2.67*s},1.3*s,color)
+        stem:=[3][2]f32{c+{-5.33*s,-5.33*s},c+{-5.33*s,4*s},c+{-0.67*s,4*s}}
+        ui.draw_polyline(ctx,stem[:],1.2*s,color)
+        ui.draw_line(ctx,c+{-5.33*s,-2.67*s},c+{-0.67*s,-2.67*s},1.2*s,color)
+        for y in ([2]f32{-4.67,2}) {ui.draw_rounded_stroke(ctx,{c.x-0.67*s,c.y+y*s,5.33*s,4*s},0.67*s,1.2*s,color)}
     case .Windows:
         for x in ([2]f32{-6.5,0.7}) {
             for y in ([2]f32{-6.5,0.7}) {
@@ -526,6 +527,15 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         }
         ui.draw_circle(ctx,c+{6*s,-0.3*s},2.5*s,ui.tone(ctx,"raised"))
         ui.draw_line(ctx,c+{0,-4.7*s},c+{2.4*s,-6.9*s},1.9*s,color)
+    case .Sort:
+        for width,i in ([3]f32{7.5,5,2.5}) {
+            y:=(f32(i)-1)*4*s
+            ui.draw_line(ctx,c+{-6.5*s,y},c+{(-6.5+width)*s,y},1.3*s,color)
+        }
+        ui.draw_line(ctx,c+{4.5*s,-5.5*s},c+{4.5*s,5.5*s},1.3*s,color)
+        ui.draw_polyline(ctx,([][2]f32{c+{2.2*s,3.2*s},c+{4.5*s,5.5*s},c+{6.8*s,3.2*s}}),1.3*s,color)
+    case .Slash:
+        ui.draw_line(ctx,c+{-6.5*s,4.5*s},c+{6.5*s,-4.5*s},1.4*s,color)
     case .Down:
         ui.draw_line(ctx,c+{0,-6*s},c+{0,6*s},1.5,color)
         ui.draw_line(ctx,c+{-4.5*s,1.5*s},c+{0,6*s},1.5,color)
@@ -567,7 +577,9 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
     case .Paste:
         ui.draw_rounded_stroke(ctx,{c.x-5*s,c.y-4.67*s,10*s,11.33*s},1.33*s,1.3*s,color)
         ui.draw_rounded_stroke(ctx,{c.x-2.67*s,c.y-6.67*s,5.33*s,3.33*s},0.67*s,1.3*s,color)
-    case .Lock:
+    case .Kai_Graph:
+        if rail,ok:=ui.draw_value(node,Kai_Rail);ok {kai_graph_draw(ctx,rect,rail)}
+    case .Lock,.Unlock:
         ui.draw_rounded_stroke(ctx,{c.x-4.5*s,c.y-1*s,9*s,7.5*s},1.2*s,1.3*s,color)
         shackle:[7][2]f32
         for &point,i in shackle {
@@ -576,7 +588,10 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         }
         ui.draw_polyline(ctx,shackle[:],1.3*s,color)
         ui.draw_line(ctx,c+[2]f32{-2.8,-3.6}*s,c+[2]f32{-2.8,-1}*s,1.3*s,color)
-        ui.draw_line(ctx,c+[2]f32{2.8,-3.6}*s,c+[2]f32{2.8,-1}*s,1.3*s,color)
+        if User_Icon(kind)==.Lock {
+            ui.draw_line(ctx,c+[2]f32{2.8,-3.6}*s,c+[2]f32{2.8,-1}*s,1.3*s,color)
+        }
+        ui.draw_line(ctx,c+[2]f32{0,2}*s,c+[2]f32{0,3.5}*s,1.3*s,color)
     case .Profiler:
         pulse:=[6][2]f32{{-6.33,0.33},{-3.67,0.33},{-2,-4.33},{1,4.67},{2.67,0.33},{6.33,0.33}}
         for &p in pulse {p=c+p*s}
@@ -586,9 +601,9 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         for &p in chevron {p=c+p*s}
         ui.draw_polyline(ctx,chevron[:],1.5*s,color)
     case .Branch:
-        for ring in ([3][2]f32{{-4,-4.67},{-4,4.67},{4,-2.67}}) {ui.draw_ring(ctx,c+ring*s,1.6*s,1.2*s,color)}
-        ui.draw_line(ctx,c+{-4*s,-3*s},c+{-4*s,3*s},1.2*s,color)
-        curve:=[4][2]f32{{4,-1},{3.6,0.8},{1.2,1.8},{-3,3.4}}
+        for ring in ([3][2]f32{{-3.33,-4.33},{-3.33,4.33},{3.33,-3}}) {ui.draw_ring(ctx,c+ring*s,1.67*s,1.2*s,color)}
+        ui.draw_line(ctx,c+{-3.33*s,-2.67*s},c+{-3.33*s,2.67*s},1.2*s,color)
+        curve:=[9][2]f32{{3.33,-1.33},{3.04,-0.45},{2.29,0.17},{1.22,0.51},{0,0.67},{-1.22,0.83},{-2.29,1.17},{-3.04,1.79},{-3.33,2.67}}
         for &p in curve {p=c+p*s}
         ui.draw_polyline(ctx,curve[:],1.2*s,color)
     case .Unlink:
@@ -790,7 +805,8 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
                     case .Editor: content_settings_button(s,shell_id(g,"library_settings"),PANEL_HEADER)
                     case .Content:
                         content_create_button(s,shell_id(g,"content_create_open"),PANEL_HEADER)
-                        content_settings_button(s,shell_id(g,"content_settings_open"),PANEL_HEADER)
+                        content_sort_button(s,shell_id(g,"content_sort_open"),PANEL_HEADER)
+                        content_settings_button(s,shell_id(g,"content_settings_open"),PANEL_HEADER,content_view=true)
                     case .Profiler: profiler_header_state(s)
                     }
                 }
@@ -1728,7 +1744,7 @@ modal_build :: proc(s:^Session) {
     g:=s.gui
     ctx:=g.ctx
     switch g.modal {
-    case .None:
+    case .None: kai_guard_build(s)
     case .Confirm:
         if ui.modal(ctx,shell_id(g,"confirm"),{width=380}) {
             working,waiting:=ai_working_count(s),ai_review_waiting_count(s)

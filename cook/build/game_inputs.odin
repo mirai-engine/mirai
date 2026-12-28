@@ -260,7 +260,7 @@ game_receipt_write :: proc(folder,inputs:string,target:online.Release_Target,opt
 
 // Validate the bytes being signed, including platforms supplied by another machine.
 game_archive_check :: proc(archive:string,tree:blake3.Hash,entry,game_id,inputs:string,
-                           target:online.Release_Target,public:bool,mode:^bool=nil) -> string {
+                           target:online.Release_Target,mode:^bool=nil) -> string {
     proof:Game_Proof
     if err:=release_archive_read(archive,tree,online.RELEASE_BYTES_MAX,1000000,proof=&proof);err!=.None {
         return fmt.tprintf("Invalid game archive: %v",err)
@@ -281,7 +281,6 @@ game_archive_check :: proc(archive:string,tree:blake3.Hash,entry,game_id,inputs:
     if len(fields)!=5 {return "Invalid build receipt"}
     optimized:=fields[3]=="true"
     if mode!=nil {mode^=optimized}
-    if public && !optimized {return "Public builds require mirai build game --release"}
     if proof.receipt!=game_receipt(inputs,target,optimized,blake3.final(&proof.hash)) {
         return "Build target, engine version, project inputs or shipped files changed. Rebuild the game"
     }

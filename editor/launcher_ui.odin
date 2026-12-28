@@ -28,9 +28,12 @@ LAUNCHER_RING   :: ui.Color{0x35,0x3a,0x4a,255}
 LAUNCHER_HOVER  :: ui.Color{0x31,0x35,0x46,255}
 LAUNCHER_BODY   :: ui.Color{0xc3,0xc8,0xd9,255}
 LAUNCHER_ONLINE :: ui.Color{0x68,0xd5,0xa3,255}
+LAUNCHER_LINK   :: ui.Color{0xc4,0xb5,0xfd,255}
+LAUNCHER_DISABLED :: ui.Color{0x32,0x34,0x42,255}
 
 @(private)
-launcher_button :: proc(ctx:^ui.Context,id:ui.Id,b:ui.Button) -> ui.Interaction {
+launcher_button :: proc(ctx:^ui.Context,id:ui.Id,b:ui.Button,font:=u8(ui.FONT_REGULAR),
+                        color:ui.Color={}) -> ui.Interaction {
     b:=b
     if b.variant=="" {b.variant="ghost"}
     if b.size==0 {b.size=13}
@@ -39,9 +42,10 @@ launcher_button :: proc(ctx:^ui.Context,id:ui.Id,b:ui.Button) -> ui.Interaction 
     if b.padding==0 && b.label!="" {b.padding=13}
     states:=ui.widget_states(ctx,id,b.active,b.disabled)
     look:=ui.sheet_look(ctx,"button",b.variant,states)
-    look.radius,look.text.font=ui.padding_all(7),ui.FONT_REGULAR
+    look.radius,look.text.font=ui.padding_all(7),font
     look.text.letter_spacing=0.01
     if .Disabled not_in states {
+        if color!={} {look.text.color=color}
         if b.variant=="field" {
             look.fill=.Hovered in states?LAUNCHER_HOVER:LAUNCHER_FIELD
             look.stroke,look.stroke_width=ui.color_alpha(ui.WHITE,16),1
@@ -53,6 +57,18 @@ launcher_button :: proc(ctx:^ui.Context,id:ui.Id,b:ui.Button) -> ui.Interaction 
     }
     b.look=&look
     return ui.button(ctx,id,b)
+}
+
+@(private)
+launcher_primary :: proc(ctx:^ui.Context,id:ui.Id,label:string,icon:ui.Icon=.None,
+                         disabled:=false) -> bool {
+    states:=ui.widget_states(ctx,id,false,disabled)
+    look:=ui.sheet_look(ctx,"button","accent",states)
+    look.radius,look.text.font=ui.padding_all(7),ui.FONT_SEMIBOLD
+    if .Disabled in states {look.fill,look.text.color=LAUNCHER_DISABLED,LAUNCHER_DIM}
+    layout:=ui.Layout{width=ui.GROW,height=ui.fixed(40),gap=8,align_x=.Center,align_y=.Center}
+    return ui.button(ctx,id,{label=label,icon=icon,icon_after=true,size=14,disabled=disabled,
+                      look=&look,layout=&layout,holds=true}).clicked
 }
 
 @(private)
@@ -214,13 +230,13 @@ launcher_team_icon :: proc(ctx:^ui.Context) {
 
 @(private)
 launcher_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:=false,image:ui.Quad={},
-                      online:=false) {
+                      online:=false,fill:ui.Color={},ink:=LAUNCHER_AVATAR) {
     if image.kind!=.Solid || name=="" || missing {
         launcher_cover(ctx,side,side,missing?ui.Quad{}:image,ui.icon_user(u8(User_Icon.Folder_Outline)))
         return
     }
     if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),align_x=.Center,align_y=.Center,
-       stroke=LAUNCHER_RING,stroke_width=1,radius=side/2}) {
+       fill=fill,stroke=LAUNCHER_RING,stroke_width=fill=={}?1:0,radius=side/2}) {
         initials:=ui.text_reserve(ctx,8)
         length,count:=0,0
         start:=true
@@ -233,7 +249,7 @@ launcher_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:=false,image:
             if count==2 {break}
             start=false
         }
-        ui.label(ctx,ui.text_commit(ctx,string(initials[:length])),min(24,side*0.34),LAUNCHER_AVATAR,
+        ui.label(ctx,ui.text_commit(ctx,string(initials[:length])),min(24,side*0.34),ink,
                  font=ui.FONT_SEMIBOLD)
         if online {
             if ui.box(ctx,{width=ui.fixed(12),height=ui.fixed(12),radius=6,

@@ -132,16 +132,16 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     testing.expect(t,changed.action=="Update Game" && v.changed && v.can_play)
     testing.expect(t,os.write_entire_file(bin,"v2")==nil)
     testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner,s.engine_root),
-                                               build.release_target(),true))
+                                               build.release_target(),false))
     second:=request(t,&s,v,"release.publish",{shipped=ship,visibility="public",drop_targets=true})
-    testing.expect(t,v.public && !v.changed && second.game_id==first.game_id)
+    testing.expect(t,v.public && !v.optimized && second.mode=="dev" && !v.changed && second.game_id==first.game_id)
     listed:=request(t,&s,v,"release.list")
     testing.expect(t,len(listed.releases)==2 && v.count==1)
     played:=request(t,&s,v,"release.play",{release=first.release_id,no_launch=true,
         install_root=project.path(root,"installs",allocator=a)})
     testing.expect(t,played.release_id==first.release_id && base.text_get(v.current[:])==second.release_id)
     back:=request(t,&s,v,"release.rollback",{release=first.release_id})
-    testing.expect(t,back.release_id==first.release_id && v.changed && v.can_play && !v.public)
+    testing.expect(t,back.release_id==first.release_id && v.changed && v.can_play && !v.public && v.optimized)
 }
 
 @(test)

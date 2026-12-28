@@ -13,7 +13,6 @@ import "mirai:core"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
-import "mirai:platform"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
@@ -387,6 +386,7 @@ kai_panel_frame :: proc(s:^Session,input:ui.Input) -> ui.Frame {
     if ui.box(ctx,{width=ui.fixed(KAI_TAB),height=ui.fixed(860),direction=.Column,gap=6}) {
         kai_panel_build(s)
     }
+    kai_guard_build(s)
     return ui.frame_end(ctx)
 }
 
@@ -788,8 +788,7 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
 // team and Join live in the launcher); the launcher's cards drill
 // into a team with its members, a role selector and a remove button for
 // another member, and Invite; an invite shows once in a read-only field with
-// a compact clipboard button. BRANCHES offers New branch with no move
-// arrow; LOG offers Switch when an older commit expands, with no '+'.
+// a compact clipboard button. History offers New branch and per-commit actions.
 @(test)
 editor_kai_team_view_shows_the_team_and_its_controls :: proc(t:^testing.T) {
     sv:hub.Server
@@ -805,7 +804,7 @@ editor_kai_team_view_shows_the_team_and_its_controls :: proc(t:^testing.T) {
     defer test_commands_close(s)
     testing.expect_value(t,kai_enable(s),"")
     if !testing.expect(t,kai_workspace(s)!=nil) {return}
-    s.kai.state.tab=.Team
+    s.kai.state.tab=.Access
     kai_team_open(s)
     fields:=&s.kai.team.fields
     fields.name_length=copy(fields.name[:],"ana")
@@ -984,17 +983,30 @@ editor_kai_team_view_shows_the_team_and_its_controls :: proc(t:^testing.T) {
     testing.expect_value(t,string(kai_team.secret[:kai_team.secret_length]),invite)
     kai_panel_stable(t,s,"Team with an invite")
 
-    // Changes tab: Up to date button disabled when clean + @- == main, no move arrow on shared branches,
-    // no '+' on LOG rows, Switch appears when an older commit expands, and New branch works in BRANCHES.
+    // A clean main disables Push. Branches stay in the picker and commit actions in History.
     s.kai.state.tab=.Changes
     kai_panel_still(t,s)
     kai_panel_stable(t,s,"Changes")
     api_state(s).commands.asked_count=0
     kai_panel_click(t,s,ui.id(&ctx,"kai_push",0))
     testing.expect_value(t,api_state(s).commands.asked_count,0)
+    if !kai_panel_click(t,s,ui.id(&ctx,"kai_more")) {return}
+    kai_panel_still(t,s)
+    for action in ([5]string{"kai_undo","kai_redo","kai_new","kai_refresh","kai_discard_all"}) {
+        _,present:=ui.widget_rect(&ctx,ui.id(&ctx,action))
+        testing.expect(t,present,action)
+    }
+    ui.popup_close(&ctx)
+    if !kai_panel_click(t,s,ui.id(&ctx,"kai_branch_select")) {return}
+    kai_panel_still(t,s)
     _,has_shared_row:=ui.widget_rect(&ctx,kai_row_id(&ctx,{{"shared",0}},"row"))
     _,has_shared_move:=ui.widget_rect(&ctx,kai_row_id(&ctx,{{"shared",0}},"move"))
     testing.expect(t,has_shared_row && !has_shared_move,"shared branch has no move arrow")
+    ui.popup_close(&ctx)
+    if !kai_panel_click(t,s,ui.id(&ctx,"kai_tab",int(Kai_Tab.History))) {return}
+    kai_panel_still(t,s)
+    _,branch_list:=ui.widget_rect(&ctx,kai_row_id(&ctx,{{"branch",0}},"row"))
+    testing.expect(t,!branch_list && s.kai.state.view.rows[0].working)
     _,has_log_plus:=ui.widget_rect(&ctx,kai_row_id(&ctx,{{"commit",1}},"new"))
     testing.expect(t,!has_log_plus,"log rows have no '+' button")
     if !kai_panel_click(t,s,kai_row_id(&ctx,{{"commit",1}},"row")) {return}
@@ -1036,10 +1048,14 @@ editor_kai_team_view_shows_the_team_and_its_controls :: proc(t:^testing.T) {
     for b in s.kai.state.view.branches {has_exp||=b.name=="exp" && b.current && b.commit!=""}
     testing.expect(t,!s.kai.state.branch_adding && has_exp,"New branch makes a branch at the current commit and goes onto it")
     kai_panel_stable(t,s,"Changes after branch")
+    kai_tab_set(s,.Changes)
+    kai_panel_still(t,s)
+    if !kai_panel_click(t,s,ui.id(&ctx,"kai_branch_select")) {return}
+    kai_panel_still(t,s)
     for b,i in s.kai.state.view.branches {
         if b.name=="main" && !kai_panel_click(t,s,kai_row_id(&ctx,{{"branch",i}},"row")) {return}
     }
-    testing.expect(t,s.kai.state.view.branch=="main" && strings.has_prefix(s.kai.state.view.title,"main @ "),"a click on a branch goes onto it")
+    testing.expect(t,s.kai.state.view.branch=="main","a click on a branch goes onto it")
     call,_=kai_call(s,api_kai_merge,&Api_Kai_Merge_Params{from="exp"},Api_Kai_Job)
     if !kai_ok(t,call,"merge") {return}
     merged:=kai_job_wait(s)
@@ -1192,6 +1208,10 @@ editor_kai_tells_a_branch_of_the_team_from_one_of_this_machine :: proc(t:^testin
     asked :: proc(t:^testing.T,s:^Session,scope:string,index:int,button:string) -> (method,params:string) {
         api_state(s).commands.asked_count=0
         ctx:=s.gui.ctx
+        if !ui.popup_is_open(ctx,ui.id(ctx,"kai_branches")) {
+            if !kai_panel_click(t,s,ui.id(ctx,"kai_branch_select")) {return}
+            kai_panel_still(t,s)
+        }
         rect,_:=ui.widget_rect(ctx,kai_row_id(ctx,{{scope,index}},"row"))
         for _ in 0..<2 {kai_panel_still(t,s,{size={900,900},pointer=ui.rect_center(rect)})}
         if button!="row" {kai_panel_stable_at(t,s,ui.rect_center(rect),button)}
@@ -1283,12 +1303,9 @@ kai_panel_stable_at :: proc(t:^testing.T,s:^Session,at:[2]f32,what:string,loc:=#
     testing.expectf(t,heap.total_allocation_count==0,"%s: a frame on a row allocates nothing (%d)",what,heap.total_allocation_count,loc=loc)
 }
 
-// An edit of a file no driver merges whose lock another device holds is
-// undone, and the user told who holds it, once the files are quiet: that file
-// alone goes back, nothing asks its lock again, and Undo brings the edit
-// back, which then stays.
+// A refused lock never restores a file without a choice, including a later external save.
 @(test)
-editor_kai_undoes_an_edit_whose_lock_is_refused :: proc(t:^testing.T) {
+editor_kai_preserves_edits_when_locks_are_refused :: proc(t:^testing.T) {
     sv:hub.Server
     if !kai_server_open(t,&sv,"kai-lock-refused-server") {return}
     defer hub.server_stop(&sv)
@@ -1335,7 +1352,7 @@ editor_kai_undoes_an_edit_whose_lock_is_refused :: proc(t:^testing.T) {
         }
     }
 
-    // The edit of art.bin is refused while another file is still changing: the user knows, and nothing is undone yet.
+    // A second file changing never allows an automatic restore.
     kai_write(t,s,fmt.tprintf("%s/mine.bin",k.root),transmute([]u8)string(EDIT))
     kai_request_wait(s)
     kai_write(t,s,fmt.tprintf("%s/art.bin",k.root),transmute([]u8)string(EDIT))
@@ -1345,54 +1362,136 @@ editor_kai_undoes_an_edit_whose_lock_is_refused :: proc(t:^testing.T) {
     testing.expect_value(t,toast(s),"art.bin is locked by bob@pc")
     testing.expect_value(t,content(k,"art.bin"),EDIT)
 
-    // Quiet, that edit goes and the others stay.
     s.kai.state.touched_at-=2*KAI_QUIET
     kai_poll(s);kai_poll(s)
-    testing.expect_value(t,toast(s),"art.bin is locked by bob@pc: edit undone")
-    testing.expect_value(t,content(k,"art.bin"),FIRST)
+    testing.expect_value(t,content(k,"art.bin"),EDIT)
     testing.expect_value(t,content(k,"mine.bin"),EDIT)
     testing.expect_value(t,content(k,"old.bin"),"\x00before")
-    testing.expect(t,len(s.kai.state.refusals)==0)
-    kai_touched(s,fmt.tprintf("%s/art.bin",k.root))
-    s.kai.state.touched_at-=2*KAI_QUIET
-    s.toast_length=0
-    for _ in 0..<3 {kai_poll(s)}
-    testing.expectf(t,!kai_request_busy(s) && toast(s)=="","what the undo wrote asks no lock again: %q",toast(s))
-
-    // Undo brings the edit back, and it stays however much later: the user chose it.
     guarded:=&s.kai.state.merges["art.bin"]
-    guarded.undone=0
-    done,message:=kai_undo(s,1,"")
-    testing.expectf(t,message=="" && content(k,"art.bin")==EDIT,"%v %s",done,message)
-    for _ in 0..<3 {
-        kai_touched(s,fmt.tprintf("%s/art.bin",k.root))
-        s.kai.state.touched_at-=2*KAI_QUIET
-        kai_request_wait(s)
-        kai_poll(s)
-    }
-    testing.expect_value(t,toast(s),"art.bin is locked by bob@pc")
+    testing.expect(t,guarded.state==.Blocked && guarded.edited && !guarded.keep)
+    testing.expect(t,kai_asset_lockable(s,"art.bin") && s.kai.team.view.asset_locks["mine.bin"])
+    mine_badge,has_badge:=s.kai.team.view.asset_locks["art.bin"]
+    testing.expect(t,has_badge && !mine_badge)
+    holder,_:=kai_lock_of(s,"art.bin")
+    testing.expect(t,holder!="" && kai_asset_holder(s,"art.bin")==holder && kai_asset_holder(s,"mine.bin")=="you")
+    if !test_commands_open(t,s,&k.editor.api) {return}
+    defer test_commands_close(s)
+    kai_panel_still(t,s)
+    if !kai_panel_click(t,s,ui.id(&ctx,"kai_keep",0)) {return}
+    kai_write(t,s,fmt.tprintf("%s/art.bin",k.root),transmute([]u8)string("\x00again"))
+    testing.expect(t,s.kai.state.merges["art.bin"].keep && !kai_request_busy(s))
+    message,_,_:=kai_restore(s,s.kai.state.view.parent_revision,{"art.bin"})
+    testing.expect_value(t,message,"")
+    testing.expect_value(t,content(k,"art.bin"),FIRST)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/art.bin",k.root),transmute([]u8)string(EDIT))==nil)
+    kai_touched_relative(s,"art.bin")
+    testing.expect_value(t,kai_snapshot(s),"")
+    kai_request_wait(s)
+    kai_poll(s)
     testing.expect_value(t,content(k,"art.bin"),EDIT)
-    testing.expect(t,!kai_request_busy(s) && len(s.kai.state.refusals)==0,"and its lock is asked once")
-
-    // A tool that writes the file back at once is not fought over.
-    kai_write(t,s,fmt.tprintf("%s/art.bin",k.root),transmute([]u8)string(FIRST))
     guarded=&s.kai.state.merges["art.bin"]
-    testing.expect(t,guarded.state==.Apart && !guarded.edited)
-    guarded.undone=platform.clock_seconds()
-    s.toast_length=0
-    kai_write(t,s,fmt.tprintf("%s/art.bin",k.root),transmute([]u8)string(EDIT))
-    testing.expect(t,s.kai.state.merges["art.bin"].edited)
+    testing.expect(t,guarded.state==.Blocked && !guarded.edited && !guarded.keep)
+    kai_panel_still(t,s)
+    _,prompted:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_keep",0))
+    testing.expect(t,!prompted,"a directory watch event never opens an editor discard prompt")
+    message,_,_=kai_restore(s,s.kai.state.view.parent_revision,{"mine.bin"})
+    testing.expect_value(t,message,"")
     kai_request_wait(s)
-    kai_poll(s)
-    testing.expect_value(t,toast(s),"art.bin is locked by bob@pc")
+    _,mine:=kai_lock_of(s,"mine.bin")
+    testing.expect(t,!mine,"discarding to the merge base releases our lock")
     testing.expect_value(t,content(k,"art.bin"),EDIT)
+    testing.expect_value(t,content(k,"old.bin"),"\x00before")
+}
 
-    // An edit over a change of before stays too.
-    s.toast_length=0
-    kai_write(t,s,fmt.tprintf("%s/old.bin",k.root),transmute([]u8)string(EDIT))
+@(test)
+editor_kai_branch_discard_keeps_unpushed_lock :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"kai-lock-branch-server") {return}
+    defer hub.server_stop(&sv)
+    k:=kai_fixture(t,"kai-lock-branch");if k==nil {return}
+    s:=&k.s
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    if !kai_test_shared(t,k,&ctx,&sv,{"art.bin","next.bin","free.bin"}) {return}
+    if message,_:=kai_branch(s,"art");!testing.expect_value(t,message,"") {return}
+    path:=fmt.tprintf("%s/art.bin",k.root)
+    kai_write(t,s,path,{0,7})
     kai_request_wait(s)
-    kai_poll(s)
-    testing.expect_value(t,content(k,"old.bin"),EDIT)
+    if message,ok:=kai_commit_checked(s,"Unpushed");!testing.expect(t,ok,message) {return}
+    kai_write(t,s,path,{0,8})
+    kai_request_wait(s)
+    message,_,_:=kai_restore(s,s.kai.state.view.parent_revision,{"art.bin"})
+    testing.expect_value(t,message,"")
+    kai_request_wait(s)
+    _,mine:=kai_lock_of(s,"art.bin")
+    testing.expect(t,mine,"the parent still differs from the merge base with main")
+    st:=s.kai.state
+    paths:=[]string{"art.bin","next.bin","free.bin"}
+    for name in paths[1:] {st.merges[strings.clone(name)]={state=.Asked}}
+    kai_locks_settle(s,&Kai_Request{asked={kind=.Lock,paths=paths,edited=true},
+        results={.None,.Stale,.Unreachable}})
+    testing.expect(t,st.merges["art.bin"].state==.Held && st.merges["next.bin"].state==.Stale &&
+        st.merges["free.bin"].state==.Retry)
+    kai_lock_retry(st)
+    testing.expect(t,st.merges["next.bin"].state==.Apart && st.merges["free.bin"].state==.Apart)
+}
+
+@(test)
+editor_kai_stale_lock_does_not_skip_the_next_file :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"kai-lock-batch-server") {return}
+    defer hub.server_stop(&sv)
+    k:=kai_fixture(t,"kai-lock-batch");if k==nil {return}
+    s:=&k.s
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    if !kai_test_shared(t,k,&ctx,&sv,{"a.bin","b.bin"}) {return}
+    if message,_:=kai_branch(s,"art");!testing.expect_value(t,message,"") {return}
+    machine:=&s.kai.team.machine
+    other:=base.test_folder(t,"kai-lock-batch-main")
+    _,ce:=ka.project_clone_folder(&s.store,machine,other,s.kai.team.view.link.repo)
+    if !testing.expectf(t,ce==.None,"second workspace: %s",machine.why) {return}
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.bin",other),{0,9})==nil)
+    _,_,pe:=ka.project_push_folder(&s.store,machine,other)
+    if !testing.expectf(t,pe==.None,"new main: %s",machine.why) {return}
+    for name in ([2]string{"a.bin","b.bin"}) {
+        testing.expect(t,os.write_entire_file(fmt.tprintf("%s/%s",k.root,name),{0,7})==nil)
+        kai_touched_relative(s,name)
+    }
+    testing.expect_value(t,kai_snapshot(s),"")
+    kai_request_wait(s)
+    st:=s.kai.state
+    testing.expect_value(t,st.merges["a.bin"].state,Kai_Merge_State.Stale)
+    target,_:=remote.machine_branch(machine,s.kai.team.view.link.repo,vcs.BRANCH_DEFAULT)
+    remote_tip:=false
+    for row in st.view.rows {
+        if row.revision==target {remote_tip=slice.contains(row.tags,"main@remote")}
+    }
+    testing.expect(t,remote_tip && st.view.rows[0].working)
+    resolved,err:=ka.revision_resolve(&st.project,machine,ka.hex(target[:]))
+    testing.expect(t,err==.None && resolved==target,"a fetched remote revision is selectable")
+    _,mine:=kai_lock_of(s,"b.bin")
+    testing.expect(t,mine,"the later path is locked even when the first is stale")
+    kai_read(s)
+    testing.expect_value(t,st.merges["a.bin"].state,Kai_Merge_State.Stale)
+    if !test_commands_open(t,s,&k.editor.api) {return}
+    defer test_commands_close(s)
+    kai_panel_still(t,s)
+    if !kai_panel_click(t,s,kai_row_id(&ctx,{{"a.bin",0}},"lock_action")) {return}
+    method,params:=kai_panel_asked(s)
+    testing.expect(t,method=="kai.pull" && params==`{"target":"main"}`)
+}
+
+@(test)
+editor_kai_history_graph_connects_a_fork_and_merge :: proc(t:^testing.T) {
+    rows:=[]Kai_Row{{revision={0=1},parents={{0=2},{0=3}}},{revision={0=2},parents={{0=4}}},
+        {revision={0=3},parents={{0=4}}},{revision={0=4}}}
+    rails:[4]Kai_Rail
+    testing.expect_value(t,kai_graph(rows,rails[:]),2)
+    testing.expect(t,rails[0].outgoing==3 && rails[1].through==2 && rails[2].lane==1 &&
+        rails[2].outgoing==1 && rails[3].incoming==1 && rails[3].outgoing==0)
 }
 
 // The team methods refuse what does not fit and say why; kai.token makes a
@@ -1855,9 +1954,37 @@ editor_kai_login_push_and_pull_a_personal_project :: proc(t:^testing.T) {
     team:=s.kai.team
     if !testing.expect(t,len(team.view.repositories)==1 && len(team.view.teams)==0) {return}
     r:=team.view.repositories[0]
-    testing.expect(t,r.repo.linked && r.repo.id==team.view.link.repo && r.owner=="ana")
+    testing.expect(t,r.repo.linked && r.repo.id==team.view.link.repo && r.owner=="@ana" && r.repo.size!=nil)
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    k.gui.ctx,k.gui.begun=&ctx,true
+    if !test_commands_open(t,s,&k.editor.api) {return}
+    defer test_commands_close(s)
+    for tab in Kai_Tab {
+        kai_tab_set(s,tab)
+        kai_panel_stable(t,s,"Personal")
+        _,has_web:=ui.widget_rect(&ctx,ui.id(&ctx,"account_web"))
+        testing.expect(t,has_web)
+    }
+    _,has_add:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_add"))
+    testing.expect(t,has_add && team.view.owner=="@ana" && team.view.team<0)
+    testing.expect(t,strings.has_prefix(team.view.repository,"@ana/"))
+    testing.expect(t,strings.has_prefix(s.kai.state.view.rows[1].note,"@ana · "))
+    testing.expect_value(t,s.kai.state.view.rows[1].title,"first push")
+    id:=s.kai.state.view.rows[1].id
+    testing.expect_value(t,kai_display_message(s.kai.state,fmt.tprintf("commit %s is shared",id)),
+        "commit first push is shared")
     doc,e:=remote.machine_repo(&team.machine,r.repo.id)
     testing.expect(t,e==.None && doc.owner==authority.user_owner(team.machine.user_id) && doc.visibility==.Private)
+    if !kai_panel_click(t,s,ui.id(&ctx,"kai_access",1)) {return}
+    method,params:=kai_panel_asked(s)
+    testing.expect(t,method=="kai.repo" && strings.contains(params,`"access":"public"`))
+    if !kai_panel_click(t,s,ui.id(&ctx,"kai_repo_invite")) {return}
+    kai_request_wait(s)
+    testing.expect(t,team.secret_length>0 && team.secret_team=={})
+    doc,e=remote.machine_repo(&team.machine,team.view.link.repo)
+    testing.expect(t,e==.None && len(doc.invites)==1 && doc.invites[0].role==.Writer)
     call,_=kai_call(s,api_kai_pull,&Api_Kai_Pull_Params{},Api_Kai_Job)
     if !kai_ok(t,call,"pull") {return}
     testing.expect_value(t,kai_job_wait(s).state,"done")

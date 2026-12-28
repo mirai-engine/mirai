@@ -89,8 +89,20 @@ game releases.
 
 ## Content browser
 
-- It lists the registry of project and plugins. The filter of the viewport shows what the selection
-  uses. Alt+click follows dependencies.
+- It lists the registry of project and plugins in one view: chips of the folders right in the one
+  shown (capped at 3 rows with `+N more`), over the assets of it and below (`All below`) or right
+  in it. A chain of folders that hold only the next one is one chip. Entering a folder keeps the
+  filters. Alt+click follows dependencies.
+- **Size and order.** Ctrl+wheel and the gear go from 2 to 4 columns and then to the list, for
+  Create too (`Content_View`). Sort defaults to type (`Prefab`, `Model`, `Material`, `Scene`, then
+  support kinds), with name and last-use options; a search ranks by match, always looks below and
+  ignores excluded types.
+- **Filters.** A click on a type includes it and a right click or Alt+click excludes it
+  (`Content_Filters`, kept per project; support kinds start excluded so visual scene assets show
+  first). What the viewport selection uses is in the gear, which stays lit while a filter of its
+  menu is on.
+- **Drags.** A folder chip or a name of the breadcrumb takes an asset; held over one, the asset
+  enters it and can then be let go over the cards.
 - **File operations.** Create enters undo, but folders and scenes do not. Delete (`asset.delete`)
   goes to the Trash without undo and refuses open scenes and assets of the engine or plugins. Move
   and rename (`asset.move`) have no undo and keep ids; a duplicate gets new ones.

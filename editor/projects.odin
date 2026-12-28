@@ -163,6 +163,7 @@ Projects :: struct {
     error_plugin:project.Name, // a plugin from git whose file the failure named, to update and retry
     menu:[project.RECENT_PATH]u8,     // the folder of the row whose right-click menu is open
     removing:Maybe(Projects_Removal),
+    sharing:[project.RECENT_PATH]u8,
     next:bool,          // built: this editor starts it when it ends
     next_launcher:bool, // next starts the standalone launcher (--launcher) instead of a project
     started:subprocess.Process, // the editor started on it, which this process waits for once it closes
@@ -378,6 +379,7 @@ projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,n
                 if r.repo.id==row.link.repo {base.text_set(row.team_name[:],r.owner);break}
             }
         }
+        if state.kai!="" && state.link.repo=={} {base.text_set(row.team_name[:],"Local Kai")}
         base.text_set(row.kai[:],state.kai)
         base.text_set(row.branch[:],state.branch)
         row.sync,row.can_push,row.main_here,row.conflicts=state.sync,state.can_push,state.main_here,state.conflicts
@@ -967,6 +969,7 @@ projects_build :: proc(s:^Session) {
         projects_loading_build(s)
     }
     projects_remove_build(s)
+    projects_share_build(s)
     explore_uninstall_build(s)
     modal_build(s)
     toast_build(s)
@@ -991,6 +994,7 @@ projects_popup_build :: proc(s:^Session) {
         }
     }
     projects_remove_build(s)
+    projects_share_build(s)
     explore_uninstall_build(s)
 }
 
@@ -1207,10 +1211,12 @@ projects_content :: proc(s:^Session,popup:bool) {
     open:=false
     if p.view==.Account && s.kai!=nil && s.kai.team!=nil && !account_signed_in(s.kai.team) {
         game_transfer_build(s,s.kai.team.account.task)
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(LAUNCHER_HEADER_HEIGHT),
-                       gap=8,align_x=.End,align_y=.Center}) {
-            account_web_button(s,s.kai.team)
-            if popup && launcher_icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,"Close",size=28).clicked {projects_hide(s)}
+        if popup {
+            if ui.box(ctx,{width=ui.FIT,height=ui.FIT,
+               float={to=.Parent,anchor=.Top_Right,pivot=.Top_Right}}) {
+                if launcher_icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,
+                   "Close",size=28).clicked {projects_hide(s)}
+            }
         }
         account_page(s)
         return
@@ -1248,7 +1254,6 @@ projects_content :: proc(s:^Session,popup:bool) {
             if launcher_icon_button(ctx,ui.id(ctx,"explore_refresh"),.Refresh,"Refresh public games",disabled=busy || loading).clicked {p.explore_pending=true}
         } else if p.view in ACCOUNT_VIEWS && s.kai!=nil && s.kai.team!=nil && s.kai.team.status==.Open {
             a:=&s.kai.team.account
-            if p.view==.Account {account_web_button(s,s.kai.team)}
             if p.view==.Friends {
                 match_paste(s,s.kai.team)
                 if account_signed_in(s.kai.team) && launcher_button(ctx,ui.id(ctx,"add_friend"),{label="Add friend",icon=.Plus,variant="accent",height=34}).clicked {
@@ -1471,7 +1476,7 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,
     it:=ui.interact(ctx,id,ui.Widget_Flags{.Focusable} if !busy else {.Passive})
     if (it.clicked || it.double) && usable {p.selected=index+1}
     if it.right && !busy {projects_menu_open(s,folder)}
-    open=it.clicked && usable
+    open=it.double && usable
     name:=base.text_get(row.name[:])
     detail:=row.missing?"Folder not found":base.text_get(row.detail[:])
     if detail=="" && row.has_size {detail=base.text_get(row.size[:])}
@@ -1538,7 +1543,7 @@ projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:
     action:string
     arrow:=ui.Icon.None
     switch row.sync {
-    case .Unlinked: action="Local workspace"
+    case .Unlinked: action="Push to Kai…"
     case .Synced: action="Synced"
     case .Behind,.Diverged:
         id=ui.id(ctx,"project_pull",index)
@@ -1549,10 +1554,10 @@ projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:
             action,tone="Open the project and resolve conflicts before pushing",ui.tone(ctx,"danger")
         } else if row.can_push {
             id=ui.id(ctx,"project_push",index)
-            action="Push"
+            action="Push changes"
             arrow,tone=ui.icon_user(u8(User_Icon.Up)),ui.tone(ctx,"focus")
         } else {
-            action,tone=base.text_get(row.kai[:])==base.text_get(row.branch[:])?"Only team members with write access can push":"On no branch: open the project and make one to push it",ui.tone(ctx,"focus")
+            action,tone=base.text_get(row.kai[:])==base.text_get(row.branch[:])?"You need write access to push changes":"On no branch: open the project and make one to push it",ui.tone(ctx,"focus")
         }
     }
     team:=base.text_get(row.team_name[:])
@@ -1560,12 +1565,17 @@ projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:
     layout:=ui.Layout{width=ui.FIT,height=ui.fixed(22),padding={3,0,3,0},gap=4,align_y=.Center}
     look:=ui.Node_Style{radius=ui.padding_all(7)}
     if ctx.hot==id {look.fill=ui.tone(ctx,"field_hover")}
-    it:=ui.button_begin(ctx,id,{holds=true,look=&look,layout=&layout,tip=action,disabled=busy})
+    transferring:=s.kai!=nil && s.kai.team!=nil && kai_job_busy(&s.kai.team.job)
+    it:=ui.button_begin(ctx,id,{holds=true,look=&look,layout=&layout,tip=action,
+        disabled=busy || transferring})
     projects_team_label(ctx,team,tone)
+    if row.sync==.Synced {ui.icon(ctx,.Check,ui.tone(ctx,"success"),13)}
+    if row.sync==.Diverged {ui.icon(ctx,ui.icon_user(u8(User_Icon.Up)),tone,13)}
     if arrow!=.None {ui.icon(ctx,arrow,tone,14)}
     ui.button_end(ctx)
     if it.clicked {
-        if arrow==.None {projects_menu_open(s,folder)}
+        if row.sync==.Unlinked {base.text_set(s.projects.sharing[:],folder)}
+        else if arrow==.None {projects_menu_open(s,folder)}
         else if row.sync==.Behind || row.sync==.Diverged {projects_pull(s,folder)}
         else {kai_launcher_push(s,folder)}
     }

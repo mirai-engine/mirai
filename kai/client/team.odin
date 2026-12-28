@@ -807,7 +807,17 @@ revision_resolve :: proc(p:^Project,t:^remote.Machine,text:string) -> (revision:
             if target,shared:=shared_find(t,l,text);shared {return target,.None}
         }
     }
+    // An exact revision in History may be reachable only from a fetched remote tip.
     if revision,error=revision_find(&p.workspace,text);error!=.None && t!=nil {
+        if len(text)==2*size_of(vcs.Revision) {
+            if l,linked:=remote.machine_link_of(t,p.workspace.repo.id);linked {
+                extra:=make([dynamic]vcs.Revision,context.temp_allocator)
+                shared:=make([dynamic]Shared_Branch,context.temp_allocator)
+                repo_branches(t,l.repo,&shared) or_return
+                for b in shared {if b.here {append(&extra,b.target)}}
+                if v,e:=revision_find(&p.workspace,text,extra[:]);e==.None {return v,.None}
+            }
+        }
         t.why=fmt.tprintf("%q names no single commit: @, @-, a branch, <branch>@remote, person@device or a prefix of at least %d digits of a commit id",text,COMMIT_TEXT_MIN)
     }
     return
@@ -1007,7 +1017,6 @@ Team_View :: struct {
 team_view :: proc(t:^remote.Machine,id:vcs.Team_Id,v:^Team_View,allocator:=context.temp_allocator) -> vcs.Error {
     v^={id=id}
     o,server:=remote.machine_team(t,id,usage=&v.usage) or_return
-    s:=t.store
     v.name=clone(o.name,allocator) or_return
     v.handle=clone(o.handle,allocator) or_return
     v.role=role_text(authority.team_role(&o,t.user_id))
@@ -1026,22 +1035,29 @@ team_view :: proc(t:^remote.Machine,id:vcs.Team_Id,v:^Team_View,allocator:=conte
     for rid in remote.machine_repo_ids(t) {
         r:=remote.machine_repo(t,rid) or_return
         if r.owner!=authority.team_owner(id) {continue}
-        x:=Repo_View{id=r.id,visibility=r.visibility}
-        x.role,_=remote.machine_role(t,r.id)
-        x.name=clone(r.name,allocator) or_return
-        if target,pushed:=remote.machine_branch(t,r.id,vcs.BRANCH_DEFAULT);pushed {
-            x.main_state=.Coming
-            if c,ce:=vcs.commit_get(s,target,context.temp_allocator);ce==.None {
-                x.main_state=.Here
-                x.main=commit_text(c.id,allocator)
-                if totals,te:=vcs.tree_totals(s,c.tree);te==.None {x.size=i64(totals.size)}
-            }
-        }
-        for l in links {x.linked||=l.server==server && l.repo==r.id}
+        x:=repo_view(t,&r,links,allocator) or_return
         append(&repos,x)
     }
     v.repos=repos[:]
     return .None
+}
+
+repo_view :: proc(t:^remote.Machine,r:^authority.Repo,links:[]remote.Link,
+                  allocator:runtime.Allocator) -> (x:Repo_View,error:vcs.Error) {
+    s:=t.store
+    x=Repo_View{id=r.id,visibility=r.visibility}
+    x.role,_=remote.machine_role(t,r.id)
+    x.name=clone(r.name,allocator) or_return
+    if target,pushed:=remote.machine_branch(t,r.id,vcs.BRANCH_DEFAULT);pushed {
+        x.main_state=.Coming
+        if c,ce:=vcs.commit_get(s,target,context.temp_allocator);ce==.None {
+            x.main_state=.Here
+            x.main=commit_text(c.id,allocator)
+            if totals,te:=vcs.tree_totals(s,c.tree);te==.None {x.size=i64(totals.size)}
+        }
+    }
+    for l in links {x.linked||=l.server==t.server && l.repo==r.id}
+    return
 }
 
 // Reads from their servers every team of this machine and the refs of each of

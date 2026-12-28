@@ -2140,7 +2140,7 @@ asset_field_thumbnail :: proc(s:^Session,id:ui.Id,kind:asset.Fourcc,value:base.A
     if ui.box(ctx,{id=id,width=ui.fixed(side),height=ui.fixed(side)}) {
         if file!=nil && quad.kind==.Solid && icon==.None {asset_thumbnail(s,file,side,hot=it.hot)} else {
             color:=asset_kind_color(s,kind)
-            asset_frame(s,side,color,ui.color_alpha(color,140 if it.hot else 77),1,quad,icon,ui.tone(ctx,"text_muted"),kind)
+            asset_frame(ctx,side,color,ui.color_alpha(color,140 if it.hot else 77),quad,icon,ui.tone(ctx,"text_muted"),kind)
         }
     }
     if it.double && file!=nil && s.mode!=.Play {

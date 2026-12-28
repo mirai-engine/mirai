@@ -93,7 +93,8 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
   pending edits.
 - **Publish.** `mirai release publish` builds Linux x64, Windows x64 and macOS ARM64 on any of them;
   the editor offers Publish Game or Update Game. The head advances only after every upload succeeds.
-  `--visibility public` lists the game in Explore and requires Release mode.
+  `--visibility public` lists the game in Explore; pass `--dev` or `--release` to choose build mode
+  (defaults to release for public, dev for private).
 - **Targets.** Every artifact of a manifest signs the same revision of project, engine and build
   mode. A comma-separated `--target` updates some platforms and keeps the others from the current
   head; if revisions differ, rebuild all. For prebuilt packages use `--shipped DIR` (native) or

@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "mirai:asset"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
@@ -34,8 +35,8 @@ kai_text_put :: proc(buffer:[]u8,text:string) -> int {
     return copy(buffer,text[:base.text_fit(text,len(buffer))])
 }
 
-// What the Kai tab shows: the working copy and the log, or the team.
-Kai_Tab :: enum u8 {Changes,Team}
+// Views of the project repository.
+Kai_Tab :: enum u8 {Changes,History,Access}
 
 // Launcher projects include personal repositories and direct invitations.
 Kai_Repository :: struct {
@@ -87,9 +88,13 @@ Kai_Team_Lines :: struct {
 // What the team views show, in the arena of Kai_Team.
 Kai_Team_View :: struct {
     lines:[]Kai_Team_Lines,  // of teams
-    machine:string,         // "name (device)" of this machine
     default_server:string,  // kai.default_server, "" when none
-    push:string,         // the Changes view's line over Push
+    owner,repository:string,
+    server:Kai_Server,
+    visibility:authority.Visibility,
+    collaborators:[]Kai_Member_Line,
+    handles:map[vcs.Key]string, // signing device to account
+    owners:map[string]string, // lock holder (name@device) to account
     teams:[]ka.Team_View,
     team_names:[]string,     // of teams, for the push team dropdown
     servers:[]Kai_Server,   // of teams: their server as the watch found it last
@@ -98,6 +103,7 @@ Kai_Team_View :: struct {
     link:remote.Link,       // of the open project, including a personal project
     shared:[]ka.Shared_Branch,
     locks:[]ka.Lock_View,   // of the open project's repository
+    asset_locks:map[string]bool, // registry path to whether it is ours
     locks_stale:bool,       // its server did not answer since they were read: they may be out of date
     repositories:[]Kai_Repository,
 }
@@ -110,6 +116,8 @@ Kai_Fields :: struct {
     device_length:int,
     team:[vcs.NAME_MAX]u8,
     team_length:int,
+    handle:[vcs.NAME_MAX+2]u8,
+    handle_length:int,
     invite:[1024]u8,     // to join with
     invite_length:int,
     server:[256]u8,      // of the account, host:port#key; starts as that of the login, or kai.default_server
@@ -157,7 +165,6 @@ Kai_Team :: struct {
     secret_meta_length:int,
     push_team:int,       // of view.teams, where a first push goes
     screen:Kai_Team_Screen, // of the launcher's Team view
-    profile_open:bool,     // the profile's fields show, to name this machine again
     scroll:[2]f32,
     width:f32,
     watch:Kai_Watch,
@@ -283,6 +290,7 @@ kai_team_read :: proc(s:^Session) {
     t:=s.kai.team
     if t==nil {return}
     editor_ui_wake(s)
+    was_offline:=t.view.server.state==.Offline
     vmem.arena_destroy(&t.arena)
     t.view={team=-1}
     if t.status==.Closed || vmem.arena_init_growing(&t.arena)!=nil {return}
@@ -301,6 +309,7 @@ kai_team_read :: proc(s:^Session) {
     v.teams=teams[:]
     v.team_names=make([]string,len(teams)+1,a)
     v.team_names[0]="Personal"
+    if t.machine.handle!="" {v.team_names[0]=fmt.aprintf("Personal (@%s)",t.machine.handle,allocator=a)}
     v.servers=make([]Kai_Server,len(teams),a)
     for o,i in teams {
         v.team_names[i+1]=o.name
@@ -314,17 +323,15 @@ kai_team_read :: proc(s:^Session) {
         listed:=false
         for o in teams {if r.owner==authority.team_owner(o.id) {listed=true;break}}
         if listed {continue}
-        owner:=strings.clone(client.owner_handle(&t.machine,&r),a)
-        x:=ka.Repo_View{id=r.id,name=strings.clone(r.name,a),visibility=r.visibility}
-        for l in links {x.linked||=l.server==t.machine.server && l.repo==rid}
-        if _,pushed:=remote.machine_branch(&t.machine,rid,vcs.BRANCH_DEFAULT);pushed {x.main_state=.Coming}
+        owner:=kai_owner(&t.machine,&r,a)
+        x,err:=client.repo_view(&t.machine,&r,links,a)
+        if err!=.None {continue}
         append(&repositories,Kai_Repository{owner,x,server.state==.Offline})
     }
     for o,i in teams {
         for r in o.repos {append(&repositories,Kai_Repository{o.name,r,v.servers[i].state==.Offline})}
     }
     v.repositories=repositories[:]
-    v.machine=fmt.aprintf("%s (%s)",t.machine.name,t.machine.device,allocator=a)
     v.default_server=vcs.default_server(a)
     v.lines=make([]Kai_Team_Lines,len(teams),a)
     for &o,i in teams {
@@ -413,14 +420,49 @@ kai_team_read :: proc(s:^Session) {
     link,v.link=l,l
     v.role,_=remote.machine_role(&t.machine,l.repo)
     x,_:=remote.machine_repo(&t.machine,l.repo)
-    v.push=fmt.aprintf("%s/%s, %s",client.owner_handle(&t.machine,&x),x.name,kai_access_label(x.visibility),allocator=a)
+    v.owner=kai_owner(&t.machine,&x,a)
+    v.server,v.visibility=server,x.visibility
     for o,i in teams {
-        if x.owner==authority.team_owner(o.id) {v.team=i;break}
+        if x.owner==authority.team_owner(o.id) {v.team,v.owner,v.server=i,o.name,v.servers[i];break}
     }
+    if was_offline && v.server.state==.Connected {kai_lock_retry(st)}
+    v.repository=fmt.aprintf("%s/%s",v.owner,x.name,allocator=a)
+    members:=make([dynamic]Kai_Member_Line,a)
+    v.handles=make(map[vcs.Key]string,allocator=a)
+    v.owners=make(map[string]string,allocator=a)
+    for m in client.repo_directory(&t.machine,l.repo).members {
+        handle:=fmt.aprintf("@%s",m.user.handle,allocator=a)
+        for d in m.user.devices {
+            v.handles[d.key]=handle
+            v.owners[fmt.aprintf("%s@%s",m.user.name,d.name,allocator=a)]=handle
+        }
+        if x.owner.kind==.User && x.owner!=authority.user_owner(m.user.id) {
+            append(&members,Kai_Member_Line{name=handle,role=m.role,rest=ka.role_text(m.role),
+                you=m.user.id==t.machine.user_id})
+        }
+    }
+    v.collaborators=members[:]
     shared:=make([dynamic]ka.Shared_Branch,a)
     ka.repo_branches(&t.machine,l.repo,&shared,a)
     v.shared=shared[:]
     v.locks,v.locks_stale=kai_watch_locks(&t.watch,l,a)
+    if s.app!=nil && s.app.assets!=nil && len(v.locks)>0 {
+        v.asset_locks=make(map[string]bool,allocator=a)
+        for lock in v.locks {
+            if lock.protected {continue}
+            file:=project.path(s.project_root,lock.path,allocator=context.temp_allocator)
+            if path,inside:=asset.registry_relative(&s.app.assets.registry,file);inside {
+                v.asset_locks[strings.clone(path,a)]=lock.mine
+            }
+        }
+    }
+}
+
+kai_owner :: proc(t:^remote.Machine,r:^authority.Repo,a:runtime.Allocator) -> string {
+    handle:=client.owner_handle(t,r)
+    if handle=="" {return r.owner.kind==.User?"Personal":"Team"}
+    if r.owner.kind==.User {return fmt.aprintf("@%s",handle,allocator=a)}
+    return strings.clone(handle,a)
 }
 
 // Who a repository is for, as its rows say it.
@@ -495,7 +537,7 @@ kai_shared_name :: proc(s:^Session,b:^ka.Shared_Branch,buffer:[]u8) -> string {
 kai_lock_of :: proc(s:^Session,path:string) -> (holder:string,mine:bool) {
     if s.kai==nil || s.kai.team==nil {return}
     for l in s.kai.team.view.locks {
-        if l.path==path {return l.holder,l.mine}
+        if l.path==path || !l.mine && vcs.path_under(path,l.path) {return l.holder,l.mine}
     }
     return
 }

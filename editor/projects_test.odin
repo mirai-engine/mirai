@@ -634,6 +634,8 @@ projects_list_refreshes_and_pushes_linked_workspaces :: proc(t:^testing.T) {
 
     kp:ka.Project
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
+    projects_rows_read(&s)
+    testing.expect(t,p.rows[0].sync==.Unlinked && base.text_get(p.rows[0].team_name[:])=="Local Kai")
     _,je:=ka.project_join(&kp,machine,authority.team_owner(team),.Private)
     ka.project_close(&kp)
     if !testing.expect_value(t,je,vcs.Error.None) {return}
@@ -1346,4 +1348,62 @@ launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testin
         testing.expectf(t,more_ok && inside(more,vp) && more.w==LAUNCHER_ICON_BUTTON && more.h==LAUNCHER_ICON_BUTTON,
                         "explore overflow %v at %v",more,vp)
     }
+}
+
+@(test)
+launcher_projects_select_on_click_and_open_on_double_click :: proc(t:^testing.T) {
+    f:=prefab_open(t,"projects-open-gesture");if f==nil {return}
+    s:=&f.s
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    f.gui.ctx,f.gui.begun=&ctx,true
+
+    proj:=project.path(f.root,"game",allocator=context.temp_allocator)
+    if !testing.expect(t,os.make_directory_all(proj)==nil) {return}
+    m:=project.manifest_default("Game")
+    if !testing.expect_value(t,project.manifest_write(project.path(proj,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None) {return}
+
+    p:=new(Projects);defer free(p)
+    p.shown,p.launcher=true,true
+    p.row_count=1
+    base.text_set(p.rows[0].name[:],"Game")
+    base.text_set(p.rows[0].path[:],proj)
+    old_engine:=s.engine_root
+    defer s.engine_root=old_engine
+    s.projects=p
+    s.headless=true
+    s.engine_root="" // causes projects_open to fail fast with a toast without spawning a build
+    defer s.projects=nil
+
+    size:=[2]f32{f32(PROJECTS_WINDOW.x),f32(PROJECTS_WINDOW.y)}
+    draw :: proc(t:^testing.T,s:^Session,input:ui.Input) {
+        ctx:=s.gui.ctx
+        ui.frame_begin(ctx,input)
+        projects_build(s)
+        frame:=ui.frame_end(ctx)
+        testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+    }
+    for _ in 0..<2 {draw(t,s,{size=size,pointer_absent=true})}
+    row,ok:=ui.widget_rect(&ctx,ui.id(&ctx,"project_row",0))
+    if !testing.expect(t,ok,"project row is laid out") {return}
+    center:=ui.rect_center(row)
+
+    // Single click selects the project without opening it.
+    s.toast_length=0
+    draw(t,s,{size=size,pointer=center,down={.Left},pressed={.Left},clicks=1})
+    draw(t,s,{size=size,pointer=center,released={.Left}})
+    testing.expect_value(t,p.selected,1)
+    testing.expect_value(t,s.toast_length,0)
+
+    // Double click opens the project.
+    draw(t,s,{size=size,pointer=center,down={.Left},pressed={.Left},clicks=2})
+    testing.expect_value(t,p.selected,1)
+    testing.expect(t,s.toast_length>0,"double click attempts to open the project")
+
+    // Pressing Enter opens the currently selected project.
+    s.toast_length=0
+    draw(t,s,{size=size,pointer=center,released={.Left}})
+    draw(t,s,{size=size,pointer_absent=true,keys_pressed={.Enter}})
+    testing.expect(t,s.toast_length>0,"Enter opens the selected project")
 }

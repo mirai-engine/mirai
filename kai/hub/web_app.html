@@ -446,7 +446,16 @@ async function approval(code){
   }
   return `<main class="narrow"><section class="panel padded auth">${content}</section></main>`
 }
+let closeTimer
+const closeHint='Podés cerrar esta pestaña y volver a Mirai.'
+function cancelClose(){
+  if(closeTimer===undefined)return
+  clearTimeout(closeTimer)
+  closeTimer=undefined
+  $('#pair-status').textContent=closeHint
+}
 async function approve(code,confirm_code){
+  const current=revision
   try{await securityAction(()=>authPost('device/approve',{code,confirm_code}))}
   catch(error){
     if(error.message!=='code_confirmation_required')throw error
@@ -454,8 +463,24 @@ async function approve(code,confirm_code){
     if(confirm_code===undefined)return render()
     throw Error('El código no coincide con el que muestra el dispositivo.')
   }
-  toast('Dispositivo vinculado')
-  return go('/')
+  if(current!==revision||!location.pathname.startsWith('/pair/'))return
+  cancelClose()
+  document.title='Dispositivo vinculado · Kai'
+  app.innerHTML=`<main class="narrow"><section class="panel padded auth">
+    <h2>Dispositivo vinculado</h2><p id="pair-status"></p>
+    <div class="row end">${btn('go:/','Ir a Kai Web','btn')}</div></section></main>`
+  const status=$('#pair-status'),deadline=Date.now()+15000
+  function countdown(){
+    const ms=Math.max(0,deadline-Date.now())
+    status.textContent=`Podés volver a Mirai. Esta pestaña se cerrará automáticamente en ${Math.ceil(ms/1000)} s.`
+    if(ms>0){
+      closeTimer=setTimeout(countdown,ms%1000||1000)
+      return
+    }
+    closeTimer=undefined
+    try{window.close()}finally{status.textContent=closeHint}
+  }
+  countdown()
 }
 // A link signs nobody in by itself. Whoever sent it may hold the account it
 // opens, so the browser says which one it is and waits for a click.
@@ -557,6 +582,7 @@ async function invitePage(code){
 }
 async function render(){
   const current=++revision
+  cancelClose()
   clearTimeout(refreshTimer)
   try{
     const parts=location.pathname.split('/').filter(Boolean).map(decodeURIComponent)
@@ -1030,6 +1056,7 @@ document.addEventListener('input',({target:x})=>{
 document.addEventListener('keydown',e=>{
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&repo&&!modal.open){e.preventDefault();finder()}
 })
+window.addEventListener('pagehide',()=>{revision++;cancelClose()})
 window.addEventListener('popstate',()=>{if(!$('#recovery')){modal.close();render()}})
 window.addEventListener('hashchange',showGoogleError)
 async function boot(){

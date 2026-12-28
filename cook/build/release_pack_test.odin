@@ -386,13 +386,13 @@ game_receipt_binds_sources_platform_mode_and_bytes :: proc(t:^testing.T) {
     root:=base.test_folder(t,"receipt")
     dir:=project.path(root,"ship",allocator=a)
     if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
-    check :: proc(dir,id,inputs:string,target:online.Release_Target,public:bool) -> string {
+    check :: proc(dir,id,inputs:string,target:online.Release_Target,mode:^bool=nil) -> string {
         a:=context.temp_allocator
         archive:=project.path(os.dir(dir),"test.mrel",allocator=a)
         info,e:=release_pack_dir(dir,archive,allocator=a,windows=false,
                                  play=fmt.tprintf("%s\n\nendpoint\n",id))
         if e!=.None {return "Could not pack test game"}
-        return game_archive_check(archive,info.tree,info.entry_path,id,inputs,target,public)
+        return game_archive_check(archive,info.tree,info.entry_path,id,inputs,target,mode)
     }
     m:=project.manifest_default("Pilot")
     m.game_id=project.game_id_new()
@@ -401,18 +401,20 @@ game_receipt_binds_sources_platform_mode_and_bytes :: proc(t:^testing.T) {
     exe:=project.path(dir,"Pilot",allocator=a)
     if !testing.expect(t,project.manifest_write(path,&m).code==.None &&
        os.write_entire_file(exe,"first",os.perm(0o755))==nil) {return}
-    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64)!="")
     if !testing.expect(t,game_receipt_write(dir,"rev",.Linux_X86_64,false)) {return}
-    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)=="")
-    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,true)!="")
-    testing.expect(t,check(dir,id,"other",.Linux_X86_64,false)!="")
-    testing.expect(t,check(dir,id,"rev",.Darwin_Arm64,false)!="")
+    optimized:=true
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,&optimized)=="" && !optimized)
+    if !testing.expect(t,game_receipt_write(dir,"rev",.Linux_X86_64,true)) {return}
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,&optimized)=="" && optimized)
+    testing.expect(t,check(dir,id,"other",.Linux_X86_64)!="")
+    testing.expect(t,check(dir,id,"rev",.Darwin_Arm64)!="")
     testing.expect(t,game_receipt_write(dir,"",.Linux_X86_64,false))
     testing.expect(t,!os.exists(project.path(dir,GAME_RECEIPT,allocator=a)))
-    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64)!="")
     testing.expect(t,game_receipt_write(dir,"rev",.Linux_X86_64,false))
     testing.expect(t,os.write_entire_file(exe,"other",os.perm(0o755))==nil)
-    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64)!="")
 }
 
 @(test)

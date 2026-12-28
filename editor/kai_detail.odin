@@ -47,11 +47,9 @@ kai_detail_open :: proc(s:^Session,revision:vcs.Revision,path:string) -> string 
         kai_detail_close(st)
         return message
     }
-    w:=kai_workspace(s)
-    id:=""
-    if c,e:=vcs.commit_get(w.repo.s,revision,context.temp_allocator);e==.None {id=ka.commit_text(c.id,context.temp_allocator)}
+    id:="Commit"
+    for row in st.view.rows {if row.revision==revision {id=row.title;break}}
     v:=&d.view
-    id=id[:min(len(id),8)]
     switch v.kind {
     case .Text: d.title=fmt.aprintf("%s  +%d -%d",id,v.added,v.removed,allocator=a)
     case .Asset: d.title=fmt.aprintf("%s  +%d -%d ~%d",id,v.added,v.removed,v.changed,allocator=a)

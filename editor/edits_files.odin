@@ -258,6 +258,7 @@ file_stamp :: proc(s:^Session,path:string) -> (stamp:[2]i64,ok:bool) {
 // again where it is loaded, and the programs of the project are published
 // when a source of theirs changed.
 file_changed :: proc(s:^Session,path:string) {
+    kai_touched(s,path)
     if strings.has_suffix(path,".slang") {
         if s.build!=nil {programs_publish_request(s)}
         return

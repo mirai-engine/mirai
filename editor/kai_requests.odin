@@ -14,6 +14,7 @@ import "mirai:kai/authority"
 import "mirai:kai/client"
 import "mirai:kai/remote"
 import "mirai:store"
+import "mirai:platform"
 
 // What Kai asks a team's server that moves no files: a change of a team and
 // of its members, repositories, invites, tokens and locks, a join and a note
@@ -69,7 +70,7 @@ Kai_Request_Params :: struct {
     text:string,             // Team_New: its name; Invite: who it is for; Token: its label; Join: the invite; Protect: its path; Branch_Remove, Branch_Protect: its name
     paths:[]string,          // Lock, Unlock
     flag:bool,               // Lock, Unlock, Branch_Remove: force; Protect: ends it; Branch_Protect: on
-    edited:bool,             // Lock: of files the user edited, so what another device holds goes to kai_lock_refused
+    edited:bool,             // automatic lock or release
     note:[]u8,               // Note
     offer:u64,               // Note: the invitation it offers, kept once delivered; 0: none
     copy:bool,               // Invite: it goes to the clipboard, as Make invite does
@@ -95,7 +96,7 @@ Kai_Request :: struct {
     secret_length:int,
     released:int,            // Unlock
     said:string,             // Branch_Remove, in arena
-    refused:[]string,        // Lock of edited: those another device holds, of asked.paths
+    results:[]vcs.Error, // one result per requested lock
     locks:[]ka.Lock_View,    // Lock, Unlock: those of the repository after it, when locks_read
     locks_read:bool,
 }
@@ -209,7 +210,12 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
     case .Member_Set: return remote.machine_team_member_set(t,a.team,{a.user,a.role})
     case .Member_Remove: return remote.machine_team_member_remove(t,a.team,a.user)
     case .Invite:
-        text:=remote.machine_invite_make(t,client.team_scope(a.team),a.role,a.seconds,label=a.text) or_return
+        scope:=client.team_scope(a.team)
+        if a.repo!={} {scope=client.repo_scope(a.repo)}
+        text:=remote.machine_invite_make(t,scope,a.role,a.seconds,label=a.text) or_return
+        if a.copy && t.server==vcs.OFFICIAL_SERVER {
+            text=fmt.tprintf("https://"+vcs.OFFICIAL_HOST+"/invite/%s",text)
+        }
         q.secret_length=copy(q.secret[:],text)
     case .Join:
         server:=a.server!=""?a.server:t.server!=""?t.server:vcs.default_server()
@@ -237,23 +243,28 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
     case .Lock,.Unlock:
         e:vcs.Error
         if a.kind==.Unlock {
-            q.released,e=ka.unlock_repo(q.local_repo,t,a.paths,a.flag)
+            q.released,e=ka.unlock_repo(q.local_repo,t,a.paths,a.flag,&q.cancel)
         } else {
-            // The lock of one edited file another device holds leaves the others to ask.
-            refused:=make([dynamic]string,vmem.arena_allocator(&q.arena))
-            for path in a.paths {
-                _,e=ka.lock_at(q.s,q.local_repo,q.working,t,path,a.flag,&q.cancel)
-                if e==.Locked && a.edited {append(&refused,path);continue}
-                if e!=.None {break}
+            q.results=make([]vcs.Error,len(a.paths),vmem.arena_allocator(&q.arena))
+            if len(q.results)!=len(a.paths) {return .Out_Of_Memory}
+            first:=""
+            for path,i in a.paths {
+                _,err:=ka.lock_at(q.s,q.local_repo,q.working,t,path,a.flag,&q.cancel)
+                q.results[i]=err
+                if err==.None {continue}
+                if e==.None || e==.Locked {e,first=err,t.why}
+                if err==.Unreachable || sync.atomic_load(&q.cancel) {
+                    for &left in q.results[i+1:] {left=err}
+                    break
+                }
             }
-            q.refused=refused[:]
-            if e==.None && len(refused)>0 {e=.Locked}
+            t.why=first
         }
         // Who holds what shows in the views from now on, also after a lock another device holds.
         why:=t.why
         memory:=vmem.arena_allocator(&q.arena)
         list:=make([dynamic]ka.Lock_View,memory)
-        if ka.locks_repo(q.local_repo,t,&list,memory)==.None {q.locks,q.locks_read=list[:],true}
+        if ka.locks_repo(q.local_repo,t,&list,memory,&q.cancel)==.None {q.locks,q.locks_read=list[:],true}
         t.why=why
         return e
     case .Note:
@@ -300,6 +311,7 @@ kai_request_poll :: proc(s:^Session) {
             if a.offer!=0 {collab_invite_sent(s,a.key,a.offer)}
         }
     }
+    if s.kai.state!=nil && (a.kind==.Lock || a.kind==.Unlock) {kai_locks_settle(s,q)}
     kai_team_wrote(s)
     if p:=s.projects;p!=nil && p.shown {projects_rows_read(s)}
     if q.ticket!=0 {
@@ -307,10 +319,47 @@ kai_request_poll :: proc(s:^Session) {
         return
     }
     q.state=.Idle
-    taken:=false
-    for path in q.refused {taken=kai_lock_refused(s,path) || taken}
-    if q.error==.Locked && taken {return}
-    if q.error!=.None {notify(s,fmt.tprintf("Kai: %s",string(q.why[:q.why_length])))}
+    if q.error==.Stale && a.kind==.Lock {
+        notify(s,"Newer on main. Update from main before locking this file.")
+    } else if q.error!=.None && !(a.edited && q.error==.Locked) {
+        notify(s,fmt.tprintf("Kai: %s",string(q.why[:q.why_length])))
+    }
+    if st:=s.kai.state;st!=nil && kai_workspace(s)!=nil {kai_lock_apart(s,st,st.view.files)}
+}
+
+@(private)
+kai_locks_settle :: proc(s:^Session,q:^Kai_Request) {
+    st,a:=s.kai.state,&q.asked
+    if a.kind==.Unlock {
+        if q.error!=.None {
+            if a.edited {st.retry_at=platform.clock_seconds()+5}
+            return
+        }
+        for path,&m in st.merges {
+            if len(a.paths)>0 && !slice.contains(a.paths,path) {continue}
+            if _,mine:=kai_lock_of(s,path);len(a.paths)==0 && !mine && m.state!=.Held {continue}
+            if m.state!=.Merges {m.state=.Released}
+            m.edited,m.release=false,false
+        }
+        return
+    }
+    for path,i in a.paths {
+        err:=i<len(q.results)?q.results[i]:q.error
+        m,ok:=&st.merges[path]
+        if !ok || m.state==.Merges {continue}
+        #partial switch err {
+        case .None: m.state=.Held
+        case .Locked:
+            m.state=.Blocked
+            for lock in q.locks {
+                if vcs.path_under(path,lock.path) {notify(s,fmt.tprintf("%s is locked by %s",path,lock.holder))}
+            }
+            if !q.locks_read {m.state=.Retry}
+        case .Stale: m.state=.Stale
+        case: m.state=.Retry
+        }
+        if m.state==.Retry {st.retry_at=platform.clock_seconds()+5}
+    }
 }
 
 kai_handle :: proc(t:^remote.Machine) -> string {

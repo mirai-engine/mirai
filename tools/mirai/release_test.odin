@@ -403,9 +403,20 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
 
 @(test)
 release_build_mode :: proc(t:^testing.T) {
-    for public in ([]bool{true,false}) {
-        args,n:=release_build_args("tool","game","out",public)
-        testing.expect_value(t,args[n-1],public?"--release":"out")
+    for optimized in ([]bool{true,false}) {
+        args,n:=release_build_args("tool","game","out",optimized)
+        testing.expect_value(t,args[n-1],optimized?"--release":"out")
+    }
+    for c in ([]struct{args:[]string,want_mode:string,ok:bool}{
+        {{"publish","--visibility","public","--dev"},"dev",true},
+        {{"publish","--visibility","private","--release"},"release",true},
+        {{"publish","--dev","--release"},"",false},
+        {{"publish","--dev","--shipped","dir"},"",false},
+        {{"publish","--release","--shipped","dir"},"",false},
+        {{"play","--dev"},"",false},
+    }) {
+        _,_,_,p,ok:=release_parse(c.args)
+        testing.expectf(t,ok==c.ok && (!ok || p.mode==c.want_mode),"%v: ok=%v mode=%q",c.args,ok,p.mode)
     }
 }
 
@@ -434,11 +445,11 @@ release_game_target_selection :: proc(t:^testing.T) {
         _,_,_,_,ok:=release_parse(args)
         testing.expect(t,!ok)
     }
-    for public in ([]bool{true,false}) {
-        args,n:=release_build_args("tool","game","out",public,"all")
-        testing.expect(t,args[6]=="--target" && args[7]=="all" && n==(public?9:8))
-        args,n=release_build_args("tool","game","out",public,"all","custom")
-        testing.expect(t,args[8]=="--store" && args[9]=="custom" && n==(public?11:10))
-        if public {testing.expect_value(t,args[10],"--release")}
+    for optimized in ([]bool{true,false}) {
+        args,n:=release_build_args("tool","game","out",optimized,"all")
+        testing.expect(t,args[6]=="--target" && args[7]=="all" && n==(optimized?9:8))
+        args,n=release_build_args("tool","game","out",optimized,"all","custom")
+        testing.expect(t,args[8]=="--store" && args[9]=="custom" && n==(optimized?11:10))
+        if optimized {testing.expect_value(t,args[10],"--release")}
     }
 }

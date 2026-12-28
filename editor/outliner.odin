@@ -481,8 +481,6 @@ create_build :: proc(s:^Session,w:core.World_Ref,height:f32,width:f32=CONTENT_WI
     if notches:=ui.zoom(ctx,scroll);notches!=0 && s.content!=nil {content_zoom(&s.content.view,notches)}
     view:=asset_cards_view(s)
     columns,cell:=content_cells(view,width)
-    list:=view.mode==.List
-    named:=content_shows_names(view)
     ui.scroll_begin(ctx,scroll,&g.create_scroll,{height=ui.FIT,max_height=height})
     defer ui.scroll_end(ctx,scroll,&g.create_scroll)
     for &group,index in groups[:group_count] {
@@ -492,8 +490,7 @@ create_build :: proc(s:^Session,w:core.World_Ref,height:f32,width:f32=CONTENT_WI
         if !open {continue}
         listed,count:=group.cards,group.count
         for start:=0;start<count;start+=columns {
-            bottom:=CONTENT_GRID_BOTTOM if start+columns>=count else (CONTENT_NAMED_ROW_GAP if named else CONTENT_GAP)
-            if list {bottom=0}
+            bottom:=content_row_after(view,start+columns>=count)
             if ui.box(ctx,{width=ui.fixed(width),height=ui.FIT,padding={0,0,0,bottom},gap=CONTENT_GAP}) {
                 for which in listed[start:min(start+columns,count)] {
                     card:=all[which]
@@ -528,27 +525,23 @@ create_header :: proc(s:^Session,id:ui.Id,name:string,open:bool,width:f32) -> ui
     return it
 }
 
-// A card as the browser shows an asset: a row of its list, or its icon on a
-// thumbnail with the line of the color of its group and its name under it.
+// A card as the browser shows an asset: a row of its list or a card of its
+// grid, with its icon and the line of the color of its group.
 @(private)
 create_card :: proc(s:^Session,id:ui.Id,card:Card,carried:bool,view:Content_View,cell:f32) -> (it:ui.Interaction) {
     ctx:=s.gui.ctx
     it=ui.interact(ctx,id,{.Focusable})
     keyboard:=content_keyboard(ctx,it)
     if view.mode==.List {
-        if ui.box(ctx,asset_row_box(ctx,id,CONTENT_INSET,carried,it.hot,keyboard)) {
-            asset_frame(s,20,card.color,CONTENT_FRAME_EDGE,1,{},card.icon,card.color,0)
-            ui.label(ctx,card.label,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_MEDIUM if carried else 0)
-        }
+        asset_row_begin(ctx,id,card.color,carried,it.hot,keyboard)
+        asset_frame(ctx,20,{},CONTENT_FRAME_EDGE,{},card.icon,card.color,0)
+        asset_row_label(ctx,card.label,carried)
+        asset_list_row_end(s)
         return
     }
-    if ui.box(ctx,asset_card_box(ctx,id,view,cell,carried,keyboard)) {
-        edge,stroke:=asset_frame_edge(ctx,it.hot,carried)
-        asset_frame(s,cell,card.color,edge,stroke,{},card.icon,card.color,0)
-        names:=content_shows_names(view)
-        if names {content_name(ctx,card.label,carried,cell)}
-        if it.hot && (!names || content_name_cut(ctx,card.label,cell,carried)) {ui.tooltip(ctx,card.label)}
-    }
+    asset_card_begin(ctx,id,cell,{name=card.label,color=card.color,icon=card.icon,icon_color=card.color,hot=it.hot,selected=carried,keyboard=keyboard})
+    asset_card_end(ctx)
+    if it.hot && content_name_cut(ctx,card.label,cell,carried) {ui.tooltip(ctx,card.label)}
     return
 }
 

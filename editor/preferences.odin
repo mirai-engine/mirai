@@ -67,7 +67,7 @@ preferences_list :: proc(s:^Session) -> []project.Setting {
 marks_list :: proc(s:^Session,navigation:^Content_Navigation) -> []project.Setting {
     list:=make([]project.Setting,2,context.temp_allocator)
     list[0]={name="Content_Marks",info=type_info_of(Content_Marks),value=&s.content.marks}
-    list[1]={name="Content_Navigation",info=type_info_of(Content_Navigation),value=navigation}
+    list[1]={name="Content_Navigation",info=type_info_of(Content_Navigation),value=navigation,default=proc(dst:rawptr) {(^Content_Navigation)(dst)^={filters=CONTENT_FILTERS_DEFAULT}}}
     return list
 }
 

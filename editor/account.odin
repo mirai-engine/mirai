@@ -31,10 +31,14 @@ Account_View :: struct {
     pairing:^Account_Pairing,
     catalog_problem:string,
     visible,refresh,edit_name:bool,
-    mode:enum {Create,Pair},
+    mode:enum {Pair,Create},
     display:[vcs.NAME_MAX]u8,
     display_len:int,
     edit_device,link_device,add_friend,show_blocked:bool,
+    device:[vcs.NAME_MAX]u8,
+    device_len:int,
+    pair_copied:time.Tick,
+    handle_problem:string,
     handle,friend:[authority.HANDLE_MAX+1]u8,
     handle_len,friend_len:int,
     code:[16]u8,
@@ -147,6 +151,7 @@ account_view_set :: proc(s:^Session,t:^Kai_Team,q:^Account_Task) {
     }
     account_task_free(a.view)
     a.view=q
+    if q.me.user_id!="" {a.mode=.Pair}
     a.retry={}
     if q.watch!=nil {a.backoff=0}
     else if q.error==.Unreachable {a.retry=time.tick_add(time.tick_now(),ACCOUNT_RETRY)}
@@ -264,26 +269,43 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
     }
 }
 
+@(private)
+account_copy :: proc(s:^Session,id:ui.Id,code:string,at:^time.Tick) {
+    ctx:=s.gui.ctx
+    left:=KAI_COPIED_SHOW-time.tick_since(at^)
+    copied:=at^!={} && left>0
+    if copied {ui.redraw_at(ctx,ctx.time+time.duration_seconds(left))}
+    if launcher_button(ctx,id,{icon=copied?.Check:.Copy,width=32,height=32,
+       icon_color=copied?LAUNCHER_ONLINE:LAUNCHER_DIM,tip=copied?"Copied":"Copy code"}).clicked &&
+       s.app!=nil && s.app.platform!=nil && platform.clipboard_set(s.app.platform,code) {
+        at^=time.tick_now()
+    }
+}
+
+@(private)
+account_intro :: proc(ctx:^ui.Context,text:string) {
+    style:=ui.prose(ctx,13,LAUNCHER_BODY)
+    style.align_x=.Center
+    ui.text(ctx,text,style,ui.GROW)
+}
+
 account_recovery_build :: proc(s:^Session,t:^Kai_Team) {
     ctx,a,r:=s.gui.ctx,&t.account,&t.recovery
     // Never reuse the frame showing the code for an API capture or simulated input.
     editor_ui_wake(s)
     if st:=api_state(s);st!=nil && (st.stepping || st.in_call>0) {return}
-    if ui.modal(ctx,ui.id(ctx,"account_recovery"),{width=430,padding=20,gap=12,scroll=&a.scroll,fill=LAUNCHER_CARD}) {
-        ui.label(ctx,"Save your recovery code",17,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-        ui.text(ctx,"If you lose every device, this code gives you the account back in Kai Web. You cannot see it again.",
-                ui.prose(ctx,13,ui.tone(ctx,"text_muted")))
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-            ui.text_field(ctx,ui.id(ctx,"recovery_text"),r.text[:],&r.length,{read_only=true,height=35,width=ui.GROW})
-            left:=KAI_COPIED_SHOW-time.tick_since(r.copied)
-            copied:=r.copied!={} && left>0
-            if copied {ui.redraw_at(ctx,ctx.time+time.duration_seconds(left))}
-            if launcher_icon_button(ctx,ui.id(ctx,"recovery_copy"),copied?.Check:ui.icon_user(u8(User_Icon.Paste)),copied?"Copied":"Copy",size=35).clicked &&
-               s.app!=nil && s.app.platform!=nil && platform.clipboard_set(s.app.platform,string(r.text[:r.length])) {
-                r.copied=time.tick_now()
-            }
+    if ui.modal(ctx,ui.id(ctx,"account_recovery"),{width=438,padding=26,gap=16,
+       scroll=&a.scroll,fill=LAUNCHER_CARD}) {
+        ui.label(ctx,"Save your recovery code",22,width=0,center=true,font=ui.FONT_SEMIBOLD)
+        account_intro(ctx,"If you lose every device, this code gives you the account back "+
+                          "in Kai Web. You cannot see it again.")
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(56),align_y=.Center,fill=LAUNCHER_WELL,
+           radius=8,stroke=LAUNCHER_RING,stroke_width=1,padding={4,0,8,0}}) {
+            ui.text_field(ctx,ui.id(ctx,"recovery_text"),r.text[:],&r.length,{read_only=true,
+                          bare=true,height=40,width=ui.GROW,text={font=ui.FONT_MONO,size=14}})
+            account_copy(s,ui.id(ctx,"recovery_copy"),string(r.text[:r.length]),&r.copied)
         }
-        if ui.button(ctx,ui.id(ctx,"recovery_saved"),{label="I saved this code",variant="accent",width=-1,height=36,center=true}).clicked {
+        if launcher_primary(ctx,ui.id(ctx,"recovery_saved"),"I saved this code") {
             account_recovery_confirm(t)
         }
     }
@@ -322,12 +344,18 @@ account_web_open :: proc(s:^Session,url:string) {
 }
 
 @(private)
-account_web_button :: proc(s:^Session,t:^Kai_Team) {
+account_web_button :: proc(s:^Session,t:^Kai_Team,shortcut:=false,icon_only:=false) {
     ctx:=s.gui.ctx
     // Offline, the machine still knows its login.
     signed:=t.machine.user_id!={} && !(t.account.view!=nil && t.account.view.error==.Unauthorized)
-    if !launcher_button(ctx,ui.id(ctx,"account_web"),{label="Open Kai Web",icon=.Link,
-       variant="field",height=34,disabled=signed && t.account.task!=nil}).clicked {return}
+    if icon_only {
+        if !ui.icon_button(ctx,ui.id(ctx,"account_web"),ui.icon_user(u8(User_Icon.Arrow_Up_Right)),
+            24,"ghost","Open in Kai Web",disabled=signed && t.account.task!=nil).clicked {return}
+    } else if !launcher_button(ctx,ui.id(ctx,"account_web"),{label="Open Kai Web",icon_after=true,
+       icon=ui.icon_user(u8(User_Icon.Arrow_Up_Right)),icon_size=15,size=shortcut?12:13,
+       padding=shortcut?2:13,variant=shortcut?"ghost":"field",height=shortcut?30:34,
+       disabled=signed && t.account.task!=nil},ui.FONT_MEDIUM,
+       shortcut?LAUNCHER_BODY:ui.tone(ctx,"text")).clicked {return}
     if st:=api_state(s);st!=nil && (st.stepping || st.in_call>0) {return}
     if !signed {account_web_open(s,account_web_url("","",""));return}
     if why:=account_start(t,"account.web",{server=t.machine.server},0);why!="" {notify(s,why)}
@@ -352,11 +380,19 @@ account_page :: proc(s:^Session) {
     t:=s.kai.team
     signed:=account_signed_in(t)
     if s.projects.view==.Account && !signed {
+        if t.recovery.length>0 {return}
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,align_x=.Center,align_y=.Center}) {
+            pairing:=t.account.pairing!=nil && !sync.atomic_load(&t.account.pairing.cancel)
             if ui.scroll_area(ctx,ui.id(ctx,"account_form"),&s.projects.scroll,
-               {width=ui.fixed(LAUNCHER_FIELD_SHORT),height=ui.FIT,max_height=max(180,min(ctx.size.y,
-                f32(PROJECTS_WINDOW.y))-110),direction=.Column,gap=10}) {
-                account_form(s,t)
+               {width=ui.grow(0,pairing?414:392),height=ui.FIT,max_height=max(180,min(ctx.size.y,
+                f32(PROJECTS_WINDOW.y))-60),direction=.Column}) {
+                border :: ui.Color{0x2b,0x2e,0x3c,255}
+                create:=!pairing && t.account.mode==.Create
+                if ui.box(ctx,{width=ui.GROW,height=ui.FIT,
+                   direction=.Column,align_x=.Center,fill=LAUNCHER_CARD,stroke=border,
+                   stroke_width=1,radius=12,padding={28,create?24:28,28,pairing||create?18:0}}) {
+                    account_form(s,t)
+                }
             }
         }
         return
@@ -378,112 +414,299 @@ account_page :: proc(s:^Session) {
 }
 
 @(private)
+account_switch :: proc(s:^Session,t:^Kai_Team) {
+    ctx,a:=s.gui.ctx,&t.account
+    create:=a.mode==.Create
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),align_x=.Center,align_y=.Center,gap=3}) {
+        ui.label(ctx,create?"Already have an account?":"New to Mirai?",13,LAUNCHER_DIM)
+        if launcher_button(ctx,ui.id(ctx,"account_mode"),{label=create?"Sign in":"Create account",
+           padding=3,height=26},ui.FONT_MEDIUM,LAUNCHER_LINK).clicked {
+            if a.edit_device {
+                if kai_typed(a.device[:],a.device_len)!="" {account_device_save(t)}
+                else {a.edit_device=false}
+            }
+            a.mode=create?.Pair:.Create
+            s.projects.scroll={}
+        }
+    }
+}
+
+@(private)
+account_handle_problem :: proc(name:string) -> string {
+    if name=="" || authority.handle_valid(name) {return ""}
+    if len(name)<authority.HANDLE_MIN || len(name)>authority.HANDLE_MAX {
+        return "3 to 24 characters."
+    }
+    if !authority.handle_formed(name) {return "Start with a letter. Use A-Z, 0-9, _ or -."}
+    return "Name reserved."
+}
+
+@(private)
+account_username :: proc(ctx:^ui.Context,a:^Account_View) -> string {
+    id:=ui.id(ctx,"account_username")
+    name:=strings.trim_prefix(kai_typed(a.handle[:],a.handle_len),"@")
+    // Validation folds case into temporary storage. Only do it on entry and edits.
+    if _,shown:=ui.widget_rect(ctx,id);!shown {a.handle_problem=account_handle_problem(name)}
+    problem:=a.handle_problem
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(19),align_y=.Center}) {
+        ui.label(ctx,"Username",13,width=0,font=ui.FONT_MEDIUM)
+        if problem!="" {ui.label(ctx,problem,12,ui.tone(ctx,"danger"))}
+    }
+    ui.spacer(ctx,0,6)
+    stroke:=problem!=""?ui.tone(ctx,"danger"):ctx.edit.id==id?ui.tone(ctx,"focus"):LAUNCHER_RING
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(36),fill=LAUNCHER_WELL,radius=6,
+       stroke=stroke,stroke_width=1,padding={10,0,10,0},align_y=.Center}) {
+        if a.handle_len==0 || a.handle[0]!='@' {ui.label(ctx,"@",14,LAUNCHER_DIM)}
+        if ui.text_field(ctx,id,a.handle[:],&a.handle_len,
+           {live=true,height=36,bare=true,padding=4,text={size=14}}).changed {
+            name=strings.trim_prefix(kai_typed(a.handle[:],a.handle_len),"@")
+            a.handle_problem=account_handle_problem(name)
+            if problem!=a.handle_problem {ui.redraw_at(ctx,ctx.time)}
+        }
+        if name!="" && a.handle_problem=="" {ui.icon(ctx,.Check,LAUNCHER_ONLINE,16)}
+    }
+    return name
+}
+
+@(private)
+account_device_save :: proc(t:^Kai_Team) {
+    a,f:=&t.account,&t.fields
+    f.device_length=copy(f.device[:],kai_typed(a.device[:],a.device_len))
+    a.edit_device=false
+}
+
+@(private)
+account_device :: proc(ctx:^ui.Context,t:^Kai_Team) -> string {
+    a,f:=&t.account,&t.fields
+    name:=kai_typed(f.device[:],f.device_length)
+    id:=ui.id(ctx,"account_device")
+    laptop:=ui.icon_user(u8(User_Icon.Laptop))
+    if name=="" && !a.edit_device {a.edit_device,a.device_len=true,0}
+    if !a.edit_device {
+        edit:=ui.id(ctx,"device_edit")
+        look:=ui.sheet_look(ctx,"button","field",ui.widget_states(ctx,edit))
+        look.fill,look.radius=ctx.hot==edit?LAUNCHER_HOVER:LAUNCHER_FIELD,ui.padding_all(7)
+        layout:=ui.Layout{width=ui.GROW,height=ui.fixed(42),align_y=.Center,
+                          gap=10,padding={13,0,13,0}}
+        it:=ui.button_begin(ctx,edit,{holds=true,layout=&layout,look=&look,tip="Edit device name"})
+        ui.icon(ctx,laptop,LAUNCHER_DIM,18)
+        ui.label(ctx,name,13,width=0,font=ui.FONT_MEDIUM,fade=true)
+        ui.icon(ctx,.Edit,LAUNCHER_DIM,15)
+        ui.button_end(ctx)
+        if it.clicked {
+            a.device_len=copy(a.device[:],name)
+            a.edit_device=true
+            ui.edit_request(ctx,id)
+        }
+        return name
+    }
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(42),align_y=.Center,padding={10,0,4,0},
+       fill=LAUNCHER_WELL,radius=7,stroke=ctx.edit.id==id?ui.tone(ctx,"focus"):LAUNCHER_RING,
+       stroke_width=1}) {
+        ui.icon(ctx,laptop,LAUNCHER_DIM,18)
+        result:=ui.text_field(ctx,id,a.device[:],&a.device_len,
+                              {placeholder="Device name",live=true,bare=true,height=40,padding=8})
+        draft:=kai_typed(a.device[:],a.device_len)
+        save:=launcher_icon_button(ctx,ui.id(ctx,"device_save"),.Check,"Save device name",
+                                   disabled=draft=="",size=30).clicked
+        cancel:=launcher_icon_button(ctx,ui.id(ctx,"device_cancel"),.Cross,"Cancel",size=30).clicked
+        if cancel || result.cancelled {a.edit_device=false;return name}
+        if draft!="" && (save || result.committed && .Enter in ctx.input.keys_pressed) {
+            account_device_save(t)
+        }
+        return draft
+    }
+    return name
+}
+
+@(private)
 account_form :: proc(s:^Session,t:^Kai_Team) {
     ctx,a,f:=s.gui.ctx,&t.account,&t.fields
-    if t.recovery.length>0 {return}
     if p:=a.pairing;p!=nil && !sync.atomic_load(&p.cancel) {account_pairing_build(s,p);return}
-    if a.task!=nil && a.task.method=="account.me" && a.view==nil {kai_line(ctx,"Connecting..."); return}
-    if v:=a.view;v!=nil && v.error!=.None && v.error!=.Unauthorized {kai_line(ctx,v.why,"danger")}
+    a.pair_copied={}
+    if v:=a.view;v!=nil && v.error!=.None && v.error!=.Unauthorized {
+        kai_line(ctx,v.why,"danger")
+        ui.spacer(ctx,0,12)
+    }
     create:=a.mode==.Create
-    ui.label(ctx,create?"Create account":"Sign in",25,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),align_y=.Center}) {
-        ui.label(ctx,create?"Already have an account?":"New to Mirai?",ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))
-        if ui.button(ctx,ui.id(ctx,"account_mode"),{label=create?"Sign in":"Create account",variant="ghost",height=26}).clicked {
-            a.mode=create?.Pair:.Create
-            return
-        }
-    }
-    username:=strings.trim_prefix(kai_typed(a.handle[:],a.handle_len),"@")
     server:=account_server(t)
+    username:string
     if create {
-        launcher_field(ctx,"account_username",a.handle[:],&a.handle_len,"Username")
-        launcher_field(ctx,"account_name",a.display[:],&a.display_len,"Display name (optional)",hint=username)
+        ui.label(ctx,"Create account",22,font=ui.FONT_SEMIBOLD,spacing=-0.03)
+        ui.spacer(ctx,0,4)
+        account_switch(s,t)
+        ui.spacer(ctx,0,14)
+        username=account_username(ctx,a)
+        ui.spacer(ctx,0,11)
+        launcher_field(ctx,"account_name",a.display[:],&a.display_len,"Display name (optional)",
+                       hint=username,width=336)
         if server!=vcs.OFFICIAL_SERVER {
-            launcher_field(ctx,"account_operator",f.operator[:],&f.operator_length,"Operator secret (closed servers)",password=true)
+            ui.spacer(ctx,0,7)
+            launcher_field(ctx,"account_operator",f.operator[:],&f.operator_length,
+                           "Operator secret (closed servers)",password=true,width=336)
         }
+        ui.spacer(ctx,0,11)
+    } else {
+        badge :: ui.Color{0x24,0x20,0x38,255}
+        ring :: ui.Color{0x35,0x2d,0x54,255}
+        if ui.box(ctx,{width=ui.fixed(42),height=ui.fixed(42),radius=11,align_x=.Center,
+           align_y=.Center,fill=badge,stroke=ring,stroke_width=1}) {
+            ui.icon(ctx,ui.icon_user(u8(User_Icon.Mirai)),MARK_ARM,24)
+        }
+        ui.spacer(ctx,0,14)
+        ui.label(ctx,"Sign in to Mirai",25,font=ui.FONT_SEMIBOLD,spacing=-0.03)
+        ui.spacer(ctx,0,8)
+        account_intro(ctx,"Opens Kai Web in your browser. If you're already "+
+                          "signed in there, one click connects this device.")
+        ui.spacer(ctx,0,20)
     }
-    if f.device_length==0 {a.edit_device=true}
-    if a.edit_device {launcher_field(ctx,"account_device",f.device[:],&f.device_length,"Device name")}
-    else if ui.button(ctx,ui.id(ctx,"device_edit"),{label="Customize device name",icon=.Edit,variant="ghost",height=26,padding=1,size=ui.metric(ctx,"font_small")}).clicked {a.edit_device=true}
-    device:=kai_typed(f.device[:],f.device_length)
+    device:=account_device(ctx,t)
+    ui.spacer(ctx,0,12)
+    disabled:=a.task!=nil || a.pairing!=nil || device=="" ||
+              create && (username=="" || a.handle_problem!="")
     if _,_,ok:=vcs.server_parse(server);!ok {
         if kai_action(ctx,"account_setup","Set up Kai server in Settings","field","") {
             projects_view_set(s,.Settings)
             s.projects.advanced=true
         }
-    } else if ui.button(ctx,ui.id(ctx,"account_submit",0),{label=create?"Create account":"Sign in",variant="accent",width=-1,height=40,center=true,
-        disabled=a.task!=nil || a.pairing!=nil || device=="" || create && username==""}).clicked {
+    } else if launcher_primary(ctx,ui.id(ctx,"account_submit",0),
+              create?"Create account":"Continue in browser",
+              create?.None:ui.icon_user(u8(User_Icon.Arrow_Up_Right)),disabled) {
+        if a.edit_device {account_device_save(t)}
         if create {
-            if !authority.handle_valid(username) {notify(s,"Choose another username of 3-24 letters, digits, _ or -. Start with a letter."); return}
             name:=kai_typed(a.display[:],a.display_len)
-            kai_ask(s,"account.register",`{{"handle":%s,"display_name":%s,"device":%s,"operator":%s}}`,kai_quote(username),
-                    kai_quote(name!=""?name:username),kai_quote(device),kai_quote(kai_typed(f.operator[:],f.operator_length)))
+            kai_ask(s,"account.register",
+                    `{{"handle":%s,"display_name":%s,"device":%s,"operator":%s}}`,
+                    kai_quote(username),kai_quote(name!=""?name:username),kai_quote(device),
+                    kai_quote(kai_typed(f.operator[:],f.operator_length)))
             f.operator,f.operator_length={},0
         } else {kai_ask(s,"account.pair",`{{"device":%s}}`,kai_quote(device))}
     }
-    if !create && server==vcs.OFFICIAL_SERVER && kai_action(ctx,"account_lost","Lost every device? Recover in Kai Web","ghost","") {
-        account_web_open(s,account_web_url("","",""))
+    if create {
+        ui.spacer(ctx,0,8)
+        account_web_button(s,t,true)
+        return
+    }
+    ui.spacer(ctx,0,14)
+    account_switch(s,t)
+    ui.spacer(ctx,0,18)
+    launcher_divider(ctx)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(48),align_y=.Center,align_x=.Center}) {
+        if server==vcs.OFFICIAL_SERVER {
+            if launcher_button(ctx,ui.id(ctx,"account_lost",0),{label="Recover account",
+               icon=ui.icon_user(u8(User_Icon.Lock)),icon_size=15,padding=2,size=12,height=30},
+               color=LAUNCHER_BODY).clicked {
+                if st:=api_state(s);st==nil || !st.stepping && st.in_call==0 {
+                    account_web_open(s,account_web_url("","",""))
+                }
+            }
+            ui.spacer(ctx)
+        }
+        account_web_button(s,t,true)
     }
 }
 
-// What this device shows while it waits to be let into an account.
 @(private)
 account_pairing_build :: proc(s:^Session,p:^Account_Pairing) {
     ctx:=s.gui.ctx
     if !sync.atomic_load(&p.shown) {kai_line(ctx,"Connecting...");return}
-    ui.label(ctx,"Approve this device",25,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
     link:=p.url_length>0
-    ui.text(ctx,link?"Approve it in your browser, or enter this code on a device that is signed in, in Account > Link device.":
-                     "Enter this code on a device that is signed in, in Account > Link device.",
-            ui.prose(ctx,13,ui.tone(ctx,"text_muted")))
-    if ui.box(ctx,{id=ui.id(ctx,"account_code"),track=true,width=ui.GROW,height=ui.fixed(64),align_x=.Center,align_y=.Center,fill=LAUNCHER_WELL,radius=6}) {
-        ui.label(ctx,account_pair_code(p),28,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD,spacing=0.06)
+    chip :: ui.Color{0x28,0x20,0x3e,255}
+    if ui.box(ctx,{width=ui.FIT,height=ui.fixed(26),padding={10,0,10,0},gap=8,align_y=.Center,
+       fill=chip,radius=13}) {
+        pulse_dot(ctx,ui.tone(ctx,"focus"),true,7)
+        ui.label(ctx,link?"Waiting for browser":"Waiting for approval",12,LAUNCHER_LINK,
+                 font=ui.FONT_MEDIUM)
     }
+    ui.spacer(ctx,0,14)
+    ui.label(ctx,link?"Continue in Kai Web":"Approve this device",25,font=ui.FONT_SEMIBOLD,
+             spacing=-0.03)
+    ui.spacer(ctx,0,10)
+    account_intro(ctx,link?"Approve in the tab that opened to sign in automatically.":
+                           "On a signed-in device, enter this code in Account → Link device.")
+    ui.spacer(ctx,0,20)
+    if ui.box(ctx,{id=ui.id(ctx,"account_code"),track=true,width=ui.GROW,height=ui.fixed(56),
+       align_y=.Center,fill=LAUNCHER_WELL,radius=8,stroke=LAUNCHER_LINE,stroke_width=1,
+       padding={13,0,8,0}}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
+            ui.label(ctx,"Verification code",11,LAUNCHER_DIM)
+            ui.label(ctx,account_pair_code(p),16,font=ui.FONT_MONO,spacing=1.4/16)
+        }
+        account_copy(s,ui.id(ctx,"account_code_copy"),account_pair_code(p),
+                     &s.kai.team.account.pair_copied)
+    }
+    ui.spacer(ctx,0,6)
     left:=max(p.expires_at-time.to_unix_seconds(time.now()),0)
-    kai_line(ctx,fmt.tprintf("Expires in %d:%02d",left/60,left%60))
-    if link && ui.button(ctx,ui.id(ctx,"account_browser"),{label="Open browser",icon=.Link,variant="accent",width=-1,height=40,center=true}).clicked {
-        account_web_open(s,string(p.url[:p.url_length]))
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_y=.Center}) {
+        if link {ui.label(ctx,"Account → Link device",12,LAUNCHER_DIM)}
+        ui.spacer(ctx)
+        buf:[40]u8
+        ui.label(ctx,fmt.bprintf(buf[:],"Expires in %d:%02d",left/60,left%60),12,LAUNCHER_DIM)
     }
-    if kai_action(ctx,"account_pair_cancel","Cancel","ghost","") {sync.atomic_store(&p.cancel,true)}
+    ui.spacer(ctx,0,18)
+    if link {
+        if launcher_button(ctx,ui.id(ctx,"account_browser"),{label="Reopen browser",
+           icon=ui.icon_user(u8(User_Icon.Arrow_Up_Right)),variant="field",width=-1,
+           height=40,size=14,center=true},ui.FONT_MEDIUM).clicked {
+            account_web_open(s,string(p.url[:p.url_length]))
+        }
+        ui.spacer(ctx,0,10)
+    }
+    if launcher_button(ctx,ui.id(ctx,"account_pair_cancel",0),{label="Cancel"}).clicked ||
+       ui.escape(ctx) {
+        sync.atomic_store(&p.cancel,true)
+    }
 }
 
 @(private)
 account_profile :: proc(s:^Session,t:^Kai_Team) {
     ctx,a,v:=s.gui.ctx,&t.account,t.account.view
     m:=&v.me
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(72),gap=12,align_y=.Center}) {
-        launcher_tile(ctx,m.display_name,44)
-        if a.edit_name {
-            if ui.box(ctx,{width=ui.grow(0,240),height=ui.FIT}) {
-                ui.text_field(ctx,ui.id(ctx,"account_display"),a.display[:],&a.display_len,
-                              {live=true,height=35,placeholder="Display name"})
-            }
-            name:=kai_typed(a.display[:],a.display_len)
-            if launcher_button(ctx,ui.id(ctx,"account_save",0),{label="Save name",variant="accent",
-               disabled=a.task!=nil || name==""}).clicked {
-                kai_ask(s,"account.profile",`{{"display_name":%s}}`,kai_quote(name))
-                a.edit_name=false
-            }
-            if launcher_button(ctx,ui.id(ctx,"account_save",1),{label="Cancel"}).clicked {a.edit_name=false}
-        } else if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
-            if ui.box(ctx,{width=ui.FIT,height=ui.fixed(28),align_y=.Center,gap=4}) {
-                ui.label(ctx,m.display_name,18,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-                if launcher_icon_button(ctx,ui.id(ctx,"account_edit"),.Edit,"Edit display name",size=28).clicked {
+    avatar :: ui.Color{0xd3,0xc7,0xff,255}
+    initials :: ui.Color{0x40,0x26,0x7c,255}
+    ui.spacer(ctx,0,8)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(86),gap=14,align_y=.Center,
+       padding={19,0,19,0},fill=LAUNCHER_CARD,radius=10}) {
+        launcher_tile(ctx,m.display_name,48,fill=avatar,ink=initials)
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2}) {
+            if a.edit_name {
+                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=4,align_y=.Center}) {
+                    result:=ui.text_field(ctx,ui.id(ctx,"account_display"),a.display[:],
+                        &a.display_len,{live=true,height=32,width=ui.grow(0,240),
+                                       placeholder="Display name"})
+                    name:=kai_typed(a.display[:],a.display_len)
+                    disabled:=a.task!=nil || name==""
+                    save:=launcher_icon_button(ctx,ui.id(ctx,"account_save",0),.Check,
+                        "Save name",size=28,disabled=disabled).clicked
+                    cancel:=launcher_icon_button(ctx,ui.id(ctx,"account_save",1),.Cross,
+                        "Cancel",size=28).clicked
+                    if !disabled && (save || result.committed && .Enter in ctx.input.keys_pressed) {
+                        kai_ask(s,"account.profile",`{{"display_name":%s}}`,kai_quote(name))
+                        a.edit_name=false
+                    }
+                    if cancel || result.cancelled {a.edit_name=false}
+                }
+            } else if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),align_y=.Center,gap=4}) {
+                ui.text(ctx,m.display_name,{size=18,font=ui.FONT_SEMIBOLD,letter_spacing=-0.02,
+                    color=ui.tone(ctx,"text"),ellipsis=true,align_y=.Center},ui.FIT,ui.fixed(26))
+                if launcher_icon_button(ctx,ui.id(ctx,"account_edit"),.Edit,
+                   "Edit display name",size=26).clicked {
                     a.display_len=copy(a.display[:],m.display_name)
                     a.edit_name=true
+                    ui.edit_request(ctx,ui.id(ctx,"account_display"))
                 }
             }
-            ui.label(ctx,v.labels.handle,13,LAUNCHER_DIM)
+            ui.label(ctx,v.labels.handle,13,LAUNCHER_DIM,0,fade=true)
         }
+        account_web_button(s,t)
     }
-    launcher_divider(ctx)
-    ui.spacer(ctx,0,16)
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),align_y=.Center}) {
+    ui.spacer(ctx,0,24)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(34),align_y=.Center}) {
         ui.label(ctx,"Devices",15,ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
-        if launcher_button(ctx,ui.id(ctx,"link_device"),{label="Link device",icon=.Plus,variant="field"}).clicked {
-            a.link_device=true
-        }
+        if launcher_button(ctx,ui.id(ctx,"link_device"),{label="Link device",icon=.Plus,
+           variant="field",height=34},ui.FONT_MEDIUM).clicked {a.link_device=true}
     }
+    ui.spacer(ctx,0,10)
     if a.link_device {
         closed:=false
         if ui.modal(ctx,ui.id(ctx,"device_link"),{width=378,padding=20,gap=15,close=&closed,fill=LAUNCHER_CARD}) {
@@ -503,32 +726,42 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
         if i>0 {launcher_divider(ctx)}
         ui.id_push(ctx,ui.id(ctx,d.public_key))
         defer ui.id_pop(ctx)
-        what:=d.current?"This device":d.revoked?"Revoked":"Approved"
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(58),gap=12,align_y=.Center}) {
+        row,revoke:=ui.id(ctx,"device_row"),ui.id(ctx,"revoke")
+        if ui.box(ctx,{id=row,track=true,width=ui.GROW,height=ui.fixed(58),gap=14,
+           padding={7,0,7,0},align_y=.Center}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Laptop)),LAUNCHER_DIM,21)
-            launcher_identity(ctx,d.device_name,what)
-            if !d.revoked {
-                popup:=ui.id(ctx,"device_menu")
-                launcher_overflow_button(ctx,ui.id(ctx,"device_options"),popup,"Device options",disabled=a.task!=nil)
-                if ui.popup(ctx,popup,{min_width=156,align_right=true}) {
-                    if ui.menu_item(ctx,ui.id(ctx,"revoke"),"Revoke device",
-                       {icon=ui.icon_user(u8(User_Icon.Trash)),danger=true,disabled=a.task!=nil}) {
-                        copy(a.revoking[:],d.public_key)
-                    }
+            ui.label(ctx,d.device_name,14,width=0,font=ui.FONT_SEMIBOLD,fade=true)
+            if ui.box(ctx,{width=ui.FIT,height=ui.FIT,align_y=.Center,gap=5}) {
+                if !d.current && !d.revoked {ui.icon(ctx,.Check,LAUNCHER_ONLINE,14)}
+                ui.label(ctx,d.revoked?"Revoked":d.current?"This device":"Approved",12,LAUNCHER_DIM)
+            }
+            if d.revoked {ui.spacer(ctx,62,0)}
+            else {
+                rect,shown:=ui.widget_rect(ctx,row)
+                reveal:=ctx.focus==revoke || ctx.active==revoke ||
+                        shown && ui.rect_contains(rect,ctx.pointer)
+                if launcher_button(ctx,revoke,{label=reveal?"Revoke":"",size=12,width=62,
+                   height=30,center=true,disabled=a.task!=nil},
+                   color=ctx.hot==revoke?ui.tone(ctx,"danger"):LAUNCHER_DIM).clicked {
+                    copy(a.revoking[:],d.public_key)
                 }
             }
         }
         if d.revoked || string(a.revoking[:])!=d.public_key {continue}
-        if launcher_form(ctx,LAUNCHER_FIELD_SHORT,6) {
-            kai_line(ctx,d.current?"You sign out here, and this device cannot join an account again.":
-                                   "It signs out everywhere and cannot join an account again.","danger")
-            if i:=kai_buttons(s,"revoke_confirm",{"Confirm revoke","Cancel"});i>=0 {
-                if i==0 {
-                    kai_ask(s,"account.revoke",`{{"public_key":%s}}`,kai_quote(d.public_key))
-                }
-                a.revoking={}
-            }
+        closed:=false
+        if ui.modal(ctx,ui.id(ctx,"revoke_device"),{width=390,padding=22,gap=16,
+           close=&closed,fill=LAUNCHER_CARD}) {
+            ui.label(ctx,"Revoke device?",18,font=ui.FONT_SEMIBOLD)
+            ui.text(ctx,d.device_name,ui.prose(ctx,14,LAUNCHER_BODY,ui.FONT_MEDIUM),ui.GROW)
+            ui.text(ctx,d.current?"You sign out here. This device cannot join an account again.":
+                                  "It signs out everywhere and cannot join an account again.",
+                    ui.prose(ctx,13,LAUNCHER_BODY),ui.GROW)
+            cancel,confirm:=launcher_modal_actions(ctx,ui.id(ctx,"revoke_confirm",1),
+                ui.id(ctx,"revoke_confirm",0),"Revoke device",disabled=a.task!=nil)
+            if confirm {kai_ask(s,"account.revoke",`{{"public_key":%s}}`,kai_quote(d.public_key))}
+            closed|=cancel || confirm || ui.escape(ctx)
         }
+        if closed {a.revoking={}}
     }
 }
 

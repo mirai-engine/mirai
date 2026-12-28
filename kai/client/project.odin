@@ -216,13 +216,16 @@ hex :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> string {
 
 // The visible commits, newest first (children before parents): at most limit,
 // every one with limit<=0.
-visible :: proc(w:^vcs.Workspace,limit:=0,allocator:=context.temp_allocator) -> (revisions:[dynamic]vcs.Revision,error:vcs.Error) {
+visible :: proc(w:^vcs.Workspace,limit:=0,allocator:=context.temp_allocator,extra:[]vcs.Revision=nil) -> (revisions:[dynamic]vcs.Revision,error:vcs.Error) {
     r:=&w.repo
     vcs.graph_extend(&r.graph,r.s,r.view.heads[:]) or_return
+    if len(extra)>0 {vcs.graph_extend(&r.graph,r.s,extra) or_return}
     seen:=make(map[u32]struct{},allocator=context.temp_allocator)
     stack:=make([dynamic]u32,context.temp_allocator)
-    for h in r.view.heads {
-        if index,found:=r.graph.lookup[h];found {append(&stack,index)}
+    for heads in ([2][]vcs.Revision{r.view.heads[:],extra}) {
+        for h in heads {
+            if index,found:=r.graph.lookup[h];found {append(&stack,index)}
+        }
     }
     for len(stack)>0 {
         index:=pop(&stack)
@@ -245,7 +248,7 @@ visible :: proc(w:^vcs.Workspace,limit:=0,allocator:=context.temp_allocator) -> 
 // branch stands, or a prefix of at least COMMIT_TEXT_MIN hex digits of a commit id
 // or a revision among the visible commits. Invalid_Argument when it names
 // none or several.
-revision_find :: proc(w:^vcs.Workspace,text:string) -> (revision:vcs.Revision,error:vcs.Error) {
+revision_find :: proc(w:^vcs.Workspace,text:string,extra:[]vcs.Revision=nil) -> (revision:vcs.Revision,error:vcs.Error) {
     r:=&w.repo
     working:=vcs.repo_working(r)
     switch text {
@@ -261,7 +264,7 @@ revision_find :: proc(w:^vcs.Workspace,text:string) -> (revision:vcs.Revision,er
     }
     lower:=strings.to_lower(text,context.temp_allocator)
     if len(lower)<COMMIT_TEXT_MIN {return {},.Invalid_Argument}
-    list:=visible(w) or_return
+    list:=visible(w,extra=extra) or_return
     found:=0
     for v in list {
         index:=r.graph.lookup[v]
@@ -300,10 +303,18 @@ author_text :: proc(t:^remote.Machine,o:^remote.Directory,author:vcs.Key) -> str
 // is left out: its children are on its parent. t, when given, names authors.
 // path: only the commits that touched that file, under whatever name it had, or
 // what is under that folder; a merge that took it from one side touched nothing.
-log :: proc(w:^vcs.Workspace,t:^remote.Machine,limit:int,out:^[dynamic]Log_Row,allocator:=context.temp_allocator,path:="") -> vcs.Error {
+log :: proc(w:^vcs.Workspace,t:^remote.Machine,limit:int,out:^[dynamic]Log_Row,allocator:=context.temp_allocator,path:="",extra:[]vcs.Revision=nil) -> vcs.Error {
     r:=&w.repo
-    list:=visible(w) or_return
+    list:=visible(w,extra=extra) or_return
     working:=vcs.repo_working(r)
+    if len(extra)>0 {
+        for v,i in list {
+            if v!=working {continue}
+            copy(list[1:i+1],list[:i])
+            list[0]=working
+            break
+        }
+    }
     o,listed:=project_directory(t,r.id)
     marks:=make([dynamic]Branch_View,context.temp_allocator)
     branches(w,&marks,allocator) or_return
@@ -332,7 +343,7 @@ log :: proc(w:^vcs.Workspace,t:^remote.Machine,limit:int,out:^[dynamic]Log_Row,a
         }
         row.branches=names[:]
         c:=&row.commit
-        if path=="" && !row.working && c.description=="" && len(names)==0 && len(c.parents)<=1 {
+        if path=="" && !row.working && c.description=="" && len(names)==0 && len(c.parents)<=1 && !slice.contains(extra,v) {
             base:=vcs.parents_tree(r,c.parents) or_return
             if base==c.tree {
                 through[v]=len(c.parents)==1?c.parents[0]:{}

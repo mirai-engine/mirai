@@ -591,7 +591,7 @@ kai_watch_sessions :: proc(w:^Kai_Watch,out:[]remote.Live_Session) -> int {
 kai_watch_offline :: proc(w:^Kai_Watch,team:vcs.Team_Id,why:string) {
     sync.mutex_lock(&w.lock)
     for &x in w.servers[:w.server_count] {
-        if x.team!=team {continue}
+        if x.team!=team && x.team!={} {continue}
         x.state,x.watching=.Offline,false
         x.why_length=copy(x.why[:],why)
     }

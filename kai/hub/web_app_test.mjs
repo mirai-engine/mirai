@@ -16,16 +16,16 @@ function app({hash='',confirm=()=>true,live=false}={}){
     showModal(){this.open=true},close(){this.open=false},replaceChildren(){this.innerHTML=''}
   }
   const devices={focus(){this.focused=true},scrollIntoView(){this.visible=true}}
-  const page={},storage=new Map()
+  const page={},pairStatus={},storage=new Map()
   const location={hash,pathname:'/',search:'',assign(url){this.redirect=url}}
-  const history={replaceState(state,title,path){
+  const history={pushState(...args){this.replaceState(...args)},replaceState(state,title,path){
     const url=new URL(path,'https://kai.test')
     location.hash=url.hash
     location.pathname=url.pathname
     location.search=url.search
   }}
   const context=vm.createContext({
-    location,history,confirm,state,atob,btoa,URLSearchParams,clearTimeout,
+    location,history,confirm,state,atob,btoa,URLSearchParams,clearTimeout,scrollTo(){},
     sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     localStorage:{getItem(){}},window:{addEventListener(name,fn){this[name]=fn},PublicKeyCredential:{}},
     navigator:{userAgent:'test',credentials:{
@@ -36,13 +36,14 @@ function app({hash='',confirm=()=>true,live=false}={}){
     }},
     document:{body:{classList:{toggle(){},contains(){return false}}},addEventListener(){},querySelector(selector){
       if(selector==='#app')return page
+      if(selector==='#pair-status'&&page.innerHTML?.includes('id="pair-status"'))return pairStatus
       if(selector==='#dialog')return modal
       if(selector==='#devices')return devices
       if(selector==='#recovery')return modal.innerHTML?.includes('id="recovery"')
       return null
     }}
   })
-  vm.runInContext(script+'\nme=state;toast=()=>{};go=()=>{}'+(live?'':';render=async()=>{}'),context)
+  vm.runInContext(script+'\nme=state;toast=()=>{}'+(live?'':';go=()=>{};render=async()=>{}'),context)
   return {context,modal,state,devices,location,storage,page,click:a=>context.action({dataset:{a}})}
 }
 
@@ -131,6 +132,51 @@ test('approving a device asks for its code when the request comes from another n
     state.user=undefined
     assert.match(await context.approval('K7PM-4XTQ'),/data-a="passkey"/)
     assert.equal(calls.length,2)
+  }
+})
+
+test('approval counts down for 15 seconds and leaves instructions if closing is blocked',async()=>{
+  for(const exit of ['close','stay','back','pagehide','pending']){
+    const {context,state,location,click,page}=app({live:true})
+    location.pathname='/pair/K7PM-4XTQ'
+    state.repos=[]
+    let now=0,timer,closed=0
+    context.Date={now:()=>now}
+    context.setTimeout=(fn,delay)=>timer={fn,delay}
+    context.clearTimeout=id=>{if(id===timer)timer=undefined}
+    context.window.close=()=>{closed++}
+    context.request=async path=>path==='/me'?state:{}
+    const approval=click('approve:K7PM-4XTQ')
+    if(exit==='pending')await click('go:/')
+    await approval
+    if(exit==='pending'){
+      assert.equal(timer,undefined)
+      assert.doesNotMatch(page.innerHTML,/Dispositivo vinculado/)
+      continue
+    }
+    assert.match(page.innerHTML,/<h2>Dispositivo vinculado<\/h2>/)
+    assert.match(page.innerHTML,/data-a="go:\/".*Ir a Kai Web/)
+    const status=context.document.querySelector('#pair-status')
+    for(let left=15;left>0;left--){
+      assert.equal(status.textContent,`Podés volver a Mirai. Esta pestaña se cerrará automáticamente en ${left} s.`)
+      assert.equal(closed,0)
+      assert.equal(timer.delay,1000)
+      if(left===13&&exit!=='close'){
+        if(exit==='stay')await click('go:/')
+        else context.window[exit==='back'?'popstate':'pagehide']()
+        break
+      }
+      now+=timer.delay
+      const {fn}=timer
+      timer=undefined
+      fn()
+    }
+    assert.equal(timer,undefined)
+    assert.equal(closed,exit==='close'?1:0)
+    if(exit==='close'||exit==='pagehide'){
+      assert.equal(status.textContent,'Podés cerrar esta pestaña y volver a Mirai.')
+    }
+    if(exit==='stay')assert.equal(location.pathname,'/')
   }
 })
 

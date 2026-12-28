@@ -16,7 +16,7 @@ Release_View :: struct {
     verb:string,
     output,diagnostics:[16384]u8,
     used,errors:int,
-    checked,loaded,can_play,changed,public,published_public,built:bool,
+    checked,loaded,can_play,changed,public,published_public,optimized,published_optimized,built:bool,
     excluded,published:[3]bool,
     download_bytes:[4]i64,
     server:[320]u8,
@@ -52,6 +52,11 @@ release_view_update :: proc(v:^Release_View,r:Api_Release_Result) {
         v.public=r.visibility=="public"
     }
     v.published_public=r.visibility=="public"
+    mode_release:=r.mode=="release"
+    if !v.loaded || v.verb!="status" || v.published_optimized==v.optimized {
+        v.optimized=mode_release
+    }
+    v.published_optimized=mode_release
     if !v.loaded || v.verb!="status" {v.server_length=copy(v.server[:],r.server)}
     v.loaded,v.checked=true,true
     base.text_set(v.current[:],r.release_id)
@@ -129,7 +134,8 @@ release_panel :: proc(s:^Session) {
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=4,align_y=.Center}) {
         if ui.button(ctx,ui.id(ctx,"release_build"),{label=v.excluded=={}?"Build All":"Build",
             variant="field",tip="Build locally without publishing",disabled=disabled}).clicked {
-            command_call(s,"release.build",fmt.tprintf(`{{"target":"%s"}}`,release_selection(v)))
+            command_call(s,"release.build",fmt.tprintf(`{{"target":"%s","mode":"%s"}}`,
+                release_selection(v),v.optimized?"release":"dev"))
         }
         if v.built && ui.button(ctx,ui.id(ctx,"release_folder"),{label="Open Folder",
             variant="ghost",disabled=busy}).clicked {command_call(s,"release.open_folder","{}")}
@@ -139,17 +145,21 @@ release_panel :: proc(s:^Session) {
         ui.text_field(ctx,ui.id(ctx,"release_server"),v.server[:],&v.server_length,
             {placeholder="Server host:port#key",live=true})
     }
-    publish:=!v.can_play || missing || v.changed || v.public!=v.published_public
+    publish:=!v.can_play || missing || v.changed || v.public!=v.published_public || v.optimized!=v.published_optimized
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=4,align_y=.Center}) {
         if ui.button(ctx,ui.id(ctx,"release_visibility"),{label=v.public?"Public":"Private",
             variant="field",disabled=busy,tip="Change visibility for the next game release"}).clicked {
             v.public=!v.public
         }
+        if ui.button(ctx,ui.id(ctx,"release_mode"),{label=v.optimized?"Release":"Dev",
+            variant="field",disabled=busy,tip="Build mode: Dev (fast) or Release (optimized)"}).clicked {
+            v.optimized=!v.optimized
+        }
         if publish && ui.button(ctx,ui.id(ctx,"release_publish"),{
             label=v.can_play?"Update Game":"Publish Game",variant="accent",disabled=disabled}).clicked {
             server:=kai_typed(v.server[:],v.server_length)
-            kai_ask(s,"release.publish",`{{"visibility":"%s","server":%s,"target":"%s"}}`,
-                v.public?"public":"private",kai_quote(server),release_selection(v))
+            kai_ask(s,"release.publish",`{{"visibility":"%s","mode":"%s","server":%s,"target":"%s"}}`,
+                v.public?"public":"private",v.optimized?"release":"dev",kai_quote(server),release_selection(v))
         }
         if v.can_play && !publish {release_play_button(s,busy,"accent")}
     }

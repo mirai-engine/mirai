@@ -353,7 +353,6 @@ account_is_created_and_links_devices_in_the_launcher :: proc(t:^testing.T) {
     defer s.projects=nil
     p.shown,p.view=true,.Team
     kai_team.view.default_server=server
-    a.handle_len=copy(a.handle[:],"alice")
     kai_team.fields.name_length=copy(kai_team.fields.name[:],"Alice")
     kai_team.fields.device_length=copy(kai_team.fields.device[:],"PC")
     frame(t,s,{size={900,900},pointer_absent=true})
@@ -386,10 +385,44 @@ account_is_created_and_links_devices_in_the_launcher :: proc(t:^testing.T) {
     a.match,a.reply=nil,nil // the test preview lives on the stack
     projects_view_set(s,.Account)
     frame(t,s,{size={900,900},pointer_absent=true})
+    _,asks_name:=ui.widget_rect(&ctx,ui.id(&ctx,"account_username"))
+    web_link,has_link:=ui.widget_rect(&ctx,ui.id(&ctx,"account_web"))
+    card,has_card:=ui.widget_rect(&ctx,ui.id(&ctx,"account_form"))
+    testing.expect(t,a.mode==.Pair && !asks_name && has_link && has_card &&
+                   ui.rect_contains(card,ui.rect_center(web_link)))
+    for save in ([2]bool{false,true}) {
+        click(t,s,ui.id(&ctx,"device_edit"))
+        frame(t,s,{size={900,900},pointer_absent=true})
+        testing.expect(t,ctx.edit.id==ui.id(&ctx,"account_device"))
+        input:=ui.Input{size={900,900},pointer_absent=true}
+        input.text_count=copy(input.text[:],"Studio")
+        frame(t,s,input)
+        testing.expect_value(t,kai_typed(kai_team.fields.device[:],
+                                         kai_team.fields.device_length),"PC")
+        click(t,s,ui.id(&ctx,save?"device_save":"device_cancel"))
+        testing.expect(t,!a.edit_device)
+        testing.expect_value(t,kai_typed(kai_team.fields.device[:],kai_team.fields.device_length),
+                             save?"Studio":"PC")
+        frame(t,s,{size={900,900},pointer_absent=true})
+    }
+    click(t,s,ui.id(&ctx,"account_mode"))
+    frame(t,s,{size={900,900},pointer_absent=true})
     _,username:=ui.widget_rect(&ctx,ui.id(&ctx,"account_username"))
     _,display:=ui.widget_rect(&ctx,ui.id(&ctx,"account_name"))
     _,web:=ui.widget_rect(&ctx,ui.id(&ctx,"account_web"))
-    testing.expect(t,web && username && display && a.display_len==0)
+    _,operator:=ui.widget_rect(&ctx,ui.id(&ctx,"account_operator"))
+    testing.expect(t,web && username && display && operator && a.display_len==0)
+    for name in ([2]string{"admin","alice"}) {
+        click(t,s,ui.id(&ctx,"account_username"))
+        input:=ui.Input{size={900,900},pointer_absent=true}
+        input.text_count=copy(input.text[:],name)
+        frame(t,s,input)
+        testing.expect(t,(a.handle_problem=="")==authority.handle_valid(name))
+        if name=="admin" {
+            click(t,s,ui.id(&ctx,"account_submit",0))
+            if !testing.expect(t,a.task==nil) {return}
+        }
+    }
     click(t,s,ui.id(&ctx,"account_submit",0))
     if !testing.expect(t,a.task!=nil) {return}
     account_test_wait(a.task)
@@ -508,7 +541,7 @@ account_is_created_and_links_devices_in_the_launcher :: proc(t:^testing.T) {
         return q.labels.notices.friends==1 && len(q.invites.invites)==1
     }) {return}
 
-    // Account device overflow menu and constrained forms at narrow (640px) and wide (1440px) viewports.
+    // The identity card and device actions stay usable at narrow and wide viewports.
     projects_view_set(s,.Account)
     a.edit_name=true
     for vp in ([2][2]f32{{640,480},{1440,900}}) {
@@ -523,10 +556,10 @@ account_is_created_and_links_devices_in_the_launcher :: proc(t:^testing.T) {
         disp,disp_ok:=ui.widget_rect(&ctx,ui.id(&ctx,"account_display"))
         testing.expectf(t,disp_ok && disp.w<=LAUNCHER_FIELD_SHORT && disp.x+disp.w<=vp.x,"display %v at %v",disp,vp)
         ui.id_push(&ctx,ui.id(&ctx,a.view.me.devices[0].public_key))
-        dev_more,dev_menu:=ui.id(&ctx,"device_options"),ui.id(&ctx,"device_menu")
+        revoke:=ui.id(&ctx,"revoke")
         ui.id_pop(&ctx)
-        dm,dm_ok:=ui.widget_rect(&ctx,dev_more)
-        testing.expectf(t,dm_ok && dm.w==LAUNCHER_ICON_BUTTON && dm.h==LAUNCHER_ICON_BUTTON && dm.x+dm.w<=vp.x,"device overflow %v at %v",dm,vp)
+        dm,dm_ok:=ui.widget_rect(&ctx,revoke)
+        testing.expectf(t,dm_ok && dm.w>=60 && dm.x+dm.w<=vp.x,"device action %v at %v",dm,vp)
         if vp.x==1440 {
             ui.frame_begin(&ctx,{size=vp,pointer=ui.rect_center(dm),down={.Left},pressed={.Left},clicks=1})
             if ui.box(&ctx,{width=ui.fixed(vp.x),height=ui.fixed(vp.y)}) {projects_body(s,false)}
@@ -534,7 +567,8 @@ account_is_created_and_links_devices_in_the_launcher :: proc(t:^testing.T) {
             ui.frame_begin(&ctx,{size=vp,pointer=ui.rect_center(dm),released={.Left}})
             if ui.box(&ctx,{width=ui.fixed(vp.x),height=ui.fixed(vp.y)}) {projects_body(s,false)}
             ui.frame_end(&ctx)
-            testing.expect(t,ui.popup_is_open(&ctx,dev_menu),"device overflow menu opens")
+            testing.expect(t,string(a.revoking[:])==a.view.me.devices[0].public_key && a.task==nil,
+                           "Revoke waits for confirmation on the chosen device")
         }
     }
 }
@@ -674,13 +708,31 @@ signing_in_waits_for_an_approval_or_a_cancel :: proc(t:^testing.T) {
         _,found:=ui.widget_rect(ctx,ui.id(ctx,name))
         return found
     }
-    a.mode=.Pair
-    testing.expect(t,!drawn(t,s,"account_username"),"signing in asks for no username")
+    testing.expect(t,a.mode==.Pair && !drawn(t,s,"account_username"),
+                   "signing in asks for no username")
+    testing.expect(t,!drawn(t,s,"account_lost"))
+    team.fields.server_length=copy(team.fields.server[:],vcs.OFFICIAL_SERVER)
+    team.fields.device_length=0
+    testing.expect(t,drawn(t,s,"account_lost") && drawn(t,s,"account_device"))
+    team.fields.server_length=0
+    testing.expect(t,drawn(t,s,"account_setup") && !drawn(t,s,"account_submit"))
+    team.fields.server_length=copy(team.fields.server[:],server)
+    browser:=Account_Pairing{shown=true,expires_at=time.to_unix_seconds(time.now())+600}
+    browser.code_length=copy(browser.code[:],"ABCD-EFGH")
+    browser.url_length=copy(browser.url[:],"https://kai.test/pair/ABCD-EFGH")
+    a.pairing=&browser
+    testing.expect(t,drawn(t,s,"account_browser") && drawn(t,s,"account_code_copy") &&
+                   !drawn(t,s,"account_web"))
+    a.pairing=nil
 
     command_execute(s,api_state(s),"account.pair",`{"device":"Laptop"}`)
     if code:=account_test_code(t,s);!testing.expect(t,len(code)==9 && drawn(t,s,"account_code")) {return}
+    testing.expect(t,drawn(t,s,"account_code_copy"))
     testing.expect(t,!drawn(t,s,"account_browser"),"a server with no web opens no browser")
-    sync.atomic_store(&a.pairing.cancel,true)
+    ui.frame_begin(&ctx,{size={900,700},pointer_absent=true,keys_pressed={.Escape}})
+    if ui.box(&ctx,{width=ui.fixed(880),height=ui.fixed(560)}) {projects_body(s,false)}
+    ui.frame_end(&ctx)
+    if !testing.expect(t,sync.atomic_load(&a.pairing.cancel)) {return}
     if !account_test_paired(t,s) {return}
     testing.expect(t,team.machine.user_id=={} && !drawn(t,s,"account_code"))
 

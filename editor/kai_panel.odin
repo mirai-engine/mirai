@@ -5,28 +5,10 @@ import "core:mem"
 import "core:strings"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
-import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:ui"
 
-// The Kai tab of the left panel, in two views. Changes: how the team's server
-// and the working copy stand against main, the working commit with its
-// description, the actions in the order of the flow (Commit on this machine,
-// which the editor then backs up on the server by itself, Push,
-// Pull), the job with the server, what the commit changed with each file's check of
-// whether Commit takes it and its lock in the team, a file in conflict
-// unfolded into its fields with the side each takes, the branches (the
-// workspace's, the team's and the newest commit of each other machine) and the
-// log. Undo takes back the newest operation and Redo does it again; a click
-// on a commit of the log shows the files it changed, each of which opens what
-// the commit did to it (kai_detail.odin), and its button, or a click on a
-// shared branch or a commit, switches to a new commit on it; a commit whose
-// files stay on the team's server is marked on demand, and a switch to it
-// brings them first. Team is the machine's
-// (kai_team_panel.odin). It draws what kai_read and kai_team_read left: a
-// frame reads nothing of the repository. A project with no workspace uses no
-// version control, and the tab offers Enable Kai (kai.init).
-
+// The three views share one status strip. Only actions read the workspace.
 KAI_HEAD :: 22
 KAI_ROW_PAD :: 4
 KAI_LOCK_SIDE :: 18 // of the lock of a file's row
@@ -35,8 +17,8 @@ kai_panel_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
     w:=kai_workspace(s)
     held:=w==nil && kai_job_holds_project(s)
-    if !held && (w==nil || s.kai.state.tab!=.Team && !s.kai.state.detail.open) {release_panel(s)}
     if w==nil && !held {
+        release_panel(s)
         if s.kai!=nil && s.kai.error==.Missing {
             kai_line(ctx,"This project does not use version control.")
             if ui.button(ctx,ui.id(ctx,"kai_enable"),{label="Enable Kai",variant="accent",width=-1,center=true}).clicked {kai_ask(s,"kai.init","{{}}")}
@@ -54,36 +36,22 @@ kai_panel_build :: proc(s:^Session) {
     v:=&st.view
     kai_tabs_build(s)
     t:=s.kai.team
-    if st.tab==.Team {
-        if t==nil {return}
-        if ui.scroll_area(ctx,ui.id(ctx,"kai_team_scroll"),&t.scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=4}) {kai_team_build(s,false)}
-        return
-    }
-    // The job writes the workspace until it ends: the view comes back with it.
-    if held {
-        kai_job_build(s,true)
-        return
-    }
-    if st.detail.open {
-        kai_detail_build(s)
-        return
-    }
     kai_status_build(s)
-    typed:=kai_typed(st.description[:],st.description_length)
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),gap=6,align_y=.Center}) {
-        ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),ui.tone(ctx,"text_muted"),14)
-        // The id takes the room the buttons leave: a spacer beside it would halve that room.
-        ui.label(ctx,v.title,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,fade=true)
-        if ui.icon_button(ctx,ui.id(ctx,"kai_describe"),.Edit,ui.metric(ctx,"control")-4,"ghost",typed!=""?"Describe your changes with the text typed":"Type a description of your changes",disabled=typed=="").clicked {
-            if _,message:=kai_describe(s,"@",typed);message!="" {notify(s,message)} else {st.description_length=0}
-        }
-        if ui.button(ctx,ui.id(ctx,"kai_undo"),{label="Undo",icon=.Revert,icon_size=12,variant="field",disabled=v.operation=="",tip=v.operation!=""?"Takes back the newest operation of the repository":"Nothing to take back"}).clicked {
-            kai_undo_click(s,false)
-        }
-        if ui.button(ctx,ui.id(ctx,"kai_redo"),{label="Redo",variant="field",disabled=!v.redo,tip=v.redo?"Does again the operation the last undo took back":"Nothing to do again"}).clicked {
-            kai_undo_click(s,true)
-        }
+    if held {kai_job_build(s,true);return}
+    if st.detail.open {kai_detail_build(s);return}
+    switch st.tab {
+    case .Access:
+        if t==nil {return}
+        if ui.scroll_area(ctx,ui.id(ctx,"kai_team_scroll"),&t.scroll,
+            {width=ui.GROW,height=ui.GROW,direction=.Column,gap=6}) {kai_team_build(s,false)}
+        return
+    case .History:
+        kai_history_build(s)
+        return
+    case .Changes:
     }
+    typed:=kai_typed(st.description[:],st.description_length)
+    if kai_branch_menu(s) {return}
     ui.text_field(ctx,ui.id(ctx,"kai_description"),st.description[:],&st.description_length,{placeholder=v.description!=""?v.description:"Describe your changes",multiline=true,rows=3,live=true})
     kai_actions_build(s,typed)
     kai_job_build(s,true)
@@ -94,54 +62,123 @@ kai_panel_build :: proc(s:^Session) {
             if f.changed && kai_checked(st,f.path) {some=true;break}
         }
         if kai_head(ctx,"CHANGES",len(v.files),&some) {kai_checks_reset(st,!some)}
-        kai_locks_stale_build(s)
+
         for &file in v.files {
             ui.id_push(ctx,ui.id(ctx,file.path))
-            kai_file_row(s,&file)
-            if file.mark=='C' && file.path==st.unfolded {kai_fields_build(s)}
+            refreshed:=kai_file_row(s,&file)
             ui.id_pop(ctx)
+            if refreshed {return}
         }
         if len(v.files)==0 {kai_line(ctx,"No file changed since the last commit.","text_faint")}
         kai_locks_build(s)
-        shared:=t!=nil && t.view.link.repo!={}
-        mark_count:=len(v.branches)+(shared?len(t.view.shared):0)
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(KAI_HEAD),gap=6,align_y=.Center,padding={0,0,KAI_ROW_PAD,0}}) {
-            ui.label(ctx,"BRANCHES",ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"))
-            if mark_count>0 {
-                text:[16]u8
-                ui.label(ctx,fmt.bprintf(text[:],"%d",mark_count),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
-            }
-            ui.spacer(ctx)
-            if ui.button(ctx,ui.id(ctx,"kai_branch_new"),{label="New branch",variant="ghost",height=KAI_HEAD-2,size=ui.metric(ctx,"font_small"),tip="Make a branch at the current commit and go onto it with your changes"}).clicked {
-                st.branch_adding=!st.branch_adding
-                if !st.branch_adding {st.branch_name_length=0}
-            }
+        ui.spacer(ctx,0,8)
+        if ui.button(ctx,ui.id(ctx,"kai_release"),{label="Game Release",variant="ghost",
+            icon=st.show_release?.Chevron_Down:.Chevron_Right,icon_size=11}).clicked {
+            st.show_release=!st.show_release
         }
-        if st.branch_adding {
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center,padding={KAI_ROW_PAD,2,KAI_ROW_PAD,4}}) {
-                ui.text_field(ctx,ui.id(ctx,"kai_branch_name"),st.branch_name[:],&st.branch_name_length,{placeholder="Branch name",live=true})
-                name:=strings.trim_space(string(st.branch_name[:st.branch_name_length]))
-                if ui.button(ctx,ui.id(ctx,"kai_branch_create"),{label="Create",variant="accent",height=ui.metric(ctx,"control")-2,size=ui.metric(ctx,"font_small"),disabled=name==""}).clicked {
-                    if message,_:=kai_branch(s,name);message!="" {
-                        notify(s,message)
-                    } else {
-                        st.branch_name_length=0
-                        st.branch_adding=false
-                    }
+        if st.show_release {release_panel(s)}
+    }
+}
+
+@(private)
+kai_branch_menu :: proc(s:^Session) -> bool {
+    ctx,st,t:=s.gui.ctx,s.kai.state,s.kai.team
+    v:=&st.view
+    id,menu:=ui.id(ctx,"kai_branch_select"),ui.id(ctx,"kai_branches")
+    more,actions:=ui.id(ctx,"kai_more"),ui.id(ctx,"kai_actions")
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(30),gap=4,align_y=.Center}) {
+        ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),ui.tone(ctx,"focus"),16)
+        if ui.button(ctx,id,{label=v.branch!=""?v.branch:"No branch",variant="ghost",
+            icon=.Chevron_Down,icon_after=true,icon_size=11}).clicked {
+            rect,_:=ui.widget_rect(ctx,id)
+            ui.popup_open(ctx,menu,rect)
+        }
+        ui.spacer(ctx)
+        if ui.icon_button(ctx,more,ui.icon_user(u8(User_Icon.More)),26,"ghost","More Kai actions").clicked {
+            rect,_:=ui.widget_rect(ctx,more)
+            ui.popup_open(ctx,actions,rect)
+        }
+    }
+    if ui.popup(ctx,menu,{width=270}) {
+        shared:=t!=nil && t.view.link.repo!={}
+        count:=len(v.branches)+(shared?len(t.view.shared):0)
+        if ui.scroll_area(ctx,ui.id(ctx,"kai_branch_scroll"),&st.branch_scroll,
+            {width=ui.GROW,height=ui.fixed(min(320,max(1,f32(count))*ui.metric(ctx,"row"))),direction=.Column}) {
+            for &b,i in v.branches {
+                ui.id_push(ctx,ui.id(ctx,"branch",i))
+                moved:=kai_branch_row(s,&b)
+                ui.id_pop(ctx)
+                if moved {ui.popup_close(ctx,menu);return true}
+            }
+            if shared {kai_shared_build(s)}
+        }
+    }
+    if ui.popup(ctx,actions,{min_width=208,align_right=true}) {
+        if ui.menu_item(ctx,ui.id(ctx,"kai_undo"),"Undo Kai action",
+            {icon=.Revert,disabled=v.operation==""}) {kai_undo_click(s,false);return true}
+        if ui.menu_item(ctx,ui.id(ctx,"kai_redo"),"Redo Kai action",
+            {icon=ui.icon_user(u8(User_Icon.Redo)),disabled=!v.redo}) {kai_undo_click(s,true);return true}
+        ui.menu_separator(ctx)
+        if ui.menu_item(ctx,ui.id(ctx,"kai_new"),"New branch…",{icon=.Plus}) {
+            kai_tab_set(s,.History)
+            st.branch_adding=true
+            return true
+        }
+        if ui.menu_item(ctx,ui.id(ctx,"kai_refresh"),"Fetch / Refresh",{icon=.Refresh}) {
+            kai_team_refresh(s)
+            return true
+        }
+        ui.menu_separator(ctx)
+        if ui.menu_item(ctx,ui.id(ctx,"kai_discard_all"),"Discard all changes",
+            {danger=true,disabled=len(v.files)==0 || v.parent_revision=={}}) {st.discard_all=true}
+    }
+    if st.discard_all {
+        kai_line(ctx,"Discard all changes since the last commit?","danger")
+        switch kai_buttons(s,"discard_choice",{"Cancel","Discard all"}) {
+        case 0: st.discard_all=false
+        case 1:
+            st.discard_all=false
+            kai_discard(s,nil)
+            return true
+        }
+    }
+    return false
+}
+
+@(private)
+kai_history_build :: proc(s:^Session) {
+    ctx,st:=s.gui.ctx,s.kai.state
+    v:=&st.view
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=6,align_y=.Center}) {
+        ui.label(ctx,"HISTORY",ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
+        count:[16]u8
+        ui.label(ctx,fmt.bprintf(count[:],"%d",len(v.rows)),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
+        ui.spacer(ctx)
+        if ui.button(ctx,ui.id(ctx,"kai_branch_new"),{label="New branch",variant="ghost",
+            icon=.Plus,height=26,size=ui.metric(ctx,"font_small")}).clicked {
+            st.branch_adding=!st.branch_adding
+            if !st.branch_adding {st.branch_name_length=0}
+        }
+    }
+    if st.branch_adding {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center,padding={KAI_ROW_PAD,2,KAI_ROW_PAD,4}}) {
+            ui.text_field(ctx,ui.id(ctx,"kai_branch_name"),st.branch_name[:],&st.branch_name_length,{placeholder="Branch name",live=true})
+            name:=strings.trim_space(string(st.branch_name[:st.branch_name_length]))
+            if ui.button(ctx,ui.id(ctx,"kai_branch_create"),{label="Create",variant="accent",height=ui.metric(ctx,"control")-2,size=ui.metric(ctx,"font_small"),disabled=name==""}).clicked {
+                if message,_:=kai_branch(s,name);message!="" {
+                    notify(s,message)
+                } else {
+                    st.branch_name_length=0
+                    st.branch_adding=false
                 }
             }
         }
-        for &b,i in v.branches {
-            ui.id_push(ctx,ui.id(ctx,"branch",i))
-            moved:=kai_branch_row(s,&b)
-            ui.id_pop(ctx)
-            if moved {return}
-        }
-        if shared {kai_shared_build(s)}
-        kai_head(ctx,"LOG",len(v.rows))
+    }
+    if ui.scroll_area(ctx,ui.id(ctx,"kai_history"),&st.history_scroll,
+        {width=ui.GROW,height=ui.GROW,direction=.Column}) {
         for &row,i in v.rows {
             ui.id_push(ctx,ui.id(ctx,"commit",i))
-            reloaded:=kai_log_row(s,&row)
+            reloaded:=kai_log_row(s,&row,&st.rails[i])
             ui.id_pop(ctx)
             if reloaded {break}
         }
@@ -160,7 +197,7 @@ kai_branch_row :: proc(s:^Session,b:^ka.Branch_View) -> bool {
     on:=ai_pointer_on(ctx,row)
     if ui.box(ctx,{id=row,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=8,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0},fill=on?ui.tone(ctx,"chip"):{},radius=ui.metric(ctx,"radius_control")}) {
         if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=b.current?ui.tone(ctx,"accent"):ui.tone(ctx,"text_faint"),radius=3.5}) {}
-        note:=b.commit
+        note:=b.current?"Current":""
         switch {
         case b.sides>1: note="moved apart: switch to it to merge"
         case b.folder!="": note=b.folder
@@ -178,7 +215,7 @@ kai_branch_row :: proc(s:^Session,b:^ka.Branch_View) -> bool {
     }
     if on && b.folder!="" {ui.tooltip(ctx,"Open in the workspace of that folder: a branch is open in one at a time")}
     if !it.clicked || b.current {return false}
-    message,_,_:=kai_switch(s,b.name)
+    message,_,_:=kai_switch(s,strings.clone(b.name,context.temp_allocator))
     if message!="" {notify(s,message)}
     return message==""
 }
@@ -209,28 +246,34 @@ kai_branch_buttons :: proc(ctx:^ui.Context,on,protected,protects,ends:bool,end_t
     return
 }
 
-// The head of Changes: the team's server, connected, offline (why on hover) or
-// none yet, and where the working copy is against the team's branch.
 @(private)
 kai_status_build :: proc(s:^Session) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
-    v:=&s.kai.state.view
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=8,align_y=.Center,padding={KAI_ROW_PAD,0,0,0}}) {
-        if t!=nil && t.view.link.repo!={} {
-            if t.view.team>=0 {kai_server_chip(ctx,&t.view,t.view.team,ui.id(ctx,"kai_server"))}
-            else {kai_chip(ctx,ui.id(ctx,"kai_server"),remote.server_host(t.machine.server),"text_faint",grow=true,bare=true)}
+    ctx,t,v:=s.gui.ctx,s.kai.team,&s.kai.state.view
+    linked:=t!=nil && t.view.link.repo!={}
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(30),gap=7,align_y=.Center,padding={4,0,0,0}}) {
+        if linked {
+            x:=&t.view
+            online:=x.server.state==.Connected
+            pending:=x.server.state==.Unknown
+            kai_chip(ctx,ui.id(ctx,"kai_server"),online?"Online":pending?"Connecting":"Offline",
+                online?"success":pending?"text_faint":"danger",bare=true,
+                tip=string(x.server.why[:x.server.why_length]))
+            ui.label(ctx,x.repository,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),0,
+                font=ui.FONT_SEMIBOLD,fade=true)
+            if v.sync_text!="" {kai_chip(ctx,ui.id(ctx,"kai_sync"),v.sync_text,v.sync_tone,tip=v.sync_tip)}
         } else {
-            kai_chip(ctx,ui.id(ctx,"kai_server"),"Local only: in no team yet","text_faint",tip="Commits stay on this machine until a push puts the project in a team",grow=true,bare=true)
+            ui.icon(ctx,ui.icon_user(u8(User_Icon.Laptop)),ui.tone(ctx,"text_muted"),14)
+            ui.label(ctx,"Local only",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+            ui.spacer(ctx)
         }
-        if v.sync_text!="" {kai_chip(ctx,ui.id(ctx,"kai_sync"),v.sync_text,v.sync_tone,tip=v.sync_tip)}
-        if v.waiting!="" {kai_chip(ctx,ui.id(ctx,"kai_waiting"),"Files not written","danger",tip=v.waiting)}
-        if v.skipped!="" {kai_chip(ctx,ui.id(ctx,"kai_skipped"),"Not all versioned","text_faint",tip=v.skipped)}
-        if t!=nil && t.view.link.repo!={} {
-            #partial switch state,bytes,why:=kai_watch_backup(&t.watch);state {
-            case .Running: kai_chip(ctx,ui.id(ctx,"kai_backup"),"Backing up","accent",tip=fmt.tprintf("The newest commit goes up to the team's server: %s so far",base.bytes_text(bytes)))
-            case .Waiting: kai_chip(ctx,ui.id(ctx,"kai_backup"),"Not backed up","danger",tip=fmt.tprintf("The newest commit is on this machine alone: %s",why))
-            }
+        if t!=nil {account_web_button(s,t,icon_only=true)}
+    }
+    if v.waiting!="" {kai_chip(ctx,ui.id(ctx,"kai_waiting"),"Files not written","danger",tip=v.waiting)}
+    if v.skipped!="" {kai_chip(ctx,ui.id(ctx,"kai_skipped"),"Not all versioned","text_faint",tip=v.skipped)}
+    if linked {
+        #partial switch state,bytes,why:=kai_watch_backup(&t.watch);state {
+        case .Running: kai_chip(ctx,ui.id(ctx,"kai_backup"),"Backing up","accent",tip=base.bytes_text(bytes))
+        case .Waiting: kai_chip(ctx,ui.id(ctx,"kai_backup"),"Not backed up","danger",tip=why)
         }
     }
 }
@@ -245,14 +288,15 @@ kai_actions_build :: proc(s:^Session,typed:string) {
     st:=s.kai.state
     v:=&st.view
     t:=s.kai.team
-    changed:=false
-    conflicts:=false
+    changed,selected,conflicts:bool
     for f in v.files {
         changed||=f.changed
+        selected||=f.changed && kai_checked(st,f.path)
         conflicts||=f.mark=='C'
     }
     commit_why:=""
-    if !changed && typed=="" && v.description=="" {commit_why="Nothing to commit: no file changed and nothing describes the commit"}
+    if !changed && typed=="" && v.description=="" {commit_why="Nothing to commit"}
+    if changed && !selected {commit_why="Select files to commit"}
     if t==nil || t.view.link.repo=={} {
         if kai_action(ctx,"kai_commit","Commit","accent",commit_why,"Commits your changes on this machine; it needs no server") {kai_commit_click(s,typed)}
         kai_push_first_build(s,typed)
@@ -260,7 +304,7 @@ kai_actions_build :: proc(s:^Session,typed:string) {
     }
     j:=&t.job
     busy:=kai_job_busy(j)
-    server_why:=busy?"A job with the team's server runs: wait for it, or cancel it":t.view.team>=0?t.view.lines[t.view.team].offline:""
+    server_why:=busy?"Wait for the transfer or cancel it":t.view.server.state==.Offline?"Server offline":""
     target:vcs.Revision
     for b in t.view.shared {
         if b.by=={} && b.name==v.shared {target=b.target;break}
@@ -270,20 +314,18 @@ kai_actions_build :: proc(s:^Session,typed:string) {
     role:=kai_role(t)
     switch {
     case v.branch=="": push_why="The workspace is on no branch: New branch makes one here"
-    case up_to_date: push_why="The team's branch is this copy already"
-    case role<.Writer: push_why="Only a writer of the repository pushes; your changes stay on this machine: an admin of the team can make you one"
+    case up_to_date: push_why="This branch is up to date"
+    case role<.Writer: push_why="You need write access to push changes"
     case conflicts: push_why="Resolve the files in conflict first"
     }
     pull_why:=server_why
     if !busy && ka.sync_behind(v.sync) && v.main_here {pull_why=""}
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-        if kai_action(ctx,"kai_commit","Commit","accent",commit_why,"Commits your changes on this machine and backs them up on the team's server when it answers; what the team shares does not move") {kai_commit_click(s,typed)}
-    }
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-        if kai_action(ctx,"kai_push",up_to_date?"Up to date":v.push,"accent",push_why,"Commits and moves the branch for the whole team") {
+        if kai_action(ctx,"kai_commit","Commit","accent",commit_why,"Commit selected files locally and back them up when online") {kai_commit_click(s,typed)}
+        if kai_action(ctx,"kai_push","Push","field",push_why,"Commit and push the current branch") {
             kai_ask(s,"kai.push",`{{"description":%s}}`,kai_quote(typed))
         }
-        if kai_action(ctx,"kai_pull","Pull","field",pull_why,"Takes the team's branch into this copy, main while it is not pushed: local edits and commits stay") {kai_ask(s,"kai.pull","{{}}")}
+        if kai_action(ctx,"kai_pull","Pull","field",pull_why,"Pull changes and keep local edits") {kai_ask(s,"kai.pull","{{}}")}
     }
     if j.state==.Failed && j.reason==.Stale && j.kind==.Push {kai_stale_build(s,typed)}
 }
@@ -336,18 +378,20 @@ kai_push_first_build :: proc(s:^Session,typed:string) {
     v:=&t.view
     f:=&t.fields
     t.push_team=clamp(t.push_team,0,len(v.teams))
-    ui.spacer(ctx,0,2)
-    kai_head(ctx,"PUSH TO",-1)
+    ui.box_begin(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding=ui.padding_all(10),
+        gap=6,fill=ui.tone(ctx,"card"),radius=6})
+    defer ui.box_end(ctx,{})
+    ui.label(ctx,"Share to Kai",ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
         ui.dropdown(ctx,ui.id(ctx,"kai_push_team"),{list=v.team_names},&t.push_team,{width=-1,height=ui.metric(ctx,"control")})
     }
-    kai_head(ctx,"SOURCE CODE ACCESS",-1)
+
     if pick:=kai_buttons(s,"kai_visibility",{"Private","Public"},active=f.public?1:0);pick>=0 {f.public=pick==1}
     why:=""
-    if kai_job_busy(&t.job) {why="A job with the team's server runs: wait for it, or cancel it"}
+    if kai_job_busy(&t.job) {why="Wait for the transfer or cancel it"}
     st:=s.kai.state
     if st.view.branch=="" {why="The workspace is on no branch: New branch makes one here"}
-    if kai_action(ctx,"kai_push",st.view.push,"accent",why,f.public?"Anyone can read the project source and history":"Only people with access can read the source") {
+    if kai_action(ctx,"kai_push","Push to Kai","accent",why,f.public?"Anyone can read the project source and history":"Only people with access can read the source") {
         kai_ask(s,"kai.push",`{{"description":%s,"team":%s,"access":%s}}`,kai_quote(typed),kai_quote(t.push_team==0?"":team_hex(v.teams[t.push_team-1].id)),kai_quote(f.public?"public":"private"))
     }
 }
@@ -386,89 +430,121 @@ kai_locks_build :: proc(s:^Session) {
     t:=s.kai.team
     if t==nil || len(t.view.locks)==0 {return}
     ctx:=s.gui.ctx
+    kai_locks_stale_build(s)
     kai_head(ctx,"LOCKS",len(t.view.locks))
     for &l,i in t.view.locks {
         ui.id_push(ctx,ui.id(ctx,"lock",i))
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=8,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=8,align_y=.Center,padding={14,0,KAI_ROW_PAD,0}}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Lock)),ui.tone(ctx,l.mine?"accent":"danger"),12)
             slash:=strings.last_index_byte(l.path,'/')
             kai_row_names(ctx,l.path[slash+1:],slash>0?l.path[:slash]:"",ui.tone(ctx,"text"))
-            ui.label(ctx,l.mine?"you":l.holder,ui.metric(ctx,"font_small"),ui.tone(ctx,l.mine?"text_muted":"danger"))
-            if l.mine {
-                if ui.icon_button(ctx,ui.id(ctx,"release"),.Cross,KAI_LOCK_SIDE,"ghost","Release the lock").clicked {kai_ask(s,"kai.lock",`{{"files":[%s],"release":true}}`,kai_quote(l.path))}
+            if ui.box(ctx,{width=ui.fixed(68),height=ui.FIT,align_x=.End}) {
+                owner:=t.view.owners[l.holder]
+                if owner=="" {owner=kai_hex_id(l.holder)?"Member":l.holder}
+                ui.text(ctx,l.mine?"you":owner,{size=ui.metric(ctx,"font_small"),ellipsis=true,
+                    color=ui.tone(ctx,l.mine?"text_muted":"danger"),align_x=.End},ui.GROW,ui.fixed(16))
             }
+            if l.mine {
+                if ui.icon_button(ctx,ui.id(ctx,"release"),ui.icon_user(u8(User_Icon.Unlock)),24,"ghost","Release the lock").clicked {kai_ask(s,"kai.lock",`{{"files":[%s],"release":true}}`,kai_quote(l.path))}
+            } else {ui.spacer(ctx,24,24)}
         }
         ui.id_pop(ctx)
     }
 }
 
-// A changed file: its check, name and folder, its lock in the team and its
-// mark; one in conflict unfolds into its fields. A conflict of the parents the
-// commit did not touch has no check: no new commit closes it.
-@(private)
-kai_file_row :: proc(s:^Session,file:^Kai_File) {
-    ctx:=s.gui.ctx
-    row:=ui.id(ctx,"row")
-    it:=ui.interact(ctx,row,{.Focusable})
-    on:=ai_pointer_on(ctx,row)
-    if ui.box(ctx,{id=row,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=8,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0},fill=on?ui.tone(ctx,"chip"):{},radius=ui.metric(ctx,"radius_control")}) {
-        st:=s.kai.state
-        if file.changed {
-            checked:=kai_checked(st,file.path)
-            if ui.checkbox(ctx,ui.id(ctx,"check"),&checked) {kai_check(st,file.path,checked)}
-        } else {
-            ui.spacer(ctx,ui.CHECKBOX_SIDE,ui.CHECKBOX_SIDE)
-        }
-        conflict:=file.mark=='C'
-        if conflict {
-            open:=s.kai.state.unfolded==file.path
-            ui.icon(ctx,open?.Chevron_Down:.Chevron_Right,ui.tone(ctx,"text_muted"),10)
-        }
-        slash:=strings.last_index_byte(file.path,'/')
-        kai_row_names(ctx,file.path[slash+1:],slash>0?file.path[:slash]:"",ui.tone(ctx,"text"))
-        if file.locked_by!="" {ui.label(ctx,file.locked_by,ui.metric(ctx,"font_small"),ui.tone(ctx,"danger"))}
-        kai_lock_button(s,file,on)
-        tone:="text_muted"
-        switch file.mark {
-        case 'A': tone="success"
-        case 'D','C': tone="danger"
-        }
-        ui.label(ctx,string(mem.ptr_to_bytes(&file.mark)),ui.metric(ctx,"font_small"),ui.tone(ctx,tone))
-        if it.clicked && conflict {kai_unfold(s,s.kai.state.unfolded==file.path?"":file.path)}
+// A discard goes through the usual snapshot and restore, so Kai Undo can recover it.
+kai_discard :: proc(s:^Session,file:^Kai_File) {
+    if file==nil {kai_ask(s,"kai.restore",`{{"from":"@-"}}`);return}
+    if file.from!="" {
+        kai_ask(s,"kai.restore",`{{"from":"@-","files":[%s,%s]}}`,kai_quote(file.path),kai_quote(file.from))
+    } else {
+        kai_ask(s,"kai.restore",`{{"from":"@-","files":[%s]}}`,kai_quote(file.path))
     }
 }
 
-// The lock of a changed file: this device's releases it, another device's
-// says who holds it, and with none a row the pointer is on offers to take it.
-// It keeps its room either way, so nothing moves.
-@(private)
-kai_lock_button :: proc(s:^Session,file:^Kai_File,on:bool) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
-    lock:=ui.icon_user(u8(User_Icon.Lock))
-    id:=ui.id(ctx,"lock")
-    switch {
-    case file.locked:
-        if ui.icon_button(ctx,id,lock,KAI_LOCK_SIDE,"ghost","Locked by you: release it",ui.tone(ctx,"accent")).clicked {kai_ask(s,"kai.lock",`{{"files":[%s],"release":true}}`,kai_quote(file.path))}
-    case file.locked_by!="":
-        if ui.box(ctx,{width=ui.fixed(KAI_LOCK_SIDE),height=ui.fixed(KAI_LOCK_SIDE),align_x=.Center,align_y=.Center}) {ui.icon(ctx,lock,ui.tone(ctx,"danger"),12)}
-    case on && t!=nil && t.view.link.repo!={} && file.mark!='D':
-        if ui.icon_button(ctx,id,lock,KAI_LOCK_SIDE,"ghost","Lock it: the team sees you edit this file",ui.tone(ctx,"text_faint")).clicked {kai_ask(s,"kai.lock",`{{"files":[%s]}}`,kai_quote(file.path))}
-    case: ui.spacer(ctx,KAI_LOCK_SIDE,KAI_LOCK_SIDE)
+kai_guard_build :: proc(s:^Session) {
+    if kai_workspace(s)==nil || s.kai.team==nil || len(s.kai.team.view.locks)==0 {return}
+    ctx,st:=s.gui.ctx,s.kai.state
+    for &f in st.view.files {
+        if f.locked_by=="" || f.mark=='C' {continue}
+        m,ok:=&st.merges[f.path]
+        if !ok || !m.edited || m.keep || kai_locked_by(s,f.path)=="" {continue}
+        if ui.modal(ctx,shell_id(s.gui,"kai_guard"),{width=380,padding=16,gap=10}) {
+            title:[2*KAI_TEXT]u8
+            ui.label(ctx,fmt.bprintf(title[:],"Locked by %s",f.locked_by),ui.metric(ctx,"font_title"),
+                ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
+            kai_line(ctx,f.path)
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
+                if kai_action(ctx,"kai_keep","Keep local copy","field","") {m.keep=true}
+                if kai_action(ctx,"kai_guard_discard","Discard","accent","") {kai_discard(s,&f)}
+            }
+        }
+        return
     }
+}
+
+@(private)
+kai_file_row :: proc(s:^Session,file:^Kai_File) -> bool {
+    ctx,st:=s.gui.ctx,s.kai.state
+    row:=ui.id(ctx,"row")
+    it:=ui.interact(ctx,row,{.Focusable})
+    on:=ai_pointer_on(ctx,row)
+    conflict:=file.mark=='C'
+    open:=conflict && st.unfolded==file.path
+    if ui.box(ctx,{id=row,width=ui.GROW,height=ui.fixed(29),gap=6,align_y=.Center,
+        padding={14,0,4,0},fill=on?ui.tone(ctx,"chip"):{},radius=ui.metric(ctx,"radius_control")}) {
+        if file.changed {
+            checked:=kai_checked(st,file.path)
+            if ui.checkbox(ctx,ui.id(ctx,"check"),&checked) {kai_check(st,file.path,checked)}
+        } else {ui.spacer(ctx,ui.CHECKBOX_SIDE,ui.CHECKBOX_SIDE)}
+        if conflict {ui.icon(ctx,open?.Chevron_Down:.Chevron_Right,ui.tone(ctx,"text_muted"),10)}
+        slash:=strings.last_index_byte(file.path,'/')
+        kai_row_names(ctx,file.path[slash+1:],slash>0?file.path[:slash]:"",ui.tone(ctx,"text"))
+        if !conflict && file.locked_by=="" && st.merges[file.path].state!=.Retry {
+            if ui.icon_button(ctx,ui.id(ctx,"discard"),.Revert,22,"ghost","Discard changes").clicked {
+                kai_discard(s,file)
+            }
+        }
+        tone:=file.mark=='A'?"success":conflict || file.mark=='D'?"danger":"text_muted"
+        ui.label(ctx,string(mem.ptr_to_bytes(&file.mark)),ui.metric(ctx,"font_small"),ui.tone(ctx,tone))
+    }
+    if it.clicked && conflict {kai_unfold(s,open?"":file.path);return true}
+    if open {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={34,1,4,5}}) {
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=4,
+                fill=ui.tone(ctx,"danger_surface"),padding=ui.padding_all(7),radius=5}) {
+                return kai_fields_build(s)
+            }
+        }
+    }
+    m:=st.merges[file.path]
+    if !conflict && (file.locked_by!="" || m.state==.Stale || m.state==.Retry) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_y=.Center,gap=4,padding={20,0,4,4}}) {
+            buf:[2*KAI_TEXT]u8
+            stale:=m.state==.Stale
+            text:=stale?"Newer on main":file.locked_by==""?"Waiting to lock":
+                fmt.bprintf(buf[:],"Locked by %s · local only",file.locked_by)
+            ui.text(ctx,text,ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"danger")),ui.GROW)
+            if ui.button(ctx,ui.id(ctx,"lock_action"),{variant="field",height=24,
+                size=ui.metric(ctx,"font_small"),label=stale?"Update from main":"Discard"}).clicked {
+                if stale {kai_ask(s,"kai.pull",`{{"target":"main"}}`)} else {kai_discard(s,file)}
+            }
+        }
+    }
+    return false
 }
 
 // The fields in conflict of the file unfolded: ours and theirs, the one picked
 // lit; or, for a file that is not an asset, its sides whole.
 @(private)
-kai_fields_build :: proc(s:^Session) {
+kai_fields_build :: proc(s:^Session) -> bool {
     ctx:=s.gui.ctx
     st:=s.kai.state
     v:=&st.view
     path:=st.unfolded
     for &field,i in v.fields {
         ui.id_push(ctx,ui.id(ctx,"field",i))
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2,padding={22,0,KAI_ROW_PAD,4}}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2,padding={0,0,0,4}}) {
             kai_row_names(ctx,field.name!=""?field.name:field.path,field.name!=""?field.path:"",ui.tone(ctx,"text"))
             ours,theirs:=field.ours,field.theirs
             if field.kind==.Removed {
@@ -477,6 +553,9 @@ kai_fields_build :: proc(s:^Session) {
             } else if field.kind==.Table {
                 ours,theirs="ours whole","theirs whole"
             }
+            left,right:[256]u8
+            ours=fmt.bprintf(left[:],"Ours: %s",ours)
+            theirs=fmt.bprintf(right[:],"Theirs: %s",theirs)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=4}) {
                 if ui.button(ctx,ui.id(ctx,"ours"),{label=ours,variant="toggle",active=!st.picks[i],width=-1,height=ui.metric(ctx,"control")-6,size=ui.metric(ctx,"font_small"),tip="Ours: what this copy's parent has"}).clicked {st.picks[i]=false}
                 if ui.button(ctx,ui.id(ctx,"theirs"),{label=theirs,variant="toggle",active=st.picks[i],width=-1,height=ui.metric(ctx,"control")-6,size=ui.metric(ctx,"font_small"),tip="Theirs: what the other side has"}).clicked {st.picks[i]=true}
@@ -484,42 +563,123 @@ kai_fields_build :: proc(s:^Session) {
         }
         ui.id_pop(ctx)
     }
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,padding={22,0,KAI_ROW_PAD,6}}) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=3,direction=.Wrap}) {
         if !v.whole && ui.button(ctx,ui.id(ctx,"kai_resolve"),{label="Resolve",variant="accent",width=-1,center=true}).clicked {
             theirs:=make([dynamic]string,context.temp_allocator)
             for field,i in v.fields {if st.picks[i] {append(&theirs,field.path)}}
             if _,message,_:=kai_resolve(s,{file=path,fields=true,theirs=theirs[:]});message!="" {notify(s,message)}
-            return
+            return true
         }
         if ui.button(ctx,ui.id(ctx,"kai_ours"),{label="Take ours",variant="field",width=-1,center=true}).clicked {
             if _,message,_:=kai_resolve(s,{file=path,whole=.Ours});message!="" {notify(s,message)}
-            return
+            return true
         }
         if ui.button(ctx,ui.id(ctx,"kai_theirs"),{label="Take theirs",variant="field",width=-1,center=true}).clicked {
             if _,message,_:=kai_resolve(s,{file=path,whole=.Theirs});message!="" {notify(s,message)}
+            return true
         }
     }
+    return false
 }
 
-// A commit of the log: its id, description and branches, and on demand when
-// its files stay on the team's server; a click unfolds what can be done
-// with it (for older commits) and the files it changed. Returns true when
-// st.arena was rebuilt so the caller stops iterating v.rows.
+// Each occupied lane waits for one parent. A second child can join an
+// existing lane. Only the graph gutter is compressed when many branches coexist.
+Kai_Rail :: struct {
+    lane:int,
+    incoming,through,outgoing:u64,
+    working:bool,
+    center:f32,
+    step:f32,
+}
+
+kai_graph :: proc(rows:[]Kai_Row,rails:[]Kai_Rail) -> (width:int) {
+    pending:[KAI_LOG_ROWS]vcs.Revision
+    for row,i in rows {
+        g:=&rails[i]
+        g^={working=row.working}
+        for target,lane in pending {
+            if target!={} {g.incoming|=u64(1)<<uint(lane)}
+            if target==row.revision {g.lane=lane}
+        }
+        if pending[g.lane]!=row.revision {
+            for target,lane in pending {if target=={} {g.lane=lane;break}}
+        }
+        pending[g.lane]={}
+        g.through=g.incoming &~ (u64(1)<<uint(g.lane))
+        width=max(width,g.lane+1)
+        for parent,k in row.parents {
+            visible:=false
+            for next in rows[i+1:] {if next.revision==parent {visible=true;break}}
+            if !visible {continue}
+            dest:=-1
+            for target,lane in pending {if target==parent {dest=lane;break}}
+            if dest<0 && k==0 {dest=g.lane}
+            if dest<0 {for target,lane in pending {if target=={} {dest=lane;break}}}
+            if dest<0 {continue}
+            pending[dest]=parent
+            g.outgoing|=u64(1)<<uint(dest)
+            width=max(width,dest+1)
+        }
+    }
+    return
+}
+
+kai_lane_color :: proc(ctx:^ui.Context,lane:int) -> ui.Color {
+    colors:=[4]ui.Color{ui.tone(ctx,"focus"),ui.tone(ctx,"success"),{235,176,100,255},{91,175,242,255}}
+    return colors[lane%len(colors)]
+}
+
+kai_graph_draw :: proc(ctx:^ui.Context,r:ui.Rect,g:^Kai_Rail) {
+    cy:=r.y+g.center
+    cx:=r.x+11+f32(g.lane)*g.step
+    if g.working {ui.draw_rect(ctx,{r.x,r.y,2,r.h},ui.tone(ctx,"accent"))}
+    for lane:=0;lane<64 && (g.incoming|g.outgoing)>>uint(lane)!=0;lane+=1 {
+        bit:=u64(1)<<uint(lane)
+        x:=r.x+11+f32(lane)*g.step
+        color:=kai_lane_color(ctx,lane)
+        if g.incoming & bit!=0 {
+            ui.draw_line(ctx,{x,r.y},{x,g.through & bit!=0?r.y+r.h:cy},1.8,color)
+        }
+        if g.outgoing & bit==0 {continue}
+        bend:=min(17,r.h-g.center)
+        points:=[5][2]f32{{cx,cy},{cx,cy+bend*0.22},{x,cy+bend*0.72},
+            {x,cy+bend*0.92},{x,r.y+r.h}}
+        ui.draw_polyline(ctx,points[:],1.8,kai_lane_color(ctx,max(lane,g.lane)))
+    }
+    color:=kai_lane_color(ctx,g.lane)
+    ui.draw_circle(ctx,{cx,cy},5,ui.tone(ctx,"card"))
+    if g.working {ui.draw_ring(ctx,{cx,cy},4.5,2,color)}
+    else {ui.draw_circle(ctx,{cx,cy},4,color)}
+}
+
 @(private)
-kai_log_row :: proc(s:^Session,row:^Kai_Row) -> bool {
-    ctx:=s.gui.ctx
-    st:=s.kai.state
+kai_log_row :: proc(s:^Session,row:^Kai_Row,g:^Kai_Rail) -> bool {
+    ctx,st:=s.gui.ctx,s.kai.state
     id:=ui.id(ctx,"row")
     it:=ui.interact(ctx,id,{.Focusable})
     on:=ai_pointer_on(ctx,id)
     picked:=st.picked==row.revision
-    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")-4),gap=8,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0},fill=picked?ui.tone(ctx,"chip_active"):on?ui.tone(ctx,"chip"):{},radius=ui.metric(ctx,"radius_control")}) {
-        if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=row.working?ui.tone(ctx,"accent"):ui.tone(ctx,"text_faint"),radius=3.5}) {}
-        ui.label(ctx,row.commit[:min(len(row.commit),8)],ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
-        text:=row.description!="" ? row.description : "(no description)"
-        if cut:=strings.index_byte(text,'\n');cut>=0 {text=text[:cut]}
-        kai_row_names(ctx,text,row.branches,row.conflicts>0?ui.tone(ctx,"danger"):ui.tone(ctx,"text"))
-        if !row.here {ui.label(ctx,"on demand",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))}
+    height:=max(40,f32(len(row.tags))*18+4)
+    g.center,g.step=height/2,min(18,48/f32(max(1,st.lanes-1)))
+    fill:=row.working?ui.tone(ctx,"accent_soft"):picked?ui.tone(ctx,"chip_active"):on?ui.tone(ctx,"chip"):ui.Color{}
+    ui.box_begin(ctx,{width=ui.GROW,height=ui.FIT,fill=fill,radius=5})
+    defer ui.box_end(ctx,{})
+    ui.canvas(ctx,ui.id(ctx,"rail"),ui.fixed(24+g.step*f32(st.lanes-1)),ui.GROW,
+        {name=u64(User_Icon.Kai_Graph),data=mem.ptr_to_bytes(g)},{.Passive})
+    ui.box_begin(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column})
+    defer ui.box_end(ctx,{})
+    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(height),gap=5,align_y=.Center,padding={0,0,5,0}}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
+            tone:=row.working?"focus":row.conflicts>0?"danger":"text"
+            ui.label(ctx,row.title,ui.metric(ctx,"font_small"),ui.tone(ctx,tone),0,fade=true)
+            ui.label(ctx,row.note,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_faint"),0,fade=true)
+        }
+        if row.working || len(row.tags)>0 {
+            if ui.box(ctx,{width=ui.FIT,height=ui.FIT,direction=.Column,align_x=.End}) {
+                if row.working {kai_tag(ctx,"Here",true,true,g.lane)}
+                for tag in row.tags {kai_tag(ctx,tag,tag==st.view.branch,false,g.lane)}
+            }
+        }
     }
     if it.clicked {
         st.picked=picked?{}:row.revision
@@ -533,10 +693,10 @@ kai_log_row :: proc(s:^Session,row:^Kai_Row) -> bool {
             revision:=revision
             return ka.hex(revision[:])
         }
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=4,direction=.Wrap,padding={KAI_ROW_PAD+12,2,KAI_ROW_PAD,4}}) {
-            if ui.button(ctx,ui.id(ctx,"switch"),{label="Switch",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip=row.here?"Puts the working copy on this commit":"Puts the working copy on this commit; its files come from the team's server first"}).clicked {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=4,direction=.Wrap,padding={0,2,KAI_ROW_PAD,4}}) {
+            if ui.button(ctx,ui.id(ctx,"switch"),{label="Switch",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip=row.here?"Puts the working copy on this commit":"Puts the working copy on this commit; download its files first"}).clicked {
                 st.picked={}
-                if message,_,_:=kai_switch(s,whole(row.revision));message!="" {notify(s,message)}
+                if message,_,_:=kai_switch(s,whole(row.revision));message!="" {notify(s,kai_display_message(st,message))}
                 return true
             }
             if ui.button(ctx,ui.id(ctx,"merge"),{label="Merge",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip="Merges this commit into the branch the project is on"}).clicked {
@@ -547,13 +707,14 @@ kai_log_row :: proc(s:^Session,row:^Kai_Row) -> bool {
             }
             if row.revision==st.view.parent_revision && ui.button(ctx,ui.id(ctx,"amend"),{label="Amend",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip="Adds your changes to this commit, if nobody has it yet"}).clicked {
                 st.picked={}
-                if _,message:=kai_amend(s,kai_typed(st.description[:],st.description_length));message!="" {notify(s,message)} else {st.description_length=0}
+                if _,message:=kai_amend(s,kai_typed(st.description[:],st.description_length));message!="" {notify(s,kai_display_message(st,message))} else {st.description_length=0}
                 return true
             }
             if ui.button(ctx,ui.id(ctx,"drop"),{label="Drop",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip="Takes this commit out of the log, if nobody has it yet"}).clicked {
                 st.picked={}
-                said,message:=kai_drop(s,whole(row.revision))
-                notify(s,message!=""?message:said)
+                title:=strings.clone(row.title,context.temp_allocator)
+                _,message:=kai_drop(s,whole(row.revision))
+                notify(s,message!=""?kai_display_message(st,message):fmt.tprintf("Dropped %s",title))
                 return true
             }
         }
@@ -566,6 +727,17 @@ kai_log_row :: proc(s:^Session,row:^Kai_Row) -> bool {
         ui.id_pop(ctx)
     }
     return false
+}
+
+@(private)
+kai_tag :: proc(ctx:^ui.Context,name:string,active,here:bool,lane:int) {
+    color:=kai_lane_color(ctx,active?0:lane)
+    if ui.box(ctx,{width=ui.FIT,height=ui.fixed(18),gap=3,align_y=.Center,padding={5,0,5,0},
+        fill=active?ui.color_alpha(color,36):{},radius=9}) {
+        if !here {ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),color,12)}
+        ui.text(ctx,name,{size=ui.metric(ctx,"font_caption"),color=color,ellipsis=true,
+            align_y=.Center},ui.fit(max=85),ui.fixed(16))
+    }
 }
 
 // A file a commit changed, indented under it: its name, folder and mark; true when it is clicked.
@@ -589,5 +761,38 @@ kai_row_names :: proc(ctx:^ui.Context,name,rest:string,color:ui.Color) {
         size:=ui.metric(ctx,"font_small")
         ui.text(ctx,name,{size=size,color=color,align_y=.Center,ellipsis=true},height=ui.fixed(size+6))
         if rest!="" {ui.text(ctx,rest,{size=size,color=ui.tone(ctx,"text_faint"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))}
+    }
+}
+
+kai_asset_badge :: proc(s:^Session,path:string,float:ui.Float={}) {
+    if s.kai==nil || s.kai.team==nil {return}
+    mine,locked:=s.kai.team.view.asset_locks[path]
+    if !locked {return}
+    ctx:=s.gui.ctx
+    if ui.box(ctx,{width=ui.fixed(17),height=ui.fixed(17),float=float,radius=4,
+        fill=ui.tone(ctx,"card"),align_x=.Center,align_y=.Center}) {
+        ui.icon(ctx,ui.icon_user(u8(User_Icon.Lock)),ui.tone(ctx,mine?"focus":"text_muted"),12)
+    }
+}
+
+// Who has an asset locked, as its tooltip says it; "" when nobody does.
+kai_asset_holder :: proc(s:^Session,path:string) -> string {
+    if s.kai==nil || s.kai.team==nil {return ""}
+    mine,locked:=s.kai.team.view.asset_locks[path]
+    if !locked {return ""}
+    if mine {return "you"}
+    holder,_:=kai_lock_of(s,kai_asset_path(s,path))
+    return holder if holder!="" else "the team"
+}
+
+kai_asset_menu :: proc(s:^Session,path:string) {
+    if kai_workspace(s)==nil || s.kai.team==nil {return}
+    ctx:=s.gui.ctx
+    mine,locked:=s.kai.team.view.asset_locks[path]
+    if ui.menu_item(ctx,ui.id(ctx,"kai_asset_lock"),mine?"Release lock":"Lock file",
+        {icon=ui.icon_user(u8(mine?User_Icon.Unlock:User_Icon.Lock)),
+        disabled=locked && !mine || kai_request_busy(s)}) {
+        kai_ask(s,"kai.lock",`{{"files":[%s],"release":%s}}`,
+            kai_quote(kai_asset_path(s,path)),mine?"true":"false")
     }
 }

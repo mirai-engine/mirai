@@ -23,26 +23,26 @@ import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:store"
 
-RELEASE_USAGE :: "release status | publish [--target all|TARGET[,TARGET]] [--visibility public|private] [--shipped [TARGET=]DIR]... [--play-service host:port] [--drop-targets] [--allow-duplicate-name] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"+"\n    "+GAME_TARGET_USAGE
+RELEASE_USAGE :: "release status | publish [--target all|TARGET[,TARGET]] [--visibility public|private] [--dev|--release] [--shipped [TARGET=]DIR]... [--play-service host:port] [--drop-targets] [--allow-duplicate-name] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"+"\n    "+GAME_TARGET_USAGE
 
 RELEASE_NET_VERSION :: wire.LAYOUT_VERSION
 
 Release_Options :: struct {
-    server,visibility,shipped,release,install_root:string,
+    server,visibility,mode,shipped,release,install_root:string,
     additional:[online.Release_Target]string,
     play_service,target:string,
     no_launch,drop_targets,allow_duplicate_name:bool,
 }
 
 Release_State :: struct {
-    game_id,last_release_id,last_inputs_digest,server,visibility:string,
+    game_id,last_release_id,last_inputs_digest,server,visibility,mode:string,
     sources:[3]struct {folder,digest:string,windows:bool},
     play:string,
     published:[3]bool,
 }
 
 Release_Result :: struct {
-    game_id,release_id,visibility,action,server:string,
+    game_id,release_id,visibility,mode,action,server:string,
     can_play,update_needed:bool,
     releases:[]string,
     installed_dir,saves_dir,publisher:string,
@@ -71,6 +71,11 @@ release_parse :: proc(args:[]string) -> (verb,owner,machine:string,p:Release_Opt
         flag:=args[i]
         if flag=="--drop-targets" && verb=="publish" {p.drop_targets=true;continue}
         if flag=="--allow-duplicate-name" && verb=="publish" {p.allow_duplicate_name=true;continue}
+        if (flag=="--dev" || flag=="--release") && verb=="publish" {
+            if p.mode!="" {return}
+            p.mode=flag=="--release"?"release":"dev"
+            continue
+        }
         if flag=="--no-launch" && verb=="play" {p.no_launch=true;continue}
         i+=1
         if i>=len(args) || args[i]=="" || strings.has_prefix(args[i],"--") {return}
@@ -111,7 +116,7 @@ release_parse :: proc(args:[]string) -> (verb,owner,machine:string,p:Release_Opt
         case: return
         }
     }
-    if p.target!="" && (p.shipped!="" || p.additional!={}) {return}
+    if (p.target!="" || p.mode!="") && (p.shipped!="" || p.additional!={}) {return}
     owner=project_of(folder,context.temp_allocator)
     ok=true
     return
@@ -177,7 +182,7 @@ game_snapshot :: proc(owner,machine:string) -> kai.Snapshot_Index {
 
 release_status :: proc(root,owner:string,state:Release_State,machine:="",s:^store.Store=nil) -> Release_Result {
     r:=Release_Result{game_id=state.game_id,release_id=state.last_release_id,
-        server=state.server,visibility=state.visibility,action="Publish Game"}
+        server=state.server,visibility=state.visibility,mode=state.mode,action="Publish Game"}
     r.download_bytes=game_downloads(root)
     r.published=state.published
     if r.release_id=="" {return r}
@@ -272,7 +277,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
         if verb!="rollback" {return {},"Unknown release action"}
         if e:=online.release_rollback(l,game,id);e!=.None {return {},kai.error_text(e)}
         state.last_release_id=release_hex(id[:])
-        state.last_inputs_digest,state.sources,state.play="",{},""
+        state.last_inputs_digest,state.sources,state.play,state.mode="",{},"",""
         state.published={}
         for item in m.artifacts[:m.artifact_count] {
             state.published[item.target]=true
@@ -284,7 +289,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
            json.unmarshal(data,&previous,allocator=a)==nil && previous.game_id==game_id &&
            previous.server==state.server && previous.last_release_id==state.last_release_id {
             state.last_inputs_digest=previous.last_inputs_digest
-            state.sources,state.play=previous.sources,previous.play
+            state.sources,state.play,state.mode=previous.sources,previous.play,previous.mode
         }
     }
     if !release_save(path,state) {
@@ -293,11 +298,11 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     return release_status(root,owner,state,s=&s),""
 }
 
-release_build_args :: proc(tool,owner,shipped:string,public:bool,target:="",machine:="") -> (args:[11]string,n:int) {
+release_build_args :: proc(tool,owner,shipped:string,optimized:bool,target:="",machine:="") -> (args:[11]string,n:int) {
     args={tool,"build","game",owner,"--out",shipped,"--target",target,"","",""}
     n=target==""?6:8
     if machine!="" {args[n],args[n+1]="--store",machine;n+=2}
-    if public {args[n]="--release";n+=1}
+    if optimized {args[n]="--release";n+=1}
     return
 }
 
@@ -337,6 +342,8 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
         if why:=release_check_kai(s,owner,&checked);why!="" {return why}
     }
     public:=state.visibility=="public"
+    if p.mode!="" && p.mode!="dev" && p.mode!="release" {return "Mode must be dev or release"}
+    optimized_build:=p.mode=="release" if p.mode!="" else (state.mode=="release" if state.mode!="" else public)
     folders:=p.additional
     folders[native]=shipped
     selection:=p.target
@@ -346,7 +353,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
     if shipped=="" {
         shipped=project.path(stage,"ship",allocator=a)
         tool:=project.path(root,"bin","mirai"+project.EXECUTABLE_SUFFIX,allocator=a)
-        args,n:=release_build_args(tool,owner,shipped,public,selection,machine)
+        args,n:=release_build_args(tool,owner,shipped,optimized_build,selection,machine)
         result,out,err,failed:=subprocess.exec({command=args[:n]},a)
         if failed!=nil || result.exit_code!=0 {
             return fmt.tprintf("Game build failed: %v %s %s",failed,string(out),string(err))
@@ -373,7 +380,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
         if pe!=.None {return fmt.tprintf("Check %v shipped files and executable: %v",target,pe)}
         optimized:bool
         if why:=build.game_archive_check(archives[target],info.tree,info.entry_path,
-            state.game_id,inputs,target,public,&optimized);why!="" {return fmt.tprintf("%v: %s",target,why)}
+            state.game_id,inputs,target,&optimized);why!="" {return fmt.tprintf("%v: %s",target,why)}
         item:=&m.artifacts[i]
         if info.archive_bytes>online.RELEASE_BYTES_MAX || len(info.entry_path)>=len(item.entry) {
             return "Game archive or entry path exceeds the release limit"
@@ -384,6 +391,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
         if i>0 && item.revision!=m.artifacts[0].revision {
             return "All platforms must use the same build mode. Rebuild with --target all."
         }
+        state.mode=optimized?"release":"dev"
         item.size=i64le(info.archive_bytes)
         base.text_set(item.entry[:],info.entry_path)
         if p.additional[target]!="" || target==native && p.shipped!="" {

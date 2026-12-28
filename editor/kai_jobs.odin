@@ -118,6 +118,8 @@ Kai_Job :: struct {
     size:i64,            // bytes it is expected to move, as the team said; 0 unknown
     why:[2*KAI_TEXT]u8,  // its failure, which its thread writes before Ended
     why_length:int,
+    notice:[2*KAI_TEXT]u8,
+    notice_length:int,
     said:[2*KAI_TEXT]u8, // what it did
     said_length:int,
     commit:[64]u8,       // the commit it pushed or left the working copy on
@@ -173,6 +175,22 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     kai_job_end(j)
     kai_job_clear(j)
     j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,team=params.team,repo=params.repo,revision=params.revision,access=params.access,retry=params.retry,ticket=params.ticket,started=time.tick_now()}
+    if st:=s.kai.state;st!=nil && project!=nil {
+        for &row in st.view.rows {
+            #partial switch params.kind {
+            case .Merge,.Revert:
+                if ka.hex(row.revision[:])==params.branch {
+                    verb:=params.kind==.Merge?"Merged":"Reverted"
+                    j.notice_length=kai_text_put(j.notice[:],fmt.tprintf("%s %s",verb,row.title))
+                }
+            case .Restore,.Switch:
+                if row.revision==params.revision || len(params.parents)>0 && row.revision==params.parents[0] {
+                    verb:=params.kind==.Restore?"Restored files from":"Switched to"
+                    j.notice_length=kai_text_put(j.notice[:],fmt.tprintf("%s %s",verb,row.title))
+                }
+            }
+        }
+    }
     j.folder_length=copy(j.folder[:],params.folder)
     j.name_length=copy(j.name[:],params.name)
     j.branch_length=copy(j.branch[:],params.branch)
@@ -230,6 +248,7 @@ kai_job_refuse :: proc(s:^Session,kind:Kai_Job_Kind,reason:Kai_Job_Reason,why:st
     kai_job_clear(j)
     j^={kind=kind,state=.Failed,reason=reason}
     j.why_length=kai_text_put(j.why[:],why)
+    j.notice_length=kai_text_put(j.notice[:],kai_display_message(s.kai.state,why))
 }
 
 // Waits for the job's thread, which its cancel ends within a slice of a wait.
@@ -312,6 +331,8 @@ kai_job_work :: proc(j:^Kai_Job,machine:^remote.Machine) -> vcs.Error {
         j.conflicts=u32(len(p.workspace.state.conflicts))
         if e!=.None {return e}
         commit:=kai_job_commit(j,revision)
+        c,_:=vcs.commit_get(j.s,revision,context.temp_allocator)
+        j.notice_length=kai_text_put(j.notice[:],fmt.tprintf("Pushed %s to %s",kai_title(c.description),pushed.branch))
         j.said_length=copy(j.said[:],ka.push_text(commit[:min(len(commit),8)],pushed))
     case .Pull:
         pulled:=ka.pull(p,machine,string(j.branch[:j.branch_length]),&changed,progress,cancel) or_return
@@ -330,6 +351,7 @@ kai_job_work :: proc(j:^Kai_Job,machine:^remote.Machine) -> vcs.Error {
         taken:=act(p,machine,name,&changed,progress,cancel) or_return
         kai_job_commit(j,vcs.repo_working(&p.workspace.repo))
         j.conflicts=taken.conflicts
+        if taken.already {j.notice_length=kai_text_put(j.notice[:],"Already up to date")}
         j.said_length=copy(j.said[:],ka.taken_text(p,taken))
     case .Restore:
         ka.files_ensure(p,machine,j.revision,progress,cancel) or_return
@@ -410,12 +432,20 @@ kai_job_poll :: proc(s:^Session) {
     case sync.atomic_load(&j.cancel): j.state,j.reason=.Cancelled,.None
     case: j.state=.Failed
     }
+    if j.state==.Failed {
+        why:=kai_display_message(s.kai.state,string(j.why[:j.why_length]))
+        j.notice_length=kai_text_put(j.notice[:],why)
+    }
     if j.project!=nil {
         // What the job did to the workspace: its files are read again whole.
         if w:=kai_workspace(s);w!=nil {vcs.workspace_touched(w,nil,false)}
         kai_wrote(s,j.changed[:])
         if st:=s.kai.state;st!=nil {
             if j.kind==.Push && j.state==.Done {st.description_length=0}
+            if j.state==.Done {
+                if j.kind==.Restore || j.kind==.Revert {kai_restored(s,j.changed[:])}
+                if j.kind==.Pull || j.kind==.Merge {kai_lock_retry(st)}
+            }
             kai_here_forget(st)
         }
     }
@@ -430,10 +460,27 @@ kai_job_poll :: proc(s:^Session) {
     if notice:=projects_transfer_notice(s,j);notice!="" {notify(s,notice);return}
     switch j.state {
     case .Done:
-        notify(s,string(j.said[:j.said_length]))
-    case .Failed: notify(s,fmt.tprintf("Kai: %s",string(j.why[:j.why_length])))
+        notify(s,kai_job_notice(j))
+    case .Failed: notify(s,fmt.tprintf("Kai: %s",kai_job_notice(j)))
     case .Cancelled,.Idle,.Running,.Ended:
     }
+}
+
+// Keep the command response with IDs for RPC. The panel and toast share the short title.
+kai_job_notice :: proc(j:^Kai_Job) -> string {
+    if j.state==.Failed && j.notice_length==0 {return string(j.why[:j.why_length])}
+    if j.state==.Done && j.conflicts>0 {return "Review conflicts in Changes"}
+    if j.notice_length>0 {return string(j.notice[:j.notice_length])}
+    #partial switch j.kind {
+    case .Restore: return "Restored files"
+    case .Switch: return "Switched working copy"
+    case .Revert: return "Revert complete"
+    case .Merge: return "Merge complete"
+    case .Branch_Remove: return "Removed branch"
+    case .Branch_Close: return "Closed workspace"
+    case .Push_Folder: return "Changes pushed to Kai"
+    }
+    return string(j.said[:j.said_length])
 }
 
 // What the job line of the views says: what runs and how far it is, or how
