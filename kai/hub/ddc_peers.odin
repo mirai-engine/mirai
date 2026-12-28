@@ -3,9 +3,9 @@ package hub
 import "core:mem"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 @(private)
 DDC_Peer :: struct {

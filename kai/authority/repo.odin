@@ -2,7 +2,7 @@ package authority
 
 import "base:runtime"
 import "core:strings"
-import "mirai:kai"
+import "kai:kai"
 
 Owner_Kind :: enum u8 {User,Team}
 Owner :: struct #packed {kind:Owner_Kind,id:[16]u8}

@@ -37,6 +37,9 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   measured cost, memory, precision or determinism. `rhi` targets Metal/Vulkan; window/input/audio
   use SDL3; OS splits use build tags with identical signatures. One Slang source generates SPIR-V,
   MSL and bindings (never hand-edit).
+- **Kai is a copy.** `kai/`, `store/`, `transport/` and `docs/KAI_FORMAT.md` are those of
+  mirai-engine/kai at the commit in `kai.lock`: never edit them here,
+  [change them there](.agents/skills/mirai-kai/SKILL.md#change-kai) and run `scripts/sync_kai.py`.
 - **No legacy or backward compatibility.** Version formats, APIs and protocols, update in-repo
   consumers (`demo/`, `templates/`, tests) in the same task, and reject older asset versions with a
   clear version-mismatch error. Deleted items leave no alias, flag or fallback. Decide defaults on

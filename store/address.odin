@@ -1,7 +1,7 @@
 package store
 
 import "core:os"
-import "mirai:std/blake3"
+import "kai:std/blake3"
 
 // An address is the standard BLAKE3 hash of a chunk's bytes; an object's is
 // its root node's.

@@ -140,8 +140,7 @@ projects_set_aside :: proc(s:^Session,folder:string) -> (aside:ka.Set_Aside,why:
     e:vcs.Error
     aside,e=ka.project_set_aside(&s.store,t,folder,kai_types(s))
     if e!=.None {
-        reason:=vcs.error_text(e)
-        if t!=nil && t.why!="" {reason=t.why}
+        reason:=t!=nil?ka.machine_said(t,e):ka.error_said(e)
         return aside,fmt.tprintf("Kai could not snapshot %s, so it stays: %s",folder,reason),false
     }
     return aside,"",true
@@ -165,7 +164,7 @@ projects_remove_local :: proc(s:^Session,folder:string) -> string {
     if !platform.trash(absolute) {return fmt.tprintf("%s could not be moved to the Trash: nothing was removed",absolute)}
     if kai && aside.linked && aside.alone {
         if t,_:=kai_team_of(s);t!=nil {
-            if e:=remote.machine_unlink(t,aside.repo);e!=.None {notify(s,fmt.tprintf("Kai: %s",t.why!=""?t.why:vcs.error_text(e)))}
+            if e:=remote.machine_unlink(t,aside.repo);e!=.None {notify(s,fmt.tprintf("Kai: %s",ka.machine_said(t,e)))}
         }
     }
     for i:=project.recent_count(&p.recent)-1;i>=0;i-=1 {

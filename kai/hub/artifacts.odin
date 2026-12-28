@@ -2,8 +2,8 @@ package hub
 
 import "core:mem"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // Serves the records of the builds of a repository (authority.Artifacts).
 // Beside who has the role, a machine that builds bears a token that writes the

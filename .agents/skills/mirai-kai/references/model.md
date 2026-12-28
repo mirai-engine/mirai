@@ -75,6 +75,8 @@ What `std/diff`, `kai` and `kai/client` keep of a project's history. Exceeding a
   everything since an operation, edits too, in one undo and cannot cross a prune. Undoing a
   published commit warns and does not touch the team server.
 - Leaving an empty, undescribed `@` abandons it. Rewrites rebase descendants.
+- **Later versions.** A record that is here and does not read, as one a newer Kai wrote, ends
+  `store_live` with an error, and then no sweep drops anything.
 - **Retention.** `mirai kai clean` keeps the operations of the last 30 days
   (`OP_RETENTION`), then sweeps with the asset library as roots. Push, pull and sweep walk only what
   is new (`Span`).
@@ -192,14 +194,13 @@ and close a connection on demand (no daemon). A failure leaves cause and fix in 
 
 ## The standalone kai
 
-- `mirai build kai` makes `bin/mirai-kai`, the program `kai`: every verb below and
-  [`serve`](server.md) over any folder, with no engine, project or manifest. `kai/cli` is the one
-  command line; `mirai kai` gives it Mirai's `Host`, cache policy and server (`cli.Setup`).
-- `-define:KAI_PROGRAM=kai` sets what the messages call it (`kai.PROGRAM`) and the names of its
-  variables: `KAI_SERVER`, `KAI_TOKEN`, `KAI_R2_*` where Mirai's are `MIRAI_KAI_SERVER`,
-  `MIRAI_KAI_TOKEN`, `MIRAI_R2_*`.
-- Its store is `$KAI_HOME/store`, `~/.kai/store` by default, so it is another device than Mirai's.
-  Both keep a workspace in `.kai`: open one that the other made with `--store`.
+- [mirai-engine/kai](https://github.com/mirai-engine/kai) builds the program `kai`
+  (`scripts/build.sh`): every verb below and [`serve`](server.md) over any folder, with no engine,
+  project or manifest. `kai/cli` is the one command line; `mirai kai` gives it Mirai's `Host`, cache
+  policy and server (`cli.Setup`).
+- Both read the same variables: `KAI_HOME`, `KAI_SERVER`, `KAI_TOKEN`, `KAI_S3_*`, `KAI_DDC_*`.
+- It shares the [store of the machine](../../mirai-store/SKILL.md#invariants) with Mirai, so both
+  are one device with one login. Its `clean` expires no cache, since they are Mirai's.
 - With no `Host`, files merge as text or whole, a repository takes its folder's name, and `resolve`
   takes a side of a file.
 
@@ -208,9 +209,9 @@ and close a connection on demand (no daemon). A failure leaves cause and fix in 
 Use `mirai kai` for the CLI forms and `mirai rpc describe kai` for the editor schemas.
 The CLI supports personal projects, optional teams, private overlays and proposals.
 
-- `login --handle` creates an account, `pair` and `approve` [link a device](team.md#accounts) and
-  `whoami` shows the account. `push` creates a private personal project
-  by default. Use `--team <team>` or `--public` on the first push to change these defaults.
+- `signup --handle` creates an account, `login` and `approve` [link a
+  device](team.md#accounts) and `whoami` shows the account. `push` creates a private personal
+  project by default. Use `--team <team>` or `--public` on the first push to change these defaults.
 - `access` manages visibility and transfers. `members` manages project grants and invitations.
 - `status` shows the branch, the commits (`A`/`M`/`D`/`R`/`C`), where the project is against the
   team's branch and what undo and redo would do; it snapshots, `--ignored` does not.
@@ -225,8 +226,8 @@ The CLI supports personal projects, optional teams, private overlays and proposa
 - `watch [--once]` prints what moves in the project's [team](sync.md#watch-and-notes), or only the
   first change.
 - Use `--json` for structured output where indicated. `watch --json` prints one line per event.
-- `commit` closes `@` (or the given files) and backs it up as a device head; `--offline` skips
-  the backup. `--amend` adds your changes to the last commit instead, and `-m` describes it again;
+- `commit` closes `@` (or the given files) and backs it up as a device head when the server
+  answers. `--amend` adds your changes to the last commit instead, and `-m` describes it again;
   `--amend <commit> -m <text>` only describes an older one (`describe` of `kai.commit`).
 - `branch` lists branches, starts one, opens one in [another folder](#workspaces) and removes one
   ([branches](#branches)).

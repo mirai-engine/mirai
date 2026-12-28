@@ -14,9 +14,9 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/remote"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/remote"
+import "kai:store"
 
 BACKOFF_MIN :: time.Second       // the first wait after the server did not answer
 BACKOFF_MAX :: 2*time.Minute     // the longest

@@ -3,7 +3,7 @@ package kai
 import "core:os"
 import win "core:sys/windows"
 import "core:time"
-import "mirai:std/base"
+import "kai:std/base"
 
 // A request to stop this process: Ctrl+C, Ctrl+Break or the end of its
 // console. The system calls the handler on a thread of its own and hands it
@@ -16,7 +16,7 @@ Stop :: struct {
 stop_event :: proc "contextless" () -> win.HANDLE {
     name:[32]u16
     n:=0
-    for c in "mirai-kai-stop-" {
+    for c in "kai-stop-" {
         name[n]=u16(c)
         n+=1
     }

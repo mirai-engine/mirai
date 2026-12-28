@@ -6,52 +6,51 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
-import "mirai:kai"
-import "mirai:std/base"
+import "kai:kai"
+import "kai:std/base"
 
-SERVE_USAGE :: kai.PROGRAM+" serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
                "[--public host:port] [--http address:port] [--http-public url] [--open] [--max-teams N] "+
-               "[--r2-endpoint URL --r2-bucket NAME [--r2-region REGION] [--r2-prefix PATH] [--r2-chunks]] "+
+               "[--s3-endpoint URL --s3-bucket NAME [--s3-region REGION] [--s3-prefix PATH]] "+
                "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
                "[--disk-reserve <bytes>] [--relay-rate <bytes/s>] "+
-               "[--reclaim] | "+kai.PROGRAM+" serve --verify [--root <folder>]"
+               "[--reclaim] | kai serve --verify [--root <folder>]"
 
 // Runs the server until the process is asked to stop (kai.Stop), then stops
 // it clean (server_stop) and ends with 0: what `kai serve` runs, and with the
 // extension of its services a program that has more to serve. Its key and its operator's secret are in the file
 // --key names, <root>/key with none. It prints the name clients reach it by
 // (host:port#key, with --public for the address they dial) and the operator's
-// secret, which `kai login --operator` takes while the server is not
-// --open. With --verify it starts no server: it checks what one left under
+// secret, which `kai signup --operator` takes while the server is not
+// --open. program: what runs it, for its messages (kai.named). With --verify it starts no server: it checks what one left under
 // the root (server_verify), a line for each problem, and ends with 1 when
 // there is any. It takes --root and the same storage options as the server.
-// With --r2-chunks what repositories publish is in the bucket too, and large
-// downloads read it from there (pack_mirror.odin).
+// With a bucket what repositories and releases hold is kept there, and large
+// downloads read it from there (pool.odin).
 // With --reclaim its sweeps take the bytes of what
 // nothing names off the disk at once, but what an earlier process wrote
 // within store.GRACE, and it sweeps as it starts: what whoever runs it asks
 // once something big is reached by no ref. Without it a sweep rewrites only
 // the packs under half live.
-serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> int {
+serve_command :: proc(args:[]string,store_root:="",extension:=Extension{},program:="") -> int {
+    say :: proc(program:string,out:^os.File,format:string,args:..any) {
+        fmt.fprintln(out,kai.named(program,fmt.tprintf(format,..args)))
+    }
     options:=Server_Options{extension=extension,cache_quota=CACHE_QUOTA,disk_reserve=DISK_RESERVE,relay_rate=RELAY_TOTAL}
     cfg:=&options.s3
-    cfg.endpoint,_=os.lookup_env(kai.ENV+"R2_ENDPOINT",context.temp_allocator)
-    cfg.bucket,_=os.lookup_env(kai.ENV+"R2_BUCKET",context.temp_allocator)
-    cfg.region,_=os.lookup_env(kai.ENV+"R2_REGION",context.temp_allocator)
-    cfg.prefix,_=os.lookup_env(kai.ENV+"R2_PREFIX",context.temp_allocator)
+    cfg.endpoint,_=os.lookup_env(kai.ENV+"S3_ENDPOINT",context.temp_allocator)
+    cfg.bucket,_=os.lookup_env(kai.ENV+"S3_BUCKET",context.temp_allocator)
+    cfg.region,_=os.lookup_env(kai.ENV+"S3_REGION",context.temp_allocator)
+    cfg.prefix,_=os.lookup_env(kai.ENV+"S3_PREFIX",context.temp_allocator)
     public:string
     verify,served:=false,false // served: an argument only a running server reads was given
-    usage :: proc(extension:Extension) -> int {
-        fmt.eprintfln("Usage: %s%s%s",SERVE_USAGE,extension.usage!=""?"; and to serve ":"",extension.usage)
+    usage :: proc(program:string,extension:Extension) -> int {
+        say(program,os.stderr,"Usage: %s%s%s",SERVE_USAGE,extension.usage!=""?"; and to serve ":"",extension.usage)
         return 2
     }
     for k:=0;k<len(args);k+=1 {
         if args[k]=="--open" {
             options.open,served=true,true
-            continue
-        }
-        if args[k]=="--r2-chunks" {
-            options.r2_chunks,served=true,true
             continue
         }
         if args[k]=="--verify" {
@@ -64,24 +63,24 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         }
         if extension.flag!=nil {
             taken,reads:=extension.flag(extension.data,args[k],k+1<len(args)?args[k+1]:"")
-            if !reads {return usage(extension)}
+            if !reads {return usage(program,extension)}
             if taken>0 {
                 k+=taken-1
                 served=true
                 continue
             }
         }
-        if k+1>=len(args) {return usage(extension)}
+        if k+1>=len(args) {return usage(program,extension)}
         value:=args[k+1]
         k+=1
         ok:=true
-        if strings.has_prefix(args[k-1],"--r2-") && value=="" {return usage(extension)}
-        served||=args[k-1]!="--root" && !strings.has_prefix(args[k-1],"--r2-")
+        if strings.has_prefix(args[k-1],"--s3-") && value=="" {return usage(program,extension)}
+        served||=args[k-1]!="--root" && !strings.has_prefix(args[k-1],"--s3-")
         switch args[k-1] {
-        case "--r2-endpoint": cfg.endpoint=value
-        case "--r2-bucket": cfg.bucket=value
-        case "--r2-region": cfg.region=value
-        case "--r2-prefix": cfg.prefix=value
+        case "--s3-endpoint": cfg.endpoint=value
+        case "--s3-bucket": cfg.bucket=value
+        case "--s3-region": cfg.region=value
+        case "--s3-prefix": cfg.prefix=value
         case "--root": options.root=value
         case "--key": options.key=value
         case "--http": options.http=value
@@ -113,23 +112,23 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
             options.cache_ttl=time.Duration(days)*24*time.Hour
         case: ok=false
         }
-        if !ok {return usage(extension)}
+        if !ok {return usage(program,extension)}
     }
     if cfg^!={} {
-        cfg.access_key,_=os.lookup_env(kai.ENV+"R2_ACCESS_KEY_ID",context.temp_allocator)
-        cfg.secret_key,_=os.lookup_env(kai.ENV+"R2_SECRET_ACCESS_KEY",context.temp_allocator)
+        cfg.access_key,_=os.lookup_env(kai.ENV+"S3_ACCESS_KEY_ID",context.temp_allocator)
+        cfg.secret_key,_=os.lookup_env(kai.ENV+"S3_SECRET_ACCESS_KEY",context.temp_allocator)
         client:S3_Client
         if !s3_init(&client,cfg^) {
-            fmt.eprintln("Invalid R2 endpoint, bucket, region, prefix or missing "+
-                         kai.ENV+"R2_ACCESS_KEY_ID / "+kai.ENV+"R2_SECRET_ACCESS_KEY")
+            fmt.eprintln("Invalid S3 endpoint, bucket, region, prefix or missing "+
+                         kai.ENV+"S3_ACCESS_KEY_ID / "+kai.ENV+"S3_SECRET_ACCESS_KEY")
             return 2
         }
     }
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
     if verify {
-        if served {return usage(extension)}
+        if served {return usage(program,extension)}
         problems:=server_verify(options.root,os.to_writer(os.stdout),cfg^,extension)
-        fmt.printfln("%s serve --verify: %d problem%s under %s",kai.PROGRAM,problems,problems==1?"":"s",options.root)
+        say(program,os.stdout,"kai serve --verify: %d problem%s under %s",problems,problems==1?"":"s",options.root)
         return problems>0?1:0
     }
     options.google_client_id,_=os.lookup_env("KAI_GOOGLE_CLIENT_ID",context.temp_allocator)
@@ -144,7 +143,7 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
     // Before any thread starts, so each leaves the stop to the one that waits for it.
     stop:kai.Stop
     if !kai.stop_listen(&stop) {
-        fmt.eprintln(kai.PROGRAM+" serve: the system gives no way to hear a stop: nothing was started")
+        say(program,os.stderr,"kai serve: the system gives no way to hear a stop: nothing was started")
         return 1
     }
     context.logger=log.create_console_logger(opt={.Level})
@@ -152,7 +151,7 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
     sv:=new(Server)
     why,ok:=server_start(sv,options)
     if !ok {
-        fmt.eprintfln("%s serve: %s",kai.PROGRAM,why)
+        say(program,os.stderr,"kai serve: %s",why)
         return 1
     }
     defer server_stop(sv)
@@ -168,7 +167,7 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
     }
     fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
     if !options.open {
-        fmt.println(kai.PROGRAM+" login --server <server> --operator <operator>")
+        say(program,os.stdout,"kai signup --handle <name> --server <server> --operator <operator>")
     }
     for !kai.stop_asked(&stop,time.Hour) {}
     fmt.println("stopping: nobody more is admitted, and what is in flight ends first")

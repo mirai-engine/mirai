@@ -3,9 +3,9 @@ package hub
 import "core:mem"
 import "core:slice"
 import "core:sync"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // What of a repository's store is given to who reads it and writes nothing
 // there: what branches and open solutions reach, and to members what live
@@ -40,7 +40,7 @@ shown_destroy :: proc(x:^Shown,allocator:mem.Allocator) {
 @(private)
 session_shown :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id) -> Shown_To {
     x,_:=session_standing(se,team,repo)
-    if repo==kai.CACHE || x.repo_role>=.Writer || session_scope(se,team,.Read) {return .Whole}
+    if repo==kai.CACHE || repo==kai.RELEASES || x.repo_role>=.Writer || session_scope(se,team,.Read) {return .Whole}
     return x.peer?.Readers:.Anyone
 }
 

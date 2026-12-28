@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
-import "mirai:store"
+import "kai:store"
 
 // A view: what a repository shows after an operation. Its heads are the
 // visible commits no other visible commit descends from, sorted; each

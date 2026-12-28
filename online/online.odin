@@ -12,16 +12,15 @@ import "mirai:kai/remote"
 // The kinds of messages these services add to a server's own (kai.Msg), each
 // asked and answered as those are.
 Msg :: enum u8 {
-    Release_Upload_Begin=kai.MSG_EXTENSION,  // digest, size i64 -> offset i64, sealed u8
-    Release_Upload_Chunk,  // offset i64, bytes (on the grant of Begin)
-    Release_Upload_Copy,   // game, release, target, from i64, offset i64, size u32, digest
-                           // -> copied u8: the range of that release, if those are its bytes
-    Release_Upload_Finish, // seal the current upload
-    Release_Commit,        // signed manifest
+    Release_Room=kai.MSG_EXTENSION, // game, size i64: whether the account may publish that many bytes of it
+    Release_Commit,        // signed manifest -> lacking u32: published when 0, else that many chunks of it are
+                           // not in the store of the account (kai.RELEASES), where Put sends them
     Release_Resolve,       // game, release (zero: head) -> signed manifest
-    Release_Download_Chunk,// game, release, target, offset i64, size u32 (<= FRAME_FILL) -> bytes
+    Release_Get,           // game, release, target, count u16 x address -> as kai's Get, of that game's files
+    Release_Packed,        // the same -> as kai's Packed
     Release_Rollback,      // game, release
     Release_List,          // game -> head, count u16 x release
+    Release_Remove,        // game, operator secret (zero: its publisher's own), allow u8
     Account_Me,            // -> presence u8, match (zero: none), game, release, joinable u8
     Account_Presence_Set,  // presence u8
     Friend_Request, Friend_Respond, Friend_Remove, Friend_Block, Friend_List,

@@ -2,7 +2,7 @@ package kai
 
 import "base:runtime"
 import "core:slice"
-import "mirai:store"
+import "kai:store"
 
 // The graph of commits as dense arrays, derived from the commits and extended
 // as new ones become visible: a commit is indexed after its parents, so an

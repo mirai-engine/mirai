@@ -3,8 +3,8 @@ package client
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "mirai:std/base"
-import vcs "mirai:kai"
+import "kai:std/base"
+import vcs "kai:kai"
 
 // The conflicts of a working copy, never blocking: a file in conflict that a
 // driver of its host merges is written with ours where the sides disagree, and

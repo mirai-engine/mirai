@@ -6,7 +6,7 @@ import "core:crypto/hash"
 import "core:mem"
 import "core:strings"
 import "core:unicode/utf8"
-import "mirai:kai"
+import "kai:kai"
 
 DOC_MAGIC :: u32('K')|u32('A')<<8|u32('U')<<16|u32('2')<<24
 DOCUMENT_MAX :: 4<<20   // bytes of one document
@@ -76,14 +76,14 @@ error_text :: proc(error:Error) -> string {
     case .Unauthorized: return "the current user lacks permission for this operation"
     case .Last_Admin: return "a team must keep an admin and an account must keep an active credential"
     case .Expired: return "the invite or the token is past its time: ask an admin for a new one"
-    case .Moved: return "the branch moved since this machine read it: take it with "+kai.PROGRAM+" pull, then push again"
+    case .Moved: return "the branch moved since this machine read it: take it with kai pull, then push again"
     case .Locked: return "another member locked that file: ask them to release it, or an admin to take it over"
     case .Busy: return "the server's state kept changing: try again"
     case .Conflict: return "the document changed while it was written"
-    case .Diverged: return "the branch's new place does not come from where it is: take it with "+kai.PROGRAM+" pull, then push again"
+    case .Diverged: return "the branch's new place does not come from where it is: take it with kai pull, then push again"
     case .Protected: return "an admin protected that branch: nobody removes it until an admin ends that"
     case .Unmerged: return "main does not hold all of that branch: merge it first, or remove it with force and lose what only it holds"
-    case .Stale: return "this machine is behind what the server holds: take it with "+kai.PROGRAM+" pull, then try again"
+    case .Stale: return "this machine is behind what the server holds: take it with kai pull, then try again"
     case .Gone: return "that content was removed from the repository for good"
     }
     return ""

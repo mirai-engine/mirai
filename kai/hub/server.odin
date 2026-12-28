@@ -10,9 +10,9 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // The Kai server: the one authority of its teams. It keeps who is in each team
 // and where each repository's branches are (kai/authority, over a folder of
@@ -50,7 +50,6 @@ KEY_FILE :: "key" // under the root, where the server's secrets are while option
 
 Server_Options :: struct {
     s3:S3_Config,
-    r2_chunks:bool, // what repositories publish is kept as packs in the bucket of s3 too, for downloads to read there
     extension:Extension, // what the program that runs it adds (extension.odin)
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
@@ -62,6 +61,7 @@ Server_Options :: struct {
     open:bool,    // allow registration without the operator secret (open.odin)
     max_teams:int, // 0: TEAMS_DEFAULT
     quota:i64,       // bytes the repositories of one owner hold together; 0: QUOTA
+    release_room,release_quota:i64, // bytes of what accounts publish (kai.RELEASES), of one and of all; 0: none is taken, but with an extension that sets them
     cache_quota:i64, // bytes the hosted build cache of one team holds; 0: none is hosted
     disk_reserve:i64, // free bytes of the disk under which no upload or cache output is taken; 0: none
     reserve:i64,      // bytes a store larger than this keeps for its own sweeps (reserve_of); 0: store.RESERVE
@@ -85,9 +85,10 @@ Server :: struct {
     membership_lock:sync.Mutex, // membership changes and device bindings
     options:Server_Options,
     root:string,
-    blobs:Blob_Backend, // the packs of --r2-chunks, and what an extension seals
-    disk:Disk_Blobs,    // of blobs with no bucket
-    s3:S3_Client,
+    pool:Pool,   // the bytes of its stores
+    s3:S3_Client, // zero without a bucket
+    releases_used:i64,           // releases_held; under lock, as when it was measured
+    releases_measured:time.Tick,
     disk_said:time.Tick, // when the log last said the disk is at its reserve; under lock
     identity:kai.Identity,
     operator:[32]u8,        // the secret that lets its holder make a team
@@ -137,8 +138,19 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         server_free(sv)
         return why,false
     }
-    if !blobs_open(sv,options.s3) {return fail(sv,"invalid R2 configuration")}
-    if options.r2_chunks && options.s3=={} {return fail(sv,"--r2-chunks needs the bucket --r2-endpoint and --r2-bucket name")}
+    if options.s3!={} && !s3_init(&sv.s3,options.s3) {return fail(sv,"invalid S3 configuration")}
+    if !pool_open(sv) {return fail(sv,fmt.tprintf("the store %s does not open: check the disk, the rights of its folder and that its bucket, if it had one, is the same",pool_root(sv)))}
+    if options.s3!={} {
+        if e:=s3_ready(&sv.s3);e!=.None {
+            why:="did not answer as S3 does: check --s3-endpoint, --s3-region and the network"
+            #partial switch e {
+            case .Unauthorized: why="refused its key: check the access key, its right to read, write and delete, and the clock of this machine"
+            case .Missing: why="is not there: check --s3-bucket"
+            case .Corrupt: why="gave back other bytes than it was given: give this server a --s3-prefix of its own"
+            }
+            return fail(sv,fmt.tprintf("the bucket %s %s",options.s3.bucket,why))
+        }
+    }
     if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     sv.backing=folder_backing(&sv.folder)
@@ -200,11 +212,15 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
                     sync.rw_mutex_shared_unlock(&sv.fence)
                     free_all(context.temp_allocator)
                 }
-                if sealed,compacted,_:=server_packs(sv);sealed>0 {
-                    log.infof("bucket: %d packs written, %d of them to replace others",sealed,compacted)
-                }
-                for waited:=time.Duration(0);waited<SWEEP_SECONDS*time.Second;waited+=RECEIVE_SLICE {
+                for waited,due:=time.Duration(0),true;waited<SWEEP_SECONDS*time.Second;waited+=RECEIVE_SLICE {
                     if sync.atomic_load(&sv.stopping) {return}
+                    if due || pool_waits(&sv.pool) {
+                        due=false
+                        if sealed,replaced,_:=server_packs(sv);sealed>0 {
+                            log.infof("bucket: %d packs written, %d replaced",sealed,replaced)
+                        }
+                        free_all(context.temp_allocator)
+                    }
                     time.sleep(RECEIVE_SLICE)
                 }
             }
@@ -288,17 +304,18 @@ server_free :: proc(sv:^Server) {
             kai.graph_destroy(&k.graph)
             shown_destroy(&k.shown,sv.allocator)
             shown_destroy(&k.shown_live,sv.allocator)
-            delete(k.packs)
             free(k,sv.allocator)
         }
         delete(o.repos)
         if o.cache.open {store.close(&o.cache.s)}
+        if o.releases.open {store.close(&o.releases.s)}
         delete(o.cache_used)
         free(o,sv.allocator)
     }
     delete(sv.teams)
     delete(sv.senders)
     if x:=&sv.options.extension;x.close!=nil {x.close(x.data,sv)}
+    pool_close(sv)
     sv.s3={}
     delete(sv.slots,sv.allocator)
     delete(sv.threads,sv.allocator)
@@ -606,6 +623,9 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if kind!=.Missing && kind!=.Get && kind!=.Put && kind!=.Put_End {return settle(se,id,.Invalid_Argument)}
         team=kai.read_value(&peek,kai.Team_Id)
         if peek.short || team=={} {return false}
+    } else if repo==kai.RELEASES {
+        if kind!=.Missing && kind!=.Put && kind!=.Put_End {return settle(se,id,.Invalid_Argument)}
+        team=kai.Team_Id(user)
     } else {
         e:authority.Error
         doc,e=authority.repo_read(sv.backing,repo)

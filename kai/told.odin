@@ -2,7 +2,7 @@ package kai
 
 import "base:runtime"
 import "core:mem"
-import "mirai:store"
+import "kai:store"
 
 // What a server said last of a team or of one of its repositories, kept on
 // the machine so its views, a pull and a publish's checks work while the

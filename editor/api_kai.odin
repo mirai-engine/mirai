@@ -350,7 +350,7 @@ api_kai_status :: proc(s:^Session,call:^api.Call) {
         w:=&s.kai.state.project.workspace
         ignored:=make([dynamic]vcs.Ignored,context.temp_allocator)
         if e:=vcs.workspace_ignored(w,&ignored);e!=.None {
-            api.call_fail(call,api.SERVER_ERROR,vcs.workspace_why(w,e))
+            api.call_fail(call,api.SERVER_ERROR,ka.workspace_why(w,e))
             return
         }
         r.ignored=make([]Api_Kai_Ignored,len(ignored),call.allocator)
@@ -491,7 +491,7 @@ api_kai_log :: proc(s:^Session,call:^api.Call) {
     region,_:=timezone.region_load("local",context.temp_allocator)
     if p.ops {
         ops:=make([dynamic]vcs.Op_Row,context.temp_allocator)
-        if e:=vcs.op_log(&w.repo,limit,&ops,call.allocator);e!=.None {api.call_fail(call,api.SERVER_ERROR,vcs.error_text(e));return}
+        if e:=vcs.op_log(&w.repo,limit,&ops,call.allocator);e!=.None {api.call_fail(call,api.SERVER_ERROR,ka.error_said(e));return}
         r.operations=make([]Api_Kai_Operation,len(ops),call.allocator)
         for row,i in ops {
             address:=row.address
@@ -512,7 +512,7 @@ api_kai_log :: proc(s:^Session,call:^api.Call) {
         return
     }
     rows:=make([dynamic]ka.Log_Row,context.temp_allocator)
-    if e:=ka.log(w,machine,limit,&rows,call.allocator);e!=.None {api.call_fail(call,api.SERVER_ERROR,vcs.error_text(e));return}
+    if e:=ka.log(w,machine,limit,&rows,call.allocator);e!=.None {api.call_fail(call,api.SERVER_ERROR,ka.error_said(e));return}
     r.commits=make([]Api_Kai_Log_Row,len(rows),call.allocator)
     for row,i in rows {
         parents:=make([]string,len(row.parents),call.allocator)
@@ -540,7 +540,7 @@ api_kai_diff :: proc(s:^Session,call:^api.Call) {
     revision,found:=api_kai_revision(s,call,p.commit!=""?p.commit:"@")
     if !found {return}
     rows:=make([dynamic]ka.Changed,context.temp_allocator)
-    if e:=ka.changes(w,revision,&rows,call.allocator);e!=.None {api.call_fail(call,api.SERVER_ERROR,vcs.error_text(e));return}
+    if e:=ka.changes(w,revision,&rows,call.allocator);e!=.None {api.call_fail(call,api.SERVER_ERROR,ka.error_said(e));return}
     r:=api.call_result(call,Api_Kai_Diff)
     r.commit=api_kai_text(w,revision,call)
     r.files=make([]Api_Kai_Diff_File,len(rows),call.allocator)
@@ -618,7 +618,7 @@ api_kai_clean :: proc(s:^Session,call:^api.Call) {
     if w==nil {return}
     result,e:=ka.prune(w.repo.s,time.now()._nsec,s.engine_root)
     if e!=.None {
-        api.call_fail(call,api.SERVER_ERROR,vcs.error_text(e))
+        api.call_fail(call,api.SERVER_ERROR,ka.error_said(e))
         return
     }
     vcs.repo_refresh(&w.repo)
@@ -763,7 +763,7 @@ api_kai_branches :: proc(s:^Session,call:^api.Call) {
     r.said=said
     own:=make([dynamic]ka.Branch_View,context.temp_allocator)
     if e:=ka.branches(w,&own,call.allocator);e!=.None {
-        api.call_fail(call,api.SERVER_ERROR,vcs.workspace_why(w,e))
+        api.call_fail(call,api.SERVER_ERROR,ka.workspace_why(w,e))
         return
     }
     list:=make([dynamic]Api_Kai_Branch,0,len(own),call.allocator)

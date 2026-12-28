@@ -92,7 +92,7 @@ match_ends_run :: proc(ends:[]^Match_End,within:time.Duration,done:proc(ends:[]^
 a_match_is_announced_found_and_joined_by_its_code :: proc(t:^testing.T) {
     sv:Rig
     if !rig_start(t,&sv,base.test_folder(t,"play-admission"),
-                  {play_port=-1,http_addr="127.0.0.1:0",release_open=true}) {return}
+                  {play_port=-1,http_addr="127.0.0.1:0"}) {return}
     defer rig_stop(&sv)
     owner,member:remote.Session
     if !testing.expect_value(t,remote.session_open_guest(&owner,rig_name(&sv)),kai.Error.None) {
@@ -104,16 +104,17 @@ a_match_is_announced_found_and_joined_by_its_code :: proc(t:^testing.T) {
     }
     defer remote.session_close(&member)
     alice,bob:=rig_join(t,&sv,&owner,"alice"),rig_join(t,&sv,&member,"bob")
-    bytes:=transmute([]u8)string("game")
-    digest:=store.address_of_bytes(bytes)
+    s,se:=store.open(fmt.tprintf("%s/publisher",sv.root))
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    defer store.close(&s)
     m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=alice,created_at=1,
-        engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
+        engine_version={0='1'},net_version=1,visibility=.Public}
+    online.release_sample(t,&s,&m,{{"a","game"}})
     testing.expect_value(t,online.release_manifest_sign(&m,&owner.identity),kai.Error.None)
-    if !testing.expect_value(t,online.release_publish(&owner,&m,{bytes}),kai.Error.None) {return}
+    if !testing.expect_value(t,online.release_publish(&owner,&s,&m),kai.Error.None) {return}
 
     linux:=m.release_id
-    if !release_add_windows(t,&sv,&owner,&m) {return}
+    if !release_add_windows(t,&sv,&owner,&s,&m) {return}
     signing:ed25519.Private_Key
     defer ed25519.private_key_clear(&signing)
     if !testing.expect(t,ed25519.private_key_generate(&signing)) {return}
@@ -241,7 +242,7 @@ an_address_has_two_connections_of_eight_requests_and_ten_seconds :: proc(t:^test
     sv:Rig
     folder:=base.test_folder(t,"play-connections")
     sv.config.play_port=-1
-    why,ok:=hub.server_start(&sv.own,{root=hub.rig_root(folder),host="::",port=-1,extension=extension(&sv.v)})
+    why,ok:=hub.server_start(&sv.own,{root=rig_root(folder),host="::",port=-1,extension=extension(&sv.v)})
     if !testing.expectf(t,ok,"dual-stack Play port: %s",why) {return}
     defer rig_stop(&sv)
     clients:[4]^wire.Play_Client

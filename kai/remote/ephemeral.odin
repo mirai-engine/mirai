@@ -1,7 +1,7 @@
 package remote
 
 import "core:strings"
-import "mirai:kai"
+import "kai:kai"
 
 // A repository draft, kept until its TTL ends or the hub restarts.
 Ephemeral_Ref :: struct {

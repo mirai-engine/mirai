@@ -3,9 +3,9 @@ package client
 import "base:runtime"
 import "core:strings"
 import "core:unicode/utf8"
-import lines_diff "mirai:std/diff"
-import "mirai:store"
-import vcs "mirai:kai"
+import lines_diff "kai:std/diff"
+import "kai:store"
+import vcs "kai:kai"
 
 // What a commit did to one file, as the editor and kai.log show it: a text file as its lines with their numbers, the runs it did not
 // touch folded; an asset as the rows and fields the structural driver tells

@@ -2,7 +2,7 @@ package store
 
 import "base:runtime"
 import "core:sync"
-import "mirai:std/compressor/data"
+import "kai:std/compressor/data"
 
 // Persistent frame codec ids. Retired ids stay unassigned (5 is retired).
 CODEC_NONE :: 0
@@ -57,10 +57,10 @@ coder_free :: proc(s:^Store,c:^Coder) {
 
 // Encodes a chunk when that shrinks it. Nodes stay as they are.
 @(private)
-frame_encode :: proc(c:^Coder,bytes:[]u8) -> (codec:u8,stored:[]u8) {
+frame_encode :: proc(c:^Coder,bytes:[]u8,profile:=data.Profile.Fast) -> (codec:u8,stored:[]u8) {
     if len(bytes)<2 {return CODEC_NONE,bytes}
     if _,e:=node_parse(bytes);e==.None {return CODEC_NONE,bytes}
-    size,error:=data.encode(&c.encoder,.Fast,bytes,c.scratch)
+    size,error:=data.encode(&c.encoder,profile,bytes,c.scratch)
     if error!=.None || size<=0 || size>=len(bytes) {return CODEC_NONE,bytes}
     return CODEC_MDC3,c.scratch[:size]
 }
@@ -97,12 +97,22 @@ chunk_decode :: proc(s:^Store,codec:u8,stored,dst:[]u8) -> Error {
 location_holds_locked :: proc(s:^Store,pack:int,location:Location,address:Hash,buffer:[]u8) -> (stored:[]u8,holds:bool,error:Error) {
     stored=location_bytes_locked(s,pack,location,buffer) or_return
     if location.codec==CODEC_NONE {return stored,address_of_bytes(stored)==address,.None}
+    codec,held:=location.codec,stored
+    if codec==CODEC_LENT {
+        l:=&s.state.lender
+        if l.read==nil {return stored,false,.None}
+        raw:int
+        e:Error
+        held,codec,raw,e=l.read(l.data,address,buffer)
+        if e!=.None {return stored,false,e==.Missing || e==.Corrupt?.None:e}
+        if raw!=int(location.raw) {return stored,false,.None}
+    }
     raw,e:=make([]u8,location.raw,context.temp_allocator)
     if e!=nil {return nil,false,.Out_Of_Memory}
     defer delete(raw,context.temp_allocator)
     c:=coder_locked(s) or_return
     defer coder_give_locked(s,c)
-    if frame_decode(c,location.codec,stored,raw)!=.None {return stored,false,.None}
+    if frame_decode(c,codec,held,raw)!=.None {return stored,false,.None}
     return stored,address_of_bytes(raw)==address,.None
 }
 

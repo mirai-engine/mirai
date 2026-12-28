@@ -1,6 +1,6 @@
 package kai
 
-import "mirai:store"
+import "kai:store"
 
 // An explicit private rule can share a file such as .env that a new
 // project's default .kaiignore already excludes. Structural exclusions

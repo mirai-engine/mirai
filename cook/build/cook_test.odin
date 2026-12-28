@@ -444,6 +444,12 @@ a_cook_writes_the_far_mesh_of_each_scene_a_section_references :: proc(t:^testing
         path:=fmt.tprintf("%s/rooms/room.far.mesh",output)
         testing.expect_value(t,report.far_meshes,streams?1:0)
         testing.expect_value(t,os.exists(path),streams)
+        // A quick cook leaves what needs no change as the project has it.
+        for name in ([]string{"rooms/sheet.mesh","world.scene"}) {
+            ours,oe:=os.read_entire_file(fmt.tprintf("%s/%s",assets,name),context.temp_allocator)
+            shipped,se:=os.read_entire_file(fmt.tprintf("%s/%s",output,name),context.temp_allocator)
+            testing.expectf(t,oe==nil && se==nil && string(ours)==string(shipped),"%s is written again",name)
+        }
         if !streams {continue}
         shipped:asset.Registry
         asset.registry_init(&shipped,output,"",context.temp_allocator)

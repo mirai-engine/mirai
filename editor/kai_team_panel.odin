@@ -7,6 +7,7 @@ import "core:time"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:kai/client"
 import "mirai:platform"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -279,14 +280,15 @@ kai_profile_fields :: proc(s:^Session) {
 
 // The job with the team's server: what it is, and while it runs how far it is
 // with Cancel, or how it ended with Dismiss. Nothing with no job, nor for a
-// push refused as stale in the Changes view, whose notice offers the way
-// on. strip: the Changes view's, in a well.
+// push the Changes view offers the way on from: one refused as stale, or with
+// no account. strip: the Changes view's, in a well.
 kai_job_build :: proc(s:^Session,strip:bool) {
     t:=s.kai.team
     if t==nil {return}
     j:=&t.job
     state:=sync.atomic_load(&j.state)
-    if state==.Idle || strip && state==.Failed && j.reason==.Stale && j.kind==.Push {return}
+    if state==.Idle || strip && state==.Failed && j.kind==.Push &&
+       (j.reason==.Stale || j.reason==.Signed_Out && t.view.link.repo=={}) {return}
     ctx:=s.gui.ctx
     busy:=kai_job_busy(j)
     list:=ui.Box{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,padding={KAI_ROW_PAD,2,KAI_ROW_PAD,2}}
@@ -328,6 +330,10 @@ kai_job_lines :: proc(s:^Session,j:^Kai_Job,state:Kai_Job_State,busy:bool) {
     case .Failed:
         if notice=="" {notice=kai_job_notice(j)}
         ui.text(ctx,notice,ui.prose(ctx,size,ui.tone(ctx,"danger")),ui.GROW)
+        if j.reason==.Signed_Out && ui.button(ctx,ui.id(ctx,"kai_job_sign_in"),{label="Sign in",variant="accent",height=ui.metric(ctx,"control")}).clicked {
+            kai_ask(s,"kai.cancel","{{}}")
+            kai_sign_in(s)
+        }
     case .Cancelled: ui.text(ctx,"What moved stays, and the next one goes on from there.",ui.prose(ctx,size,ui.tone(ctx,"text_muted")),ui.GROW)
     }
     if busy && j.host_length>0 && (s.projects==nil || !s.projects.shown) {
@@ -421,8 +427,7 @@ kai_team_launcher_actions :: proc(s:^Session) {
     if launcher_button(ctx,ui.id(ctx,"kai_team_new_open"),{label="New team",icon=.Plus,variant=cards.open==.New_Team?"toggle":"accent",active=cards.open==.New_Team,height=34,padding=13}).clicked {
         if s.kai.team.machine.user_id=={} {
             // A team is of an account.
-            s.kai.team.account.mode=.Pair
-            if s.projects!=nil {projects_view_set(s,.Account)}
+            kai_sign_in(s)
             return
         }
         cards.open=cards.open==.New_Team?.None:.New_Team
@@ -472,9 +477,16 @@ kai_team_launcher_build :: proc(s:^Session) {
             launcher_field(ctx,"kai_join_server",f.server[:],&f.server_length,"Kai server",hint="host:port#key",width=LAUNCHER_FIELD_PATH)
             launcher_field(ctx,"kai_invite_in",f.invite[:],&f.invite_length,"Invitation code",width=LAUNCHER_FIELD_PATH)
             invite:=kai_typed(f.invite[:],f.invite_length)
+            // A device with no account there makes one with the invitation.
+            handle:=""
+            new_account:=t.machine.user_id=={} || t.machine.server!=account_server(t)
+            if new_account {
+                if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding={0,4,0,4}}) {handle=account_username(ctx,&t.account)}
+            }
+            blocked:=invite=="" || new_account && (handle=="" || t.account.handle_problem!="")
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=invite==""}).clicked {
-                    if kai_onboard(s) {kai_ask(s,"kai.join",`{{"invite":%s,"server":%s}}`,kai_quote(invite),kai_quote(kai_typed(f.server[:],f.server_length)))}
+                if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=blocked}).clicked {
+                    if kai_onboard(s) {kai_ask(s,"kai.join",`{{"invite":%s,"server":%s,"handle":%s}}`,kai_quote(invite),kai_quote(kai_typed(f.server[:],f.server_length)),kai_quote(handle))}
                 }
                 if ui.button(ctx,ui.id(ctx,"kai_join_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {f.invite_length,cards.open=0,.None}
             }

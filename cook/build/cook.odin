@@ -73,7 +73,7 @@ Cook_Desc :: struct {
     gpu:^textures.Gpu_Context,
     worker:jobs.Worker_Ref, // where the files are cooked, in parallel on its system. No system: a system of the cook, a thread per core
     server:bool, // for a dedicated server: what is only shown or heard (asset.Kind_Info.presentation) stays behind, and is not missing
-    quick:bool,  // dev: Balanced compression
+    quick:bool,  // dev: what needs no change is copied as it is (cook_profile)
     far:bool,    // the far meshes of the scenes sections reference: the game streams sections (plugin streaming)
     keys:string, // the file where the cook keeps what each file it wrote was made of: a later cook writes again only what changed. "": every file
     allocator:runtime.Allocator, // of the report. Unset: context.allocator
@@ -108,7 +108,9 @@ settings_asset_ids :: proc(value:json.Value,ids:^[dynamic]base.Asset_Id) {
     }
 }
 
-// How hard the assets of a cook are compressed.
+// How hard the assets a cook makes are compressed. A quick one leaves every
+// other as the project has it: compressed already, and then the same bytes for
+// who keeps both.
 @(private="file")
 cook_profile :: proc(desc:Cook_Desc) -> data.Profile {return .Balanced if desc.quick else .Ultra}
 
@@ -584,7 +586,7 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
         entry.compressed=compressed
     }
     // Any other texture is written again with its blocks laid out as the project ships them.
-    laid:=!entry.compressed && file.state==.Asset && file.kind==asset.KIND_TEXTURE
+    laid:=!work.desc.quick && !entry.compressed && file.state==.Asset && file.kind==asset.KIND_TEXTURE
     if laid && !texture_lay(work,source,target,types) {return .Write_Failed,work_text(work,"%s",file.path)}
     if file.ui_source {
         data,imports,read:=uitree.read(work.registry,types,file.id)
@@ -601,19 +603,20 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
     } else if !entry.compressed && !laid {
         data,read_error:=serial.file_read(asset.registry_file_path(work.registry,file.path,context.temp_allocator),context.temp_allocator)
         if read_error!=.None {return .Read_Failed,work_text(work,"%s",file.path)}
+        changed:=false
         if file.state==.Asset && asset.scene_kind(file.kind) {
             sync.mutex_lock(&work.resolve)
             resolved,resolve_ok:=scene_cook(&work.resolver,&work.resolver_types,data)
             sync.mutex_unlock(&work.resolve)
             if !resolve_ok {return .Resolve_Failed,work_text(work,"%s",file.path)}
-            if resolved!=nil {data,entry.resolved=resolved,true}
+            if resolved!=nil {data,entry.resolved,changed=resolved,true,true}
         }
         if file.state==.Asset && file.kind==asset.KIND_MESH && work.pieces[at] {
             pieced,made:=mesh_pieces_cook(work,source,data,types)
             if !made {return .Write_Failed,work_text(work,"%s: its convex pieces could not be written",file.path)}
-            data=pieced
+            data,changed=pieced,true
         }
-        if file.state==.Asset {
+        if file.state==.Asset && (changed || !work.desc.quick) {
             repacked,repack_error:=asset.document_repack(data,cook_profile(work.desc),work.desc.codecs,context.temp_allocator,jobs.worker_ref_at(work.on,worker))
             if repack_error!=.None {return .Write_Failed,work_text(work,"%s",file.path)}
             data=repacked
@@ -658,7 +661,7 @@ textures_lookup :: proc(work:^Cook_Work) {
 
 // Raise it when the cook writes a file otherwise from the same inputs: every key changes.
 @(private="file")
-COOK_KEYS_VERSION :: 5
+COOK_KEYS_VERSION :: 6
 
 // What an earlier cook wrote of a file: the key of what it was made of, and the output as it left it.
 @(private="file")

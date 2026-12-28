@@ -13,7 +13,7 @@ Each entry says where it ends up:
 - **editor**: in the editor and the `mirai` tool, not in a game;
 - **package**: shipped as a separate program or file in the engine package
   (`mirai package engine`);
-- **server**: in the Kai servers `mirai-hub` and `mirai-kai` (`mirai build hub|kai`).
+- **server**: in the Kai server `mirai-hub` (`mirai build hub`).
 
 A game shipped with Mirai must carry the notices of the entries marked **game** that it uses. The
 texts of the licenses are at the [end](#license-texts).
@@ -41,11 +41,11 @@ texts of the licenses are at the [end](#license-texts).
 - **SQLite 3.54.1** (public domain), <https://www.sqlite.org>. Editor.
 - **musl 1.2.5** (MIT; © 2005-2020 Rich Felker, et al.), <https://musl.libc.org>, as Alpine's
   `musl-dev` package builds it, fetched into `.deps/linux-arm64-musl`. Server: linked statically
-  by `mirai build hub|kai --target linux_arm64`.
+  by `mirai build hub --target linux_arm64`.
 - **compiler-rt 17.0.6** (Apache-2.0 WITH LLVM-exception; © LLVM Project contributors),
   <https://compiler-rt.llvm.org>, its `libclang_rt.builtins-aarch64.a` as Alpine's `compiler-rt`
   package builds it, fetched into `.deps/linux-arm64-compiler-rt`. Server: linked statically by
-  `mirai build hub|kai --target linux_arm64`.
+  `mirai build hub --target linux_arm64`.
 - **Odin** `base`, `core` and `vendor` (BSD-3-Clause; © 2016-2025 Ginger Bill),
   <https://odin-lang.org>. Game; the compiler, in the package.
 - **Slang** (Apache-2.0 with LLVM exception; © Slang contributors), <https://shader-slang.org>.

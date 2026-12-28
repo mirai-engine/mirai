@@ -6,7 +6,7 @@ import "core:net"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:transport"
+import "kai:transport"
 
 // What carries Kai's connections. A Link is one UDP socket with a thread that
 // runs an endpoint of the transport on it, and each Conn is a stream of that

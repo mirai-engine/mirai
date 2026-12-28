@@ -38,7 +38,7 @@ bucket lose no write; and a pack sent many times is put once.
 
 ## 2. General code and the engine itself
 
-- A standalone `kai` binary distributed independently of `mirai`.
+- Published binaries of the standalone `kai`, which mirai-engine/kai builds.
 - POSIX symlink tracking: a snapshot skips links and special files. Taking a path back in under
   a folder the list leaves out (`!`), `**` and lists per folder or per machine: `.kaiignore`
   only excludes.

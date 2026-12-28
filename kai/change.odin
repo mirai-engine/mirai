@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:unicode/utf8"
-import "mirai:store"
+import "kai:store"
 
 // A commit: one revision of a tree with its parents, who wrote it and why.
 // Its Commit_Id stays across rewrites and its address is its revision. The

@@ -149,8 +149,7 @@ library holds only the generated world.
 
 Made by `mirai package engine --out <folder>`, or by CI on a `v<version>` tag, and marked by
 `engine.mirai`. It compiles projects, never itself. Packaging needs clean sources, so its manifest
-names their commit. The release also carries the static [Kai
-server](../../mirai-kai/references/server.md#deployment) for Linux ARM64.
+names their commit.
 
 - **Finding the root:** `--engine`, `MIRAI_ROOT`, or the nearest folder above with `engine.mirai` or
   a checkout.
@@ -190,13 +189,13 @@ working across several. Builds are [dev](../../../../AGENTS.md#common-commands) 
 | --- | --- |
 | New worktree | `mirai worktree new <name> [--from <branch>]` |
 | Edit / Play | `mirai edit\|play [project] [--release] [--store dir] [args]` |
-| Build targets | `mirai build editor\|game\|server\|engine\|kai [project] [--target linux_arm64] [--release] [--verbose] [--out dir] [--store dir] [--force]` |
+| Build targets | `mirai build editor\|game\|server\|engine\|hub [project] [--target linux_arm64] [--release] [--verbose] [--out dir] [--store dir] [--force]` |
 | Generate / Content | `mirai generate [project]` / `mirai content [project] [-- args]` |
 | Migrate older assets | [`mirai migrate <project>`](../../mirai-assets/references/formats.md#versions) with the editor closed |
 | Import | `mirai import <file>... [--project P] [--folder F] [--rebuild]` |
-| Kai VCS & sync | `mirai kai init\|status\|diff\|log\|commit\|switch\|restore\|undo\|redo\|resolve\|branch\|only\|publish\|clone\|pull\|lock\|login\|pair\|approve\|join\|team\|serve ...` |
+| Kai VCS & sync | `mirai kai init\|status\|diff\|log\|commit\|switch\|restore\|undo\|redo\|resolve\|branch\|only\|publish\|clone\|pull\|lock\|signup\|login\|approve\|join\|team\|serve ...` |
 | Signed game builds | `mirai release status\|publish\|play\|rollback\|list ... [--project P] [--server host:port#key]` |
-| Account and devices | `mirai kai login --handle H\|pair\|approve CODE\|whoami`, `mirai account me\|profile\|revoke ... [--server host:port#key]` |
+| Account and devices | `mirai kai signup --handle H\|login\|approve CODE\|whoami`, `mirai account me\|profile\|revoke ... [--server host:port#key]` |
 | Friends and match invitations | `mirai friends list\|add\|accept\|decline\|remove\|block\|invite\|invites ... [--server host:port#key]` |
 | Docs without editor | `mirai ui\|scene read\|write\|patch\|check ... [--project P]`, `mirai records create\|read\|write\|patch\|check ...`, `mirai texts ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
@@ -255,6 +254,8 @@ shaders.
   and memory. Project tests, benchmarks and `--verbose` run one by one.
 - Tests run from the engine root at `-o:minimal`. On macOS those of `host` with GPU run on the main
   thread.
+- Each `mirai test` invocation, and each test job of an editor, gives its suites a temporary
+  `KAI_HOME`, so no test opens the store of the machine.
 - On Linux each `mirai test` invocation gives its suites a temporary `XDG_DATA_HOME`. Their
   settings, saves and trash live on the same volume as their temporary projects.
 - With `-sanitize:address`, changing a filter rebuilds its test executable. Tests linked with
@@ -263,7 +264,7 @@ shaders.
 - **CI.** Linux runs the shared suites. Windows and macOS ARM64 run `mirai test --native --no-gpu`,
   the tests built there and absent on Linux, plus `mirai check --all`. Add a shared test whose
   behavior depends on the system in `.github/workflows/checks.yml`. To repeat the concurrency of the
-  Windows runner: `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 store net`.
+  Windows runner: `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 net`.
 
 ## Paths in Git Bash
 

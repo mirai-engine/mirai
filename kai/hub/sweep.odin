@@ -5,10 +5,10 @@ import "core:mem"
 import "core:os"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:std/base"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:std/base"
+import "kai:store"
 
 SWEEP_SECONDS :: 3600       // between the sweeps a running server makes
 DEPARTED_DAYS :: 30         // the heads of a device that left its team stay roots this long
@@ -109,7 +109,7 @@ Sender :: struct {
 // write it. The cache has no Uploads: what is sent to it stays store.GRACE.
 @(private)
 upload_goes_on :: proc(se:^Caller,repo:kai.Repo_Id) -> bool {
-    if repo==kai.CACHE {return true}
+    if repo==kai.CACHE || repo==kai.RELEASES {return true}
     u:=&se.upload
     now:=time.now()._nsec
     same:=u.renewed!=0 && u.repo==repo
@@ -218,6 +218,7 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
         sync.mutex_unlock(&sv.lock)
         swept.duration+=one.duration
     }
+    pool_sweep(sv,at,&swept)
     return
 }
 
@@ -383,7 +384,12 @@ sweep_reclaim :: proc(sv:^Server,m:^Mark,team:kai.Team_Id,at:time.Time,swept:^Sw
     append(&live,..span.commits[:])
     append(&live,..span.folders[:])
     append(&live,..span.files[:])
+    before,_:=store.usage(&m.k.s)
     sweep_store(&m.k.s,live[:],options,swept)
+    // What it held in the pool counts as its own, as its quota does.
+    after,_:=store.usage(&m.k.s)
+    swept.bytes+=max(0,before.lent-after.lent)
+    swept.live+=after.lent
 }
 
 @(private)

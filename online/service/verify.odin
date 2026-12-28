@@ -13,7 +13,7 @@ service_verify :: proc(data:rawptr,v:^hub.Verify) {
     why:=accounts_open(&sv.accounts,sv.root,true)
     accounts_close(&sv.accounts)
     if why!="" {hub.problem(v,"%s",why)}
-    if sv.blobs.list!=nil {verify_releases(v,sv)}
+    verify_releases(v,sv)
     verify_matches(v)
 }
 
@@ -33,15 +33,13 @@ verify_releases :: proc(v:^hub.Verify,sv:^Service) {
         d,de:=release_read(b,game)
         if de!=.None {hub.problem(v,"%s: %s",name,authority.error_text(de));continue}
         for &entry in d.releases {
-            owners,oe:=release_objects(b,&entry)
-            if oe!=.None {hub.problem(v,"%s: invalid release object keys",name);continue}
-            for &a,i in entry.artifacts[:entry.artifact_count] {
-                key:=Object_Key{owners[i],a.digest}
-                if object_verify(sv,key,i64(a.size))!=.None {
-                    hub.problem(v,"%s release %s: artifact %s missing or corrupt",
-                            name,hub.id_text(entry.release_id),hub.id_text(a.digest))
-                }
-            }
+            // Whether what is there reads whole, the server's own check of its stores says.
+            r,te:=hub.releases_take(sv,d.publisher)
+            defer hub.releases_done(sv,r)
+            h:=holding_make()
+            lacking:=1
+            if te==.None {lacking,te=holding_add(&h,r.s,&entry.manifest)}
+            if te!=.None || lacking>0 {hub.problem(v,"%s release %s: some of its files are not there",name,hub.id_text(entry.release_id))}
         }
     }
 }

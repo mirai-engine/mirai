@@ -1,9 +1,8 @@
 # Kai formats and compatibility
 
 What Kai v1.0 writes, and what every later version owes to it. The
-[mirai-kai](../.agents/skills/mirai-kai/SKILL.md) and
-[mirai-store](../.agents/skills/mirai-store/SKILL.md) skills say how Kai works; the code is `kai/`
-and `store/`.
+[README of Kai](https://github.com/mirai-engine/kai#readme) says what it does; the code is
+[`kai/`](../kai), [`store/`](../store) and [`transport/`](../transport).
 
 ## The contract
 
@@ -102,7 +101,7 @@ A result of the cache has the key
 `BLAKE3("kai-1/ddc-cache" || toolchain || namespace || 0 || name)`, `toolchain` being 32 bytes. In a
 namespace whose results run on one system (`space_of`, `kai/cache/space.odin`) that key goes with
 its target into another. The namespaces that leave a machine are a closed list
-([spaces](../.agents/skills/mirai-kai/references/sync.md#the-cache)):
+([`kai/cache/space.odin`](../kai/cache/space.odin)):
 
 ```text
 text(s) = u32le(bytes of s) || s
@@ -251,11 +250,18 @@ Public history, packs, proposal diffs and commit diffs never follow it. Only act
 members can read its tip and objects. Anonymous access, a public read grant and
 build tokens confer no overlay access. Private writes require writer access.
 
+What an account publishes is in `<root>/releases/<account_id>/`, and the bytes that it and the
+repositories hold are in `<root>/content/`, each chunk once: a frame of codec 255
+([lender](../store/lend.odin)) says that a store holds a chunk whose bytes are there. A private
+overlay and the caches keep their own.
+
 Workspace state lives under `.kai/`, outside every tree. The local store defaults
-to `~/.kai/store`. Set `KAI_HOME` to relocate the parent directory. A Told record tracks overlay
+to `~/.kai/store`. Set `KAI_HOME` to relocate the parent directory. A sweep that
+meets a record of an unknown kind or version stops and reclaims nothing, since what the record
+names is unknown. A Told record tracks overlay
 synchronization, rules and conflicts. The tracked `.kaiprivate` patterns themselves are public.
 
-## Wire · kai/30
+## Wire · kai/31
 
 The [UDP transport](../transport/README.md) authenticates the device with an
 Ed25519 identity claim bound to its transport key and the exact protocol string.

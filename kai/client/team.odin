@@ -7,11 +7,11 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:std/base"
-import "mirai:store"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import "kai:std/base"
+import "kai:store"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // Linking, cloning and synchronizing a workspace with a personal or team
 // repository. Local commits and undo survive an outage. A pull can still
@@ -32,7 +32,7 @@ project_of :: proc(p:^Project,t:^remote.Machine) -> (l:remote.Link,error:vcs.Err
 }
 
 link_missing_why :: proc(t:^remote.Machine,id:vcs.Repo_Id,root:string,host:Host) -> string {
-    return "this project has not been pushed yet: "+vcs.PROGRAM+" push shares it"
+    return "this project has not been pushed yet: kai push shares it"
 }
 
 // The title a project's repository takes: what its host names it, else its
@@ -89,7 +89,7 @@ first_push_repo :: proc(t:^remote.Machine,se:^remote.Session,x:authority.Repo) -
         if len(refs.branches)+len(refs.heads)+len(refs.moves)>0 || refs.private_overlay!={} {break}
         return id,.None
     }
-    t.why="a repository with that name already exists. Check its visibility or use "+vcs.PROGRAM+" clone"
+    t.why="a repository with that name already exists. Check its visibility or use kai clone"
     return {},.Invalid_Argument
 }
 
@@ -260,7 +260,7 @@ pull :: proc(p:^Project,t:^remote.Machine,target:string,changed:^[dynamic]string
         return
     }
     if !shared {
-        t.why=name==vcs.BRANCH_DEFAULT?fmt.tprintf("nobody pushed %s yet%s: push from a machine that has the project",name,pulled.offline?", as the server said last":""):fmt.tprintf("%q names no branch or backup on the server. "+vcs.PROGRAM+" branch lists its shared branches and the machines that backed up",target)
+        t.why=name==vcs.BRANCH_DEFAULT?fmt.tprintf("nobody pushed %s yet%s: push from a machine that has the project",name,pulled.offline?", as the server said last":""):fmt.tprintf("%q names no branch or backup on the server. kai branch lists its shared branches and the machines that backed up",target)
         return pulled,.Missing
     }
     if !pulled.offline {files_merging(p,t,&se,l,at) or_return}
@@ -391,7 +391,7 @@ Push_Options :: struct {
 push_branch :: proc(w:^vcs.Workspace,t:^remote.Machine) -> (name:string,error:vcs.Error) {
     name=strings.clone(branch_current(w),context.temp_allocator)
     if name=="" {
-        t.why="a push shares the branch the workspace is on, and it is on none: "+vcs.PROGRAM+" branch <name> makes one here"
+        t.why="a push shares the branch the workspace is on, and it is on none: kai branch <name> makes one here"
         return "",.Invalid_Argument
     }
     return name,branch_name_check(t,name)
@@ -446,7 +446,7 @@ push :: proc(p:^Project,t:^remote.Machine,options:Push_Options,changed:^[dynamic
     if error=push_send(p,t,&se,l,&refs,name,revision);error!=.None {return {},{},error}
     if closes {
         if _,e:=close_as(w,revision);e!=.None {
-            t.why=fmt.tprintf("%s is pushed, and this machine did not record it as committed (%s): "+HOW_PULL+" does",name,vcs.error_text(e))
+            t.why=fmt.tprintf("%s is pushed, and this machine did not record it as committed (%s): kai pull%s does",name,vcs.error_text(e),p.host.hints.pull)
             return {},{},e
         }
     }
@@ -484,7 +484,7 @@ push_conflicts :: proc(p:^Project,t:^remote.Machine,after:string) -> vcs.Error {
         if len(names)==NAMED {append(&names,"...");break}
         append(&names,m.path)
     }
-    t.why=fmt.tprintf("%s%d %s in conflict (%s): resolve %s with "+HOW_RESOLVE+", then push again. Your changes stay as they were",after,totals.conflicts,totals.conflicts==1?"file is":"files are",strings.join(names[:],", ",context.temp_allocator),totals.conflicts==1?"it":"them")
+    t.why=fmt.tprintf("%s%d %s in conflict (%s): resolve %s with kai resolve%s, then push again. Your changes stay as they were",after,totals.conflicts,totals.conflicts==1?"file is":"files are",strings.join(names[:],", ",context.temp_allocator),totals.conflicts==1?"it":"them",p.host.hints.resolve)
     return .Invalid_Argument
 }
 
@@ -506,7 +506,7 @@ push_send :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,l:remote.Link,
     }
     remote.machine_refs_sync(t,se,l.repo)
     if m.held!=revision {
-        t.why=fmt.tprintf("someone pushed %s meanwhile: "+HOW_PULL+" takes it, then push again",name)
+        t.why=fmt.tprintf("someone pushed %s meanwhile: kai pull%s takes it, then push again",name,p.host.hints.pull)
         return .Stale
     }
     return .None
@@ -541,7 +541,7 @@ refs_targets :: proc(refs:^authority.Refs) -> []vcs.Revision {
 // Says in t.why what stopped the upload of a commit.
 @(private)
 push_said :: proc(t:^remote.Machine,se:^remote.Session,e:vcs.Error) -> vcs.Error {
-    t.why=e==.Missing?"a file of the commit is neither on this machine nor on the server: "+vcs.PROGRAM+" restore of a commit that holds it brings it, then commit or push again":strings.clone(remote.session_why(se,e),context.temp_allocator)
+    t.why=e==.Missing?"a file of the commit is neither on this machine nor on the server: kai restore of a commit that holds it brings it, then commit or push again":strings.clone(remote.session_why(se,e),context.temp_allocator)
     return e
 }
 
@@ -616,7 +616,7 @@ push_descends :: proc(p:^Project,t:^remote.Machine,refs:^authority.Refs,name:str
     vcs.graph_extend(g,p.workspace.repo.s,{working,target}) or_return
     if !vcs.graph_is_ancestor(g,target,working) {
         c,_:=vcs.commit_get(p.workspace.repo.s,target,context.temp_allocator)
-        t.why=fmt.tprintf("%s is at %s, which this working copy does not hold, so a push would drop it: "+HOW_PULL+" takes it, then push again (--retry does both)",name,commit_text(c.id))
+        t.why=fmt.tprintf("%s is at %s, which this working copy does not hold, so a push would drop it: kai pull%s takes it, then push again (--retry does both)",name,commit_text(c.id),p.host.hints.pull)
         return .Stale
     }
     return .None
@@ -683,7 +683,7 @@ skipped_text :: proc(w:^vcs.Workspace) -> string {
     b:=strings.builder_make(context.temp_allocator)
     fmt.sbprintf(&b,"Not versioned, as Kai cannot hold %s:",n==1?"it":fmt.tprintf("these %d",n))
     for x,i in w.skipped[:min(n,NAMED)] {fmt.sbprintf(&b,"%s %s (%s)",i>0?",":"",x.path,x.rule)}
-    if n>NAMED {fmt.sbprintf(&b," and %d more, which "+vcs.PROGRAM+" status --ignored lists",n-NAMED)}
+    if n>NAMED {fmt.sbprintf(&b," and %d more, which kai status --ignored lists",n-NAMED)}
     strings.write_byte(&b,'.')
     return strings.to_string(b)
 }
@@ -709,23 +709,23 @@ amend :: proc(p:^Project,t:^remote.Machine,description:string) -> (amended:vcs.R
     empty:=vcs.commit_empty(r,&working) or_return
     why:=""
     switch {
-    case len(working.parents)>1 || working.description!="": why="your changes have a description or a merge of their own: "+vcs.PROGRAM+" commit makes them a commit"
-    case len(w.state.conflicts)>0: why="files are in conflict: "+vcs.PROGRAM+" resolve settles them first"
-    case len(working.parents)==0: why="there is no commit yet: "+vcs.PROGRAM+" commit makes the first"
+    case len(working.parents)>1 || working.description!="": why="your changes have a description or a merge of their own: kai commit makes them a commit"
+    case len(w.state.conflicts)>0: why="files are in conflict: kai resolve settles them first"
+    case len(working.parents)==0: why="there is no commit yet: kai commit makes the first"
     case empty && description=="": why="you have no changes to add to the last commit, and gave no description with -m"
     }
     if why!="" {
         t.why=why
         return {},.Invalid_Argument
     }
-    unshared(p,t,working.parents[0],vcs.PROGRAM+" commit makes a new one of your changes") or_return
+    unshared(p,t,working.parents[0],"kai commit makes a new one of your changes") or_return
     text:Maybe(string)
     if description!="" {text=description}
     against:vcs.Revision
     amended,against,error=vcs.commit_amend(r,working.parents[0],text)
     if against!={} {
         c:=vcs.commit_get(r.s,against,context.temp_allocator) or_return
-        t.why=fmt.tprintf("commit %s of another branch is on the last commit, and would be left in conflict: "+vcs.PROGRAM+" commit makes a new one of your changes",commit_text(c.id))
+        t.why=fmt.tprintf("commit %s of another branch is on the last commit, and would be left in conflict: kai commit makes a new one of your changes",commit_text(c.id))
     }
     return
 }
@@ -767,31 +767,31 @@ drop :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string,a
     for x in r.view.workspaces {elsewhere||=x.revision==target}
     why:=""
     switch {
-    case target==vcs.repo_working(r): why="these are the changes of the working copy: "+vcs.PROGRAM+" restore @- drops them"
-    case elsewhere: why=fmt.tprintf("commit %s is the changes of the working copy of another folder: "+vcs.PROGRAM+" restore @- there drops them",text)
+    case target==vcs.repo_working(r): why="these are the changes of the working copy: kai restore @- drops them"
+    case elsewhere: why=fmt.tprintf("commit %s is the changes of the working copy of another folder: kai restore @- there drops them",text)
     case !vcs.graph_reaches(&r.graph,r.view.heads[:],target): why=fmt.tprintf("commit %s is in no branch of this machine",text)
-    case len(c.parents)==0: why=fmt.tprintf("commit %s is the first, and has none under it for the later ones to stand on: "+vcs.PROGRAM+" revert %s takes back what it did",text,text)
-    case len(c.parents)>1: why=fmt.tprintf("commit %s is a merge: "+vcs.PROGRAM+" undo takes one back right after it, and "+vcs.PROGRAM+" revert the commits it brought",text)
+    case len(c.parents)==0: why=fmt.tprintf("commit %s is the first, and has none under it for the later ones to stand on: kai revert %s takes back what it did",text,text)
+    case len(c.parents)>1: why=fmt.tprintf("commit %s is a merge: kai undo takes one back right after it, and kai revert the commits it brought",text)
     }
     if why!="" {
         t.why=why
         return "",.Invalid_Argument
     }
-    unshared(p,t,target,fmt.tprintf(vcs.PROGRAM+" revert %s takes back what it did, in a new commit",text)) or_return
+    unshared(p,t,target,fmt.tprintf("kai revert %s takes back what it did, in a new commit",text)) or_return
     before:=w.state.tree
     previous:=vcs.repo_working(r)
     against,e:=vcs.commit_drop(r,target,fmt.tprintf("drop %s",text))
     if against!={} {
         later:=vcs.commit_get(r.s,against,context.temp_allocator) or_return
         line,_,_:=strings.partition(later.description,"\n")
-        t.why=fmt.tprintf("commit %s (%s) changes what %s did, and would be left in conflict: "+vcs.PROGRAM+" revert %s takes it back in a new commit, where you settle it",commit_text(later.id),line!=""?line:"no description",text,text)
+        t.why=fmt.tprintf("commit %s (%s) changes what %s did, and would be left in conflict: kai revert %s takes it back in a new commit, where you settle it",commit_text(later.id),line!=""?line:"no description",text,text)
     }
     if e!=.None {return "",e}
     vcs.workspace_update(w) or_return
     line,_,_:=strings.partition(c.description,"\n")
-    said=fmt.tprintf("Dropped commit %s%s: "+vcs.PROGRAM+" undo brings it back.",text,line!=""?fmt.tprintf(" (%s)",line):"")
+    said=fmt.tprintf("Dropped commit %s%s: kai undo brings it back.",text,line!=""?fmt.tprintf(" (%s)",line):"")
     backup_abandoned(w,t,previous)
-    if n:=len(w.state.conflicts);n>0 {said=fmt.tprintf("%s Your changes conflict without it in %d %s: "+vcs.PROGRAM+" resolve lists and settles what does.",said,n,n==1?"file":"files")}
+    if n:=len(w.state.conflicts);n>0 {said=fmt.tprintf("%s Your changes conflict without it in %d %s: kai resolve lists and settles what does.",said,n,n==1?"file":"files")}
     return said,files_changed(w,before,changed,allocator)
 }
 
@@ -835,7 +835,7 @@ REFUSAL_BYTES_MAX :: 512
 secrets_refuse :: proc(s:^store.Store,g:^vcs.Graph_Index,t:^remote.Machine,what:string,held:[]vcs.Revision,revision,working:vcs.Revision) -> vcs.Error {
     secrets:=vcs.secret_paths(s,g,held,revision) or_return
     if len(secrets)==0 {return .None}
-    t.why=fmt.tprintf("this repository is public, and %s would send %s, named like keys or credentials. Add the path to %s for repository members or %s to keep it only on this machine. "+vcs.PROGRAM+" undo takes back a commit that added one. Nothing was sent",what,secrets_text(s,secrets[:],working),vcs.PRIVATE_FILE,vcs.IGNORE_FILE)
+    t.why=fmt.tprintf("this repository is public, and %s would send %s, named like keys or credentials. Add the path to %s for repository members or %s to keep it only on this machine. kai undo takes back a commit that added one. Nothing was sent",what,secrets_text(s,secrets[:],working),vcs.PRIVATE_FILE,vcs.IGNORE_FILE)
     t.why=t.why[:base.text_fit(t.why,REFUSAL_BYTES_MAX)]
     return .Invalid_Argument
 }

@@ -57,6 +57,7 @@ Kai_Job_Reason :: enum u8 {
     Stale,        // someone pushed meanwhile: a pull, then a push lands it (retry)
     Offline,      // the team's server does not answer
     Unauthorized, // the team does not let this device do it
+    Signed_Out,   // this device has no account to do it with
     Conflicts,    // files in conflict: resolved first
     Locked,       // another device holds a lock
     Other,
@@ -65,7 +66,7 @@ Kai_Job_Reason :: enum u8 {
 KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Push="push",.Pull="pull",.Switch="switch",.Merge="merge",.Revert="revert",.Restore="restore",.Clone="clone",.Push_Folder="push",.Pull_Folder="pull",.Branch_Open="branch open",.Branch_Close="branch close",.Branch_Remove="branch remove"}
 KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Push="Pushing",.Pull="Pulling",.Switch="Switching",.Merge="Merging",.Revert="Reverting",.Restore="Restoring",.Clone="Cloning",.Push_Folder="Pushing",.Pull_Folder="Pulling",.Branch_Open="Opening the branch",.Branch_Close="Closing the branch",.Branch_Remove="Removing the branch"}
 KAI_JOB_STATES :: [Kai_Job_State]string{.Idle="none",.Running="running",.Ended="running",.Done="done",.Failed="failed",.Cancelled="cancelled"}
-KAI_JOB_REASONS :: [Kai_Job_Reason]string{.None="",.Stale="stale",.Offline="offline",.Unauthorized="unauthorized",.Conflicts="conflicts",.Locked="locked",.Other="other"}
+KAI_JOB_REASONS :: [Kai_Job_Reason]string{.None="",.Stale="stale",.Offline="offline",.Unauthorized="unauthorized",.Signed_Out="signed_out",.Conflicts="conflicts",.Locked="locked",.Other="other"}
 
 // What a job is asked: its texts are copied when it starts.
 Kai_Job_Params :: struct {
@@ -293,11 +294,12 @@ kai_job_run :: proc(j:^Kai_Job) {
     e:=remote.machine_open(&machine,j.s)
     if e==.None {
         e=kai_job_work(j,&machine)
-        why:=machine.why!=""?machine.why:vcs.workspace_why(j.project!=nil?&j.project.workspace:nil,e)
+        if e==.Unauthorized && machine.user_id=={} {j.reason=.Signed_Out}
+        why:=machine.why!=""?ka.said(machine.why):ka.workspace_why(j.project!=nil?&j.project.workspace:nil,e)
         if e!=.None && j.why_length==0 {j.why_length=kai_text_put(j.why[:],why)}
         remote.machine_close(&machine)
     } else {
-        j.why_length=kai_text_put(j.why[:],machine.why!=""?machine.why:vcs.error_text(e))
+        j.why_length=kai_text_put(j.why[:],ka.machine_said(&machine,e))
     }
     j.error=e
     if e!=.None && j.reason==.None {
@@ -468,6 +470,7 @@ kai_job_poll :: proc(s:^Session) {
 
 // Keep the command response with IDs for RPC. The panel and toast share the short title.
 kai_job_notice :: proc(j:^Kai_Job) -> string {
+    if j.state==.Failed && j.reason==.Signed_Out {return KAI_SIGN_IN}
     if j.state==.Failed && j.notice_length==0 {return string(j.why[:j.why_length])}
     if j.state==.Done && j.conflicts>0 {return "Review conflicts in Changes"}
     if j.notice_length>0 {return string(j.notice[:j.notice_length])}

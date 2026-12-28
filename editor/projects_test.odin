@@ -7,6 +7,7 @@ import "core:log"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import "mirai:cook/textures"
@@ -61,8 +62,45 @@ launcher_transfer_messages_preserve_offline_and_conflict_warnings :: proc(t:^tes
     testing.expect(t,strings.contains(projects_transfer_notice(&s,&job),"Offline"))
     job.kind,job.state,job.reason=.Push_Folder,.Failed,.Stale
     testing.expect(t,strings.contains(projects_transfer_notice(&s,&job),"Pull"))
+    // With no account the way on is to sign in, not to ask an owner for access.
+    job.reason=.Signed_Out
+    testing.expect(t,strings.contains(projects_transfer_notice(&s,&job),"Sign in") && strings.contains(kai_job_notice(&job),"Sign in"))
+    job.reason=.Unauthorized
+    testing.expect(t,strings.contains(projects_transfer_notice(&s,&job),"owner"))
     job.kind=.Push
     testing.expect_value(t,projects_transfer_notice(&s,&job),"")
+}
+
+@(test)
+a_push_with_no_account_offers_to_sign_in :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"projects-signed-out")
+    if folder=="" {return}
+    root:=project.path_absolute(folder,context.temp_allocator)
+    proj:=project.path(root,"game",allocator=context.temp_allocator)
+    testing.expect(t,os.make_directory_all(proj)==nil)
+    m:=project.manifest_default("Game")
+    testing.expect_value(t,project.manifest_write(project.path(proj,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
+    opened,se:=store.open(project.path(root,"store",allocator=context.temp_allocator))
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    defer store.close(&opened)
+    kp:ka.Project
+    if !testing.expect_value(t,ka.project_create(&kp,proj,&opened),vcs.Error.None) {return}
+    ka.project_close(&kp)
+    p:=new(Projects);defer free(p)
+    p.shown=true
+    k:Kai
+    s:=Session{projects=p,store=opened,kai=&k}
+    defer projects_cancel(&s)
+    defer kai_team_close(&s)
+    kai_launcher_push(&s,proj)
+    if !testing.expect(t,s.kai.team!=nil) {return}
+    j:=&s.kai.team.job
+    for from:=time.tick_now();sync.atomic_load(&j.state)==.Running && time.tick_since(from)<20*time.Second; {time.sleep(time.Millisecond)}
+    kai_job_poll(&s)
+    testing.expectf(t,j.state==.Failed && j.reason==.Signed_Out,"%v %v %s",j.state,j.reason,string(j.why[:j.why_length]))
+    testing.expect(t,strings.contains(string(s.toast[:s.toast_length]),"Sign in"),string(s.toast[:s.toast_length]))
+    kai_sign_in(&s)
+    testing.expect(t,p.view==.Account && s.kai.team.machine.user_id=={})
 }
 
 @(test)
@@ -628,7 +666,7 @@ projects_list_refreshes_and_pushes_linked_workspaces :: proc(t:^testing.T) {
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
     machine:=&s.kai.team.machine
     testing.expect_value(t,remote.machine_profile_set(machine,"ana","mac"),vcs.Error.None)
-    if !testing.expect_value(t,remote.machine_login(machine,kai_server_text(&sv),"ana","Ana","desk",sv.operator),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(machine,kai_server_text(&sv),"ana","Ana","desk",sv.operator),vcs.Error.None) {return}
     team,oe:=remote.machine_team_create(machine,"studio","studio")
     if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
 
@@ -707,8 +745,8 @@ the_launcher_team_view_scrolls_with_the_wheel :: proc(t:^testing.T) {
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
     machine:=&s.kai.team.machine
     testing.expect_value(t,remote.machine_profile_set(machine,"ana","mac"),vcs.Error.None)
+    if !testing.expect_value(t,test_account(machine,kai_server_text(&sv),"ana","Ana","desk",sv.operator),vcs.Error.None) {return}
     for i in 0..<10 {
-        if !testing.expect_value(t,remote.machine_login(machine,kai_server_text(&sv),"ana","Ana","desk",sv.operator),vcs.Error.None) {return}
         _,oe:=remote.machine_team_create(machine,fmt.tprintf("team-%d",i),fmt.tprintf("team-%d",i))
         if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
     }
@@ -813,7 +851,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
     machine:=&s.kai.team.machine
     testing.expect_value(t,remote.machine_profile_set(machine,"ana","mac"),vcs.Error.None)
-    if !testing.expect_value(t,remote.machine_login(machine,kai_server_text(&sv),"ana","Ana","desk",sv.operator),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(machine,kai_server_text(&sv),"ana","Ana","desk",sv.operator),vcs.Error.None) {return}
     team,oe:=remote.machine_team_create(machine,"studio","studio")
     if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
     kp:ka.Project
@@ -900,7 +938,7 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
     machine:=&s.kai.team.machine
     testing.expect_value(t,remote.machine_profile_set(machine,"ana","mac"),vcs.Error.None)
-    if !testing.expect_value(t,remote.machine_login(machine,kai_server_text(&sv),"ana","Ana","desk",sv.operator),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(machine,kai_server_text(&sv),"ana","Ana","desk",sv.operator),vcs.Error.None) {return}
     team,oe:=remote.machine_team_create(machine,"studio","studio")
     if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
 

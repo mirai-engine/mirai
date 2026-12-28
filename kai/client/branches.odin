@@ -4,10 +4,10 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
-import "mirai:store"
-import vcs "mirai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
+import "kai:store"
+import vcs "kai:kai"
 
 // The branches of a project. A workspace is on one, main at first, and its
 // commits move it along (vcs.commit_new); one is open in one workspace of the
@@ -66,9 +66,9 @@ branch_current :: proc(w:^vcs.Workspace) -> string {return vcs.view_branch_of(&w
 // What names the way onto a branch from where w stands, for a workspace on none.
 branch_none_text :: proc(w:^vcs.Workspace) -> string {
     if c,e:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator);e==.None && len(c.parents)==1 {
-        if name:=branch_at(w,c.parents[0]);name!="" {return fmt.tprintf("On no branch: "+vcs.PROGRAM+" switch %s goes onto the one that stands here, and "+vcs.PROGRAM+" branch <name> makes another.",name)}
+        if name:=branch_at(w,c.parents[0]);name!="" {return fmt.tprintf("On no branch: kai switch %s goes onto the one that stands here, and kai branch <name> makes another.",name)}
     }
-    return "On no branch: a commit here is kept and in the log, and "+vcs.PROGRAM+" branch <name> makes a branch of it."
+    return "On no branch: a commit here is kept and in the log, and kai branch <name> makes a branch of it."
 }
 
 // Says once that another workspace was given the branch w was on, which takes
@@ -84,7 +84,7 @@ branch_lost_text :: proc(w:^vcs.Workspace) -> string {
         if parent,pe:=vcs.commit_get(r.s,c.parents[0],context.temp_allocator);pe==.None {commit=commit_text(parent.id)}
     }
     folder,_:=vcs.branch_folder(r,name)
-    return fmt.tprintf("%s went to another workspace%s that took it at the same moment: this one is on no branch, and its commits are at %s. "+vcs.PROGRAM+" branch <name> makes a branch of them.",name,folder!=""?fmt.tprintf(", %s,",folder):"",commit)
+    return fmt.tprintf("%s went to another workspace%s that took it at the same moment: this one is on no branch, and its commits are at %s. kai branch <name> makes a branch of them.",name,folder!=""?fmt.tprintf(", %s,",folder):"",commit)
 }
 
 // Says once which branches main took in, and went, as it moved forward: "" when
@@ -152,16 +152,16 @@ branch_new :: proc(p:^Project,t:^remote.Machine,name:string) -> vcs.Error {
     defer vcs.repo_leave(r)
     branch_closed(w,t,name) or_return
     if vcs.view_branch(&r.view,name)!=nil {
-        t.why=name==branch_current(w)?fmt.tprintf("the workspace is on %s already",name):fmt.tprintf("there is a branch %s: "+vcs.PROGRAM+" switch %s goes onto it",name,name)
+        t.why=name==branch_current(w)?fmt.tprintf("the workspace is on %s already",name):fmt.tprintf("there is a branch %s: kai switch %s goes onto it",name,name)
         return .Invalid_Argument
     }
     c:=vcs.commit_get(r.s,vcs.repo_working(r),context.temp_allocator) or_return
     if len(c.parents)==0 {
-        t.why="a branch is made at a commit, and there is none yet: "+vcs.PROGRAM+" commit -m <text> makes the first"
+        t.why="a branch is made at a commit, and there is none yet: kai commit -m <text> makes the first"
         return .Invalid_Argument
     }
     if target,shared:=branch_shared(p,t,name);shared && !reaches(r.s,c.parents,target) {
-        t.why=fmt.tprintf("the server has a branch %s with commits this one does not hold: "+vcs.PROGRAM+" switch %s goes onto it",name,name)
+        t.why=fmt.tprintf("the server has a branch %s with commits this one does not hold: kai switch %s goes onto it",name,name)
         return .Invalid_Argument
     }
     return branch_said(w,t,vcs.branch_new(r,name))
@@ -201,7 +201,7 @@ team_branch_remove :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,name:s
     refs:=refs_sync(t,&se,l) or_return
     at,main:=authority.refs_branch(&refs,name),authority.refs_branch(&refs,vcs.BRANCH_DEFAULT)
     if at=={} {
-        t.why=fmt.tprintf("the server has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
+        t.why=fmt.tprintf("the server has no branch %q: kai branch lists them",name)
         return "",.Invalid_Argument
     }
     g:vcs.Graph_Index
@@ -228,7 +228,7 @@ branch_protect :: proc(p:^Project,t:^remote.Machine,name:string,on:bool) -> vcs.
     w:=&p.workspace
     snapshot_said(w,t) or_return
     if vcs.view_branch(&w.repo.view,name)==nil {
-        t.why=fmt.tprintf("the repository has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
+        t.why=fmt.tprintf("the repository has no branch %q: kai branch lists them",name)
         return .Invalid_Argument
     }
     return branch_said(w,t,vcs.branch_protect(&w.repo,name,on))
@@ -246,7 +246,7 @@ team_branch_protect :: proc(t:^remote.Machine,l:remote.Link,name:string,on:bool,
     defer remote.session_close(&se)
     e:=remote.branch_protect(&se,l.repo,name,on)
     if e==.Missing {
-        t.why=fmt.tprintf("the server has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
+        t.why=fmt.tprintf("the server has no branch %q: kai branch lists them",name)
         return e
     }
     if e!=.None {return remote.machine_said(t,&se,e)}
@@ -258,10 +258,10 @@ team_branch_protect :: proc(t:^remote.Machine,l:remote.Link,name:string,on:bool,
 branch_removed_text :: proc(name:string,backup:Backup_End) -> string {
     switch backup {
     case .None:
-    case .Ended: return fmt.tprintf("Removed branch %s: its commits stay in "+vcs.PROGRAM+" log. Its backup on the server ends too; "+vcs.PROGRAM+" undo brings the branch back, and the next backup sends it again.",name)
-    case .Unsaid: return fmt.tprintf("Removed branch %s: its commits stay in "+vcs.PROGRAM+" log. The server did not answer, so its backup may stay there: once it answers, "+vcs.PROGRAM+" undo and removing the branch again ends it.",name)
+    case .Ended: return fmt.tprintf("Removed branch %s: its commits stay in kai log. Its backup on the server ends too; kai undo brings the branch back, and the next backup sends it again.",name)
+    case .Unsaid: return fmt.tprintf("Removed branch %s: its commits stay in kai log. The server did not answer, so its backup may stay there: once it answers, kai undo and removing the branch again ends it.",name)
     }
-    return fmt.tprintf("Removed branch %s: its commits stay in "+vcs.PROGRAM+" log, and "+vcs.PROGRAM+" undo brings it back.",name)
+    return fmt.tprintf("Removed branch %s: its commits stay in kai log, and kai undo brings it back.",name)
 }
 
 // Removes the branch name in one turn of the repository: the commits it named.
@@ -272,9 +272,9 @@ branch_take :: proc(w:^vcs.Workspace,t:^remote.Machine,name:string) -> (at:[]vcs
     defer vcs.repo_leave(r)
     b:=vcs.view_branch(&r.view,name)
     switch {
-    case b==nil: t.why=fmt.tprintf("the repository has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
+    case b==nil: t.why=fmt.tprintf("the repository has no branch %q: kai branch lists them",name)
     case name==vcs.BRANCH_DEFAULT: t.why="main stays: it is what the project starts from"
-    case name==branch_current(w): t.why=fmt.tprintf("the workspace is on %s: "+vcs.PROGRAM+" switch main first",name)
+    case name==branch_current(w): t.why=fmt.tprintf("the workspace is on %s: kai switch main first",name)
     case:
         branch_closed(w,t,name) or_return
         sides:=make([dynamic]vcs.Revision,context.temp_allocator)
@@ -330,7 +330,7 @@ switch_plan :: proc(p:^Project,t:^remote.Machine,name:string) -> (plan:Switch_Pl
     }
     revision,e:=revision_resolve(p,t,name)
     if e!=.None {
-        if vcs.branch_name_valid(name) {t.why=fmt.tprintf("there is no branch or commit %q: "+vcs.PROGRAM+" branch %s starts a branch of that name here",name,name)}
+        if vcs.branch_name_valid(name) {t.why=fmt.tprintf("there is no branch or commit %q: kai branch %s starts a branch of that name here",name,name)}
         return {},e
     }
     if _,shared:=branch_shared(p,t,name);shared && !strings.has_suffix(name,REMOTE_SUFFIX) {
@@ -391,9 +391,9 @@ switched_text :: proc(p:^Project,plan:Switch_Plan,done:Switched) -> string {
         parent,_:=vcs.commit_get(w.repo.s,c.parents[0],context.temp_allocator)
         fmt.sbprintf(&b,", at %s",commit_text(parent.id))
     }
-    if plan.onto=="" {fmt.sbprintf(&b,": "+vcs.PROGRAM+" branch <name> makes one here")}
+    if plan.onto=="" {fmt.sbprintf(&b,": kai branch <name> makes one here")}
     fmt.sbprintf(&b,".")
-    if done.left!="" {fmt.sbprintf(&b," What you had not committed is kept as commit %s%s.",done.left,done.from!=""?fmt.tprintf(" of %s",done.from):", on no branch: "+vcs.PROGRAM+" log lists it")}
+    if done.left!="" {fmt.sbprintf(&b," What you had not committed is kept as commit %s%s.",done.left,done.from!=""?fmt.tprintf(" of %s",done.from):", on no branch: kai log lists it")}
     return strings.to_string(b)
 }
 
@@ -406,7 +406,7 @@ branch_close :: proc(p:^Project,t:^remote.Machine,name:string) -> (said:string,e
     folder,open:=vcs.branch_folder(r,name)
     id,cut_folder,cut:=vcs.workspace_closing(r,name)
     switch {
-    case vcs.view_branch(&r.view,name)==nil: t.why=fmt.tprintf("the repository has no branch %q: "+vcs.PROGRAM+" branch lists them",name)
+    case vcs.view_branch(&r.view,name)==nil: t.why=fmt.tprintf("the repository has no branch %q: kai branch lists them",name)
     case name==branch_current(w): t.why=fmt.tprintf("%s is open in this folder: close it from another folder of the project",name)
     case !open && !cut: t.why=fmt.tprintf("%s is open in no other folder",name)
     case:

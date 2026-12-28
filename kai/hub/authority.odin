@@ -5,9 +5,9 @@ import "core:mem"
 import "core:sync"
 import "core:strings"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // Makes the account of the asking device. recovery: the hash of the code that
 // recovers it, which whoever asked is told; zero when nobody is.
@@ -194,7 +194,7 @@ request_repo :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader,user:kai.Princ
     b:=sv.backing
     repo:=kai.read_value(r,kai.Repo_Id)
     if r.short {return false}
-    if repo=={} {return settle(se,id,.Invalid_Argument)}
+    if repo==kai.CACHE || repo==kai.RELEASES {return settle(se,id,.Invalid_Argument)}
     doc:authority.Repo
     e:authority.Error
     if kind==.Repo_Create {
@@ -281,6 +281,7 @@ request_invite :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader,user:kai.Pri
         if !ok {return settle(se,id,.Missing)}
         if user=={} {
             // A valid invitation can bootstrap a new account on a closed host.
+            // One that would not redeem makes none.
             list:[]authority.Invite
             if scope.kind==.Repo {
                 x,re:=authority.repo_read(b,kai.Repo_Id(scope.id))
@@ -292,7 +293,7 @@ request_invite :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader,user:kai.Pri
                 list=x.invites[:]
             }
             valid:=false
-            for x in list {if x.hash==hash && x.expires>now {valid=true}}
+            for x in list {if x.hash==hash && authority.invite_live(x,now) {valid=true}}
             if !valid {return settle(se,id,.Expired)}
             if !authority.handle_valid(handle) {return refuse(se,id,.Invalid,authority.HANDLE_RULE)}
             if _,e=register(se,handle,name,device,now);e!=.None {return settle(se,id,e)}

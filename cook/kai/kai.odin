@@ -13,6 +13,7 @@ import "mirai:asset"
 import "mirai:cook/install"
 import vcs "mirai:kai"
 import "mirai:kai/client"
+import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:std/base"
 
@@ -30,24 +31,28 @@ driver :: proc(d:^Asset_Driver) -> vcs.Driver {
     return {data=d,merge=asset_merge}
 }
 
-// The checkouts of the plugins from git the manifest of a project names
-// (`sources`), which git versions and each machine makes (install.sync): the
-// folders a workspace over the project leaves out besides what no workspace
-// versions (vcs.Ignore). It must not move while a workspace reads it.
+// The folders a workspace over a project leaves out besides what no workspace
+// versions (vcs.Ignore): the engine's, which each machine makes, and the
+// checkouts of the plugins from git its manifest names (`sources`), which git
+// versions and each machine makes (install.sync). It must not move while a
+// workspace reads it.
 Checkouts :: struct {
-    folders:[project.MAX_SOURCES]string, // from the root, into text; "" where the manifest names none
+    folders:[1+project.MAX_SOURCES]string, // from the root: ENGINE_FOLDER, then into text; "" where the manifest names none
     text:[project.MAX_SOURCES][len("plugins/")+size_of(project.Name)]u8,
 }
+
+ENGINE_FOLDER :: ".mirai" // what the engine makes of a project on each machine
 
 // Reads the plugins from git the manifest of the project at root names; none
 // when it has no manifest yet.
 checkouts_read :: proc(c:^Checkouts,root:string) {
     c^={}
+    c.folders[0]=ENGINE_FOLDER
     m,error:=project.manifest_read(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator))
     if error.code!=.None {return}
     names:=project.FOLDER_NAMES
     for &source,i in m.sources {
-        if name:=base.text_get(source.name[:]);name!="" {c.folders[i]=fmt.bprintf(c.text[i][:],"%s/%s",names[.Plugins],name)}
+        if name:=base.text_get(source.name[:]);name!="" {c.folders[1+i]=fmt.bprintf(c.text[i][:],"%s/%s",names[.Plugins],name)}
     }
 }
 
@@ -62,11 +67,28 @@ State :: struct {
     allocator:runtime.Allocator,
 }
 
+PROGRAM :: "mirai kai" // what runs the commands of Kai here
+
+// The editor offers in its Kai tab what the messages of Kai name a command for.
+@(private)
+HINTS :: client.Hints{
+    init=" (Enable Kai in the Kai tab)",pull=" (Pull in the Kai tab)",resolve=" or in the Kai tab",
+    sandbox_begin="mirai session start --sandbox",sandbox_end="mirai session stop",
+}
+
+// A message of Kai as Mirai says it: its commands are those of `mirai kai`.
+said :: proc(text:string) -> string {return vcs.named(PROGRAM,text)}
+
+// Why a call that failed with e did, as Mirai says it: what the machine heard, or the error.
+machine_said :: proc(t:^remote.Machine,e:vcs.Error) -> string {return said(t.why!=""?t.why:vcs.error_text(e))}
+error_said :: proc(e:vcs.Error) -> string {return said(vcs.error_text(e))}
+
 // What the client of Kai needs of Mirai for its projects. types: those the
 // documents merge with, which outlive the projects opened; nil: the engine's.
 host :: proc(types:^asset.Types=nil) -> client.Host {
     return {
-        data=types,manifest=project.PROJECT_FILE,
+        program=PROGRAM,hints=HINTS,
+        data=types,manifest=project.PROJECT_FILE,ignore="/"+ENGINE_FOLDER+"/\n",
         open=host_open,refresh=host_refresh,close=host_close,title=host_title,push=install.pin_unpushed,
         fields=asset_fields,fields_resolve=asset_fields_resolve,detail=asset_detail,
     }

@@ -1,9 +1,9 @@
 package client
 
 import "core:strings"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 repo_scope :: proc(id:vcs.Repo_Id) -> authority.Invite_Scope {return {.Repo,([16]u8)(id)}}
 team_scope :: proc(id:vcs.Team_Id) -> authority.Invite_Scope {return {.Team,([16]u8)(id)}}

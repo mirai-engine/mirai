@@ -96,7 +96,7 @@ account_web_worker_uses_the_machine_login :: proc(t:^testing.T) {
     kai_team_open(&k.s)
     team:=k.s.kai.team
     m:=&team.machine
-    if !testing.expect_value(t,remote.machine_login(m,kai_server_text(&sv),"ana","Ana","Desk"),
+    if !testing.expect_value(t,test_account(m,kai_server_text(&sv),"ana","Ana","Desk"),
                              vcs.Error.None) {return}
     if !testing.expect_value(t,account_start(team,"account.web",{server=m.server},0),"") {return}
     q:=team.account.task
@@ -154,13 +154,14 @@ account_test_host :: proc(t:^testing.T,sv:^hub.Server,v:^service.Service,publish
                           owner:vcs.Identity,id:u8) -> (token:string) {
     account,e:=remote.user_read(publisher)
     if !testing.expect_value(t,e,vcs.Error.None) {return}
-    bytes:=transmute([]u8)string("game")
-    digest:=store.address_of_bytes(bytes)
+    kept,ke:=store.open(fmt.tprintf("%s/publisher",sv.root))
+    if !testing.expect_value(t,ke,store.Error.None) {return}
+    defer store.close(&kept)
     m:=online.Release_Manifest{game_id={0=id},release_id={0=2},publisher=account.user.id,created_at=1,
-        engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
+        engine_version={0='1'},net_version=1,visibility=.Public}
+    online.release_sample(t,&kept,&m,{{"a","game"}})
     testing.expect_value(t,online.release_manifest_sign(&m,&publisher.identity),vcs.Error.None)
-    if !testing.expect_value(t,online.release_publish(publisher,&m,{bytes}),vcs.Error.None) {return}
+    if !testing.expect_value(t,online.release_publish(publisher,&kept,&m),vcs.Error.None) {return}
     c:=new(wire.Play_Client)
     defer free(c)
     if !testing.expect(t,wire.play_open(c,transport.address_ip4(127,0,0,1,v.play.port),
@@ -212,7 +213,7 @@ account_test_code :: proc(t:^testing.T,s:^Session,loc:=#caller_location) -> stri
 @(test)
 account_rpc_devices_and_friends :: proc(t:^testing.T) {
     sv:hub.Server
-    v:=service.Service{config={release_open=true,play_port=-1}}
+    v:=service.Service{config={play_port=-1}}
     if !kai_server_open(t,&sv,"account-rpc-hub",extension=service.extension(&v)) {return}
     defer hub.server_stop(&sv)
     server:=kai_server_text(&sv)
@@ -312,7 +313,7 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
 @(test)
 account_is_created_and_links_devices_in_the_launcher :: proc(t:^testing.T) {
     sv:hub.Server
-    v:=service.Service{config={release_open=true,play_port=-1}}
+    v:=service.Service{config={play_port=-1}}
     if !kai_server_open(t,&sv,"account-view-hub",extension=service.extension(&v)) {return}
     defer hub.server_stop(&sv)
     server:=kai_server_text(&sv)
@@ -923,4 +924,11 @@ a_hidden_launcher_watches_its_account_again_after_an_outage :: proc(t:^testing.T
     a.retry=time.tick_now()
     if !account_test_read(t,s) {return}
     testing.expect(t,account_signed_in(team) && a.view.watch!=nil && a.backoff==0 && a.retry=={})
+}
+
+// Makes an account and takes it; nobody needs its recovery code.
+@(private)
+test_account :: proc(m:^remote.Machine,server,handle,name,device:string,operator:=[32]u8{}) -> vcs.Error {
+    _=remote.machine_register(m,server,handle,name,device,operator) or_return
+    return remote.machine_resume(m,server)
 }

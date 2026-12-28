@@ -3,9 +3,9 @@ package client
 import "core:mem"
 import "core:slice"
 import "core:time"
-import "mirai:kai/remote"
-import "mirai:store"
-import vcs "mirai:kai"
+import "kai:kai/remote"
+import "kai:store"
+import vcs "kai:kai"
 
 // What of the machine's store can be brought again is a cache: the files of
 // the pushed versions no workspace stands on, and of the one a partial

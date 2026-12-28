@@ -3,8 +3,8 @@ package hub
 import "core:slice"
 import "core:sync"
 import "core:thread"
-import "mirai:kai"
-import "mirai:store"
+import "kai:kai"
+import "kai:store"
 
 // The chunks a connection asks are read and sent by threads of their own, so a
 // slow read holds up neither the answers of the others nor the next request.

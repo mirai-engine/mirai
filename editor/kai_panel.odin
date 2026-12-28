@@ -382,6 +382,11 @@ kai_push_first_build :: proc(s:^Session,typed:string) {
         gap=6,fill=ui.tone(ctx,"card"),radius=6})
     defer ui.box_end(ctx,{})
     ui.label(ctx,"Share to Kai",ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+    if t.machine.user_id=={} {
+        // A repository is of an account.
+        if kai_action(ctx,"kai_push_sign_in","Sign in","accent","","Join or create a Kai account first") {kai_sign_in(s)}
+        return
+    }
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
         ui.dropdown(ctx,ui.id(ctx,"kai_push_team"),{list=v.team_names},&t.push_team,{width=-1,height=ui.metric(ctx,"control")})
     }

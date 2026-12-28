@@ -1,8 +1,8 @@
 package hub
 
 import "core:net"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 // What the program that runs a server adds to it: requests of its own,
 // listeners beside the server's, and what it keeps in the server's folder. The server runs whole without one, and an extension reads
@@ -39,7 +39,7 @@ Extension :: struct {
     // Before each sweep of the stores. now: Unix seconds.
     sweep:proc(data:rawptr,sv:^Server,now:i64),
     // Says what is wrong with what it keeps (problem). v.sv has its root, its
-    // backing and its blobs alone.
+    // backing and its stores alone.
     verify:proc(data:rawptr,v:^Verify),
     // Copies what it keeps to a snapshot at dest (server_checkpoint).
     checkpoint:proc(data:rawptr,sv:^Server,dest:string) -> authority.Error,

@@ -78,6 +78,10 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     } else when ODIN_OS==.Darwin {
         if sdl=="" {fmt.eprintln("mirai package: the package needs an SDL3 it can carry, which Homebrew's is not: uv run scripts/setup_macos_deps.py");return 1}
     }
+    if tools_out:=fmt.tprintf("%s.tools",out);os.exists(tools_out) {
+        fmt.eprintfln("Cannot create %s. Choose a fresh package output.",tools_out)
+        return 1
+    }
     revision:=build.engine_revision(root,require_clean=true)
     if revision=="" {fmt.eprintln("mirai package: a clean Git revision is required for engine sources");return 1}
 

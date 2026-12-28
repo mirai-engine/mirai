@@ -2,8 +2,8 @@
 name: mirai-kai
 description: Kai, Mirai's version control and team server. Use to commit, push, pull, undo,
   resolve conflicts, lock files, invite devices, set roles, share derived data (DDC), release or
-  install games, run or back up `mirai kai serve`, build the standalone `kai`, accounts and
-  friends, or when an operation is refused or slow.
+  install games, run or back up `mirai kai serve`, change `kai/`, `store/` or `transport/` (a copy
+  of mirai-engine/kai), accounts and friends, or when an operation is refused or slow.
 ---
 
 # Mirai Kai
@@ -15,17 +15,21 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 (`.kai`); used via `mirai kai`, `kai.*` RPC methods, and the
 [editor Kai tab](../mirai-editor/references/kai.md#working-copy).
 
+`kai/`, `store/` and `transport/` are a copy of
+[mirai-engine/kai](https://github.com/mirai-engine/kai) at the commit `kai.lock` names, without its
+tests: [change them there](#change-kai), never here.
+
 | Package | Layer | Role |
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
 | `transport` | 0 | The [UDP transport](../../../transport/README.md) of the engine, which carries every connection of Kai (`core:`). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/30`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/31`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
 | `kai/authority` | 5 | Server documents (user, team, repo, catalog, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources) and `Machine` (what this machine was told of its teams). |
 | `kai/cache` | 7 | Team build-cache client (`kai_cache`). |
 | `kai/client` | 7 | Workspace verbs, reports, locks, backups, sandboxes and `.kaiignore` defaults of any folder; a `Host` adds what a program knows of its projects. |
 | `kai/hub` | 7 | Team server and its sweep; a `hub.Extension` adds services. |
-| `kai/cli`, `tools/kai` | 8 / — | The command line, and the standalone `kai` (client and `serve`). |
+| `kai/cli` | 8 | The command line, which the standalone `kai` of mirai-engine/kai runs too. |
 | `online`, `online/service` | 7 / 8 | Mirai's platform: clients of friends, presence, releases, matches and live editing, and their services as an extension of the hub. Its users are those of Kai. |
 | `cook/kai` | 7 | Kai over Mirai projects: the `Host` (asset merge, manifest, plugin checkouts) and the shared cook cache (`kai_assets`). |
 | `tools/hub` | — | `mirai-hub`: the server with Mirai's services alone, for a headless machine. |
@@ -55,7 +59,7 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
   [cache](references/sync.md#the-cache) and [offline](references/sync.md#with-the-server-away).
 - **Server (`mirai kai serve`):** [server](references/server.md#the-server),
   [state on disk](references/server.md#state-on-disk),
-  [R2 and pack recovery](references/server.md#object-storage-and-recovery),
+  [Buckets and pack recovery](references/server.md#object-storage-and-recovery),
   [`--verify`](references/server.md#checking-a-servers-folder),
   [limits & quotas](references/server.md#limits-and-quotas),
   [extensions](references/server.md#extensions),
@@ -94,16 +98,25 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 - **Publish.** `mirai release publish` builds Linux x64, Windows x64 and macOS ARM64 on any of them;
   the editor offers Publish Game or Update Game. The head advances only after every upload succeeds.
   `--visibility public` lists the game in Explore; pass `--dev` or `--release` to choose build mode
-  (defaults to release for public, dev for private).
+  (defaults to release for public, dev for private). The account and its room
+  ([quota](references/server.md#the-server)) are checked before the build. If publishing fails
+  afterwards, `.mirai/release_build.json` says what was packed in the machine's store, and the next
+  try with the same inputs sends that.
 - **Targets.** Every artifact of a manifest signs the same revision of project, engine and build
   mode. A comma-separated `--target` updates some platforms and keeps the others from the current
   head; if revisions differ, rebuild all. For prebuilt packages use `--shipped DIR` (native) or
   repeat `--shipped TARGET=DIR` (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). `--drop-targets`
   removes omitted platforms.
-- **Artifacts.** An archive is a tree of content-defined chunks that the manifest signs. An update
-  reads only the chunks no installed version holds, and each is checked before it is written.
-  Uploads send the whole archive.
-- **Play endpoint.** Each archive pins it from `--play-service host:port`, then
+- **Artifacts.** A build is published as a push is: its shipped folder is a folder of Kai
+  (`kai.tree_build`), put in the machine's store with the strongest compression, and the manifest
+  signs its address for each system. Only the chunks the account's store lacks are sent, so a file
+  that a project, another system or another game has alike is on the server once. An installed game
+  is verified by the address of its folder. An update reads only the chunks no installed version
+  holds, from the bucket of the server when it has one, each checked.
+- **Remove.** `mirai release remove GAME_ID` takes a game of the account out with all its releases
+  and frees their room; its id stays the account's. With `--operator SECRET` it takes out anyone's
+  and bars the id until `--allow`.
+- **Play endpoint.** Each build pins it from `--play-service host:port`, then
   `MIRAI_PLAY_SERVICE`, then the Kai host on UDP 7351: use the same on every machine. Verification
   checks it before launch.
 - **Installs.** Explore installs and verifies as a guest and never launches by itself. Saves live
@@ -119,30 +132,36 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 
 ### Change Kai
 
-1. A record's layout change bumps `VERSIONS` (`kai/types.odin`) and **keeps the reader of every
+1. Work in a checkout of mirai-engine/kai: commit and push there, with its `scripts/test.sh`. Then
+   `uv run scripts/sync_kai.py <checkout>` copies that commit here and writes `kai.lock`. An edit of
+   the copy fails `a_copy_of_kai_is_the_one_its_lock_names`. The packages import each other as
+   `kai:`, a collection at the root of either repository, and compile here over Mirai's `std/`: a
+   change to what Kai uses of it goes to both. The steps below are of that checkout.
+2. A record's layout change bumps `VERSIONS` (`kai/types.odin`) and **keeps the reader of every
    version since v1.0** ([how](../../../docs/KAI_FORMAT.md#change-a-format)). Never edit a vector of
    `kai/format_v1_test.odin`. Update `walk_children` (`kai/reach.odin`) if the record references
    other objects, and add hostile-input tests.
-2. Document layouts are defined by [Authority v2](../../../docs/KAI_FORMAT.md).
+3. Document layouts are defined by [Authority v2](../../../docs/KAI_FORMAT.md).
    Treat prior server folders as incompatible. Preserve backups before switching revisions.
-3. Wire message changes bump `PROTOCOL` (`kai/link.odin`) and update `kai/wire.odin`,
+4. Wire message changes bump `PROTOCOL` (`kai/link.odin`) and update `kai/wire.odin`,
    `kai/hub/server.odin` and `kai/remote/session.odin`.
-4. Shared CLI/editor logic goes into `kai/remote` (no workspace) or `kai/client` (workspace), and
+5. Shared CLI/editor logic goes into `kai/remote` (no workspace) or `kai/client` (workspace), and
    only what needs an asset, a manifest or a plugin into `cook/kai`; never into `editor` or
-   `tools/mirai`. Surface actionable errors via `t.why`. A message names commands with
-   `kai.PROGRAM`, never `mirai kai`.
-5. Who a user is stays in `kai/authority`. A service that needs it calls
+   `tools/mirai`. Surface actionable errors via `t.why`. A message names commands as
+   `kai <verb>`; Mirai shows it through `ka.said` (`kai.named`), which makes them
+   `mirai kai <verb>`.
+6. Who a user is stays in `kai/authority`. A service that needs it calls
    `authority.device_lookup`, `user_read` or `users_read` on `sv.backing`, and keys what it keeps by
    `Principal_Id`. Never copy a handle, a name or a device into `accounts.db`.
-6. A service of Mirai's platform goes into `online/service` behind `hub.Extension`, with its
+7. A service of Mirai's platform goes into `online/service` behind `hub.Extension`, with its
    messages from `kai.MSG_EXTENSION` on, never into `kai/hub`.
 
 ## Invariants
 
-- **A repository of its own:** `store`, `std/diff`, `transport`, `kai/*` and `tools/kai` import only
-  each other, `std/{base,blake3,jobs,subprocess,compressor/data}` and `third_party/sqlite`, so they
-  build with nothing else of Mirai (`kai_imports_stay_engine_agnostic`). Mirai enters by
-  `client.Host` (`cook/kai`), `hub.Extension` (`online/service`) and `cli.Setup`
+- **A repository of its own:** `store`, `transport` and `kai/*` import only each other and
+  `std/{base,blake3,diff,jobs,subprocess,compressor/data}`, so they build with nothing else of
+  Mirai. Mirai enters by `client.Host` (`cook/kai`: its program name, the hints of the Kai tab and
+  the folders left out), `hub.Extension` (`online/service`) and `cli.Setup`
   (`tools/mirai/kai.odin`).
 - **Content-addressed & strict:** every record is a store object with kind+version meta; hostile
   bytes return `Corrupt`. The server verifies commit signatures before any ref names them; local
@@ -162,8 +181,9 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
   its live sessions) show, never a backup; public repos also hide locks, journal and peers, refuse
   commits adding secret-like filenames, and are not made of a history that holds one. No tree names
   `.git`, `git~1`, `.kai` or another version control's folder (`part_valid`).
-- **Exclusions & sparse workspaces:** structural ignores (`.kai`, `.mirai`,
-  `.git`/`.hg`/`.svn`/`.jj`, git plugin checkouts, OS litter) plus root `.kaiignore` (exclusions
+- **Exclusions & sparse workspaces:** structural ignores (`.kai`,
+  `.git`/`.hg`/`.svn`/`.jj`, OS litter), those Mirai adds (`Checkouts` of `cook/kai`: `.mirai` and
+  the git plugin checkouts) plus root `.kaiignore` (exclusions
   only, no `!` or `**`); checkouts never overwrite or delete ignored files. Partial workspaces keep
   omitted entries as `STAT_ABSENT`.
 - **Safe sweep & obliterate:** server sweeps never reclaim objects reachable from refs, active live
@@ -174,21 +194,13 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 
 | Area | Command |
 | --- | --- |
-| Diff & merge | `mirai test std/diff --no-gpu` |
-| Core model, connections & wire | `mirai test transport kai --no-gpu` |
-| Formats of v1.0 | `mirai test store format_v1_test.odin --no-gpu`, `mirai test kai format_v1_test.odin --no-gpu` |
-| Authority documents & roles | `mirai test kai/authority --no-gpu` |
-| Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
-| Hub server, sweep, verify & introductions | `mirai test kai/hub --no-gpu` |
-| R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
-| Quotas and server folder step | `mirai test kai/hub quota_test.odin migrate_test.odin --no-gpu` |
+| Kai itself, in a checkout of mirai-engine/kai | `scripts/test.sh [package...]` |
+| Its web app, there | `node --test kai/hub/web_app_test.mjs` |
+| The copy is that of `kai.lock` | `mirai test cook/kai lock_test.odin --no-gpu` |
 | Friends, releases, matches and HTTP routes | `mirai test online online/service --no-gpu` |
-| Workspace & flows | `mirai test kai/client --no-gpu` |
 | Asset merge, plugin checkouts & cook cache | `mirai test cook/kai --no-gpu` |
-| Random steps against a small model | `MIRAI_KAI_MODEL="<seed> <seeds> <steps>" mirai test kai/client random_steps_hold_to_the_model --no-gpu` |
-| Command line | `mirai test tools/mirai arguments_test.odin --no-gpu`, then `mirai build kai` and `bin/mirai-kai init` in a folder outside the checkout |
+| Command line | `mirai test tools/mirai arguments_test.odin --no-gpu` |
 | Releases and accounts | `mirai test tools/mirai release_test.odin account_test.odin --no-gpu`, `mirai test editor release_test.odin account_test.odin --no-gpu` |
-| Web app | `node --test kai/hub/web_app_test.mjs` |
 | Static Linux ARM64 server binary | `mirai build hub --target linux_arm64` (when touching server/CLI) |
 
 Editor Kai tests: [mirai-editor verification](../mirai-editor/SKILL.md#verification).

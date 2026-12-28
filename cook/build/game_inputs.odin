@@ -234,15 +234,9 @@ game_revision :: proc(owner,root:string,inputs:store.Hash,unversioned:^bool) -> 
 GAME_RECEIPT :: ".mirai/cache/game.inputs"
 
 @(private)
-Game_Proof :: struct {
-    hash:blake3.Hasher,
-    manifest,receipt,play,entry:string,
-}
-
-@(private)
-game_receipt :: proc(inputs:string,target:online.Release_Target,optimized:bool,digest:blake3.Hash) -> string {
+game_receipt :: proc(inputs:string,target:online.Release_Target,optimized:bool,tree:store.Hash) -> string {
     names:=online.RELEASE_TARGETS
-    hash:=digest
+    hash:=tree
     return fmt.tprintf("%s %s %s %t %s",project.ENGINE_VERSION,names[target],inputs,optimized,
                        string(hex.encode(hash[:],context.temp_allocator)))
 }
@@ -252,36 +246,57 @@ game_receipt_write :: proc(folder,inputs:string,target:online.Release_Target,opt
     // An unversioned local build must never retain a receipt from a previous build.
     if inputs=="" {return !os.exists(file) || os.remove(file)==nil}
     if os.make_directory_all(os.dir(file))!=nil {return false}
-    info,e:=release_build(folder,"","","",target==.Windows_X86_64,omit_receipt=true)
+    files,_,e:=release_files(nil,folder,"","",target==.Windows_X86_64,omit_receipt=true)
     if e!=.None {return false}
-    text:=game_receipt(inputs,target,optimized,info.tree)
+    tree,te:=kai.tree_build(nil,files)
+    if te!=.None {return false}
+    text:=game_receipt(inputs,target,optimized,tree)
     return serial.file_write_atomic(file,transmute([]u8)text)==.None
 }
 
-// Validate the bytes being signed, including platforms supplied by another machine.
-game_archive_check :: proc(archive:string,tree:blake3.Hash,entry,game_id,inputs:string,
-                           target:online.Release_Target,mode:^bool=nil) -> string {
-    proof:Game_Proof
-    if err:=release_archive_read(archive,tree,online.RELEASE_BYTES_MAX,1000000,proof=&proof);err!=.None {
-        return fmt.tprintf("Invalid game archive: %v",err)
+// Whether the folder at tree, which is to be signed, is a build of the project for target,
+// also when another machine made it.
+game_tree_check :: proc(s:^store.Store,tree:store.Hash,entry,game_id,inputs:string,
+                        target:online.Release_Target,mode:^bool=nil) -> string {
+    a:=context.temp_allocator
+    files:=make([dynamic]kai.File,a)
+    if e:=kai.tree_files(s,tree,&files,a);e!=.None {return fmt.tprintf("Invalid game files: %s",kai.error_text(e))}
+    texts:[3]string // of the receipt, the manifest and mirai.play
+    own:=make([]kai.File,len(files),a)
+    count:=0
+    starts:=false
+    for f in files {
+        starts||=f.path==entry && f.kind==.Executable
+        for name,i in ([3]string{GAME_RECEIPT,project.PROJECT_FILE,"mirai.play"}) {
+            if f.path!=name || f.size==0 {continue}
+            if f.size>1<<20 {return fmt.tprintf("%s is too large",name)}
+            o,oe:=store.object_open(s,f.address)
+            if oe!=.None {return "Cannot read the game's files back"}
+            defer store.object_close(&o)
+            bytes:=make([]u8,int(f.size),a)
+            if store.object_read(&o,0,bytes)!=.None {return "Cannot read the game's files back"}
+            texts[i]=string(bytes)
+        }
+        if f.path!=GAME_RECEIPT && f.path!="mirai.play" {own[count]=f;count+=1}
     }
-    m,err:=project.manifest_parse(proof.manifest)
+    m,err:=project.manifest_parse(texts[1])
     if err.code!=.None || base.text_get(m.game_id[:])!=game_id {
         return "project.mirai is invalid or has a different game_id"
     }
-    if !strings.has_prefix(proof.play,fmt.tprintf("%s\n\n",game_id)) {
+    if !strings.has_prefix(texts[2],fmt.tprintf("%s\n\n",game_id)) {
         return "Invalid Play game_id or release template"
     }
     buffer:[len(project.Name)]u8
     name:=project.executable_name(&m,buffer[:])
     suffix:=target==.Windows_X86_64?".exe":""
-    if proof.entry!=entry || entry!=fmt.tprintf("%s%s",name,suffix) {return "Invalid game executable"}
-    if proof.receipt=="" {return "Missing build receipt. Rebuild with mirai build game"}
-    fields:=strings.fields(proof.receipt,context.temp_allocator)
+    if !starts || entry!=fmt.tprintf("%s%s",name,suffix) {return "Invalid game executable"}
+    if texts[0]=="" {return "Missing build receipt. Rebuild with mirai build game"}
+    fields:=strings.fields(texts[0],a)
     if len(fields)!=5 {return "Invalid build receipt"}
     optimized:=fields[3]=="true"
     if mode!=nil {mode^=optimized}
-    if proof.receipt!=game_receipt(inputs,target,optimized,blake3.final(&proof.hash)) {
+    built,te:=kai.tree_build(nil,own[:count])
+    if te!=.None || texts[0]!=game_receipt(inputs,target,optimized,built) {
         return "Build target, engine version, project inputs or shipped files changed. Rebuild the game"
     }
     return ""

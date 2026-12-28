@@ -6,9 +6,9 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:std/subprocess"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:std/subprocess"
 
 GOOGLE_PATH :: "/api/v1/auth/google"
 GOOGLE_TTL :: 600*i64(1e9)

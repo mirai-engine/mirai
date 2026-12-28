@@ -341,7 +341,7 @@ kai_watch_run :: proc(w:^Kai_Watch) {
             if sync.atomic_load(&w.stop) {break}
             switch {
             case e!=.None:
-                kai_watch_offline(w,team,remote.session_why(&watching,e))
+                kai_watch_offline(w,team,ka.session_why(&watching,e))
                 remote.session_close(&watching)
                 scheduled,at=true,time.tick_add(time.tick_now(),backoff)
                 backoff=min(2*backoff,KAI_RETRY_MAX)
@@ -411,7 +411,7 @@ kai_backup_run :: proc(b:^Kai_Backup) {
     }
     if e!=.None {
         b.error=e
-        b.why_length=kai_text_put(b.why[:],machine.why!=""?machine.why:vcs.error_text(e))
+        b.why_length=kai_text_put(b.why[:],ka.machine_said(&machine,e))
     }
     if machine.store!=nil {remote.machine_close(&machine)}
     sync.atomic_store(&b.ended,true)
@@ -498,7 +498,7 @@ kai_watch_sync :: proc(w:^Kai_Watch,machine:^remote.Machine,target:remote.Link,t
         x.host_length=copy(x.host[:],remote.server_host(machine.server))
         if held,ok:=kai_watch_server(w,id);ok {x.answered=held.answered}
         if !failed {x.answered=time.now()._nsec}
-        if e!=.None {x.why_length=copy(x.why[:],machine.why)}
+        if e!=.None {x.why_length=copy(x.why[:],ka.said(machine.why))}
     }
     sync.mutex_lock(&w.lock)
     w.servers,w.server_count=servers,count

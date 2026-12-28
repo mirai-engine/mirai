@@ -62,7 +62,7 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     }
     p.game_id,p.release_id,p.match_id=ka.hex(game[:]),ka.hex(release[:]),ka.hex(preview.match_id[:])
     m,e:=online.release_get(l,game,release)
-    if e!=.None {return vcs.error_text(e)}
+    if e!=.None {return ka.error_said(e)}
     if m.visibility!=.Public {return "This build is private."}
     for &item in m.artifacts[:m.artifact_count] {
         if item.target!=build.release_target() {continue}

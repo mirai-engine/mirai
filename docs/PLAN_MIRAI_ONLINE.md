@@ -121,7 +121,7 @@ and cost by origin.
 ## Not built
 
 - Release visibility is private or public only: private testers, friends and unlisted links are not.
-- Reporting and withdrawal of public releases, needed before opening uploads to anyone.
+- Reporting of public releases. The operator takes one out with `mirai release remove --operator`.
 - Signing: Windows signing and reputation prompts, macOS Developer ID and notarization
   ([Apple](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution),
   [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)).

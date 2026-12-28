@@ -7,7 +7,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
-import "mirai:kai"
+import "kai:kai"
 
 // The log of a repository owner: one line for each change of its documents that another
 // member sees (the team made, a member, a repository, an invite, a token, a

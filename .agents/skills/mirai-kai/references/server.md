@@ -25,13 +25,20 @@ cache. An unknown flag prints the usage (`hub.SERVE_USAGE` and the extension's).
   nonempty ask `?after=<next>`, a cursor the proxy must pass unchanged. The cover comes from the
   verified package; an operator overrides it with a 128x128 PNG up to 64 KiB at
   `catalog/<game_id>.png`.
-- Release uploads are closed by default: `--release-allow <key_hex>` per publisher device, or
-  `--release-open`. Team creation has its own `--open`.
-
-- **Releases go up in parts.** `remote.release_publish_file` reads a package from disk, continues
-  an upload that was cut off and has the server copy what the game's current release already holds
-  (`Release_Upload_Copy`); the server checks the digest of the whole. A download to a file resumes
-  from its `.part` and replaces the file only once the digest matches.
+- **Without Mirai.** `GET /api/v1/games/<game>/releases/<release>/artifacts/<target>` sends a public
+  release as a ZIP made on the way, which plays once unpacked: at most two at once for an address.
+- **Who publishes.** Any device of an account, up to `--release-account-quota` (500 MB by default)
+  for the current releases of all its games. Earlier releases stay for rollback while they fit
+  beside those; the oldest give way first, but for one a match is on. What was uploaded and never
+  published goes after a day. `--release-quota` (32 GB) bounds the whole server.
+- **Shared content is stored once**, across projects, platforms, releases, games and accounts, and
+  counts once for each account. Every store says what it holds and grants; the bytes are in one pool
+  (`kai/hub/pool.odin`). A publisher sends what only another account has: the server never says that
+  another holds it, and an address alone gives nothing.
+- **Releases go up as a push does.** `online.release_publish` sends the chunks the account's store
+  lacks (`kai.RELEASES`) and then the signed manifest, which is taken once all of it is there. One
+  that was cut off goes on from what arrived. Who may play a release reads its chunks and no others
+  (`Release_Get`).
 - **Tokens.** One that reads clones and pulls every repository of its team, sees no member and
   writes nothing. One that writes the cache also records builds.
 - **Shaders** in the cache are kept apart: only an admin or a token that writes the cache puts one
@@ -63,35 +70,37 @@ Under `--root`, with one server process per root because the
   friendships, blocks, match invitations and who shows presence. Handles, names and devices are in
   `state/` alone. The server opens only the version it writes: to start with no friends, move the
   file and `accounts.required` away.
-- `releases/uploads` stages resumable uploads and `releases/objects` (or R2) holds sealed artifacts.
-  `state/release_objects/` records the signing keys of artifacts shared across releases.
-- `repos/<repo>` and `cache/<owner>`: isolated stores.
+- `content/`: the bytes of what repositories and releases hold, each chunk once, and which pack of
+  the bucket has what is not there.
+- `releases/<account>`: what each account publishes. `state/release_removed/` keeps whose the id of
+  a game that was removed is.
+- `repos/<repo>` and `cache/<owner>`: a store each. Caches and private overlays keep their own
+  bytes.
 
 Back up one checkpoint of all of it together: `scripts/kai_backup_restore.py`, with writers stopped.
 
 ## Object storage and recovery
 
-Release artifacts can live in Cloudflare R2: `--r2-endpoint` (HTTPS S3) and `--r2-bucket` (private),
-with `MIRAI_R2_ACCESS_KEY_ID` and `MIRAI_R2_SECRET_ACCESS_KEY` only in the server's environment.
-Pass the same settings to offline verification. The server key, authority documents and SQLite
-checkpoint still need their backup.
+Any S3 service, as AWS S3 or Cloudflare R2, can hold the heavy content: `--s3-endpoint` (HTTPS),
+`--s3-bucket` (private), `--s3-region` (`auto` for R2) and `--s3-prefix` (`kai`), with
+`KAI_S3_ACCESS_KEY_ID` and `KAI_S3_SECRET_ACCESS_KEY` only in the server's environment. As it
+starts, the server writes and reads back an object, so wrong settings, rights or clock end it there.
+Pass the same settings to offline verification.
 
-The artifact handler checks visibility, platform, length and range. R2 downloads answer HTTP 307 to
-a short-lived presigned GET; ask again for a fresh URL. Keep signed URLs and invite paths out of
-logs.
+The bytes of repositories and releases go there in packs of up to 48 MiB, seconds after an upload
+ends (what is under 8 MiB waits on the disk for more), and leave the disk at the next sweep. Whoever
+may download asks where its chunks are and reads them from the bucket, several ranges at once. Each
+URL is signed for those bytes alone and some minutes, so a pack shared by many tells nothing of a
+private one. What the bucket does not give, the server reads there and sends.
 
-The disk and the bucket are two values of one `Blob_Backend` (`kai/hub/blob.odin`);
-`backend_conformance_test.odin` holds what any other must do.
+- The disk keeps the documents, what names the files, and which pack has each chunk; without it the
+  bucket is only bytes. The bucket has the only copy of what left the disk: back up both.
+- A server starts only with the bucket its packs are in. Give each server a prefix of its own
+  (`--s3-prefix`).
+- What `obliterate` removes is offered no more at once, and leaves the bucket at the next pass.
+- Private overlays and caches stay on the disk.
 
-`--r2-chunks` (off by default, needs the bucket) also keeps the files that branches reach as packs
-in the bucket, brought up to date after each sweep. A large download then reads ranges of signed
-URLs, merging reads under 2 MiB apart, and checks the BLAKE3 of each chunk. What the bucket does not
-give comes from the server.
-
-- The disk stays the authority: the packs are a copy, and refs, accounts and membership come only
-  from the checkpoint.
-- Give each server a prefix of its own (`--r2-prefix`): it deletes the packs it does not know.
-- Packs hold chunks uncompressed. What `obliterate` removes leaves the bucket at the next pass.
+`bucket_test.odin` of mirai-engine/kai holds what the pool does with a bucket.
 
 ## Checking a server's folder
 
@@ -99,16 +108,15 @@ give comes from the server.
   a line per problem and exits 1 on any. It checks that every document decodes, that every branch,
   head and cache key reaches whole, hash-verified objects (but for tombstones), and that the stores
   scrub clean.
-- Harnesses in `kai/hub/`: `verify_test.odin` stops at named points (`Pause_Point`);
-  `kill_test.odin` kills servers mid-operation
-  (`KAI_KILL_DEATHS=200 KAI_KILL_RECLAIM=1 mirai test kai/hub kill_test.odin --no-gpu`);
-  `soak_test.odin` runs publishes against reclaiming sweeps (`KAI_SOAK_SECONDS=600
-  KAI_SOAK_SWEEPS=1000 mirai test kai/hub soak_test.odin --no-gpu --timeout 1500`).
+- Harnesses in `kai/hub/` of mirai-engine/kai: `verify_test.odin` stops at named points
+  (`Pause_Point`); `kill_test.odin` kills servers mid-operation
+  (`KAI_KILL_DEATHS=200 KAI_KILL_RECLAIM=1`); `soak_test.odin` runs publishes against reclaiming
+  sweeps (`KAI_SOAK_SECONDS=600 KAI_SOAK_SWEEPS=1000`), each with `scripts/test.sh kai/hub`.
 
 ## Stopping
 
 The server exits 0 on SIGTERM or SIGINT (Windows: Ctrl+C or Break, closing the console, or the
-`mirai-kai-stop-<pid>` event). It finishes requests and uploads under way for up to 10 s and closes
+`kai-stop-<pid>` event). It finishes requests and uploads under way for up to 10 s and closes
 its stores.
 
 ## Limits and quotas
@@ -120,7 +128,7 @@ its stores.
   in all and per account, takes no watch, so requests are still answered; a watch past that
   gets `Busy`. Anonymous guests share at most 32 ordinary seats, four per address. Measure
   scaling with
-  `KAI_SEATS=<N> mirai test kai/hub seats_test.odin --no-gpu`.
+  `KAI_SEATS=<N> scripts/test.sh kai/hub` in mirai-engine/kai.
 - **Watchers:** a watcher that does not drain its outbox is disconnected.
 - **Relay:** `--relay-rate` is the bytes a second that [live sessions](sync.md#live-sessions) may
   send through the server in all (2 MiB); two machines get an eighth of it each way. 0 is no relay.
@@ -175,33 +183,32 @@ them.
 
 ## Deployment
 
-Upgrade the hub, launcher and publishing clients together: wire `kai/30`, manifest v3 and MREL v2
-archives, `mirai-play/3`. Back up first. Install a signed release from Explore before reopening
-publishing. Older manifests lack a signed tree and cannot be reused, installed or rolled back to:
-republish all three targets with the same game ID and publisher account. A game is published by a
-device of an account, and its `publisher` is that user.
+Upgrade the hub, launcher and publishing clients together: wire `kai/31`, release manifest v4,
+`mirai-play/3`. Back up first. Install a signed release from Explore before reopening
+publishing. Release documents of an earlier version do not read:
+move `state/releases/` away and republish all three targets with the same game ID and publisher
+account. A game is published by a device of an account, and its `publisher` is that user.
 
-- `mirai build hub` builds `bin/mirai-hub`, the server with Mirai's services; `mirai build kai`
-  builds `bin/mirai-kai`, the [standalone `kai`](model.md#the-standalone-kai). With
-  `--target linux_arm64` (needs `ld.lld`) each cross-builds one static file with `-linux-arm64` in
-  its name. SQLite is linked statically.
+- `mirai build hub` builds `bin/mirai-hub`, the server with Mirai's services. With
+  `--target linux_arm64` (needs `ld.lld`) it cross-builds one static file,
+  `bin/mirai-hub-linux-arm64`. SQLite is linked statically. The server without those services is the
+  [standalone `kai`](model.md#the-standalone-kai).
 - **A server of Mirai's platform runs `mirai-hub`.** An upgrade from a `mirai-kai` of before
-  replaces the file and the `ExecStart` of its unit; the flags and variables are the same.
+  replaces the file and the `ExecStart` of its unit; the flags are the same. The variables of its
+  environment all begin with `KAI_`.
 - Authority v2 requires a new server folder. Preserve the original folder and verify backups
   with the matching revision. For older deployments follow the
   [recovery runbook](../../../../docs/PLAN_MIRAI_ONLINE.md#step-0-kai-recovery-runbook).
 - The store needs local ext4 or xfs, never overlayfs or NFS.
 - Open UDP 7350 (Kai and live sessions) and the Play port (UDP 7351). Nothing of Kai is on TCP but
   HTTP, where it is served.
-- For a restricted Play pilot keep the server key, root and accounts, and append
-  `--play-port 7351 --public-play HOST:7351 --release-allow PUBLISHER_DEVICE_PUBLIC_KEY_HEX`.
-  Confirm that an unlisted device cannot upload. Removing them disables new uploads and Play
-  coordination; existing public releases stay public.
+- To serve Play keep the server key, root and accounts, and append
+  `--play-port 7351 --public-play HOST:7351`. Removing them disables Play coordination.
 - Explore needs `GET /api/v1/games` over HTTPS on the Kai hostname, or `MIRAI_CATALOG_SERVICE` with
   a pinned Kai server (an explicit loopback uses HTTP). The catalog key must match any configured
   pin.
 - Clients default to the pinned official server `kai.mirai.net.ar:7350`, and Play to UDP 7351 there.
-  Override with `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` (or Settings) and
+  Override with `KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` (or Settings) and
   `MIRAI_PLAY_SERVICE=HOST:PORT`. A match code can change neither the address nor the trusted key.
 
 ```ini
@@ -222,5 +229,5 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-The first start logs the `server:` and `operator:` that `mirai kai login --handle` needs; later
+The first start logs the `server:` and `operator:` that `mirai kai signup` needs; later
 devices join by [invite](team.md#invites-and-joins).

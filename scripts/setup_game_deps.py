@@ -100,7 +100,7 @@ FRAMEWORKS = {
     "IOSurface": "IOSurfaceCreate IOSurfaceGetID kIOSurfaceBytesPerElement kIOSurfaceHeight "
                  "kIOSurfaceIsGlobal kIOSurfacePixelFormat kIOSurfaceWidth",
     "Metal": "MTLCommandBufferEncoderInfoErrorKey MTLCopyAllDevices MTLCreateSystemDefaultDevice",
-    "objc": "objc_lookUpClass objc_msgSend sel_registerName",
+    "objc": "class_respondsToSelector objc_getMetaClass objc_lookUpClass objc_msgSend sel_registerName",
 }
 
 

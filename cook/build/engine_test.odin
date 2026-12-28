@@ -57,6 +57,22 @@ engine_modes_have_folders_and_libraries_of_their_own :: proc(t:^testing.T) {
     testing.expect(t,slice.contains(engine_flags(root,false)[:],"-debug") && !slice.contains(engine_flags(root,true)[:],"-debug"))
 }
 
+// The copy of Kai imports the packages of the engine as kai:, and they are the
+// ones everybody else imports as mirai:, for what a build hashes and declares.
+@(test)
+an_import_of_kai_names_the_package_of_the_engine :: proc(t:^testing.T) {
+    for c in ([]struct {literal,path,canonical:string}{
+        {"mirai:std/base","std/base","mirai:std/base"},{"kai:std/base","std/base","mirai:std/base"},
+        {"kai:kai","kai","mirai:kai"},{"plugins:physics","","plugins:physics"},{"core:os","","core:os"},{"kaiser","","kaiser"},
+    }) {
+        path,ok:=engine_import(c.literal)
+        testing.expect(t,ok==(c.path!="") && path==c.path,c.literal)
+        testing.expect_value(t,import_canonical(c.literal),c.canonical)
+    }
+    flags:=engine_collection_flags("/engine",context.temp_allocator)
+    testing.expect_value(t,flags,[2]string{"-collection:mirai=/engine","-collection:kai=/engine"})
+}
+
 // The packages of the engine are listed each after the ones it imports: what
 // a library links against is built before it.
 @(test)
@@ -75,10 +91,10 @@ a_package_of_the_engine_imports_only_the_ones_before_it :: proc(t:^testing.T) {
                 inside:=quoted
                 if strings.count(line,"`")%2==1 {quoted=!quoted}
                 if inside || !strings.has_prefix(line,"import ") {continue}
-                at:=strings.index(line,"\"mirai:")
+                at:=strings.index_byte(line,'"')
                 if at<0 {continue}
-                path:=line[at+len("\"mirai:"):]
-                path=path[:max(strings.index_byte(path,'"'),0)]
+                literal:=line[at+1:]
+                path:=engine_import(literal[:max(strings.index_byte(literal,'"'),0)]) or_continue
                 imported,found:=engine_package_index(path)
                 testing.expectf(t,found && imported<index,"%s imports %s, which ENGINE_PACKAGES does not list before %s",file,path,engine_package(index))
             }

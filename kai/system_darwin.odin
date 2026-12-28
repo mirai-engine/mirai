@@ -3,7 +3,7 @@ package kai
 import "core:c"
 import "core:os"
 import "core:sys/posix"
-import "mirai:std/base"
+import "kai:std/base"
 
 foreign import libc "system:System"
 

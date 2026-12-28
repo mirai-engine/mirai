@@ -3,7 +3,7 @@ package store
 import "core:os"
 import "core:sys/windows"
 import "core:time"
-import "mirai:std/base"
+import "kai:std/base"
 
 // Odin workaround (docs/ODIN_WORKAROUNDS.md, posix_replace): os.rename on
 // Windows cannot replace a file someone holds open, a reader, another process

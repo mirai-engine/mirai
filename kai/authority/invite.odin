@@ -3,7 +3,7 @@ package authority
 import "base:runtime"
 import "core:crypto"
 import "core:strings"
-import "mirai:kai"
+import "kai:kai"
 
 Invite_Kind :: enum u8 {Repo,Team}
 Invite_Scope :: struct #packed {kind:Invite_Kind,id:[16]u8}
@@ -109,6 +109,9 @@ invite_remove :: proc(list:^[dynamic]Invite,id:[16]u8) -> Error {
     for x,i in list^ {if x.id==id {ordered_remove(list,i);return .None}}
     return .Missing
 }
+
+// Whether x lets somebody in at now: asked before an account is made for it.
+invite_live :: proc(x:Invite,now:i64) -> bool {return x.expires>now && (x.max_uses==0 || x.uses<x.max_uses)}
 
 @(private)
 invite_use :: proc(list:^[dynamic]Invite,hash:[32]u8,now:i64) -> (kai.Role,Error) {

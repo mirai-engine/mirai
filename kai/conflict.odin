@@ -2,8 +2,8 @@ package kai
 
 import "core:slice"
 import "core:strings"
-import "mirai:std/diff"
-import "mirai:store"
+import "kai:std/diff"
+import "kai:store"
 
 // A conflict is a value, never a state that blocks work: the terms of a merge
 // that did not resolve, alternating side0, base0, side1, base1, ..., side_n,

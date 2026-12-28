@@ -5,8 +5,8 @@ import "core:crypto"
 import "core:os"
 import "core:strings"
 import "core:time"
-import "mirai:std/base"
-import "mirai:store"
+import "kai:std/base"
+import "kai:store"
 
 // What a machine is to Kai, in its store: the device's Ed25519 seed in an
 // owner-only file at the root of the store, made the first time it is asked,
@@ -32,24 +32,10 @@ default_server :: proc(allocator:=context.temp_allocator) -> string {
     return e==nil?copied:""
 }
 
-// The store of the machine, where a command names none with --store: Mirai's,
-// or for the kai of its own the folder store of KAI_HOME, ~/.kai unless it is
-// set. "": the system says no home folder.
-store_root :: proc(allocator:=context.allocator) -> string {
-    when IN_MIRAI {
-        return store.default_root(allocator)
-    } else {
-        home,set:=os.lookup_env("KAI_HOME",context.temp_allocator)
-        if !set || home=="" {
-            user,e:=os.user_home_dir(context.temp_allocator)
-            if e!=nil || user=="" {return ""}
-            home=strings.concatenate({user,"/.kai"},context.temp_allocator)
-        }
-        path,_:=strings.replace_all(home,"\\","/",context.temp_allocator)
-        made,e:=strings.concatenate({strings.trim_right(path,"/"),"/store"},allocator)
-        return e==nil?made:""
-    }
-}
+// The store of the machine, where a command names none with --store: the one
+// Mirai and the kai of its own share (store.default_root). "": the system says
+// no home folder.
+store_root :: proc(allocator:=context.allocator) -> string {return store.default_root(allocator)}
 
 // A few short texts this machine keeps for itself under a MACHINE_NAMESPACE
 // ref, committed: its profile.

@@ -1,7 +1,7 @@
 package authority
 
 import "base:runtime"
-import "mirai:kai"
+import "kai:kai"
 
 // The devices that send a repository its objects now, in one document: what
 // each sent stays on the server while its upload is renewed, before any ref

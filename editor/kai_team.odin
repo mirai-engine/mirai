@@ -198,8 +198,8 @@ kai_team_open :: proc(s:^Session,retry:=false) {
     }
     t.machine.why=""
     if remote.machine_open(&t.machine,&s.store)!=.None {
-        t.why_length=copy(t.why[:],t.machine.why)
-        notify(s,fmt.tprintf("Kai: %s",t.machine.why))
+        t.why_length=copy(t.why[:],ka.said(t.machine.why))
+        notify(s,fmt.tprintf("Kai: %s",ka.said(t.machine.why)))
         return
     }
     t.status,t.why_length=.Open,0

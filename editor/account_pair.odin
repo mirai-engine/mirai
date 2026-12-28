@@ -5,6 +5,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/client"
@@ -88,7 +89,7 @@ account_pair_run :: proc(p:^Account_Pairing) {
     if p.error=remote.machine_open(&m,p.store);p.error==.None {
         p.error=client.pair(&m,base.text_get(p.server[:]),base.text_get(p.device[:]),account_pair_show,p,&p.cancel)
     }
-    if p.error!=.None {p.why_length=kai_text_put(p.why[:],m.why!=""?m.why:vcs.error_text(p.error))}
+    if p.error!=.None {p.why_length=kai_text_put(p.why[:],ka.machine_said(&m,p.error))}
     if m.store!=nil {remote.machine_close(&m)}
 }
 

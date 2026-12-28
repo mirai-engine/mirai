@@ -3,14 +3,13 @@ package remote
 import "base:runtime"
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:kai"
-import "mirai:std/subprocess"
-import "mirai:store"
+import "kai:kai"
+import "kai:std/subprocess"
+import "kai:store"
 
 // A server with a bucket keeps what is published there too, in packs, and says
 // where: a large download reads its chunks from the bucket by ranges, many of
@@ -19,19 +18,23 @@ import "mirai:store"
 // and what the bucket does not give, or gives wrong, the server sends.
 
 RANGE_STREAMS :: 8     // ranges read at once
-RANGE_SLACK :: 2<<20   // bytes between two chunks of a pack read through rather than asked apart
-RANGE_MOST :: 16<<20   // of one read, unless one chunk is larger
 RANGE_SECONDS :: 120   // one read has this long
+
+// What an extension of the server gives (hub.Extension) rather than a repository:
+// the messages that ask it for chunks, and what each request says before their addresses.
+Door :: struct {
+    get,packed:kai.Msg,
+    head:[]u8,
+}
 
 @(private)
 Range_Job :: struct {
     url:string,
-    read:kai.Span_Read,
-    chunks:[]Range_Chunk, // those it covers, by offset
+    offset:i64,
+    size:int,
+    parts:[]kai.Packed_Part, // index is of asked
+    asked:[]store.Hash,
 }
-
-@(private)
-Range_Chunk :: struct {pack:int,offset,size:i64,address:store.Hash}
 
 @(private)
 Range_Pass :: struct {
@@ -45,77 +48,93 @@ Range_Pass :: struct {
 
 // Brings those of addresses the server's bucket has into s. What it did not
 // bring is the caller's to ask of the server, as when it fails.
-@(private)
-packed_get :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.Hash) -> kai.Error {
+packed_get :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.Hash,door:^Door=nil) -> kai.Error {
     for at:=0;at<len(addresses) && !l.unpacked;at+=kai.WANT_MAX {
         // Asked a part at a time, a URL is read soon after it is signed.
         asked:=addresses[at:min(len(addresses),at+kai.WANT_MAX)]
-        w:=body_make(repo)
+        w:=door!=nil?door_body(door):body_make(repo)
         kai.addresses_write(&w,asked)
-        answer:=send(l,.Packed,&w) or_return
-        jobs,e:=packed_jobs(answer,asked)
-        if e==.Corrupt {return session_fail(l,e)}
-        if e!=.None {return e}
+        answer:=send(l,door!=nil?door.packed:.Packed,&w) or_return
+        jobs,ok:=packed_jobs(answer,asked)
+        if !ok {return session_fail(l,.Corrupt)}
         // A server with none of the first has none of the rest, or not yet.
         if len(jobs)==0 {
             l.unpacked=true
             break
         }
-        p:=Range_Pass{l=l,s=s,jobs=jobs}
-        c:=runtime.default_context()
-        c.allocator,c.logger=l.allocator,context.logger
-        for _ in 0..<min(RANGE_STREAMS,len(jobs))-1 {
-            sync.wait_group_add(&p.done,1)
-            started:=thread.create_and_start_with_poly_data(&p,proc(p:^Range_Pass) {
-                defer kai.thread_end()
-                defer sync.wait_group_done(&p.done)
-                packed_run(p)
-            },c,self_cleanup=true)
-            if started==nil {sync.wait_group_done(&p.done)}
-        }
-        packed_run(&p)
-        sync.wait_group_wait(&p.done)
+        failed:=ranges_run(l,s,jobs)
         if l.cancel!=nil && sync.atomic_load(l.cancel) {return .Unreachable}
-        l.unpacked=sync.atomic_load(&p.failed)
+        l.unpacked=failed
     }
     return .None
 }
 
-// The reads an answer to Packed comes to, each URL and range checked, in the
-// temp allocator.
 @(private)
-packed_jobs :: proc(answer:[]u8,asked:[]store.Hash) -> (jobs:[]Range_Job,error:kai.Error) {
+door_body :: proc(door:^Door) -> kai.Writer {
+    w:=kai.writer_make(context.temp_allocator)
+    kai.write_bytes(&w,door.head)
+    return w
+}
+
+// Brings the chunks at addresses that a door gives into s; lacking: those it does not
+// have. With none it is asked for what it gives of itself.
+door_get :: proc(l:^Session,s:^store.Store,door:^Door,addresses:[]store.Hash,lacking:^[dynamic]store.Hash) -> kai.Error {
+    if len(addresses)==0 {
+        w:=door_body(door)
+        kai.addresses_write(&w,nil)
+        id:=ask(l,door.get,w.data[:]) or_return
+        _=answer_wait(l,id,{s=s}) or_return
+        return .None
+    }
+    progress_start(l,len(addresses))
+    packed_get(l,s,{},addresses,door) or_return
+    left:=make([dynamic]store.Hash,context.temp_allocator)
+    for a in addresses {if !store.chunk_here(s,a) {append(&left,a)}}
+    return get(l,s,{},left[:],lacking,door=door)
+}
+
+// Reads all of jobs into s, several at once. failed: one did not read, or was not kept.
+@(private)
+ranges_run :: proc(l:^Session,s:^store.Store,jobs:[]Range_Job) -> (failed:bool) {
+    p:=Range_Pass{l=l,s=s,jobs=jobs}
+    c:=runtime.default_context()
+    c.allocator,c.logger=l.allocator,context.logger
+    for _ in 0..<min(RANGE_STREAMS,len(jobs))-1 {
+        sync.wait_group_add(&p.done,1)
+        started:=thread.create_and_start_with_poly_data(&p,proc(p:^Range_Pass) {
+            defer kai.thread_end()
+            defer sync.wait_group_done(&p.done)
+            packed_run(p)
+        },c,self_cleanup=true)
+        if started==nil {sync.wait_group_done(&p.done)}
+    }
+    packed_run(&p)
+    sync.wait_group_wait(&p.done)
+    return sync.atomic_load(&p.failed)
+}
+
+// The reads an answer to Packed comes to, each checked, in the temp allocator.
+@(private)
+packed_jobs :: proc(answer:[]u8,asked:[]store.Hash) -> (jobs:[]Range_Job,ok:bool) {
     r:=kai.Reader{data=answer}
-    packs,count:=int(kai.read_value(&r,u16le)),int(kai.read_value(&r,u16le))
-    if r.short || packs>len(asked) || count>len(asked) || (packs==0)!=(count==0) {return nil,.Corrupt}
-    urls:=make([]string,packs,context.temp_allocator)
-    chunks:=make([]Range_Chunk,count,context.temp_allocator)
+    count:=int(kai.read_value(&r,u16le))
+    if r.short || count>len(asked) {return}
+    jobs=make([]Range_Job,count,context.temp_allocator)
     seen:=make([]bool,len(asked),context.temp_allocator)
-    for &url in urls {
-        url=strings.clone(kai.read_sized(&r),context.temp_allocator)
-        if !url_reads(url) {return nil,.Corrupt}
-    }
-    for &c in chunks {
-        x:=kai.read_value(&r,kai.Packed_Chunk)
-        if r.short || int(x.index)>=len(asked) || seen[x.index] || int(x.pack)>=packs || x.size==0 || x.size>store.CHUNK_MAX {
-            return nil,.Corrupt
+    for &job in jobs {
+        job={url=strings.clone(kai.read_sized(&r),context.temp_allocator),offset=i64(kai.read_value(&r,u32le)),
+             size=int(kai.read_value(&r,u32le)),asked=asked}
+        parts:=int(kai.read_value(&r,u16le))
+        if r.short || !url_reads(job.url) || job.size<=0 || job.size>max(kai.PACKED_READ,store.CHUNK_MAX) || parts==0 || parts>len(asked) {return}
+        job.parts=make([]kai.Packed_Part,parts,context.temp_allocator)
+        for &x in job.parts {
+            x=kai.read_value(&r,kai.Packed_Part)
+            if r.short || int(x.index)>=len(asked) || seen[x.index] || x.stored==0 || x.stored>store.CHUNK_MAX ||
+               x.raw==0 || x.raw>store.CHUNK_MAX || int(x.at)+int(x.stored)>job.size {return}
+            seen[x.index]=true
         }
-        seen[x.index]=true
-        c={int(x.pack),i64(x.offset),i64(x.size),asked[x.index]}
     }
-    if r.short || r.at!=len(answer) {return nil,.Corrupt}
-    slice.sort_by(chunks,proc(a,b:Range_Chunk) -> bool {return a.pack!=b.pack?a.pack<b.pack:a.offset<b.offset})
-    out:=make([dynamic]Range_Job,context.temp_allocator)
-    reads:=make([dynamic]kai.Span_Read,context.temp_allocator)
-    for first:=0;first<len(chunks); {
-        end:=first
-        spans:=make([dynamic][2]i64,context.temp_allocator)
-        for ;end<len(chunks) && chunks[end].pack==chunks[first].pack;end+=1 {append(&spans,[2]i64{chunks[end].offset,chunks[end].size})}
-        if e:=kai.reads_merge(spans[:],RANGE_SLACK,RANGE_MOST,&reads);e!=.None {return nil,e==.Invalid_Argument?.Corrupt:e}
-        for read in reads {append(&out,Range_Job{urls[chunks[first].pack],read,chunks[first+read.first:][:read.count]})}
-        first=end
-    }
-    return out[:],.None
+    return jobs,r.at==len(answer)
 }
 
 // Whether url is one a download reads: HTTPS, or this machine's own loopback,
@@ -133,24 +152,31 @@ url_reads :: proc(url:string) -> bool {
 packed_run :: proc(p:^Range_Pass) {
     l:=p.l
     buffer:=make([dynamic]u8,l.allocator)
-    defer delete(buffer)
+    raw,me:=make([]u8,store.CHUNK_MAX,l.allocator)
+    defer {delete(buffer);delete(raw,l.allocator)}
+    if me!=nil {sync.atomic_store(&p.failed,true)}
     for !sync.atomic_load(&p.failed) {
         if l.cancel!=nil && sync.atomic_load(l.cancel) {return}
         k:=sync.atomic_add(&p.next,1)
         if k>=len(p.jobs) {return}
-        job:=&p.jobs[k]
-        whole:=resize(&buffer,int(job.read.size))==nil && range_read(job.url,job.read.offset,buffer[:],l.cancel)
-        for x in job.chunks {
-            if !whole {break}
-            bytes:=buffer[x.offset-job.read.offset:][:x.size]
-            whole=store.address_of_bytes(bytes)==x.address && store.chunk_put(p.s,x.address,bytes)==.None
-            if whole && l.progress!=nil {
-                sync.atomic_add(&l.progress.chunks,1)
-                sync.atomic_add(&l.progress.bytes,x.size)
-            }
-        }
-        if !whole {sync.atomic_store(&p.failed,true)}
+        if !range_take(p,&p.jobs[k],&buffer,raw) {sync.atomic_store(&p.failed,true)}
     }
+}
+
+// Reads one range and keeps its chunks, each checked against its address.
+@(private)
+range_take :: proc(p:^Range_Pass,job:^Range_Job,buffer:^[dynamic]u8,raw:[]u8) -> bool {
+    if resize(buffer,job.size)!=nil || !range_read(job.url,job.offset,buffer[:],p.l.cancel) {return false}
+    into,e:=store.receive_begin(p.s)
+    if e!=.None {return false}
+    for x in job.parts {
+        if e=store.receive_chunk(&into,job.asked[x.index],x.codec,buffer[x.at:][:x.stored],raw[:x.raw]);e!=.None {break}
+        if p.l.progress!=nil {
+            sync.atomic_add(&p.l.progress.chunks,1)
+            sync.atomic_add(&p.l.progress.bytes,i64(x.raw))
+        }
+    }
+    return store.receive_end(&into)==.None && e==.None
 }
 
 // Fills out with the bytes of url from offset on, with the system's curl, which

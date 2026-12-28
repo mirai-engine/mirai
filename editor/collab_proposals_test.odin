@@ -899,7 +899,7 @@ merged_source :: proc(t:^testing.T) {testing.expect(t,a>1 && b==2)}
     testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
     testing.expect_value(t,remote.machine_profile_set(&writer,"Ben","Desk"),vcs.Error.None)
     server:=kai_server_text(&sv)
-    if !testing.expect_value(t,remote.machine_login(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
     team,oe:=remote.machine_team_create(&admin,"studio","studio")
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:=vcs.random_id(vcs.Repo_Id)

@@ -439,14 +439,15 @@ Numbered layers; a package only imports lower layers.
   `place`, the only way to teleport) and world queries (`World_Queries`).
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
-  local project links and the wire to the server (`kai/30`, where each connection
+  local project links and the wire to the server (`kai/31`, where each connection
   is a stream of `transport`). Its formats and what later versions owe to them
-  are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready for a repository of its own: `store`,
-  `std/diff`, `transport`, `kai`, `kai/*` and `tools/kai` import only each other, `std/base`,
-  `std/blake3`, `std/jobs`, `std/subprocess`, `std/compressor/data`, `third_party/sqlite` and
-  `core:`, never anything else of Mirai (`kai_imports_stay_engine_agnostic` enforces it). Mirai
-  enters by three tables of procedures: `client.Host`, `hub.Extension` and `cli.Setup`. Only
-  `online`, `cook/*`, `editor` and the tools import Kai. Game code never reaches it.
+  are in [KAI_FORMAT.md](KAI_FORMAT.md). `kai`, `kai/*`, `store` and `transport` are a copy of
+  [mirai-engine/kai](https://github.com/mirai-engine/kai) at the commit `kai.lock` names, made by
+  `scripts/sync_kai.py`. They import only each other, `std/base`, `std/blake3`, `std/diff`,
+  `std/jobs`, `std/subprocess`, `std/compressor/data` and `core:`, through the collection `kai:`,
+  which here is the root of the engine as `mirai:` is. Mirai enters by three tables of procedures:
+  `client.Host`, `hub.Extension` and `cli.Setup`. Only `online`, `cook/*`, `editor` and the tools
+  import Kai. Game code never reaches it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
   while nobody else wrote them (users, teams, repositories, catalog, grants, invites, branches moved
   by compare and swap, device heads, file locks and the builds of commits), over a `Backing`.
@@ -461,12 +462,13 @@ Numbered layers; a package only imports lower layers.
   machine's store. A `Host` adds what the program knows of its projects (their title and manifest,
   drivers, fields in conflict, what keeps one from being published); with none it is any folder.
 - **7** `kai/hub`: the Kai server, the authority for users and teams: `kai/authority` over a folder
-  of documents, one store per repository and one per team cache, the introductions and the sweep.
-  [Sealed MPAK files](../kai/hub/packs.odin) on Cloudflare R2, via S3 SigV4, serve large downloads
-  and support trailer-only index recovery on a blank node. It has no service of the game platform: a
-  `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
-- **8** `kai/cli`: the command line of Kai over `kai/client` and `kai/hub`, for `tools/kai` and
-  `mirai kai`.
+  of documents, one store per repository, per team cache and per account that publishes, the
+  introductions and the sweep. The bytes repositories and releases hold are in one
+  [pool](../kai/hub/pool.odin), each chunk once; any S3 bucket can keep them, in
+  [packs](../kai/hub/packs.odin) large downloads read directly. It has no service of the game
+  platform: a `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
+- **8** `kai/cli`: the command line of Kai over `kai/client` and `kai/hub`, for `mirai kai`
+  and the standalone `kai`.
 - **7** `online`: Mirai's game platform as a client of a Kai server: friends, releases and match
   leases of the users of Kai. It imports `kai/*`, `net`, `transport`, `store` and `core:`.
 - **8** `online/service`: its services, as an extension of `kai/hub`. Embedded SQLite
@@ -475,9 +477,9 @@ Numbered layers; a package only imports lower layers.
   [Play service](../online/service/play.odin) is an endpoint of `transport` with a port of its own,
   which introduces the host of a match to the guests it admitted and never relays. The read-only
   Play HTTP API returns the same join code as the host. The
-  [object store](../online/service/object_store.odin) keeps releases locally or on R2, whose
-  downloads get HTTP 307 to a presigned GET after an access check. Authority documents and SQLite
-  need their own consistent checkpoint.
+  [files of a release](../online/service/releases.odin) are a folder as a commit of Kai has them,
+  in the store of its account. Authority
+  documents and SQLite need their own consistent checkpoint.
 - **7** `kai/cache` (package `kai_cache`): the client of a team's build cache, keys to outputs,
   as a member or a token's bearer. After a local miss it tries authorized producers over LAN,
   then opt-in WAN, then the hosted DDC. It checks peer object integrity and rejects
@@ -534,8 +536,6 @@ Numbered layers; a package only imports lower layers.
   [first-party plugins](../.agents/skills/mirai-plugins/references/plugins.md#first-party-plugins)
   says what each one does.
 - **no layer** `tools/mirai`: the `mirai` CLI; `mirai --help` lists its commands.
-- **no layer** `tools/kai`: the standalone `kai`, client and server over any folder
-  ([standalone kai](../.agents/skills/mirai-kai/references/model.md#the-standalone-kai)).
 - **no layer** `tools/hub`: `mirai-hub`, the headless server with the services of `online/service`.
   It links SQLite statically; the ARM64 cross-build uses musl. Build natively on x86-64 for OVH
   ([deployment](../.agents/skills/mirai-kai/references/server.md#deployment)).

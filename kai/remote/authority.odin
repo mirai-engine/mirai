@@ -3,8 +3,8 @@ package remote
 import "base:runtime"
 import "core:slice"
 import "core:strings"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 Account :: struct {user:authority.User_Public,teams:[]kai.Team_Id,repos:[]kai.Repo_Id}
 Redemption :: struct #packed {scope:authority.Invite_Scope,role:kai.Role}

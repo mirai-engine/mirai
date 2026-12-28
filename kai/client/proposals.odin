@@ -1,9 +1,9 @@
 package client
 
 import "core:fmt"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 Proposal_Action :: enum {Show,New,Submit,Checkout,Comment,Review,Merge,Close}
 Proposal_Request :: struct {
@@ -69,6 +69,19 @@ proposal :: proc(p:^Project,t:^remote.Machine,q:Proposal_Request) -> (doc:author
         }
     case .New,.Submit:
         head:vcs.Revision
+        if q.action==.Submit {
+            // Before what it sends: a proposal that takes no solution, or a solution it has not.
+            held,e:=remote.proposal_read(&se,repo,n)
+            if e!=.None {return {},remote.machine_said(t,&se,e)}
+            if held.status!=.Open {
+                t.why=fmt.tprintf("proposal #%d is not open: a merged or closed one takes no solution",n)
+                return {},.Invalid_Argument
+            }
+            if int(id)>len(held.solutions) {
+                t.why=fmt.tprintf("there is no solution #%d/%d",n,id)
+                return {},.Missing
+            }
+        }
         if q.action==.Submit || q.submit {head=proposal_upload(p,t,&se,l) or_return}
         if q.action==.New {
             doc,error=remote.proposal_create(&se,repo,q.message,q.body,q.target==""?vcs.BRANCH_DEFAULT:q.target)
@@ -77,7 +90,7 @@ proposal :: proc(p:^Project,t:^remote.Machine,q:Proposal_Request) -> (doc:author
         }
         doc,error=remote.proposal_submit(&se,repo,n,id,head,q.message)
         if error!=.None && q.action==.New {
-            t.why=fmt.tprintf("opened #%d, but the solution failed (%s). Retry with "+vcs.PROGRAM+" proposal submit %d",n,remote.session_why(&se,error),n)
+            t.why=fmt.tprintf("opened #%d, but the solution failed (%s). Retry with kai proposal submit %d",n,remote.session_why(&se,error),n)
             return {},error
         }
     case .Comment: doc,error=remote.proposal_comment(&se,repo,n,id,q.message,q.path,q.line)

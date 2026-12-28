@@ -5,8 +5,8 @@ import "core:net"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
+import "kai:kai"
+import "kai:kai/authority"
 
 HTTP_Event :: enum {refs,locks,proposals}
 

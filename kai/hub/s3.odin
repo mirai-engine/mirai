@@ -2,7 +2,6 @@ package hub
 
 import "core:crypto/hmac"
 import "core:crypto/sha2"
-import "core:encoding/xml"
 import "core:fmt"
 import "core:mem"
 import "core:net"
@@ -10,9 +9,9 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
-import "mirai:std/base"
-import "mirai:kai"
-import "mirai:std/subprocess"
+import "kai:std/base"
+import "kai:kai"
+import "kai:std/subprocess"
 
 // Strings live as long as the server, like the other Server_Options.
 S3_Config :: struct {
@@ -68,7 +67,7 @@ s3_host :: proc(endpoint:string) -> string {
 s3_init :: proc(c:^S3_Client,cfg:S3_Config) -> bool {
     v:=cfg
     if v.region=="" {v.region="auto"}
-    if v.prefix=="" {v.prefix="mirai"}
+    if v.prefix=="" {v.prefix="kai"}
     if v.presign_seconds==0 {v.presign_seconds=300}
     if v.public_endpoint=="" {v.public_endpoint=v.endpoint}
     if s3_host(v.endpoint)=="" || s3_host(v.public_endpoint)=="" ||
@@ -115,8 +114,8 @@ s3_sha :: proc(bytes:[]u8) -> string {
     return id_text(digest)
 }
 
-// Canonical headers are also the source of the wire headers. Range is signed
-// on hub reads and deliberately left to the downloader on presigned GETs.
+// Canonical headers are also the source of the wire headers. A range is signed
+// too, so a presigned URL opens the bytes it was made for and no others.
 @(private)
 s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
                 expires:i64=0) -> (headers,authorization:string) {
@@ -129,17 +128,15 @@ s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
         headers=fmt.tprintf("%sif-none-match:*\n",headers)
         signed="host;if-none-match"
     }
+    if span!="" {
+        headers=fmt.tprintf("%srange:%s\n",headers,span)
+        signed="host;range"
+    }
     if expires>0 {
         params=fmt.tprintf("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=%s"+
             "&X-Amz-Date=%s&X-Amz-Expires=%d&X-Amz-SignedHeaders=%s",
             s3_escape(credential),date,expires,s3_escape(signed))
-        // Lowercase response overrides sort after all X-Amz parameters.
-        if query!="" {params=fmt.tprintf("%s&%s",params,query)}
     } else {
-        if span!="" {
-            headers=fmt.tprintf("%srange:%s\n",headers,span)
-            signed="host;range"
-        }
         headers=fmt.tprintf("%sx-amz-content-sha256:%s\nx-amz-date:%s\n",headers,payload,date)
         signed=fmt.tprintf("%s;x-amz-content-sha256;x-amz-date",signed)
     }
@@ -157,30 +154,31 @@ s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
                                credential,signed,id_text(mac))
 }
 
+// A URL that reads size bytes of key from offset on, or all of it (size 0), for
+// the seconds of c.cfg. Whoever uses it asks for that very range.
 @(private)
-s3_presign :: proc(c:^S3_Client,method,key:string,expires:i64,filename:="",
-                       allocator:=context.temp_allocator) ->
+s3_presign :: proc(c:^S3_Client,key:string,offset:i64=0,size:i64=0,allocator:=context.temp_allocator) ->
     (url:string,error:kai.Error) {
     v:=c.cfg
-    seconds:=expires==0?v.presign_seconds:expires
-    if !s3_valid_key(key) || seconds<1 || seconds>604800 {return "",.Invalid_Argument}
+    if !s3_valid_key(key) || offset<0 || size<0 {return "",.Invalid_Argument}
     path:=fmt.tprintf("/%s/%s",v.bucket,key)
-    override:=""
-    if filename!="" {
-        safe:[255]u8
-        if len(filename)>len(safe) {return "",.Invalid_Argument}
-        for b,i in transmute([]u8)filename {
-            valid:=b>='a' && b<='z' || b>='A' && b<='Z' || b>='0' && b<='9' ||
-                   b=='-' || b=='_' || b=='.' && i>0
-            safe[i]=valid?b:'_'
-        }
-        value:=fmt.tprintf(`attachment; filename="%s"`,string(safe[:len(filename)]))
-        override=fmt.tprintf("response-content-disposition=%s",s3_escape(value))
-    }
-    _,query:=s3_sign(v,method,s3_host(v.public_endpoint),path,override,s3_date(time.now()),
-                     "UNSIGNED-PAYLOAD","",seconds)
+    span:=size>0?fmt.tprintf("bytes=%d-%d",offset,offset+size-1):""
+    _,query:=s3_sign(v,"GET",s3_host(v.public_endpoint),path,"",s3_date(time.now()),
+                     "UNSIGNED-PAYLOAD",span,v.presign_seconds)
     cloned,e:=strings.clone(fmt.tprintf("%s%s?%s",v.public_endpoint,path,query),allocator)
     return cloned,e==nil?.None:.Out_Of_Memory
+}
+
+// Writes and reads back a small object, so that a bucket that is not there, a
+// key without the right or a clock that is off is known before anything needs it.
+@(private)
+s3_ready :: proc(c:^S3_Client) -> kai.Error {
+    key:=fmt.tprintf("%s/ready",c.cfg.prefix)
+    text:="kai"
+    pack_upload(c,key,transmute([]u8)text) or_return
+    back:[3]u8
+    _=s3_request(c,"GET",key,0,back[:]) or_return
+    return string(back[:])==text?.None:.Corrupt
 }
 
 @(private)
@@ -352,8 +350,6 @@ http_send :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
 hub_curl_env :: proc(env:[]string) -> []string {
     kept:=0
     for variable in env {
-        GOOGLE :: "KAI_GOOGLE_"
-        if len(variable)>=len(GOOGLE) && strings.equal_fold(variable[:len(GOOGLE)],GOOGLE) {continue}
         if len(variable)>=len(kai.ENV) && strings.equal_fold(variable[:len(kai.ENV)],kai.ENV) {continue}
         env[kept]=variable
         kept+=1
@@ -478,83 +474,12 @@ s3_request :: proc(c:^S3_Client,method,key:string,offset:i64=-1,out:[]u8=nil,
 }
 
 @(private)
-S3_Item :: struct {key:string,size,modified:i64}
-
-@(private)
-s3_xml :: proc(doc:^xml.Document,parent:xml.Element_ID,name:string) -> string {
-    id,ok:=xml.find_child_by_ident(doc,parent,name)
-    if !ok || len(doc.elements[id].value)!=1 {return ""}
-    value,_:=doc.elements[id].value[0].(string)
-    return value
-}
-
-// Only retained keys and the continuation token survive reuse of the page buffer.
-@(private)
-s3_list :: proc(c:^S3_Client,prefix:string,suffix:="") ->
-    (items:[dynamic]S3_Item,error:kai.Error) {
-    if !strings.has_suffix(prefix,"/") || !s3_valid_key(prefix[:len(prefix)-1]) {
-        return nil,.Invalid_Argument
+object_stat :: proc(path:string) -> (size:i64,error:kai.Error) {
+    info,e:=os.lstat(path,context.temp_allocator)
+    if e==nil {
+        if info.type!=.Regular {return 0,.Io}
+        return info.size,.None
     }
-    buf,e:=make([]u8,4<<20,context.allocator)
-    if e!=nil {return nil,.Out_Of_Memory}
-    defer delete(buf)
-    items=make([dynamic]S3_Item,context.temp_allocator)
-    token:string
-    seen:=make(map[string]bool,context.temp_allocator)
-    for {
-        query:=fmt.tprintf("list-type=2&prefix=%s",s3_escape(prefix))
-        if token!="" {query=fmt.tprintf("continuation-token=%s&%s",s3_escape(token),query)}
-        n:=s3_request(c,"GET","",out=buf,query=query) or_return
-        doc,xe:=xml.parse_bytes(buf[:n],{flags={.Input_May_Be_Modified,.Trim_Whitespace}},
-                                error_handler=nil)
-        defer xml.destroy(doc)
-        if xe!=.None {return nil,.Corrupt}
-        if len(doc.elements)==0 || doc.elements[0].ident!="ListBucketResult" {return nil,.Corrupt}
-        for child in doc.elements[0].value {
-            id,ok:=child.(xml.Element_ID)
-            if !ok || doc.elements[id].ident!="Contents" {continue}
-            key:=s3_xml(doc,id,"Key")
-            if !strings.has_prefix(key,prefix) {return nil,.Corrupt}
-            if !strings.has_suffix(key,suffix) {continue}
-            size,valid:=strconv.parse_i64(s3_xml(doc,id,"Size"),10)
-            stamp:=s3_xml(doc,id,"LastModified")
-            when_written,used:=time.iso8601_to_time_utc(stamp)
-            if !s3_valid_key(key) ||
-               !valid || size<0 || used!=len(stamp) || used==0 {return nil,.Corrupt}
-            name,me:=strings.clone(key,context.temp_allocator)
-            if me!=nil {return nil,.Out_Of_Memory}
-            item:=S3_Item{name,size,time.to_unix_seconds(when_written)}
-            if _,ae:=append(&items,item);ae!=nil {return nil,.Out_Of_Memory}
-        }
-        switch s3_xml(doc,0,"IsTruncated") {
-        case "false": return
-        case "true":
-            next:=s3_xml(doc,0,"NextContinuationToken")
-            if next=="" || len(next)>4096 || seen[next] {return nil,.Corrupt}
-            copy_token,te:=strings.clone(next,context.temp_allocator)
-            if te!=nil {return nil,.Out_Of_Memory}
-            token=copy_token
-            if _,me:=map_insert(&seen,token,true);me!=nil {return nil,.Out_Of_Memory}
-        case: return nil,.Corrupt
-        }
-    }
-}
-
-@(private)
-s3_bytes :: proc(c:^S3_Client,space:string) -> (bytes:i64,error:kai.Error) {
-    objects:=s3_list(c,fmt.tprintf("%s/%s/",c.cfg.prefix,space)) or_return
-    for item in objects {
-        if item.size>max(i64)-bytes {return 0,.Too_Large}
-        bytes+=item.size
-    }
-    return
-}
-
-S3_Usage :: struct {releases,repos,ddc:i64}
-
-s3_usage :: proc(c:^S3_Client) -> (usage:S3_Usage,error:kai.Error) {
-    usage.releases=s3_bytes(c,"releases") or_return
-    usage.repos=s3_bytes(c,"repos") or_return
-    usage.ddc=s3_bytes(c,"ddc") or_return
-    return
+    if code,ok:=e.(os.General_Error);ok && code==.Not_Exist {return 0,.Missing}
+    return 0,.Io
 }

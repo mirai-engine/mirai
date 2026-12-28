@@ -1,8 +1,8 @@
 package remote
 
 import "core:mem"
-import "mirai:kai"
-import "mirai:transport"
+import "kai:kai"
+import "kai:transport"
 
 // What a machine asks of a server about the live sessions of its editor
 // (kai/hub/sessions.odin): who hosts one, on which node, and who meets whom.

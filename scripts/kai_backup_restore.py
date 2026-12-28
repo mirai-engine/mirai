@@ -339,7 +339,7 @@ def restore(args):
         stage.rename(dest)
         if args.verify_bin:
             command = [str(args.verify_bin)]
-            if not Path(args.verify_bin).name.startswith(("mirai-hub", "mirai-kai")):
+            if not Path(args.verify_bin).name.startswith(("mirai-hub", "kai")):
                 command.append("kai")
             try:
                 subprocess.run([*command, "serve", "--verify", "--root", str(dest)], check=True)

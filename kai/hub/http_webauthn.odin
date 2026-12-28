@@ -12,7 +12,7 @@ import "core:encoding/endian"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
-import "mirai:kai/authority"
+import "kai:kai/authority"
 
 @(private)
 web_sha :: proc(data:[]u8) -> (digest:[32]u8) {

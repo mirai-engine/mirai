@@ -6,10 +6,10 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
-import "mirai:store"
-import vcs "mirai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
+import "kai:store"
+import vcs "kai:kai"
 
 // What this device keeps of its commits on the server before they are
 // pushed: a head for each line of work no branch holds yet, of whatever
@@ -302,7 +302,7 @@ heads_retire :: proc(p:^Project,t:^remote.Machine,text:string,cancel:^bool=nil) 
         if text=="all"?h.abandoned:len(lower)>=COMMIT_TEXT_MIN && (strings.has_prefix(h.commit,lower) || strings.has_prefix(lower,h.commit) || strings.has_prefix(hex(h.revision[:]),lower)) {append(&targets,h.revision)}
     }
     if text!="all" && len(targets)!=1 {
-        t.why=fmt.tprintf("%q names no single head of this device: "+vcs.PROGRAM+" log --backups lists them",text)
+        t.why=fmt.tprintf("%q names no single head of this device: kai log --backups lists them",text)
         return 0,.Invalid_Argument
     }
     if len(targets)==0 {return 0,.None}

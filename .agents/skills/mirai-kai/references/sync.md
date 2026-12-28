@@ -6,7 +6,7 @@ services](server.md#extensions), with endpoints of their own.
 
 ## The connection
 
-- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/30`
+- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/31`
   (`PROTOCOL`): a mismatch fails at once with `Error.Version` ("update Mirai").
 - A `Link` is one socket with its thread, and each `Conn` a stream of it. The connections between
   two machines share one handshake and one rate, none waits for another's losses, and they go on
@@ -154,8 +154,8 @@ The server introduces the ends (`kai/hub/sessions.odin`) and `mirai:net` carries
 - Keys hold the engine and format versions, and the host only in `Native` (`target_key`: arch, OS,
   ABI and compiler flags). Meshes and textures cook to the same format everywhere. GPU block
   encoders may differ in bits; the first write wins.
-- The hub introduces LAN peers first (same observed IP), then WAN if `MIRAI_DDC_WAN=1`.
-  `MIRAI_DDC_METERED=1` or `MIRAI_DDC_NO_SERVE=1` stop serving. Producers must be members with
+- The hub introduces LAN peers first (same observed IP), then WAN if `KAI_DDC_WAN=1`.
+  `KAI_DDC_METERED=1` or `KAI_DDC_NO_SERVE=1` stop serving. Producers must be members with
   writer rights or bear a valid cache-write token.
 
 ## With the server away

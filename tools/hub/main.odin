@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:os"
-import "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:online/service"
 
@@ -13,9 +12,9 @@ main :: proc() {
     args:=os.args[1:]
     if len(args)>0 && args[0]=="kai" {args=args[1:]}
     if len(args)==0 || args[0]!="serve" {
-        fmt.eprintfln("Usage: mirai-hub serve [flags]: as `%s serve --help` lists them",kai.PROGRAM)
+        fmt.eprintfln("Usage: mirai-hub serve [flags]: as `mirai kai serve --help` lists them")
         os.exit(2)
     }
     v:service.Service
-    os.exit(hub.serve_command(args[1:],"",service.extension(&v)))
+    os.exit(hub.serve_command(args[1:],"",service.extension(&v),"mirai kai"))
 }

@@ -7,7 +7,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
-import "mirai:kai"
+import "kai:kai"
 
 PROPOSAL_SOLUTIONS_MAX :: 64
 PROPOSAL_COMMENTS_MAX :: 512

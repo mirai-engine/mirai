@@ -28,9 +28,10 @@ tool_build :: proc(t:^testing.T) -> (tool:Tool,ok:bool) {
     tool.exe,_=filepath.join({out_dir,"api_mirai"+EXE},context.temp_allocator)
     odin,found:=os.lookup_env("MIRAI_ODIN",context.temp_allocator)
     if !found || odin=="" {odin="odin"}
-    collection:=strings.concatenate({"-collection:mirai=",root},context.temp_allocator)
+    mirai:=strings.concatenate({"-collection:mirai=",root},context.temp_allocator)
+    kai:=strings.concatenate({"-collection:kai=",root},context.temp_allocator)
     output:=strings.concatenate({"-out:",tool.exe},context.temp_allocator)
-    state,stdout,stderr,err:=subprocess.exec({working_dir=root,command={odin,"build","tools/mirai",collection,"-ignore-unknown-attributes","-o:minimal",output}},context.temp_allocator)
+    state,stdout,stderr,err:=subprocess.exec({working_dir=root,command={odin,"build","tools/mirai",mirai,kai,"-ignore-unknown-attributes","-o:minimal",output}},context.temp_allocator)
     testing.expectf(t,err==nil && state.exit_code==0,"building tools/mirai failed (%v): %s%s",err,string(stdout),string(stderr))
     return tool,err==nil && state.exit_code==0
 }

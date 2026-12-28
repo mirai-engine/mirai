@@ -5,13 +5,13 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
-import "mirai:std/base"
-import "mirai:store"
+import "kai:std/base"
+import "kai:store"
 
 // What a workspace does not version. Structural rules, in code, hold for
-// every workspace: what Kai keeps of a workspace (STATE_FOLDER), the engine's
-// folder, the folders of another version control, the checkouts its owner
-// names and operating-system litter. The rest is the project's: one list,
+// every workspace: what Kai keeps of a workspace (STATE_FOLDER), the folders of
+// another version control, those its owner names (Ignore.checkouts) and
+// operating-system litter. The rest is the project's: one list,
 // .kaiignore at its root, versioned as any file. A line is a pattern that
 // excludes; nothing takes a path back in.
 //   name      a file or a folder of that name, at any depth
@@ -60,7 +60,6 @@ node_modules/
 __pycache__/
 `
 
-@(private) ENGINE_FOLDER :: ".mirai"
 @(private) VERSION_CONTROL :: [?]string{".git",".hg",".svn",".jj"}
 // *.kai-tmp: a file a checkout cut midway was writing, or took away (files_back).
 @(private) LITTER :: [?]string{".DS_Store","Thumbs.db","desktop.ini","._*","*"+TEMP_SUFFIX}
@@ -78,7 +77,7 @@ Ignore_Rule :: struct {
 Ignore :: struct {
     private_lists:[dynamic]Private_Rules, // disk and checkout rules, evaluated independently
     rules:[dynamic]Ignore_Rule, // their patterns point into the text they were read from
-    checkouts:[]string,         // folders from the root that another version control makes; "" is none
+    checkouts:[]string,         // folders from the root that something else makes on each machine: a checkout of another version control, what a program builds; "" is none
 }
 
 // What a walk left out: a folder once, with a slash at its end, not what it holds.
@@ -121,14 +120,13 @@ ignore_entry :: proc(ig:^Ignore,path:string,folder:bool,lines_alone:=false) -> (
     name:=path[strings.last_index_byte(path,'/')+1:]
     if !lines_alone {
         if path=="" {return "",0,true}
-        if glob(ENGINE_FOLDER,path) {return "what the engine makes on each machine",0,true}
         if glob(STATE_FOLDER,name) {return "what Kai keeps of a workspace",0,true}
         for v in VERSION_CONTROL {
             if glob(v,name) {return "the folder of another version control",0,true}
         }
         if litter(name) {return LITTER_RULE,0,true}
         for c in ig.checkouts {
-            if c!="" && glob(c,path) {return "the checkout of a plugin from git, which git versions",0,true}
+            if c!="" && glob(c,path) {return "a folder something else makes on each machine",0,true}
         }
         if path==PRIVATE_FILE {return}
         // A later negation can make a child public. Always descend into

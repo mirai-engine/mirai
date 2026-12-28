@@ -1540,7 +1540,7 @@ import_path :: proc(g:^Generator,file:^ast.File,alias:string) -> (path:string,fo
             name=full[cut+1:]
         }
         if name!=alias {continue}
-        return full,true
+        return import_canonical(full,context.allocator),true
     }
     return "",false
 }
@@ -3610,7 +3610,7 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
         pkg:=queue[at]
         for file in pkg.files {
             for imp in file.imports {
-                path:=strings.trim(imp.relpath.text,"\"`")
+                path:=import_canonical(strings.trim(imp.relpath.text,"\"`"),context.allocator)
                 if !strings.has_prefix(path,"project:") && !(engine_sources && (strings.has_prefix(path,"mirai:") || strings.has_prefix(path,"plugins:"))) {continue}
                 if next:=test_package(&g,path);next!=nil && !slice.contains(queue[:],next) {append(&queue,next)}
             }

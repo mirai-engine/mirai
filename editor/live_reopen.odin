@@ -5,6 +5,7 @@ import "core:log"
 import "core:mem"
 import "core:sync"
 import "core:time"
+import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:std/base"
@@ -200,7 +201,7 @@ live_reopen_wait :: proc(link:^Collab_Link,se:^remote.Session) -> (list:[]remote
     if !budget(se,started) {return nil,TIMEOUT}
     if e:=remote.watch_repo(se,link.repo);e!=.None {
         if e==.Unauthorized {return nil,REVOKED}
-        return nil,remote.session_why(se,e)
+        return nil,ka.session_why(se,e)
     }
     for !sync.atomic_load(&link.stop) {
         free_all(context.temp_allocator)
@@ -209,19 +210,19 @@ live_reopen_wait :: proc(link:^Collab_Link,se:^remote.Session) -> (list:[]remote
         // host's per-repository grants from guests who aren't admins.
         peers,e:=remote.presence(se,link.repo)
         if e==.Unauthorized {return nil,REVOKED}
-        if e!=.None {return nil,remote.session_why(se,e)}
+        if e!=.None {return nil,ka.session_why(se,e)}
         member:=false
         for p in peers {if p.key==previous.host {member=true;break}}
         if !member {return nil,REVOKED}
         if !budget(se,started) {return nil,TIMEOUT}
         list,e=remote.live_list(se,link.repo)
-        if e!=.None {return nil,remote.session_why(se,e)}
+        if e!=.None {return nil,ka.session_why(se,e)}
         if !budget(se,started) {return nil,TIMEOUT}
         if live_reopened(list,previous) {return list,""}
         for {
             event,e:=remote.event_wait(se,min(se.patience,time.Second),
                 grace=min(se.patience,COLLAB_LINK_GRACE))
-            if e!=.None {return nil,remote.session_why(se,e)}
+            if e!=.None {return nil,ka.session_why(se,e)}
             if !budget(se,started) {return nil,TIMEOUT}
             if event.kind==.None || event.lost || event.kind==.Team ||
                event.kind==.Sessions && event.repo==link.repo {break}

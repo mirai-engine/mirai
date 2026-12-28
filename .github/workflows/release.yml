@@ -43,7 +43,6 @@ jobs:
             exit 1
           fi
           echo "name=mirai-$version-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
-          echo "kai=mirai-kai-$version-linux-arm64" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/setup-mirai
 
@@ -111,25 +110,6 @@ jobs:
           esac
           "$player" --frames 3 --no-gpu
 
-      # The headless Kai node for a small Linux ARM server, cross-built here:
-      # static, with the musl and compiler-rt that mirai build kai pins.
-      - name: Kai node (linux-arm64)
-        if: runner.os == 'Linux'
-        run: |
-          name="${{ steps.package.outputs.kai }}"
-          ./mirai build kai --target linux_arm64
-          mkdir -p "$RUNNER_TEMP/kai/$name"
-          cp bin/mirai-kai-linux-arm64 "$RUNNER_TEMP/kai/$name/mirai-kai"
-          tar -czf "$RUNNER_TEMP/kai/$name.tar.gz" -C "$RUNNER_TEMP/kai" "$name"
-
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: ${{ steps.package.outputs.kai }}
-          path: ${{ runner.temp }}/kai/${{ steps.package.outputs.kai }}.tar.gz
-          compression-level: 0
-          if-no-files-found: error
-
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
@@ -172,7 +152,5 @@ jobs:
           In Kai > Game Release, choose platforms and build or publish. The first portable build downloads Zig and the selected mirai-tools archives automatically. The verified tools are cached for this user across editor versions.
 
           Building native editor libraries needs the system linker: Visual Studio Build Tools with C++ on Windows, clang on Linux, the Xcode Command Line Tools on macOS. `mirai doctor` checks the machine. On macOS open Mirai.app beside bin/. The package is not notarized: `xattr -dr com.apple.quarantine <folder>`.
-
-          `mirai-kai-*-linux-arm64` is the headless Kai server alone, a static executable for a Linux ARM64 server behind a TLS reverse proxy: `mirai-kai serve --root <folder> --join <invite>`.
           EOF
           gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY" --draft --title "Mirai $GITHUB_REF_NAME" --notes-file notes.md

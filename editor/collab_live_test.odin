@@ -708,7 +708,7 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     defer remote.machine_close(&member)
     testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
     testing.expect_value(t,remote.machine_profile_set(&member,"Ben","Desk"),vcs.Error.None)
-    if !testing.expect_value(t,remote.machine_login(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
     team,oe:=remote.machine_team_create(&admin,"studio","studio")
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:vcs.Repo
@@ -1481,7 +1481,7 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
     if !testing.expect_value(t,remote.machine_open(&admin,&host_store),vcs.Error.None) {return}
     defer remote.machine_close(&admin)
     testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
-    if !testing.expect_value(t,remote.machine_login(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
     team,oe:=remote.machine_team_create(&admin,"studio","studio")
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
 

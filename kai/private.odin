@@ -3,7 +3,7 @@ package kai
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
-import "mirai:std/base"
+import "kai:std/base"
 
 PRIVATE_FILE :: ".kaiprivate"
 

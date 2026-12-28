@@ -1,13 +1,10 @@
 package service
 
-import "core:bytes"
 import "core:fmt"
-import "core:mem"
 import "core:os"
-import "core:time"
-import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/hub"
@@ -16,360 +13,455 @@ import "mirai:online"
 import "mirai:std/base"
 import "mirai:store"
 
+// People who publish and play, each with the store of its machine.
+@(private)
+Person :: struct {
+    using l:remote.Session,
+    s:store.Store,
+    user:kai.Principal_Id,
+}
+
+@(private)
+person_open :: proc(t:^testing.T,sv:^Rig,x:^Person,folder,handle:string,loc:=#caller_location) -> bool {
+    e:store.Error
+    x.s,e=store.open(fmt.tprintf("%s/%s",folder,handle))
+    if !testing.expect_value(t,e,store.Error.None,loc) {return false}
+    if !testing.expect_value(t,remote.session_open_guest(&x.l,rig_name(sv)),kai.Error.None,loc) {return false}
+    x.user=rig_join(t,sv,&x.l,handle,loc=loc)
+    return true
+}
+
+@(private)
+person_close :: proc(x:^Person) {
+    remote.session_close(&x.l)
+    store.close(&x.s)
+}
+
+@(private)
+manifest_of :: proc(x:^Person,game,release:u8,visibility:=online.Release_Visibility.Private) -> online.Release_Manifest {
+    return {game_id={0=game},release_id={0=release},publisher=x.user,created_at=i64le(release),visibility=visibility,
+            engine_version={0='1'},net_version=1}
+}
+
+// Publishes a game whose program is content, and the files beside it, for one system.
+@(private)
+publish_game :: proc(t:^testing.T,x:^Person,game,release:u8,content:string,files:[][2]string={},visibility:=online.Release_Visibility.Private,loc:=#caller_location) -> (m:online.Release_Manifest,error:kai.Error) {
+    m=manifest_of(x,game,release,visibility)
+    all:=make([dynamic][2]string,context.temp_allocator)
+    append(&all,[2]string{"a",content})
+    append(&all,..files)
+    online.release_sample(t,&x.s,&m,all[:],loc)
+    testing.expect_value(t,online.release_manifest_sign(&m,&x.identity),kai.Error.None,loc)
+    return m,online.release_publish(&x.l,&x.s,&m)
+}
+
+// Whether l brings every file of m for target into an empty store.
+@(private)
+game_read :: proc(t:^testing.T,l:^remote.Session,folder:string,m:^online.Release_Manifest,want:[][2]string,target:=0,loc:=#caller_location) -> kai.Error {
+    path:=fmt.tprintf("%s/read",folder)
+    os.remove_all(path)
+    s,se:=store.open(path)
+    if !testing.expect_value(t,se,store.Error.None,loc) {return .Io}
+    defer store.close(&s)
+    a:=&m.artifacts[target]
+    online.release_get_chunks(l,&s,m,a.target,nil) or_return
+    files:=make([dynamic]kai.File,context.temp_allocator)
+    kai.tree_files(&s,a.tree,&files,context.temp_allocator) or_return
+    span:=kai.span_make()
+    seen:=make(map[store.Hash]struct{},context.temp_allocator)
+    chunks,names:=make([dynamic]store.Hash,context.temp_allocator),make([dynamic]store.Hash,context.temp_allocator)
+    kai.tree_chunks(&s,&span,a.tree,&seen,&chunks,&names) or_return
+    online.release_get_chunks(l,&s,m,a.target,chunks[:]) or_return
+    testing.expect_value(t,len(files),len(want),loc)
+    for f,i in files {
+        if f.size==0 { // there is nothing of it to bring
+            testing.expect(t,f.address==kai.empty_address() && want[i][1]=="",loc=loc)
+            continue
+        }
+        o,e:=store.object_open(&s,f.address)
+        if !testing.expect_value(t,e,store.Error.None,loc) {continue}
+        defer store.object_close(&o)
+        bytes:=make([]u8,int(f.size),context.temp_allocator)
+        testing.expect_value(t,store.object_read(&o,0,bytes),store.Error.None,loc)
+        testing.expect(t,f.path==want[i][0] && string(bytes)==want[i][1],loc=loc)
+    }
+    return .None
+}
+
+// The bytes the store of an account takes, and those of all of them, once.
+@(private)
+releases_bytes :: proc(sv:^Rig,x:^Person) -> i64 {
+    r,e:=hub.releases_take(sv.server,x.user)
+    if e!=.None {return 0}
+    defer hub.releases_done(sv.server,r)
+    usage,_:=store.usage(r.s)
+    return usage.bytes+usage.lent
+}
+
+// A game is published by an account, read by who may see it, and goes back to an
+// earlier release. What a private release holds is given to nobody else.
 @(test)
-release_pilot :: proc(t:^testing.T) {
+a_game_is_published_and_read :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-release")
     sv:Rig
-    owner:=kai.identity_make()
-    data:=transmute([]u8)hub.rig_noise(kai.FRAME_FILL+27)
-    size:=i64(len(data))
-    digest:=store.address_of_bytes(data)
-    opts:=Options{release_allow=slice.to_dynamic([]kai.Key{owner.key},context.temp_allocator),release_max_bytes=size,
-                         release_quota=size+10}
-    if !rig_start(t,&sv,folder,opts) {return}
-    p,g:remote.Session
+    if !rig_start(t,&sv,folder) {return}
     running:=true
-    defer {
-        remote.session_close(&g)
-        remote.session_close(&p)
-        if running {rig_stop(&sv)}
-    }
-    if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
-    if !testing.expect_value(t,remote.session_open_guest(&g,rig_name(&sv)),kai.Error.None) {return}
-    _,_,alone:=online.release_upload_begin(&p,digest,size)
-    testing.expect(t,alone==.Unauthorized && strings.contains(p.why,"account"),"a device with no account publishes nothing")
-    user:=rig_join(t,&sv,&p,"alice")
-    _,_,denied:=online.release_upload_begin(&g,digest,size)
-    testing.expect_value(t,denied,kai.Error.Unauthorized)
-    _,_,large:=online.release_upload_begin(&p,digest,size+1)
-    testing.expect_value(t,large,kai.Error.No_Space)
-    at,done,e:=online.release_upload_begin(&p,digest,size)
-    if !testing.expectf(t,e==.None && at==0 && !done,"start %v %s",e,p.why) {return}
-    testing.expect_value(t,online.release_upload_chunk(&p,1,data[:5]),kai.Error.Stale)
-    testing.expect_value(t,online.release_upload_chunk(&p,0,data[:13]),kai.Error.None)
-    remote.session_close(&p)
-    if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
-    at,done,e=online.release_upload_begin(&p,digest,size)
-    testing.expectf(t,e==.None && at==13 && !done,"resume %v %d",e,at)
-    m:=online.Release_Manifest{game_id={0=1},release_id={0=1},publisher=user,created_at=1,
-                            net_version=1,visibility=.Public,artifact_count=1}
-    base.text_set(m.engine_version[:],"0.2.0")
-    a:=&m.artifacts[0]
-    a.size,a.digest,a.revision,a.tree=i64le(size),digest,digest,digest
-    base.text_set(a.entry[:],"bin/play")
-    if !testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None) {return}
-    testing.expect_value(t,online.release_commit(&p,&m),kai.Error.Missing)
-    _,absent:=online.release_get(&g,m.game_id)
+    defer if running {rig_stop(&sv)}
+    alice,bob:Person
+    defer {person_close(&alice);person_close(&bob)}
+    if !person_open(t,&sv,&alice,folder,"alice") || !person_open(t,&sv,&bob,folder,"bob") {return}
+    guest:remote.Session
+    defer remote.session_close(&guest)
+    if !testing.expect_value(t,remote.session_open_guest(&guest,rig_name(&sv)),kai.Error.None) {return}
+    program,data:=rig_noise(700_000),rig_noise(30_000)
+    files:=[][2]string{{"a",program},{"data/b.bin",data},{"data/empty",""}}
+    first,e:=publish_game(t,&alice,1,1,program,files[1:],.Public)
+    if !testing.expectf(t,e==.None,"%v %s",e,alice.why) {return}
+    m,ge:=online.release_get(&guest,first.game_id)
+    testing.expect(t,ge==.None && m==first)
+    testing.expect_value(t,game_read(t,&guest,folder,&m,files),kai.Error.None)
+
+    // Without an account nothing is sent nor published.
+    _,me:=remote.missing(&guest,kai.RELEASES,{{0=1}})
+    testing.expect_value(t,me,kai.Error.Unauthorized)
+    testing.expect_value(t,remote.push_release(&guest,&alice.s,{first.artifacts[0].tree}),kai.Error.Unauthorized)
+    mine:=first
+    mine.release_id={0=7}
+    testing.expect_value(t,online.release_manifest_sign(&mine,&guest.identity),kai.Error.None)
+    testing.expect(t,online.release_publish(&guest,&alice.s,&mine)==.Unauthorized && strings.contains(guest.why,"account"),guest.why)
+
+    // Another account is not told of what alice sent, and to name it does not make it bob's.
+    span:=kai.span_make()
+    seen:=make(map[store.Hash]struct{},context.temp_allocator)
+    chunks:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,kai.tree_chunks(&alice.s,&span,first.artifacts[0].tree,&seen,&chunks),kai.Error.None)
+    lacking,le:=remote.missing(&bob.l,kai.RELEASES,chunks[:])
+    testing.expect(t,le==.None && len(lacking)==len(chunks))
+    theirs:=manifest_of(&bob,5,1)
+    theirs.artifact_count,theirs.artifacts=1,first.artifacts
+    testing.expect_value(t,online.release_manifest_sign(&theirs,&bob.identity),kai.Error.None)
+    testing.expect_value(t,online.release_publish(&bob.l,&bob.s,&theirs),kai.Error.Missing)
+    _,absent:=online.release_get(&bob.l,theirs.game_id)
     testing.expect_value(t,absent,kai.Error.Missing)
-    if err:=online.release_publish(&p,&m,{data});!testing.expectf(t,err==.None,
-        "publish %v %s",err,p.why) {return}
-    testing.expect_value(t,online.release_publish(&p,&m,{nil}),kai.Error.None)
-    published,ge:=online.release_get(&g,m.game_id)
-    if !testing.expect_value(t,ge,kai.Error.None) {return}
-    out,de:=online.release_download(&g,&published,.Linux_X86_64,size)
-    defer delete(out)
-    testing.expect_value(t,de,kai.Error.None)
-    testing.expect(t,bytes.equal(data,out))
-    dest:=fmt.tprintf("%s/package.mrel",folder)
-    testing.expect_value(t,online.release_download_to_file(&g,&published,.Linux_X86_64,dest,size),
-                         kai.Error.None)
-    file,fe:=os.read_entire_file(dest,context.temp_allocator)
-    testing.expect(t,fe==nil && bytes.equal(data,file))
-    _,_,full:=online.release_upload_begin(&p,{0=1},11)
-    testing.expect_value(t,full,kai.Error.No_Space)
-    _,_,bad:=online.release_upload_begin(&p,{0=1},4)
-    testing.expect_value(t,bad,kai.Error.None)
-    testing.expect_value(t,online.release_upload_chunk(&p,0,data[:5]),kai.Error.Invalid_Argument)
-    testing.expect_value(t,online.release_upload_chunk(&p,0,data[:4]),kai.Error.None)
-    testing.expect_value(t,online.release_upload_finish(&p),kai.Error.Invalid_Argument)
-    first:=m.release_id
-    m.release_id,m.visibility={0=2},.Private
-    next:=transmute([]u8)string("update")
-    a.size=i64le(len(next))
-    a.digest=store.address_of_bytes(next)
-    a.revision=a.digest
-    testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
-    testing.expect_value(t,online.release_publish(&p,&m,{next}),kai.Error.None)
-    _,private:=online.release_get(&g,m.game_id)
-    testing.expect_value(t,private,kai.Error.Unauthorized)
-    _,_,private_list:=online.release_list(&g,m.game_id)
-    testing.expect_value(t,private_list,kai.Error.Unauthorized)
-    _,blocked:=online.release_download(&g,&published,.Linux_X86_64,size)
-    testing.expect_value(t,blocked,kai.Error.Unauthorized)
-    head,ids,le:=online.release_list(&p,m.game_id)
-    testing.expect(t,le==.None && head==m.release_id && len(ids)==2)
-    testing.expect_value(t,online.release_rollback(&p,m.game_id,first),kai.Error.None)
-    testing.expect_value(t,online.release_rollback(&p,m.game_id,m.release_id),kai.Error.None)
-    forward,fo:=online.release_get(&p,m.game_id)
-    testing.expect(t,fo==.None && forward.release_id==m.release_id)
-    testing.expect_value(t,online.release_rollback(&p,m.game_id,first),kai.Error.None)
-    testing.expect_value(t,online.release_commit(&p,&m),kai.Error.None)
-    previous,pe:=online.release_get(&p,m.game_id)
-    testing.expect(t,pe==.None && previous.release_id==first)
-    testing.expect_value(t,release_set_visibility(sv.backing,m.game_id,owner.key,.Public),
-                         authority.Error.None)
-    _,hidden:=online.release_get(&g,m.game_id,m.release_id)
+
+    // A private one: neither its release nor its files, by way of the public one either.
+    second,se:=publish_game(t,&alice,1,2,data)
+    testing.expect_value(t,se,kai.Error.None)
+    for l in ([2]^remote.Session{&guest,&bob.l}) {
+        _,pe:=online.release_get(l,first.game_id)
+        testing.expect_value(t,pe,kai.Error.Unauthorized)
+        _,_,pl:=online.release_list(l,first.game_id)
+        testing.expect_value(t,pl,kai.Error.Unauthorized)
+        testing.expect_value(t,game_read(t,l,folder,&second,{{"a",data}}),kai.Error.Unauthorized)
+        testing.expect_value(t,online.release_rollback(l,first.game_id,first.release_id),kai.Error.Unauthorized)
+    }
+    testing.expect_value(t,release_set_visibility(sv.backing,first.game_id,alice.identity.key,.Private),authority.Error.None)
+    testing.expect_value(t,online.release_rollback(&alice.l,first.game_id,first.release_id),kai.Error.None)
+    testing.expect_value(t,release_set_visibility(sv.backing,first.game_id,alice.identity.key,.Public),authority.Error.None)
+    _,hidden:=online.release_get(&guest,first.game_id,second.release_id)
     testing.expect_value(t,hidden,kai.Error.Unauthorized)
-    path:=object_path(&sv,{owner.key,a.digest})
-    testing.expect_value(t,online.release_rollback(&g,m.game_id,first),kai.Error.Unauthorized)
-    remote.session_close(&g)
-    remote.session_close(&p)
+    testing.expect_value(t,online.release_get_chunks(&guest,&bob.s,&first,.Linux_X86_64,{second.artifacts[0].tree}),kai.Error.Unauthorized)
+    testing.expect_value(t,online.release_get_chunks(&guest,&bob.s,&first,.Windows_X86_64,nil),kai.Error.Missing)
+    // Published again, an old release does not take the place of the current one.
+    testing.expect_value(t,online.release_publish(&alice.l,&alice.s,&second),kai.Error.None)
+    head,ids,he:=online.release_list(&alice.l,first.game_id)
+    testing.expect(t,he==.None && head==first.release_id && len(ids)==2)
+
+    // What a folder may not be is refused, whatever the publisher signs.
+    for how in ([]string{"no program","not a program","another's","of another key"}) {
+        bad:=manifest_of(&alice,1,9)
+        switch how {
+        case "no program": online.release_sample(t,&alice.s,&bad,{{"b","x"}})
+        case "not a program":
+            online.release_sample(t,&alice.s,&bad,{{"a","x"},{"b","y"}})
+            bad.artifacts[0].entry={0='b'}
+        case: online.release_sample(t,&alice.s,&bad,{{"a","x"}})
+        }
+        if how=="another's" {bad.publisher=bob.user}
+        testing.expect_value(t,online.release_manifest_sign(&bad,how=="of another key"?&bob.identity:&alice.identity),kai.Error.None)
+        testing.expectf(t,online.release_publish(&alice.l,&alice.s,&bad)!=.None,"%s accepted",how)
+    }
+
+    remote.session_close(&guest)
+    remote.session_close(&alice.l)
+    remote.session_close(&bob.l)
     rig_stop(&sv)
     running=false
     rig_verify_clean(t,folder)
-    if !rig_start(t,&sv,folder,opts) {return}
+    if !rig_start(t,&sv,folder) {return}
     running=true
-    if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
-    current,ce:=online.release_get(&p,m.game_id)
-    testing.expect(t,ce==.None && current.release_id==first)
-    _,_,quota:=online.release_upload_begin(&p,{0=9},5)
-    testing.expect_value(t,quota,kai.Error.No_Space)
-    remote.session_close(&p)
+    if !testing.expect_value(t,remote.session_open_guest(&guest,rig_name(&sv)),kai.Error.None) {return}
+    testing.expect_value(t,game_read(t,&guest,folder,&first,files),kai.Error.None)
+    remote.session_close(&guest)
     rig_stop(&sv)
     running=false
-    testing.expect(t,os.write_entire_file(path,"broken")==nil)
-    n,_:=rig_verify_text(folder)
-    testing.expect_value(t,n,1)
-    testing.expect(t,os.remove(path)==nil)
-    n,_=rig_verify_text(folder)
-    testing.expect_value(t,n,1)
+    // Both releases of a store that went are said.
+    os.remove_all(fmt.tprintf("%s/server/releases",folder))
+    n,text:=rig_verify_text(folder)
+    testing.expectf(t,n==2,"%d problems: %s",n,text)
 }
 
-@(test)
-release_stage_limits_and_sweep :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-staging")
-    sv:Rig
-    p:remote.Session
-    if !rig_start(t,&sv,folder) {return}
-    owner:=kai.identity_make()
-    if testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {
-        _,_,denied:=online.release_upload_begin(&p,{0=1},1)
-        testing.expect_value(t,denied,kai.Error.Unauthorized)
-    }
-    remote.session_close(&p)
-    rig_stop(&sv)
-    if !rig_start(t,&sv,folder,{release_open=true,release_max_bytes=online.RELEASE_BYTES_MAX}) {return}
-    defer rig_stop(&sv)
-    if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
-    defer remote.session_close(&p)
-    rig_join(t,&sv,&p,"alice")
-    _,_,started:=online.release_upload_begin(&p,{0=1},2)
-    testing.expect_value(t,started,kai.Error.None)
-    testing.expect_value(t,online.release_upload_chunk(&p,0,{1}),kai.Error.None)
-    _,_,over:=online.release_upload_begin(&p,{0=2},online.RELEASE_BYTES_MAX)
-    testing.expect_value(t,over,kai.Error.No_Space)
-    key:=Object_Key{owner.key,{0=1}}
-    path:=object_path(&sv,key,true)
-    service_sweep(&sv,sv.server,time.to_unix_seconds(time.now()))
-    testing.expect(t,os.exists(path))
-    later:=time.to_unix_seconds(time.now())+3601
-    sv.sealing[key]=true
-    service_sweep(&sv,sv.server,later)
-    testing.expect(t,os.exists(path))
-    delete_key(&sv.sealing,key)
-    service_sweep(&sv,sv.server,later)
-    testing.expect(t,!os.exists(path))
-    _,_,ok:=online.release_upload_begin(&p,{0=2},online.RELEASE_BYTES_MAX)
-    testing.expect_value(t,ok,kai.Error.None)
-}
-
-// The second device owns only the Windows object. The Linux object stays at its original key.
+// Two devices of an account publish one game for two systems: what the first sent,
+// the second only names.
 @(private)
-release_add_windows :: proc(t:^testing.T,sv:^Rig,owner:^remote.Session,
-                            m:^online.Release_Manifest) -> bool {
+release_add_windows :: proc(t:^testing.T,sv:^Rig,owner:^remote.Session,s:^store.Store,m:^online.Release_Manifest) -> bool {
     other:remote.Session
-    if !testing.expect_value(t,remote.session_open_guest(&other,rig_name(sv)),kai.Error.None) {
-        return false
-    }
+    if !testing.expect_value(t,remote.session_open_guest(&other,rig_name(sv)),kai.Error.None) {return false}
     defer remote.session_close(&other)
     if !rig_pair(t,owner,&other,"Windows") {return false}
+    folder:=base.test_folder(t,"release-windows")
+    own,e:=store.open(fmt.tprintf("%s/other",folder))
+    if !testing.expect_value(t,e,store.Error.None) {return false}
+    defer store.close(&own)
     first:=m^
-    windows:=transmute([]u8)string("windows")
-    digest:=store.address_of_bytes(windows)
-    m.release_id,m.artifact_count={0=9},2
-    m.artifacts[1]={target=.Windows_X86_64,entry={0='b'},size=i64le(len(windows)),
-                    digest=digest,revision=m.artifacts[0].revision,tree=digest}
+    m.release_id={0=9}
+    online.release_sample(t,&own,m,{{"a","windows"}})
     testing.expect_value(t,online.release_manifest_sign(m,&other.identity),kai.Error.None)
-    if !testing.expect_value(t,online.release_publish(&other,m,{nil,windows}),kai.Error.None) {
-        return false
-    }
+    if !testing.expect_value(t,online.release_publish(&other,&own,m),kai.Error.None) {return false}
     service_sweep(sv,sv.server,time.to_unix_seconds(time.now())+3601)
+    testing.expect_value(t,game_read(t,owner,folder,&first,{{"a","game"}}),kai.Error.None)
+    testing.expect_value(t,game_read(t,owner,folder,m,{{"a","game"}}),kai.Error.None)
+    testing.expect_value(t,game_read(t,owner,folder,m,{{"a","windows"}},1),kai.Error.None)
     for x in ([2]^online.Release_Manifest{&first,m}) {
-        for &item in x.artifacts[:x.artifact_count] {
-            data,err:=online.release_download(owner,x,item.target,100,context.temp_allocator)
-            testing.expect(t,err==.None && store.address_of_bytes(data)==item.digest)
-            if sv.blobs.presign_read==nil {
-                names:=online.RELEASE_TARGETS
-                path:=fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/%s",
-                                  hub.id_text(x.game_id),hub.id_text(x.release_id),names[item.target])
-                testing.expect_value(t,play_request(t,sv,path),string(data))
-            }
-        }
         testing.expect_value(t,online.release_rollback(owner,x.game_id,x.release_id),kai.Error.None)
     }
-    _,absent:=object_head(sv,{other.identity.key,m.artifacts[0].digest})
-    return testing.expect_value(t,absent,kai.Error.Missing)
+    return true
 }
 
+// A game goes with its releases and frees their room. Its id stays its
+// publisher's, and nobody's once the operator took it out.
 @(test)
-release_reuse_requires_exact_current_game_artifact :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-reuse")
+a_game_is_taken_out :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"release-remove")
     sv:Rig
-    if !rig_start(t,&sv,folder,{release_open=true}) {return}
-    defer rig_stop(&sv)
-    p:remote.Session
-    if !testing.expect_value(t,remote.session_open_guest(&p,rig_name(&sv)),kai.Error.None) {return}
-    defer remote.session_close(&p)
-    bytes:=[]u8{1,2,3}
-    digest:=store.address_of_bytes(bytes)
-    m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=rig_join(t,&sv,&p,"alice"),created_at=1,
-                            engine_version={0='1'},net_version=1,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},digest=digest,revision=digest,tree=digest,size=3}
-    testing.expect_value(t,online.release_manifest_sign(&m,&p.identity),kai.Error.None)
-    if !testing.expect_value(t,online.release_publish(&p,&m,{bytes}),kai.Error.None) {return}
-    // Beginning an upload with another game's digest cannot claim its sealed bytes.
-    at,sealed,begin:=online.release_upload_begin(&p,digest,i64(len(bytes)))
-    testing.expect(t,begin==.None && !sealed && at==0)
-    testing.expect_value(t,online.release_upload_chunk(&p,at,{1,2,4}),kai.Error.None)
-    testing.expect_value(t,online.release_upload_finish(&p),kai.Error.Invalid_Argument)
-    for field in ([]string{"game","target","entry","digest","revision","size","corrupt","missing"}) {
-        next:=m
-        next.release_id={0=3}
-        item:=&next.artifacts[0]
-        path:=object_path(&sv,{p.identity.key,digest})
-        switch field {
-        case "game": next.game_id={0=2}
-        case "target": item.target=.Darwin_Arm64
-        case "entry": item.entry[0]='x'
-        case "digest": item.digest,item.revision={0=1},{0=1}
-        case "revision": item.revision={0=1}
-        case "size": item.size+=1
-        case "corrupt": testing.expect(t,os.write_entire_file(path,"bad")==nil)
-        case "missing": testing.expect(t,os.remove(path)==nil)
-        }
-        testing.expect_value(t,online.release_manifest_sign(&next,&p.identity),kai.Error.None)
-        err:=online.release_commit(&p,&next)
-        testing.expectf(t,err!=.None,"%s accepted",field)
-        current,ce:=online.release_get(&p,m.game_id)
-        testing.expect(t,ce==.None && current==m)
+    if !rig_start(t,&sv,folder,{release_account_quota=600_000}) {return}
+    running:=true
+    defer if running {rig_stop(&sv)}
+    alice,bob:Person
+    defer {person_close(&alice);person_close(&bob)}
+    if !person_open(t,&sv,&alice,folder,"alice") || !person_open(t,&sv,&bob,folder,"bob") {return}
+    publish :: proc(t:^testing.T,x:^Person,game,release:u8,content:string,want:kai.Error,loc:=#caller_location) {
+        _,e:=publish_game(t,x,game,release,content,loc=loc)
+        testing.expect_value(t,e,want,loc)
     }
+    content,other:=rig_noise(400_000),rig_noise(400_000)
+    publish(t,&alice,1,1,content,.None)
+    publish(t,&alice,2,1,other,.No_Space)
+    testing.expect_value(t,online.release_remove(&bob.l,{0=1}),kai.Error.Unauthorized)
+    testing.expect_value(t,online.release_remove(&bob.l,{0=1},{0=1}),kai.Error.Unauthorized)
+    testing.expect_value(t,online.release_remove(&alice.l,{0=1}),kai.Error.None)
+    _,gone:=online.release_get(&alice.l,{0=1})
+    testing.expect_value(t,gone,kai.Error.Missing)
+    testing.expect_value(t,online.release_remove(&alice.l,{0=1}),kai.Error.Missing)
+    publish(t,&alice,2,1,other,.None)
+    publish(t,&bob,1,1,content,.Unauthorized)
+    testing.expect_value(t,online.release_remove(&alice.l,{0=2}),kai.Error.None)
+    publish(t,&alice,1,2,content,.None)
+    secret:=sv.own.operator
+    testing.expect_value(t,online.release_remove(&bob.l,{0=1},secret),kai.Error.None)
+    publish(t,&alice,1,3,content,.Unauthorized)
+    testing.expect_value(t,online.release_remove(&alice.l,{0=1}),kai.Error.Missing)
+    testing.expect_value(t,online.release_remove(&bob.l,{0=1},secret,allow=true),kai.Error.None)
+    publish(t,&alice,1,3,content,.None)
+    remote.session_close(&alice.l)
+    remote.session_close(&bob.l)
+    rig_stop(&sv)
+    running=false
+    rig_verify_clean(t,folder)
 }
 
-// An archive of one file whose chunks are parts, each a frame as it is.
-@(private)
-release_archive :: proc(parts:[]string) -> (bytes:[]u8,tree:store.Hash) {
-    a:=context.temp_allocator
-    out:=make([dynamic]u8,a)
-    total:=0
-    for p in parts {total+=len(p)}
-    size:=size_of(online.Release_Header)+size_of(online.Release_Record)+1+len(parts)*size_of(online.Release_Chunk)
-    h:=online.Release_Header{online.RELEASE_MAGIC,online.RELEASE_FORMAT,1,0,u32le(len(parts)),u64le(size)}
-    append(&out,..mem.ptr_to_bytes(&h))
-    r:=online.Release_Record{1,1,u32le(len(parts)),u64le(total)}
-    append(&out,..mem.ptr_to_bytes(&r))
-    append(&out,'a')
-    for p in parts {
-        c:=online.Release_Chunk{store.address_of_bytes(transmute([]u8)p),u32le(len(p))}
-        append(&out,..mem.ptr_to_bytes(&c))
-    }
-    tree=store.address_of_bytes(out[:])
-    for p in parts {append(&out,p)}
-    for p in parts {
-        f:=online.Release_Frame{store.CODEC_NONE,u32le(len(p))}
-        append(&out,..mem.ptr_to_bytes(&f))
-    }
-    return out[:],tree
-}
-
-// An update sends what the release before it does not hold, whichever way it is laid out.
+// An update sends what no release of the account holds, wherever in the game it is
+// now, and goes on from what an upload that ended midway left.
 @(test)
 an_update_sends_only_what_changed :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-update")
     sv:Rig
-    if !rig_start(t,&sv,folder,{release_open=true}) {return}
+    if !rig_start(t,&sv,folder) {return}
     defer rig_stop(&sv)
-    p,g:remote.Session
-    if !testing.expect_value(t,remote.session_open_guest(&p,rig_name(&sv)),kai.Error.None) {return}
-    defer remote.session_close(&p)
-    if !testing.expect_value(t,remote.session_open_guest(&g,rig_name(&sv)),kai.Error.None) {return}
-    defer remote.session_close(&g)
+    alice:Person
+    defer person_close(&alice)
+    if !person_open(t,&sv,&alice,folder,"alice") {return}
     part:[6]string
-    for &x,i in part {x=hub.rig_noise(200_000+i*1000)}
-    rig_join(t,&sv,&g,"bob")
-    m:=online.Release_Manifest{game_id={0=1},publisher=rig_join(t,&sv,&p,"alice"),created_at=1,engine_version={0='1'},net_version=1,
-                            visibility=.Public,artifact_count=1}
-    Case :: struct {name:string,parts:[]string,cut:int,fresh:i64} // cut: bytes there from a try before
-    whole:=i64(0)
-    for x in part[:4] {whole+=i64(len(x))}
-    for c,i in ([]Case{
-        {"first",part[:4],0,whole},
-        {"one more",{part[0],part[1],part[2],part[3],part[4]},0,i64(len(part[4]))},
-        {"moved and one out",{part[4],part[2],part[3],part[0]},0,0},
-        {"resumed within a held run",{part[4],part[2],part[3],part[5]},300_000,i64(len(part[5]))},
+    for &x,i in part {x=rig_noise(200_000+i*1000)}
+    for c,i in ([]struct {name:string,files:[][2]string,before:string,fresh:int}{ // before: what was sent and not published
+        {"first",{{"b",part[0]},{"c",part[1]}},"",401_000},
+        {"one more",{{"b",part[0]},{"c",part[1]},{"d",part[2]}},"",202_000},
+        {"moved and one out",{{"e/x",part[2]},{"e/y",part[0]}},"",0},
+        {"another game",{{"b",part[2]},{"c",part[3]}},"",203_000},
+        {"sent before",{{"b",part[4]},{"c",part[5]}},part[4],205_000},
     }) {
-        bytes,tree:=release_archive(c.parts)
-        path:=fmt.tprintf("%s/%d.mrel",folder,i)
-        testing.expect(t,os.write_entire_file(path,bytes)==nil)
-        digest:=store.address_of_bytes(bytes)
-        m.release_id={0=u8(i+1)}
-        m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=tree}
-        testing.expect_value(t,online.release_manifest_sign(&m,&p.identity),kai.Error.None)
-        if c.cut>0 {
-            _,_,e:=online.release_upload_begin(&p,digest,i64(len(bytes)))
-            testing.expect_value(t,e,kai.Error.None)
-            for at:=0;at<c.cut; {
-                n:=min(c.cut-at,online.RELEASE_CHUNK)
-                testing.expect_value(t,online.release_upload_chunk(&p,i64(at),bytes[at:][:n]),kai.Error.None)
-                at+=n
-            }
+        if c.before!="" {
+            address,_:=store.put(&alice.s,transmute([]u8)c.before)
+            chunks:=make([dynamic]store.Hash,context.temp_allocator)
+            testing.expect_value(t,kai.object_chunks(&alice.s,address,kai.scratch_make(),nil,&chunks),kai.Error.None)
+            testing.expect_value(t,remote.push_release(&alice.l,&alice.s,chunks[:]),kai.Error.None)
         }
-        sent:i64
-        e:=online.release_publish_file(&p,&m,{path},&sent)
-        if !testing.expectf(t,e==.None,"%s: %v %s",c.name,e,p.why) {return}
-        // The tree and the table are new each time.
-        testing.expectf(t,sent>=c.fresh && sent<c.fresh+1000,"%s: sent %d, new %d",c.name,sent,c.fresh)
-        out,de:=online.release_download(&g,&m,.Linux_X86_64,i64(len(bytes)),context.temp_allocator)
-        testing.expectf(t,de==.None && string(out)==string(bytes),"%s: the archive",c.name)
+        progress:remote.Progress
+        alice.progress=&progress
+        _,e:=publish_game(t,&alice,c.name=="another game"?2:1,u8(i+1),"program",c.files)
+        alice.progress=nil
+        if !testing.expectf(t,e==.None,"%s: %v %s",c.name,e,alice.why) {return}
+        testing.expectf(t,progress.bytes>=i64(c.fresh) && progress.bytes<i64(c.fresh)+3000,"%s: sent %d, new %d",c.name,progress.bytes,c.fresh)
     }
-    // Another device neither copies from the game nor learns what it holds.
-    _,_,be:=online.release_upload_begin(&g,{0=1},5)
-    testing.expect_value(t,be,kai.Error.None)
-    _,ce:=online.release_upload_copy(&g,&m,.Linux_X86_64,0,0,{1})
-    testing.expect_value(t,ce,kai.Error.Unauthorized)
-    // The publisher is told when the bytes are others.
-    _,_,be=online.release_upload_begin(&p,{0=1},5)
-    testing.expect_value(t,be,kai.Error.None)
-    copied,pe:=online.release_upload_copy(&p,&m,.Linux_X86_64,0,0,{1})
-    testing.expect(t,pe==.None && !copied)
-    // A changed file is refused before anything is sent.
-    path:=fmt.tprintf("%s/0.mrel",folder)
-    sent:i64
-    testing.expect_value(t,online.release_publish_file(&p,&m,{path},&sent),kai.Error.Corrupt)
-    testing.expect(t,sent==0)
 }
 
-// Under its reserve the disk takes no release, and does once there is room.
+// Under its reserve the disk takes no release, and does once there is room; nor
+// does a server whose releases fill their quota.
 @(test)
-a_disk_at_its_reserve_takes_no_release :: proc(t:^testing.T) {
+a_full_server_takes_no_release :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"release-disk")
     sv:Rig
-    if !rig_start(t,&sv,base.test_folder(t,"release-disk"),{release_open=true}) {return}
+    if !rig_start(t,&sv,folder) {return}
     defer rig_stop(&sv)
-    p:remote.Session
-    if !testing.expect_value(t,remote.session_open_guest(&p,rig_name(&sv)),kai.Error.None) {return}
-    defer remote.session_close(&p)
-    refused :: proc(t:^testing.T,l:^remote.Session,e:kai.Error,loc:=#caller_location) {
-        testing.expectf(t,e==.No_Space && l.refusal==.Full && strings.contains(l.why,"disk"),
-                        "%v %v %s",e,l.refusal,l.why,loc=loc)
+    alice:Person
+    defer person_close(&alice)
+    if !person_open(t,&sv,&alice,folder,"alice") {return}
+    for said,i in ([]string{"disk","left on the server","no room","left on the server"}) {
+        sv.own.options.disk_reserve=i==0?max(i64):0
+        sv.own.options.release_quota=i==0?RELEASE_QUOTA:i==1?1000:0
+        content:=rig_noise(50_000)
+        e:=i%2==0?online.release_room(&alice.l,{0=1},50_000):.None
+        if i%2==1 {
+            _,e=publish_game(t,&alice,1,1,content)
+        }
+        testing.expectf(t,e==.No_Space && strings.contains(alice.why,said),"%s: %v %s",said,e,alice.why)
     }
-    rig_join(t,&sv,&p,"alice")
-    _,_,e:=online.release_upload_begin(&p,{0=9},5)
-    testing.expect_value(t,e,kai.Error.None)
-    sv.own.options.disk_reserve=max(i64)
-    refused(t,&p,online.release_upload_chunk(&p,0,{1,2,3,4,5}))
-    _,_,e=online.release_upload_begin(&p,{0=8},5)
-    refused(t,&p,e)
-    sv.own.options.disk_reserve=1
-    _,_,e=online.release_upload_begin(&p,{0=9},5)
-    testing.expect_value(t,e,kai.Error.None)
-    testing.expect_value(t,online.release_upload_chunk(&p,0,{1,2,3,4,5}),kai.Error.None)
+    sv.own.options.release_quota=RELEASE_QUOTA
+    _,e:=publish_game(t,&alice,1,1,rig_noise(50_000))
+    testing.expectf(t,e==.None,"%v %s",e,alice.why)
+}
+
+// Anyone with an account publishes, up to its quota: the current releases have
+// to fit, and the earlier ones give way, oldest first.
+@(test)
+an_account_publishes_within_its_quota :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"release-quota")
+    sv:Rig
+    if !rig_start(t,&sv,folder,{release_account_quota=1_000_000}) {return}
+    running:=true
+    defer if running {rig_stop(&sv)}
+    p:[3]Person
+    defer for &x in p {person_close(&x)}
+    for name,i in ([]string{"alice","bob","carol"}) {if !person_open(t,&sv,&p[i],folder,name) {return}}
+    alice,bob,carol:=&p[0],&p[1],&p[2]
+    releases :: proc(t:^testing.T,l:^remote.Session,game:u8,loc:=#caller_location) -> string {
+        _,ids,e:=online.release_list(l,{0=game})
+        testing.expect_value(t,e,kai.Error.None,loc)
+        out:=make([]u8,len(ids),context.temp_allocator)
+        for id,i in ids {out[i]='0'+id[0]}
+        return string(out)
+    }
+    publish :: proc(t:^testing.T,x:^Person,game,release:u8,content:string,want:kai.Error,loc:=#caller_location) {
+        _,e:=publish_game(t,x,game,release,content,loc=loc)
+        testing.expect_value(t,e,want,loc)
+    }
+    publish(t,alice,1,1,rig_noise(400_000),.None)
+    publish(t,alice,1,2,rig_noise(400_000),.None)
+    testing.expect_value(t,releases(t,&alice.l,1),"12")
+    // A match is on the first, so the second goes though it is newer.
+    now:=time.now()._nsec
+    testing.expect_value(t,release_pin(sv.backing,{0=1},alice.identity.key,{0=1},now+i64(time.Hour)),authority.Error.None)
+    publish(t,alice,1,3,rig_noise(400_000),.None)
+    testing.expect_value(t,releases(t,&alice.l,1),"13")
+    testing.expect_value(t,online.release_rollback(&alice.l,{0=1},{0=1}),kai.Error.None)
+    testing.expect_value(t,online.release_rollback(&alice.l,{0=1},{0=3}),kai.Error.None)
+    // Before it is sent, what cannot fit is refused. Then what does not fit beside the other game.
+    testing.expect_value(t,online.release_room(&alice.l,{0=2},1_000_000),kai.Error.None)
+    testing.expect_value(t,online.release_room(&alice.l,{0=2},1_000_001),kai.Error.No_Space)
+    publish(t,alice,2,4,rig_noise(700_000),.No_Space)
+    testing.expect(t,strings.contains(alice.why,"the others"),alice.why)
+    publish(t,bob,3,5,rig_noise(900_000),.None)
+    publish(t,alice,2,6,rig_noise(500_000),.None)
+    testing.expect_value(t,releases(t,&alice.l,1),"13")
+    // What several games of an account share counts once.
+    shared:=rig_noise(600_000)
+    for game in u8(7)..=8 {
+        _,e:=publish_game(t,carol,game,1,rig_noise(50_000),{{"assets/x.tex",shared},{"assets/y.tex",rig_noise(50_000)}})
+        testing.expectf(t,e==.None,"%v %s",e,carol.why)
+    }
+    for game in u8(7)..=8 {testing.expect_value(t,online.release_remove(&carol.l,{0=game}),kai.Error.None)}
+    // Going back to a larger release has to fit too, though a match kept it.
+    publish(t,carol,5,1,rig_noise(700_000),.None)
+    testing.expect_value(t,release_pin(sv.backing,{0=5},carol.identity.key,{0=1},now+i64(time.Hour)),authority.Error.None)
+    publish(t,carol,5,2,rig_noise(10_000),.None)
+    publish(t,carol,6,1,rig_noise(700_000),.None)
+    testing.expect_value(t,online.release_rollback(&carol.l,{0=5},{0=1}),kai.Error.No_Space)
+    testing.expect_value(t,online.release_room(&carol.l,{0=3},1),kai.Error.Unauthorized)
+    // The sweep ends what the match held, and what was sent and not published after a day.
+    testing.expect(t,releases_bytes(&sv,alice)>=2_000_000)
+    hub.server_sweep(sv.server,time.time_add(time.now(),2*time.Hour))
+    testing.expect_value(t,releases(t,&alice.l,1),"3")
+    testing.expect(t,releases_bytes(&sv,alice)>=2_000_000,"what was sent today waits")
+    hub.server_sweep(sv.server,time.time_add(time.now(),25*time.Hour))
+    left:=releases_bytes(&sv,alice)
+    testing.expectf(t,left>=900_000 && left<1_000_000,"%d bytes for 900000",left)
+    testing.expect(t,releases(t,&alice.l,2)=="6" && releases(t,&bob.l,3)=="5")
+    for &x in p {remote.session_close(&x.l)}
+    rig_stop(&sv)
+    running=false
+    rig_verify_clean(t,folder)
+}
+
+// An asset two projects have and four games of two accounts ship, for three systems,
+// is on the server once: on its disk, and in a bucket, from where who may play a
+// game reads it, and the server few times for who downloads a ZIP of it.
+@(test)
+an_asset_is_kept_once_for_projects_and_games :: proc(t:^testing.T) {
+    for bucket in ([2]bool{false,true}) {
+        folder:=base.test_folder(t,bucket?"release-once-bucket":"release-once")
+        m:Bucket
+        if bucket && !testing.expect(t,bucket_start(&m)) {return}
+        defer if bucket {bucket_stop(&m)}
+        sv:Rig
+        if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0"},{s3=m.cfg}) {return}
+        defer rig_stop(&sv)
+        ASSET,OWN :: 2_000_000,20_000
+        asset:=rig_noise(ASSET)
+        last:online.Release_Manifest
+        own:string
+        p:[2]Person
+        defer for &x in p {person_close(&x)}
+        for &x,i in p {
+            if !person_open(t,&sv,&x,folder,i==0?"alice":"bob") {return}
+            // The project.
+            repo:=kai.random_id(kai.Repo_Id)
+            testing.expect_value(t,remote.repo_create(&x.l,{owner={kind=.User,id=([16]u8)(x.user)},id=repo,name="project"}),kai.Error.None)
+            head:=rig_commit(t,&x.s,&x.identity,{{"assets/x.tex",asset},{"code.odin",rig_noise(OWN)}})
+            _,e:=remote.publish(&x.l,&x.s,repo,"main",{},head,nil)
+            testing.expect_value(t,e,kai.Error.None)
+            // Its games.
+            for game in 0..<2 {
+                last=manifest_of(&x,u8(2*i+game+1),1,.Public)
+                for _ in online.Release_Target {
+                    own=rig_noise(OWN)
+                    online.release_sample(t,&x.s,&last,{{"a",own},{"assets/x.tex",asset}})
+                }
+                testing.expect_value(t,online.release_manifest_sign(&last,&x.identity),kai.Error.None)
+                pe:=online.release_publish(&x.l,&x.s,&last)
+                testing.expectf(t,pe==.None,"%v %s",pe,x.why)
+            }
+        }
+        want:=i64(ASSET+(2+12)*OWN)
+        disk,_:=store.usage(&sv.own.pool.s)
+        testing.expectf(t,disk.bytes>=want-15_000 && disk.bytes<want+150_000,"%d bytes on the disk for %d",disk.bytes,want)
+        files:=[][2]string{{"a",own},{"assets/x.tex",asset}}
+        download:=release_download(&last,max(online.Release_Target))
+        zip_check(t,play_request(t,&sv,download),files)
+        if !bucket {continue}
+        _,_,se:=hub.server_packs(sv.server,least=1)
+        testing.expect_value(t,se,kai.Error.None)
+        hub.server_sweep(sv.server,time.time_add(time.now(),2*store.GRACE))
+        disk,_=store.usage(&sv.own.pool.s)
+        testing.expectf(t,disk.bytes<200_000,"%d bytes stay on the disk",disk.bytes)
+        guest:remote.Session
+        if !testing.expect_value(t,remote.session_open_guest(&guest,rig_name(&sv)),kai.Error.None) {return}
+        defer remote.session_close(&guest)
+        before:=m.read_bytes
+        testing.expect_value(t,game_read(t,&guest,folder,&last,files,2),kai.Error.None)
+        testing.expectf(t,m.read_bytes-before>=ASSET-5_000,"%d bytes came from the bucket",m.read_bytes-before)
+        gets:=m.gets
+        before=m.read_bytes
+        zip_check(t,play_request(t,&sv,download),files)
+        testing.expectf(t,m.gets-gets<=2 && m.read_bytes-before<ASSET+1_000_000,"%d reads of %d bytes for a ZIP",m.gets-gets,m.read_bytes-before)
+    }
 }

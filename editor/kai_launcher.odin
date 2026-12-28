@@ -50,6 +50,17 @@ kai_launcher_push :: proc(s:^Session,folder:string) {
     if message:=kai_job_start(s,{kind=.Push_Folder,folder=folder});message!="" {notify(s,message)}
 }
 
+KAI_SIGN_IN :: "Sign in to share and download projects."
+
+// Where this device signs in: Account in the launcher, over an open project too.
+kai_sign_in :: proc(s:^Session) {
+    p:=s.projects
+    if p==nil {return}
+    if s.kai!=nil && s.kai.team!=nil {s.kai.team.account.mode=.Pair}
+    projects_view_set(s,.Account)
+    if !p.shown {projects_show(s)}
+}
+
 // Launcher notifications omit addresses, commit IDs and paths. Keep the full job reply for RPC.
 @(private)
 projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
@@ -76,6 +87,7 @@ projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
         switch j.reason {
         case .Stale: return "Pull the latest changes before pushing."
         case .Offline: return "Can't reach Kai. Check your connection and try again."
+        case .Signed_Out: return KAI_SIGN_IN
         case .Unauthorized: return "This device needs access. Contact the repository owner."
         case .Conflicts: return "Open the project to resolve conflicts before pushing."
         case .None,.Locked,.Other:

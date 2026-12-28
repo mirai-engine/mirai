@@ -213,7 +213,7 @@ kai_open :: proc(s:^Session) {
     }
     if identity,e:=ka.identity_load(&s.store);e==.None {k.key=identity.key}
     if e:=kai_attach(s,false);e!=.None {
-        log.warnf("the Kai workspace of %s does not open: %s",s.project_root,vcs.error_text(e))
+        log.warnf("the Kai workspace of %s does not open: %s",s.project_root,ka.error_said(e))
     }
 }
 
@@ -236,7 +236,7 @@ kai_enable :: proc(s:^Session,reset:=false) -> string {
     if identity,e:=ka.identity_load(&s.store);e==.None {k.key=identity.key}
     if e:=kai_attach(s,true);e!=.None {
         at:=vcs.Workspace{root=s.project_root}
-        return fmt.tprintf("The Kai workspace of the project could not be made: %s",vcs.workspace_why(&at,e))
+        return fmt.tprintf("The Kai workspace of the project could not be made: %s",ka.workspace_why(&at,e))
     }
     log.infof("%s is a Kai workspace now: its files are its first commit",s.project_root)
     if text:=ka.gitignore_text(s.project_root);text!="" {notify(s,text)}
@@ -250,7 +250,7 @@ kai_nested :: proc(root:string) -> string {
     if above:=ka.workspace_over(root);above!="" {return fmt.tprintf("%s is inside the Kai workspace at %s: move the project out of it",root,above)}
     at:=vcs.Workspace{root=root}
     folders:=make([dynamic]string,context.temp_allocator)
-    if e:=vcs.others_within(&at,&folders);e!=.None {return fmt.tprintf("The folders of %s could not be read: %s",root,vcs.workspace_why(&at,e))}
+    if e:=vcs.others_within(&at,&folders);e!=.None {return fmt.tprintf("The folders of %s could not be read: %s",root,ka.workspace_why(&at,e))}
     for folder in folders {
         if folder!="" && ka.project_exists(project.path(root,folder,allocator=context.temp_allocator)) {return fmt.tprintf("%s holds the Kai workspace %s: move that one out of it",root,folder)}
     }
@@ -434,7 +434,7 @@ kai_snapshot :: proc(s:^Session) -> string {
     }
     _,e:=ka.snapshot_authored(w,keys[:],turns[:])
     kai_read(s)
-    if e!=.None {return vcs.workspace_why(w,e)}
+    if e!=.None {return ka.workspace_why(w,e)}
     for path in st.touched_paths {
         if m,known:=&st.merges[path];known {
             if holder:=kai_locked_by(s,path);!m.edited && holder!="" {
@@ -459,7 +459,7 @@ kai_missing :: proc(s:^Session) -> string {
     }
     if k:=s.kai;k!=nil && k.status==.Closed {
         if k.error==.Missing {return "The project does not use version control: kai.init, or Enable Kai in the Kai tab, makes it a Kai workspace"}
-        return fmt.tprintf("The Kai workspace of the project does not open: %s",vcs.error_text(k.error))
+        return fmt.tprintf("The Kai workspace of the project does not open: %s",ka.error_said(k.error))
     }
     return "The Kai workspace of the project is not open"
 }
@@ -507,7 +507,7 @@ kai_finish :: proc(s:^Session,e:vcs.Error,changed:[]string) -> string {
     kai_read(s)
     // A commit it made goes up to the team's server by itself.
     if t:=s.kai.team;t!=nil && e==.None {kai_watch_backup_ask(&t.watch)}
-    if e!=.None {return vcs.workspace_why(kai_workspace(s),e)}
+    if e!=.None {return ka.workspace_why(kai_workspace(s),e)}
     return ""
 }
 
@@ -522,7 +522,7 @@ kai_switch :: proc(s:^Session,name:string) -> (message:string,started,invalid:bo
     if t,message=kai_team_of(s);t==nil {return}
     p:=&s.kai.state.project
     plan,refused:=ka.switch_plan(p,t,name)
-    if refused!=.None {return strings.clone(t.why!=""?t.why:vcs.workspace_why(w,refused),context.temp_allocator),false,refused==.Invalid_Argument}
+    if refused!=.None {return strings.clone(t.why!=""?ka.said(t.why):ka.workspace_why(w,refused),context.temp_allocator),false,refused==.Invalid_Argument}
     working:=vcs.repo_working(&w.repo)
     for parent in plan.parents {
         if kai_here(s.kai.state,w,parent,working) {continue}
@@ -531,7 +531,7 @@ kai_switch :: proc(s:^Session,name:string) -> (message:string,started,invalid:bo
     }
     changed:=make([dynamic]string,context.temp_allocator)
     done,e:=ka.switch_to(p,t,plan,&changed)
-    why:=t.why
+    why:=ka.said(t.why)
     if message=kai_finish(s,e,changed[:]);e!=.None && why!="" {message=why}
     if message=="" && done.left!="" {notify(s,"Switched and saved your previous changes as a commit")}
     return
@@ -605,7 +605,7 @@ kai_commit :: proc(s:^Session,description:string,paths:[]string) -> (message:str
     changed:=make([dynamic]string,context.temp_allocator)
     e:vcs.Error
     revision,e=ka.commit(&s.kai.state.project,t,description,paths,&changed)
-    why:=t.why
+    why:=ka.said(t.why)
     if message=kai_finish(s,e,changed[:]);e!=.None {return why!=""?why:message,{},false}
     c,_:=vcs.commit_get(w.repo.s,revision,context.temp_allocator)
     return ka.committed_text(&s.kai.state.project,t,kai_title(c.description)),revision,true
@@ -654,7 +654,7 @@ kai_describe :: proc(s:^Session,commit,description:string) -> (described:vcs.Rev
     if t,message=kai_team_of(s);t==nil {return}
     e:vcs.Error
     described,e=ka.describe(&s.kai.state.project,t,commit,description)
-    why:=t.why
+    why:=ka.said(t.why)
     if message=kai_finish(s,e,nil);e!=.None && why!="" {message=why}
     return
 }
@@ -667,7 +667,7 @@ kai_amend :: proc(s:^Session,description:string) -> (amended:vcs.Revision,messag
     if t,message=kai_team_of(s);t==nil {return}
     e:vcs.Error
     amended,e=ka.amend(&s.kai.state.project,t,description)
-    why:=t.why
+    why:=ka.said(t.why)
     if message=kai_finish(s,e,nil);e!=.None && why!="" {message=why}
     return
 }
@@ -681,7 +681,7 @@ kai_drop :: proc(s:^Session,commit:string) -> (said,message:string) {
     changed:=make([dynamic]string,context.temp_allocator)
     e:vcs.Error
     said,e=ka.drop(&s.kai.state.project,t,commit,&changed)
-    why:=t.why
+    why:=ka.said(t.why)
     if message=kai_finish(s,e,changed[:]);e!=.None && why!="" {message=why}
     return
 }
@@ -733,7 +733,7 @@ kai_branch :: proc(s:^Session,name:string) -> (message:string,invalid:bool) {
     t:^remote.Machine
     if t,message=kai_team_of(s);t==nil {return}
     e:=ka.branch_new(&s.kai.state.project,t,name)
-    why:=t.why
+    why:=ka.said(t.why)
     if message=kai_finish(s,e,nil);e!=.None && why!="" {message=why}
     return message,e==.Invalid_Argument
 }
@@ -746,7 +746,7 @@ kai_branch_protect :: proc(s:^Session,name:string,on:bool) -> (message:string,in
     t:^remote.Machine
     if t,message=kai_team_of(s);t==nil {return}
     e:=ka.branch_protect(&s.kai.state.project,t,name,on)
-    why:=t.why
+    why:=ka.said(t.why)
     if message=kai_finish(s,e,nil);e!=.None && why!="" {message=why}
     return message,e==.Invalid_Argument
 }
@@ -1018,7 +1018,7 @@ kai_read :: proc(s:^Session) {
         v.sync_text,v.sync_tone,v.sync_tip=text,tone,strings.clone(tip,a)
     }
     v.files=files[:]
-    v.waiting,v.skipped=strings.clone(w.waiting,a),strings.clone(ka.skipped_text(w),a)
+    v.waiting,v.skipped=strings.clone(ka.said(w.waiting),a),strings.clone(ka.skipped_text(w),a)
     // A check of a file no longer listed goes.
     for k:=0;k<len(st.toggled); {
         listed:=false

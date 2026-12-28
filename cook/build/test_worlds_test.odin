@@ -192,7 +192,7 @@ run_steps :: proc(t:^testing.T) {
     if !testing.expectf(t,len(errors)==0,"%v",errors) {return}
     compiler,ok:=compiler_find(root)
     if !testing.expect(t,ok) {return}
-    command:=[]string{compiler,"test",game,"-o:minimal",fmt.tprintf("-collection:mirai=%s",root),
+    command:=[]string{compiler,"test",game,"-o:minimal",fmt.tprintf("-collection:mirai=%s",root),fmt.tprintf("-collection:kai=%s",root),
         fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES),
         fmt.tprintf("-out:%s/runner%s",folder,project.EXECUTABLE_SUFFIX)}
     result,out,err,failed:=subprocess.exec({command=command,env=child_environment(root,context.temp_allocator)},context.temp_allocator,compiler_limits(root))

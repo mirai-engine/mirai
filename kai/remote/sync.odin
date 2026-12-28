@@ -5,9 +5,9 @@ import "core:mem"
 import "core:slice"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // How history moves between a machine's store and a server's. A machine
 // always holds every commit and folder of what it pulled (so log, diff of
@@ -131,6 +131,31 @@ put_end :: proc(p:^Putting) -> kai.Error {
     return e
 }
 
+// Those of addresses, which s has, that the server lacks. What the owner's quota or
+// the disk has no room for is refused here, before a byte of it goes; the server
+// refuses it again if it came all the same.
+@(private)
+missing_fits :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.Hash,private_store:=false) -> (lacking:[]store.Hash,error:kai.Error) {
+    lacking=missing(l,repo,addresses,private_store=private_store) or_return
+    needs:u64
+    for a in lacking {
+        stored,_:=store.chunk_stored(s,a)
+        needs+=u64(stored)
+    }
+    if needs>l.room {
+        l.refusal=.Full
+        l.why=fmt.bprintf(l.why_bytes[:],"this takes %d bytes and the owner has %d left on the server: ask who runs it for more room, or remove repositories",needs,l.room)
+        return nil,.No_Space
+    }
+    return lacking,.None
+}
+
+// Sends those of addresses the server lacks of what the account of this device
+// publishes (kai.RELEASES), in any order: a release is taken once all of it is there.
+push_release :: proc(l:^Session,s:^store.Store,addresses:[]store.Hash) -> kai.Error {
+    return put_shared(l,s,kai.RELEASES,missing_fits(l,s,kai.RELEASES,addresses) or_return)
+}
+
 // Sends what target reaches of a repository that the server lacks. known:
 // what the server's refs name, as last read. deep: trust nothing the server
 // seems to hold and ask for every chunk, as after a head it refused for
@@ -154,20 +179,8 @@ push :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,target:kai.Revision,know
         // A file this machine never fetched and the server lacks cannot go from here.
         kai.object_chunks(s,a,l.raw,&listed,&chunks) or_return
     }
-    send_chunks:=missing(l,repo,chunks[:],private_store=private_store) or_return
+    send_chunks:=missing_fits(l,s,repo,chunks[:],private_store) or_return
     if len(send_chunks)==0 {return .None}
-    // What the owner's quota or the disk has no room for is refused here, before a byte of
-    // it goes; the server refuses it again if it came all the same.
-    needs:u64
-    for a in send_chunks {
-        stored,_:=store.chunk_stored(s,a)
-        needs+=u64(stored)
-    }
-    if needs>l.room {
-        l.refusal=.Full
-        l.why=fmt.bprintf(l.why_bytes[:],"this takes %d bytes and the owner has %d left on the server: ask who runs it for more room, or remove repositories",needs,l.room)
-        return .No_Space
-    }
     // Private traffic stays on this authenticated connection, never a peer.
     if private_store {return put(l,s,repo,send_chunks,private_store=true)}
     // What names other objects goes last and in order, on this connection. All
@@ -220,8 +233,8 @@ pull_graph :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,want:kai.Revision,
 
 // Brings the chunks at addresses of a repository, or of its cache
 // (kai.CACHE), into s; lacking: those the server does not hold, in order.
-get :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash,cache:=kai.Team_Id{},private_store:=false) -> (error:kai.Error) {
-    g:=Gets{l=l,s=s,team=cache,repo=repo,private_store=private_store}
+get :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash,cache:=kai.Team_Id{},private_store:=false,door:^Door=nil) -> (error:kai.Error) {
+    g:=Gets{l=l,s=s,team=cache,repo=repo,private_store=private_store,door=door}
     defer gets_end(&g)
     defer if error!=.None {gets_drain(&g)}
     // The answers come in any order; what they lack is said in the order asked.
@@ -256,6 +269,7 @@ Gets :: struct {
     s:^store.Store,
     team:kai.Team_Id,
     repo:kai.Repo_Id,
+    door:^Door, // instead of the three
     flights:[GET_WINDOW]Flight,
     batches:[GET_WINDOW][]store.Hash,
     lacking:[GET_WINDOW][dynamic]store.Hash, // of each, in the session's allocator
@@ -272,13 +286,13 @@ gets_end :: proc(g:^Gets) {
 // GET_WINDOW in flight.
 @(private)
 gets_send :: proc(g:^Gets,batch:[]store.Hash) -> kai.Error {
-    w:=store_body(g.repo,g.team)
+    w:=g.door!=nil?door_body(g.door):store_body(g.repo,g.team)
     kai.addresses_write(&w,batch)
     if w.failed {return .Out_Of_Memory}
     at:=0
     for at<GET_WINDOW && g.flights[at].id!=0 {at+=1}
     if at==GET_WINDOW {return .Invalid_Argument}
-    id:=ask(g.l,g.private_store?.Private_Get:.Get,w.data[:]) or_return
+    id:=ask(g.l,g.door!=nil?g.door.get:g.private_store?.Private_Get:.Get,w.data[:]) or_return
     if g.lacking[at]==nil {g.lacking[at]=make([dynamic]store.Hash,g.l.allocator)}
     clear(&g.lacking[at])
     g.flights[at]={id=id,sink={g.s,&g.lacking[at],len(batch)}}

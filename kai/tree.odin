@@ -7,7 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
-import "mirai:store"
+import "kai:store"
 
 // A tree: the files of a commit as folders of the store. A file is an object
 // of its bytes, cut on content, so a changed file shares the chunks the commit
@@ -209,7 +209,7 @@ tree_empty :: proc(s:^store.Store) -> (root:store.Hash,error:Error) {
 }
 
 // Puts the folders of files, sorted by path, their objects being in the store
-// already: the address of the root. Each folder put is added to folders. Two
+// already: the address of the root, which with no store is all it gives. Each folder put is added to folders. Two
 // paths no tree holds together (a file and a folder of one name, or names
 // that differ only in case) are Invalid_Argument, with them in clash, in the
 // temp allocator, when given. A file with no id, or the id of one before it,

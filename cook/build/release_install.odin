@@ -14,7 +14,6 @@ import wire "mirai:net"
 import "mirai:online"
 import "mirai:project"
 import "mirai:std/base"
-import "mirai:std/blake3"
 import "mirai:std/subprocess"
 import "mirai:store"
 
@@ -149,9 +148,10 @@ release_installed :: proc(dir:string,m:^online.Release_Manifest,item:^online.Rel
     meta:=fmt.tprintf("%s\n%s\n%s",game,ka.hex(m.release_id[:]),rest)
     if fresh && os.write_entire_file(play,meta)!=nil {return false}
     if read(play)!=meta {return false}
-    info,e:=release_build(dir,"",base.text_get(item.entry[:]),template,
-                          item.target==.Windows_X86_64,true)
-    return e==.None && info.tree==blake3.Hash(item.tree)
+    files,_,error:=release_files(nil,dir,base.text_get(item.entry[:]),template,item.target==.Windows_X86_64,installed=true)
+    if error!=.None {return false}
+    tree,e:=kai.tree_build(nil,files)
+    return e==.None && tree==item.tree
 }
 
 // The launcher and CLI verify the same immutable files on every launch.
@@ -186,6 +186,7 @@ release_install :: proc(l:^remote.Session,m:^online.Release_Manifest,install_roo
     if stat!=.Not_Exist && (stat!=nil || info.type!=.Directory) {
         return {},"Cannot access the installed game directory."
     }
+    if !os.is_dir(saves) && os.make_directory_all(saves)!=nil {return {},"Cannot create saves folder"}
     repair:=stat==nil
     if !repair || !release_installed(dir,m,item,false) {
         parent:=os.dir(dir)
@@ -225,7 +226,6 @@ release_install :: proc(l:^remote.Session,m:^online.Release_Manifest,install_roo
             return {},"Cannot finish the installation. Try again."
         }
     } else if !release_finish_transfer(l,transfer) {return {},"Cancelled"}
-    if os.make_directory_all(saves)!=nil {return {},"Cannot create saves folder"}
     if current {release_prune(l,m,root,r.game_id)}
     r.installed_dir,r.saves_dir=dir,saves
     r.exe=project.path(dir,entry,allocator=a)
@@ -249,85 +249,30 @@ release_install :: proc(l:^remote.Session,m:^online.Release_Manifest,install_roo
     return r,""
 }
 
-@(private)
-Release_Remote :: struct {l:^remote.Session,m:^online.Release_Manifest,a:^online.Release_Artifact}
-
-@(private)
-release_remote_read :: proc(data:rawptr,offset:i64,out:[]u8) -> bool {
-    r:=(^Release_Remote)(data)
-    return online.release_read(r.l,r.m,r.a,offset,out)==.None
-}
-
-// The ranges of an archive fetched into file, each {offset, size, where file holds it}.
-@(private)
-Release_Fetched :: struct {file:^os.File,ranges:[dynamic][3]i64}
-
-@(private)
-release_fetched_read :: proc(data:rawptr,offset:i64,out:[]u8) -> bool {
-    f:=(^Release_Fetched)(data)
-    lo,hi:=0,len(f.ranges)
-    for lo<hi {
-        mid:=(lo+hi)/2
-        if f.ranges[mid][0]<=offset {lo=mid+1} else {hi=mid}
-    }
-    if lo==0 {return false}
-    r:=f.ranges[lo-1]
-    if offset+i64(len(out))>r[0]+r[1] {return false}
-    n,e:=os.read_at(f.file,out,r[2]+offset-r[0])
-    return e==nil && n==len(out)
-}
-
-// A gap of frames already held that a download reads through rather than asking again.
-@(private) RELEASE_FETCH_SLACK :: 64<<10
-
-// Downloads the tree, then only the frames no installed copy of the game holds, and rebuilds
-// the files into fresh. Every chunk is checked against the signed tree.
+// Brings what names the files of a release, then only the chunks no installed copy of
+// the game holds, and rebuilds the files into fresh.
 @(private)
 release_fetch :: proc(l:^remote.Session,m:^online.Release_Manifest,item:^online.Release_Artifact,
                       copies:[]string,stage,fresh:string,transfer:^Release_Transfer) -> string {
-    a:=context.temp_allocator
-    rr:=Release_Remote{l,m,item}
-    p,pe:=release_plan({&rr,release_remote_read,i64(item.size)},blake3.Hash(item.tree),
-                       online.RELEASE_BYTES_MAX,1000000)
-    if pe!=.None {
+    failed :: proc(l:^remote.Session,e:Release_Pack_Error) -> string {
         if l.cancel!=nil && sync.atomic_load(l.cancel) {return "Cancelled"}
-        return fmt.tprintf("Cannot install game: %v",pe)
+        return fmt.tprintf("Cannot install game: %v",e)
     }
-    defer release_plan_destroy(&p)
-    local:=make(map[store.Hash]Release_Local,len(p.frames),a)
-    for frame in p.frames {local[frame.address]={}}
-    release_local_index(copies,&local)
-    spans:=make([dynamic][2]i64,0,len(p.frames),a)
-    for frame in p.frames {
-        if local[frame.address].path=="" {append(&spans,[2]i64{frame.offset,i64(frame.stored)})}
+    s,se:=store.open(project.path(stage,"store",allocator=context.temp_allocator))
+    if se!=.None {return "Cannot stage the game's files"}
+    defer store.close(&s)
+    if e:=online.release_get_chunks(l,&s,m,item.target,nil);e!=.None {return kai.error_text(e)}
+    p,pe:=release_plan(&s,item.tree,base.text_get(item.entry[:]),copies)
+    if pe!=.None {return failed(l,pe)}
+    if free,known:=base.disk_free(stage);known && free<p.bytes+p.missing_bytes {
+        return fmt.tprintf("The disk has %s free and the game needs %s to install.",base.bytes_text(free),
+                           base.bytes_text(p.bytes+p.missing_bytes))
     }
-    reads:=make([dynamic]kai.Span_Read,a)
-    if kai.reads_merge(spans[:],RELEASE_FETCH_SLACK,max(i64),&reads)!=.None {return "Invalid game archive"}
-    if transfer!=nil {
-        planned:=i64(len(p.tree)+len(p.frames)*size_of(online.Release_Frame))
-        for r in reads {planned+=r.size}
-        sync.atomic_store(&transfer.size,planned)
+    if transfer!=nil {sync.atomic_store(&transfer.size,p.missing_bytes)}
+    if len(p.missing)>0 {
+        if e:=online.release_get_chunks(l,&s,m,item.target,p.missing[:]);e!=.None {return kai.error_text(e)}
     }
-    file,e:=os.open(project.path(stage,"fetched",allocator=a),{.Read,.Write,.Create,.Excl},
-                    {.Read_User,.Write_User})
-    if e!=nil {return "Cannot stage game archive"}
-    defer os.close(file)
-    fetched:=Release_Fetched{file=file,ranges=make([dynamic][3]i64,0,len(reads),a)}
-    buffer:=make([]u8,kai.FRAME_FILL,a)
-    at:i64
-    for r in reads {
-        for done:=i64(0);done<r.size; {
-            piece:=buffer[:min(r.size-done,i64(len(buffer)))]
-            if err:=online.release_read(l,m,item,r.offset+done,piece);err!=.None {return kai.error_text(err)}
-            if n,we:=os.write(file,piece);we!=nil || n!=len(piece) {return "Cannot stage game archive"}
-            done+=i64(len(piece))
-        }
-        append(&fetched.ranges,[3]i64{r.offset,r.size,at})
-        at+=r.size
-    }
-    if ue:=release_unpack(&p,{&fetched,release_fetched_read,i64(item.size)},&local,fresh);ue!=.None {
-        return fmt.tprintf("Cannot install game: %v",ue)
-    }
+    if e:=release_rebuild(&s,&p,fresh);e!=.None {return failed(l,e)}
     return ""
 }
 

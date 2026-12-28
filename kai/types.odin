@@ -4,29 +4,22 @@
 // arrays and a trailing string pool. Stored records hold no pointers, reserved
 // bytes are zero, and whatever a decode reads is checked: hostile bytes are
 // Corrupt. From v1.0 on every version of a record stays readable, and none is
-// rewritten (docs/KAI_FORMAT.md).
+// rewritten (docs/FORMAT.md).
 package kai
 
 import "base:runtime"
 import "core:crypto"
 import "core:crypto/ed25519"
 import "core:mem"
-import "mirai:store"
+import "kai:store"
 
 // 1 in a test build, else 0: a field [TEST_ONLY]T is a fault a test sets,
 // read under `when ODIN_TEST`, and ships as nothing.
 TEST_ONLY :: 1 when ODIN_TEST else 0
 
-// How whoever runs this build types a command of Kai, as every message says it.
-// The kai of its own (tools/kai) is built with -define:KAI_PROGRAM=kai.
-PROGRAM :: #config(KAI_PROGRAM,"mirai kai")
-IN_MIRAI :: PROGRAM=="mirai kai"
-// Before the name of every variable of the environment Kai reads, and of those of Kai itself.
-ENV :: "MIRAI_" when IN_MIRAI else "KAI_"
-ENV_KAI :: "MIRAI_KAI_" when IN_MIRAI else "KAI_"
-SERVER_ENV :: ENV_KAI+"SERVER"
-// What a person updates when two machines run different versions.
-PRODUCT :: "Mirai" when IN_MIRAI else "Kai"
+// Before the name of every variable of the environment Kai reads.
+ENV :: "KAI_"
+SERVER_ENV :: ENV+"SERVER"
 
 KAI_MAGIC :: u32('K')|u32('A')<<8|u32('I')<<16|u32('1')<<24
 
@@ -68,7 +61,7 @@ Object_Kind :: enum u8 {
 
 // The format of each kind of object, which the meta of its root carries: what
 // is written, and what meta_check takes. These are those of v1.0: a kind that
-// moves on from one keeps the reader of it (docs/KAI_FORMAT.md).
+// moves on from one keeps the reader of it (docs/FORMAT.md).
 VERSIONS :: [Object_Kind]u16{
     .None=0,.Folder=3,.Conflict=3,.Commit=2,.View=2,.Operation=3,.Stat_Index=1,
     .Note=1,.Told=1,
@@ -104,7 +97,7 @@ error_text :: proc(error:Error) -> string {
     switch error {
     case .None: return "no error"
     case .Corrupt: return "a Kai record does not read: fetch it again from the team's server"
-    case .Missing: return "an object of the repository is not in the store: "+PROGRAM+" pull takes it from the team's server"
+    case .Missing: return "an object of the repository is not in the store: kai pull takes it from the team's server"
     case .Too_Large: return "past a bound of Kai (files, folder entries, depth, path, parents, sides of a conflict or entries of a log): split it"
     case .Invalid_Argument: return "an argument out of its range"
     case .Out_Of_Memory: return "memory ran out"
@@ -116,14 +109,14 @@ error_text :: proc(error:Error) -> string {
     case .Unsupported: return "it cannot be done here: the file system does not do it"
     case .Unauthorized: return "a signature or the role of its signer does not hold: ask an admin of the team for the role"
     case .Expired: return "the invite is used or past its time: ask for a new one"
-    case .Unreachable: return "no Kai server answered at that address: check that "+PROGRAM+" serve runs there and that the port is open"
-    case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older commit with "+PROGRAM+" restore instead"
-    case .Version: return "the other end speaks another version of Kai than this machine: update "+PRODUCT+" on one of them, so both run the same"
-    case .Ignore: return "the list .kaiignore does not read (a line with a !, a **, a backslash, a pattern of * alone or bytes that are not text, or the list is too long or misnamed): "+PROGRAM+" status says which"
+    case .Unreachable: return "no Kai server answered at that address: check that kai serve runs there and that the port is open"
+    case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older commit with kai restore instead"
+    case .Version: return "the other end speaks another version of Kai than this machine: update the older of the two, so both run the same"
+    case .Ignore: return "the list .kaiignore does not read (a line with a !, a **, a backslash, a pattern of * alone or bytes that are not text, or the list is too long or misnamed): kai status says which"
     case .Blocked: return "the commit puts a file where a folder holds what this project does not version: move that folder out of the way, then run it again"
-    case .Depended: return "another workspace of the repository stands on what that operation made, or rewrote it: run "+PROGRAM+" undo there first, or switch it to another commit"
+    case .Depended: return "another workspace of the repository stands on what that operation made, or rewrote it: run kai undo there first, or switch it to another commit"
     case .Busy: return "another workspace of the repository changed at the same moment what this works on: run it again"
-    case .Code_Apart: return "both sides changed the Nexus code of these changes, which Kai does not merge: commit yours and merge them with Nexus, or take yours back with "+PROGRAM+" undo and run it again"
+    case .Code_Apart: return "both sides changed the Nexus code of these changes, which Kai does not merge: commit yours and merge them with Nexus, or take yours back with kai undo and run it again"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }
     return ""
@@ -174,20 +167,25 @@ store_error :: proc "contextless" (e:store.Error) -> Error {
 // that names it makes it durable.
 object_put :: proc(s:^store.Store,kind:Object_Kind,bytes:[]u8,extra:[]u8={}) -> (address:store.Hash,error:Error) {
     if len(bytes)>RECORD_MAX {return {},.Too_Large}
+    meta:[size_of(Meta)+64]u8
+    if len(extra)>64 {return {},.Invalid_Argument}
+    head:=object_meta(kind)
+    copy(meta[:],head[:])
+    copy(meta[size_of(Meta):],extra)
+    if s==nil {
+        w:store.Object_Writer
+        if e:=address_writer_init(&w);e!=.None {return {},store_error(e)}
+        defer store.object_writer_destroy(&w)
+        if e:=store.object_write(&w,bytes);e!=.None {return {},store_error(e)}
+        a,_,e:=store.object_finish(&w,meta[:size_of(Meta)+len(extra)])
+        return a,store_error(e)
+    }
     p,begin:=store.put_begin(s)
     if begin!=.None {return {},store_error(begin)}
     if e:=store.put_write(&p,bytes);e!=.None {
         store.put_abandon(&p)
         return {},store_error(e)
     }
-    meta:[size_of(Meta)+64]u8
-    if len(extra)>64 {
-        store.put_abandon(&p)
-        return {},.Invalid_Argument
-    }
-    head:=object_meta(kind)
-    copy(meta[:],head[:])
-    copy(meta[size_of(Meta):],extra)
     a,_,e:=store.put_finish(&p,meta[:size_of(Meta)+len(extra)])
     return a,store_error(e)
 }
@@ -247,15 +245,25 @@ meta_check :: proc "contextless" (meta:[]u8,kind:Object_Kind,extra:int) -> Error
 
 // The kind of the Kai record at address; None when it is none.
 object_kind :: proc(s:^store.Store,address:store.Hash) -> Object_Kind {
+    kind,_:=object_kind_read(s,address)
+    return kind
+}
+
+// The same, with why it is not known: Missing when the object is not here,
+// Corrupt when its root does not read or it is a record of a kind or a version
+// this program does not know.
+@(private)
+object_kind_read :: proc(s:^store.Store,address:store.Hash) -> (kind:Object_Kind,error:Error) {
     o,e:=store.object_open(s,address)
-    if e!=.None {return .None}
+    if e!=.None {return .None,store_error(e)}
     defer store.object_close(&o)
     meta:=store.object_meta(&o)
-    if len(meta)<size_of(Meta) {return .None}
+    if len(meta)<size_of(Meta) {return .None,.None}
     head:=(^Meta)(raw_data(meta))^
+    if head.magic!=KAI_MAGIC {return .None,.None}
     versions:=VERSIONS
-    if head.magic!=KAI_MAGIC || head.kind>max(Object_Kind) || head.version==0 || head.version!=versions[head.kind] {return .None}
-    return head.kind
+    if head.kind>max(Object_Kind) || head.version==0 || head.version!=versions[head.kind] {return .None,.Corrupt}
+    return head.kind,.None
 }
 
 // Random bytes for ids.

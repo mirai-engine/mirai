@@ -5,9 +5,9 @@ import "core:os"
 import "core:slice"
 import "core:sync"
 import "core:time"
-import vcs "mirai:kai"
-import "mirai:kai/remote"
-import "mirai:store"
+import vcs "kai:kai"
+import "kai:kai/remote"
+import "kai:store"
 
 // The base belongs to this workspace. Reading refs (even on another
 // workspace of this machine) must never advance it. A machine ref keeps

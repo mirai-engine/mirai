@@ -1,7 +1,7 @@
 package authority
 
 import "base:runtime"
-import "mirai:kai"
+import "kai:kai"
 
 Cache_Policy :: enum u8 {Writers,Tokens_Only}
 Scope :: enum u8 {Read,Cache_Read,Cache_Write}

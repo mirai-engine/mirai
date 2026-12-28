@@ -85,6 +85,21 @@ clean :: proc(s:^store.Store,t:^remote.Machine,now:i64,engine_root:string,cache_
     return client.clean(s,t,now,cache.machine_policy(engine_root),cache_max)
 }
 
+// What the client says, with the commands of `mirai kai` (said).
+branch_lost_text :: proc(w:^vcs.Workspace) -> string {return said(client.branch_lost_text(w))}
+branch_removed_text :: proc(name:string,backup:client.Backup_End) -> string {return said(client.branch_removed_text(name,backup))}
+skipped_text :: proc(w:^vcs.Workspace) -> string {return said(client.skipped_text(w))}
+switched_text :: proc(p:^Project,plan:Switch_Plan,done:client.Switched) -> string {return said(client.switched_text(p,plan,done))}
+taken_text :: proc(p:^Project,taken:client.Taken) -> string {return said(client.taken_text(p,taken))}
+undo_why :: proc(w:^vcs.Workspace,e:vcs.Error,redo:bool) -> string {return said(client.undo_why(w,e,redo))}
+workspace_why :: proc(w:^vcs.Workspace,e:vcs.Error) -> string {return said(vcs.workspace_why(w,e))}
+session_why :: proc(l:^remote.Session,e:vcs.Error) -> string {return said(remote.session_why(l,e))}
+
+drop :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string) -> (did:string,error:vcs.Error) {
+    did,error=client.drop(p,t,name,changed)
+    return said(did),error
+}
+
 Branch_View :: client.Branch_View
 CACHE_MAX :: client.CACHE_MAX
 COMMIT_TEXT :: client.COMMIT_TEXT
@@ -126,11 +141,9 @@ backup :: client.backup
 backup_pending :: client.backup_pending
 branch_close :: client.branch_close
 branch_current :: client.branch_current
-branch_lost_text :: client.branch_lost_text
 branch_new :: client.branch_new
 branch_protect :: client.branch_protect
 branch_remove :: client.branch_remove
-branch_removed_text :: client.branch_removed_text
 branch_shared :: client.branch_shared
 branches :: client.branches
 branches_taken_text :: client.branches_taken_text
@@ -140,7 +153,6 @@ commit_text :: client.commit_text
 committed_text :: client.committed_text
 describe :: client.describe
 diff :: client.diff
-drop :: client.drop
 files_ensure :: client.files_ensure
 gitignore_text :: client.gitignore_text
 hex :: client.hex
@@ -176,21 +188,17 @@ role_text :: client.role_text
 sandbox_active :: client.sandbox_active
 scopes_of :: client.scopes_of
 scopes_words :: client.scopes_words
-skipped_text :: client.skipped_text
 snapshot :: client.snapshot
 snapshot_authored :: client.snapshot_authored
 split :: client.split
 switch_plan :: client.switch_plan
 switch_to :: client.switch_to
-switched_text :: client.switched_text
 sync_behind :: client.sync_behind
-taken_text :: client.taken_text
 team_branch_protect :: client.team_branch_protect
 team_branch_remove :: client.team_branch_remove
 team_find :: client.team_find
 team_view :: client.team_view
 undo :: client.undo
-undo_why :: client.undo_why
 unlock_repo :: client.unlock_repo
 unmergeable :: client.unmergeable
 when_text :: client.when_text

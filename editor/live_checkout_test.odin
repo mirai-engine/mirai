@@ -331,7 +331,7 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     defer remote.machine_close(&member)
     testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
     testing.expect_value(t,remote.machine_profile_set(&member,"Ben","Desk"),vcs.Error.None)
-    if !testing.expect_value(t,remote.machine_login(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(&admin,server,"ana","Ana","pc"),vcs.Error.None) {return}
     team,oe:=remote.machine_team_create(&admin,"studio","studio")
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:=vcs.random_id(vcs.Repo_Id)

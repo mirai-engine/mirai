@@ -1,7 +1,7 @@
 package kai
 
 import "core:mem"
-import "mirai:store"
+import "kai:store"
 
 // Chunks on a connection, the same from a machine to a server (Put) and from a
 // server to a machine (Chunks): a count u16, then each chunk as its address,

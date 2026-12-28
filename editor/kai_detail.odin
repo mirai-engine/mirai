@@ -31,7 +31,7 @@ kai_detail_read :: proc(s:^Session,revision:vcs.Revision,path:string,out:^ka.Fil
     case .None: return ""
     case .Invalid_Argument: return fmt.tprintf("the commit did not change %s: give a file it lists",path)
     case .Missing: return fmt.tprintf("the bytes of %s are not in this store yet: kai.switch (Switch in the log) brings them from the team's server",path)
-    case: return fmt.tprintf("what the commit did to %s does not read: %s",path,vcs.error_text(e))
+    case: return fmt.tprintf("what the commit did to %s does not read: %s",path,ka.error_said(e))
     }
 }
 

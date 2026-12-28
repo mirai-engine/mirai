@@ -8,9 +8,9 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:store"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:store"
 
 // What `kai serve --verify` checks of a server's folder, with no server
 // running on it: after a death, before a start, or between two steps of a
@@ -95,12 +95,17 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
     }
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
-    if !blobs_open(sv,cfg) {
-        problem(&v,"invalid R2 configuration")
-    } else if cfg!={} {
-        if _,e:=s3_usage(&sv.s3);e!=.None {problem(&v,"cannot list R2 storage (%v)",e)}
-    }
+    sv.options.s3=cfg
+    if cfg!={} && !s3_init(&sv.s3,cfg) {problem(&v,"invalid S3 configuration")}
+    if os.is_dir(pool_root(sv)) && !pool_open(sv) {problem(&v,"the store of what its repositories hold does not open: check its folder and its bucket")}
+    defer pool_close(sv)
     if x.verify!=nil {x.verify(x.data,&v)}
+    if sv.pool.open {
+        if result,e:=store.scrub(&sv.pool.s,max(i64),{read_only=true,unsealed=true});e!=.None || result.damaged>0 || result.packs_damaged>0 {
+            problem(&v,"the store of what its repositories hold does not scrub clean: %d damaged chunks, %d packs that do not read, %s",
+                    result.damaged,result.packs_damaged,store.error_text(e))
+        }
+    }
     places:=make([dynamic]Verify_Place,sv.allocator)
     defer delete(places)
     add :: proc(places:^[dynamic]Verify_Place,team:kai.Team_Id,repo:kai.Repo_Id,objects:bool) {
@@ -189,6 +194,11 @@ problem :: proc(v:^Verify,format:string,args:..any) {
 verify_store :: proc(v:^Verify,p:Verify_Place) {
     sv:=&v.sv
     team,repo:=p.team,p.repo
+    if repo==kai.RELEASES {
+        // What of it a release names, its extension checked.
+        verify_objects(v,p,team_store_root(sv,team,repo),fmt.tprintf("account %s releases",id_text(team)),{})
+        return
+    }
     what:=repo==kai.CACHE?fmt.tprintf("team %s cache",id_text(team)):fmt.tprintf("team %s repository %s",id_text(team),id_text(repo))
     refs:authority.Refs
     solutions:[]kai.Revision
@@ -226,6 +236,9 @@ verify_objects :: proc(v:^Verify,p:Verify_Place,root,what:string,roots:authority
         return
     }
     defer store.close(&s)
+    if v.sv.pool.open {
+        if le:=pool_lend(&v.sv,&s);le!=.None {problem(v,"%s: what it holds does not read: %s",what,store.error_text(le))}
+    }
     c:=Checked{s=&s,team=team,repo=repo,buffer=kai.scratch_make()}
     c.objects,c.chunks=make(map[store.Hash]Fault,context.temp_allocator),make(map[Checked_Key]Fault,context.temp_allocator)
     span:=kai.span_make()

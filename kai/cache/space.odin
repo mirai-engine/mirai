@@ -1,7 +1,7 @@
 package kai_cache
 
-import "mirai:std/blake3"
-import "mirai:store"
+import "kai:std/blake3"
+import "kai:store"
 
 // What the results of a cache are, and so who may share them. The namespace
 // says it (space_of), and a client keeps to it both ways: what it gives and
@@ -19,7 +19,7 @@ Space :: enum u8 {
 space_trusted :: proc "contextless" (space:Space) -> bool {return space!=.Data}
 
 // The families whose results leave this machine, by their whole name, and the
-// space of each. Nexus holds the same list (docs/KAI_FORMAT.md).
+// space of each. Nexus holds the same list (docs/FORMAT.md).
 @(private)
 SPACES :: [?]struct {namespace:string,space:Space}{
     {store.CACHE_PREFIX+"meshes",.Data},{store.CACHE_PREFIX+"textures",.Data},

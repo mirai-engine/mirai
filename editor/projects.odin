@@ -900,7 +900,7 @@ projects_make :: proc(s:^Session) -> (folder,message:string) {
         k:=new(ka.Project,context.temp_allocator)
         if k==nil {return "","No memory for the Kai workspace of the project"}
         if e:=ka.project_create(k,project.path_absolute(folder,context.temp_allocator),&s.store);e!=.None {
-            return "",fmt.tprintf("The project was made in %s, but its Kai workspace was not: %s",folder,vcs.error_text(e))
+            return "",fmt.tprintf("The project was made in %s, but its Kai workspace was not: %s",folder,ka.error_said(e))
         }
         ka.project_close(k)
     }

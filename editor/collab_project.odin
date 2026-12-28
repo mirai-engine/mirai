@@ -174,7 +174,7 @@ collab_link_run :: proc(link:^Collab_Link) {
     se:remote.Session
     defer remote.session_close(&se)
     if e:=remote.machine_connect(&machine,&se,&link.stop);e!=.None {
-        collab_link_say(link,.Failed,fmt.tprintf("the team's server: %s",machine.why!=""?machine.why:remote.session_why(&se,e)))
+        collab_link_say(link,.Failed,fmt.tprintf("the team's server: %s",machine.why!=""?ka.said(machine.why):ka.session_why(&se,e)))
         return
     }
     if link.prepare==nil {
@@ -201,7 +201,7 @@ collab_link_host :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
     team:=kai_repo_team(machine,link.repo)
     if team=={} || remote.watch(se,team)!=.None {
         if e:=remote.watch_repo(se,link.repo);e!=.None {
-            collab_link_say(link,.Failed,remote.session_why(se,e))
+            collab_link_say(link,.Failed,ka.session_why(se,e))
             return
         }
     }
@@ -257,7 +257,7 @@ collab_link_host :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
             if event.kind==.Refs && event.repo!=link.repo {continue}
             o,oe:=remote.machine_directory_refresh(machine,se,client.repo_scope(link.repo))
             if oe!=.None {
-                collab_link_say(link,.Failed,remote.session_why(se,oe))
+                collab_link_say(link,.Failed,ka.session_why(se,oe))
                 return
             }
             sync.mutex_lock(&link.lock)
@@ -278,10 +278,10 @@ collab_link_host :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
 @(private)
 collab_link_open :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Session,revision:vcs.Revision) -> string {
     if _,e:=ka.backup(link.s,machine,{server=machine.server,repo=link.repo},revision,cancel=&link.stop);e!=.None {
-        return fmt.tprintf("the working copy did not go up to the team's server: %s",machine.why!=""?machine.why:vcs.error_text(e))
+        return fmt.tprintf("the working copy did not go up to the team's server: %s",ka.machine_said(machine,e))
     }
     if e:=remote.live_open(se,link.repo,revision,link.node);e!=.None {
-        return fmt.tprintf("the team's server did not open the session: %s",remote.session_why(se,e))
+        return fmt.tprintf("the team's server did not open the session: %s",ka.session_why(se,e))
     }
     sync.mutex_lock(&link.lock)
     link.revision=revision
@@ -301,7 +301,7 @@ collab_link_find :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
         e:vcs.Error
         list,e=remote.live_list(se,link.repo)
         if e!=.None {
-            collab_link_say(link,.Failed,e==.Unauthorized?"the live sessions of a repository are for the members of its team with a role in it: ask an admin for one":fmt.tprintf("the team's server: %s",remote.session_why(se,e)))
+            collab_link_say(link,.Failed,e==.Unauthorized?"the live sessions of a repository are for the members of its team with a role in it: ask an admin for one":fmt.tprintf("the team's server: %s",ka.session_why(se,e)))
             return
         }
     }
@@ -340,12 +340,12 @@ collab_link_find :: proc(link:^Collab_Link,machine:^remote.Machine,se:^remote.Se
 @(private)
 collab_link_guest :: proc(link:^Collab_Link,se:^remote.Session) {
     if e:=remote.watch_repo(se,link.repo);e!=.None {
-        collab_link_say(link,.Failed,fmt.tprintf("the team's server: %s",remote.session_why(se,e)))
+        collab_link_say(link,.Failed,fmt.tprintf("the team's server: %s",ka.session_why(se,e)))
         return
     }
     peer,je:=remote.live_join(se,link.repo,link.host_key,link.node)
     if je!=.None {
-        collab_link_say(link,.Failed,fmt.tprintf("the session could not be joined: %s",remote.session_why(se,je)))
+        collab_link_say(link,.Failed,fmt.tprintf("the session could not be joined: %s",ka.session_why(se,je)))
         return
     }
     sync.mutex_lock(&link.lock)

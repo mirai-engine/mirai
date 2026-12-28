@@ -266,12 +266,14 @@ class Bench:
                 project = checkout / "demo"
                 command = [str(compiler(checkout)), "build", str(project / ".mirai/gen/editor"), "-build-mode:dll",
                            "-o:speed", f"-collection:mirai={release / 'decl'}",
+                           f"-collection:kai={release / 'decl'}",
                            f"-collection:project={project}", f"-collection:plugins={checkout / 'plugins'}",
                            f"-collection:generated={project / '.mirai/gen'}", attribute]
             else:
                 stage = release / "stage-engine"
                 command = [str(compiler(checkout)), "build", str(stage / "__mirai_engine"), "-build-mode:dll",
-                           f"-collection:mirai={stage}", "-o:speed", "-debug", attribute]
+                           f"-collection:mirai={stage}", f"-collection:kai={stage}", "-o:speed",
+                           "-debug", attribute]
             command += [f"-out:{Path(folder) / ('editor' if demo else 'mirai-engine')}.dll", "-show-more-timings",
                         "-export-timings:json", f"-export-timings-file:{timings}"]
             done = subprocess.run(command, cwd=checkout, capture_output=True, text=True, encoding="utf-8", errors="replace")

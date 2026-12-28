@@ -5,10 +5,10 @@ import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:time"
-import "mirai:store"
-import vcs "mirai:kai"
-import "mirai:kai/authority"
-import "mirai:kai/remote"
+import "kai:store"
+import vcs "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
 
 // Removing a path from a repository of a team for good, an admin's: the
 // files it held in history become tombstones of the repository's refs
@@ -148,5 +148,5 @@ gone_reclaim :: proc(t:^remote.Machine,repo:vcs.Repo_Id,before:int) {
     if !here {return}
     live:=make([dynamic]store.Hash,context.temp_allocator)
     if vcs.store_live(t.store,&live,{g})!=.None {return}
-    store.machine_sweep(t.store,live[:],reclaim=true)
+    store.machine_sweep(t.store,live[:],reclaim=true,cache={}) // the caches are not a pull's to expire
 }
