@@ -404,7 +404,7 @@ an_account_publishes_within_its_quota :: proc(t:^testing.T) {
 
 // An asset two projects have and four games of two accounts ship, for three systems,
 // is on the server once: on its disk, and in a bucket, from where who may play a
-// game reads it.
+// game reads it, and the server few times for who downloads a ZIP of it.
 @(test)
 an_asset_is_kept_once_for_projects_and_games :: proc(t:^testing.T) {
     for bucket in ([2]bool{false,true}) {
@@ -418,7 +418,7 @@ an_asset_is_kept_once_for_projects_and_games :: proc(t:^testing.T) {
             cfg=m.client.cfg
         }
         sv:Rig
-        if !rig_start(t,&sv,folder,{},{s3=cfg}) {return}
+        if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0"},{s3=cfg}) {return}
         defer rig_stop(&sv)
         ASSET,OWN :: 2_000_000,20_000
         asset:=hub.rig_noise(ASSET)
@@ -449,6 +449,9 @@ an_asset_is_kept_once_for_projects_and_games :: proc(t:^testing.T) {
         want:=i64(ASSET+(2+12)*OWN)
         disk,_:=store.usage(&sv.own.pool.s)
         testing.expectf(t,disk.bytes>=want-15_000 && disk.bytes<want+150_000,"%d bytes on the disk for %d",disk.bytes,want)
+        files:=[][2]string{{"a",own},{"assets/x.tex",asset}}
+        download:=release_download(&last,max(online.Release_Target))
+        zip_check(t,play_request(t,&sv,download),files)
         if !bucket {continue}
         _,_,se:=hub.server_packs(sv.server,least=1)
         testing.expect_value(t,se,kai.Error.None)
@@ -459,7 +462,11 @@ an_asset_is_kept_once_for_projects_and_games :: proc(t:^testing.T) {
         if !testing.expect_value(t,remote.session_open_guest(&guest,rig_name(&sv)),kai.Error.None) {return}
         defer remote.session_close(&guest)
         before:=m.read_bytes
-        testing.expect_value(t,game_read(t,&guest,folder,&last,{{"a",own},{"assets/x.tex",asset}},2),kai.Error.None)
+        testing.expect_value(t,game_read(t,&guest,folder,&last,files,2),kai.Error.None)
         testing.expectf(t,m.read_bytes-before>=ASSET-5_000,"%d bytes came from the bucket",m.read_bytes-before)
+        gets:=m.gets
+        before=m.read_bytes
+        zip_check(t,play_request(t,&sv,download),files)
+        testing.expectf(t,m.gets-gets<=2 && m.read_bytes-before<ASSET+1_000_000,"%d reads of %d bytes for a ZIP",m.gets-gets,m.read_bytes-before)
     }
 }

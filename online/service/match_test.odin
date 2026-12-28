@@ -2,6 +2,7 @@ package service
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:net"
 import "core:os"
 import "core:strings"
@@ -27,7 +28,7 @@ play_request :: proc(t:^testing.T,sv:^Rig,path:string,body:="",want:=200,headers
     request:=fmt.tprintf("%s %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%sContent-Length: %d\r\n\r\n%s",
         body==""?"GET":"POST",path,sv.play_http.port,headers,len(body),body)
     if !testing.expect(t,hub.http_send(socket,transmute([]u8)request),loc=loc) {return ""}
-    buf:=make([]u8,256<<10,context.temp_allocator)
+    buf:=make([]u8,4<<20,context.temp_allocator)
     n:=0
     for n<len(buf) {
         count,re:=net.recv_tcp(socket,buf[n:])
@@ -45,6 +46,56 @@ play_request :: proc(t:^testing.T,sv:^Rig,path:string,body:="",want:=200,headers
         testing.expect(t,strings.contains(head,name),loc=loc)
     }
     return data
+}
+
+@(private)
+release_download :: proc(m:^online.Release_Manifest,target:online.Release_Target) -> string {
+    targets:=online.RELEASE_TARGETS
+    return fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/%s",hub.id_text(m.game_id),hub.id_text(m.release_id),targets[target])
+}
+
+// Whether a ZIP has files and no other, as who starts at its end reads it and as who starts at its first byte does.
+@(private)
+zip_check :: proc(t:^testing.T,zip:string,files:[][2]string,loc:=#caller_location) {
+    if !testing.expect(t,len(zip)>22,"no ZIP",loc=loc) {return}
+    bytes:=transmute([]u8)zip
+    end:=kai.Reader{data=bytes[len(zip)-22:]}
+    testing.expect_value(t,kai.read_value(&end,u32le),0x06054b50,loc)
+    _=kai.read_value(&end,u32le)
+    counts:=kai.read_value(&end,[2]u16le)
+    size,from:=int(kai.read_value(&end,u32le)),int(kai.read_value(&end,u32le))
+    if !testing.expect(t,int(counts[1])==len(files) && from+size+22==len(zip),loc=loc) {return}
+    r,c:=kai.Reader{data=bytes[:from]},kai.Reader{data=bytes[from:][:size]}
+    for _ in files {
+        at:=r.at
+        testing.expect_value(t,kai.read_value(&r,u32le),0x04034b50,loc)
+        _=kai.read_value(&r,[5]u16le)
+        _=kai.read_value(&r,[3]u32le)
+        name:=string(kai.read_bytes(&r,int(kai.read_value(&r,[2]u16le)[0])))
+        first:=r.at
+        out:=make([dynamic]u8,context.temp_allocator)
+        for last:=false;!last && !r.short; {
+            last=kai.read_value(&r,u8)==1
+            sizes:=kai.read_value(&r,[2]u16le)
+            testing.expect_value(t,sizes[1],~sizes[0],loc)
+            append(&out,..kai.read_bytes(&r,int(sizes[0])))
+        }
+        deflated:=u32le(r.at-first)
+        after:=kai.read_value(&r,[4]u32le)
+        testing.expect_value(t,after,[4]u32le{0x08074b50,u32le(hash.crc32(out[:])),deflated,u32le(len(out))},loc)
+        found:=false
+        for f in files {found||=f[0]==name && f[1]==string(out[:])}
+        testing.expectf(t,found,"%s is not what was published",name,loc=loc)
+        // The end says the same of it, and where it is.
+        testing.expect_value(t,kai.read_value(&c,u32le),0x02014b50,loc)
+        _=kai.read_value(&c,[6]u16le)
+        testing.expect_value(t,kai.read_value(&c,[3]u32le),[3]u32le{after[1],after[2],after[3]},loc)
+        length:=int(kai.read_value(&c,[5]u16le)[0])
+        _=kai.read_value(&c,u32le)
+        testing.expect_value(t,int(kai.read_value(&c,u32le)),at,loc)
+        testing.expect_value(t,string(kai.read_bytes(&c,length)),name,loc)
+    }
+    testing.expect(t,!r.short && !c.short && r.at==from && c.at==size,loc=loc)
 }
 
 @(test)
@@ -93,18 +144,9 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(manifest,"iVBORw0KGgo=") &&
                      strings.contains(manifest,hub.id_text(sv.identity.key)))
     play_request(t,&sv,fmt.tprintf("%s/releases",game),"",404)
-    // The release is a ZIP for who has no Mirai, whose files are where its end says.
-    download:=fmt.tprintf("%s/releases/%s/artifacts/linux_x86_64",game,hub.id_text(m.release_id))
-    zip:=play_request(t,&sv,download)
-    if testing.expect(t,len(zip)>100_000 && strings.has_prefix(zip,"PK\x03\x04")) {
-        end:=zip[len(zip)-22:]
-        r:=kai.Reader{data=transmute([]u8)end[8:]}
-        _=kai.read_value(&r,u16le)
-        testing.expect_value(t,int(kai.read_value(&r,u16le)),3)
-        size,from:=int(kai.read_value(&r,u32le)),int(kai.read_value(&r,u32le))
-        testing.expect(t,strings.has_prefix(end,"PK\x05\x06") && from+size+22==len(zip) && strings.has_prefix(zip[from:],"PK\x01\x02"))
-        testing.expect(t,strings.contains(zip,program) && strings.contains(zip,about))
-    }
+    // The release is a ZIP for who has no Mirai.
+    download:=release_download(&m,.Linux_X86_64)
+    zip_check(t,play_request(t,&sv,download),{{"a",program},{online.RELEASE_COVER,png},{online.RELEASE_ABOUT,about}})
     play_request(t,&sv,fmt.tprintf("%s/releases/%s/artifacts/windows_x86_64",game,hub.id_text(m.release_id)),"",404)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/index.html",folder),"landing")==nil)
     testing.expect_value(t,play_request(t,&sv,"/play/sample"),"landing")

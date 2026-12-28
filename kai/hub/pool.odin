@@ -345,3 +345,76 @@ pool_pass :: proc(sv:^Server,p:^Pool,at:i64,least:int) -> kai.Error {
     for a,put in p.again {if at-put>=i64(POOL_PUT) {delete_key(&p.again,a)}}
     return .None
 }
+
+// Reads chunks of a store of the server in their order, those the bucket has in few
+// reads of many each: a read for every chunk would make a process and a connection of
+// each. In the temp allocator, but for what chunks_end frees.
+Chunks_Read :: struct {
+    p:^Pool,
+    s:^store.Store,
+    chunks:[]store.Entry,
+    at:int,                      // the next one
+    places:[dynamic]Pack_Entry,  // of those read for, from first on; stored 0: not of the bucket
+    first:int,
+    from:i64,                    // of bytes in their pack
+    bytes:[dynamic]u8,
+    raw:[]u8,
+}
+
+@(private) CHUNKS_READ_MOST :: 4<<20 // of a pack at once: each download holds that much
+
+chunks_begin :: proc(sv:^Server,s:^store.Store,chunks:[]store.Entry) -> Chunks_Read {
+    return {p=&sv.pool,s=s,chunks=chunks,raw=kai.scratch_make(),places=make([dynamic]Pack_Entry,context.temp_allocator)}
+}
+
+chunks_end :: proc(r:^Chunks_Read) {delete(r.bytes)}
+
+// The bytes of the next chunk, until the one after.
+chunks_next :: proc(r:^Chunks_Read) -> (bytes:[]u8,error:kai.Error) {
+    if r.at>=len(r.chunks) || len(r.raw)<store.CHUNK_MAX {return nil,.Invalid_Argument}
+    if r.at==r.first+len(r.places) {chunks_ahead(r) or_return}
+    x,want:=r.places[r.at-r.first],r.chunks[r.at]
+    if x.stored==0 {
+        e:store.Error
+        bytes,e=store.chunk_read(r.s,want.address,r.raw)
+        if e!=.None {return nil,kai.store_error(e)}
+    } else {
+        if int(x.raw)>len(r.raw) {return nil,.Corrupt}
+        bytes=r.raw[:x.raw]
+        stored:=r.bytes[i64(x.offset)-r.from:][:x.stored]
+        if store.chunk_decode(&r.p.s,x.codec,stored,bytes)!=.None || store.address_of_bytes(bytes)!=want.address {return nil,.Corrupt}
+    }
+    if u64(len(bytes))!=want.size {return nil,.Corrupt}
+    r.at+=1
+    return bytes,.None
+}
+
+// Reads what one pack has of the chunks that follow, in whatever order it has them.
+@(private)
+chunks_ahead :: proc(r:^Chunks_Read) -> kai.Error {
+    clear(&r.places)
+    r.first=r.at
+    pack:store.Hash
+    lo,hi:i64
+    {
+        sync.rw_mutex_shared_lock(&r.p.lock)
+        defer sync.rw_mutex_shared_unlock(&r.p.lock)
+        for c in r.chunks[r.at:] {
+            x,held:=r.p.packs[c.address]
+            if !held || store.chunk_here(&r.p.s,c.address) {x={}}
+            else {
+                from,to:=i64(x.offset),i64(x.offset)+i64(x.stored)
+                if pack=={} {pack,lo,hi=x.pack,from,to}
+                else if x.pack!=pack || max(hi,to)-min(lo,from)>CHUNKS_READ_MOST ||
+                        from-hi>PACK_READ_SLACK || lo-to>PACK_READ_SLACK {break}
+                lo,hi=min(lo,from),max(hi,to)
+            }
+            if _,e:=append(&r.places,x.entry);e!=nil {return .Out_Of_Memory}
+        }
+    }
+    if pack=={} {return .None}
+    r.from=lo
+    if resize(&r.bytes,int(hi-lo))!=nil {return .Out_Of_Memory}
+    _=s3_request(r.p.bucket,"GET",pack_key(r.p.bucket,pack),lo,r.bytes[:]) or_return
+    return .None
+}
