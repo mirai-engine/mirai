@@ -1,5 +1,6 @@
 package cli
 
+import "core:crypto"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -7,6 +8,7 @@ import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/client"
 import "mirai:kai/remote"
+import "mirai:std/subprocess"
 
 @(private)
 cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
@@ -14,44 +16,16 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
     server:=a.server!=""?a.server:t.server!=""?t.server:vcs.default_server()
     if _,_,valid:=vcs.server_parse(server);!valid {return usage_refuse()}
     switch verb {
-    case "join":
-        code:=strings.trim_space(args[0])
-        for scheme in ([]string{"https://","http://"}) {
-            if !strings.has_prefix(code,scheme) {continue}
-            i:=strings.index(code,"/invite/")
-            if i<=len(scheme) {return usage_refuse()}
-            code=code[i+len("/invite/"):]
-            if end:=strings.index_any(code,"?#");end>=0 {code=code[:end]}
-            code=strings.trim_suffix(code,"/")
-            break
-        }
-        if _,ok:=authority.code_hash(code);!ok {return usage_refuse()}
-        h,n,d:=client.account_defaults(t,a.handle,a.name,a.device)
-        x,e:=remote.machine_invite_redeem(t,server,code,h,n,d)
-        if e!=.None {return fail_why(verb,t,e)}
-        if x.scope.kind==.Team {
-            team,_,_:=remote.machine_team(t,vcs.Team_Id(x.scope.id))
-            fmt.printfln("Joined %s as %s.",team.handle,client.role_text(x.role))
-        } else {
-            repo,_:=remote.machine_repo(t,vcs.Repo_Id(x.scope.id))
-            fmt.printfln("Joined as %s. Run "+vcs.PROGRAM+" clone %s/%s.",client.role_text(x.role),client.owner_handle(t,&repo),repo.name)
-        }
-        return 0
-    case "pair":
-        if e:=pair(t,server,a.device,os.stdout);e!=.None {return fail_why(verb,t,e)}
+    case "join": return join(t,a,server)
     case "approve":
         if t.user_id=={} {return fail_why(verb,t,refresh_account(t))}
         label,e:=remote.machine_pair_approve(t,args[0])
         if e!=.None {return fail_why(verb,t,e)}
         fmt.printfln("%s joined @%s.",label,t.handle)
         return 0
+    case "signup": if code:=signup(t,a,server);code!=0 {return code}
     case "login":
-        operator:[32]u8
-        if a.operator!="" && !vcs.hex_parse(a.operator,operator[:]) {return usage_refuse()}
-        e:vcs.Error
-        if a.handle!="" || a.name!="" || a.operator!="" {e=client.login(t,server,a.handle,a.name,a.device,operator)}
-        else {e=pair(t,server,a.device,.Web in a.flags?os.stderr:os.stdout)}
-        if e!=.None {return fail_why(verb,t,e)}
+        if e:=pair(t,server,a.device,.Web in a.flags);e!=.None {return fail_why(verb,t,e)}
         if .Web in a.flags {
             token,origin,we:=remote.machine_web_token(t)
             if we!=.None {return fail_why(verb,t,we)}
@@ -63,8 +37,11 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
     case "whoami":
         if len(args)==2 {
             if t.user_id=={} {
-                if e:=client.login(t,server,name=args[0],device=args[1]);e!=.None {return fail_why(verb,t,e)}
-            } else if e:=remote.machine_profile_update(t,args[0],args[1]);e!=.None {return fail_why(verb,t,e)}
+                if e:=remote.machine_profile_set(t,args[0],args[1]);e!=.None {return fail_why(verb,t,e)}
+                fmt.printfln("This machine is %s on %s. It has no account yet: %s login joins yours.",t.name,t.device,vcs.PROGRAM)
+                return 0
+            }
+            if e:=remote.machine_profile_update(t,args[0],args[1]);e!=.None {return fail_why(verb,t,e)}
         } else if e:=refresh_account(t);e!=.None && e!=.Unreachable {return fail_why(verb,t,e)}
     }
     fmt.printfln("@%s  %s on %s  %s",t.handle,t.name,t.device,remote.server_host(t.server))
@@ -74,24 +51,104 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
     return 0
 }
 
-// Joins an account that exists, saying on out what approves this device.
+// Makes an account with this device in it. Its recovery code is shown once, so
+// only where a person reads it, and before anything else that may fail.
 @(private)
-pair :: proc(t:^remote.Machine,server,device:string,out:^os.File) -> vcs.Error {
-    return client.pair(t,server,device,proc(user:rawptr,x:remote.Pair_Request) {
-        out:=(^os.File)(user)
-        fmt.fprintfln(out,"Code: %s (%d minutes). Approve this device from your account:",x.code,vcs.PAIR_SECONDS/60)
-        if x.approve_url!="" {fmt.fprintfln(out,"  in a browser          %s",x.approve_url)}
-        fmt.fprintfln(out,"  on a linked device    %s approve %s",vcs.PROGRAM,x.code)
-        fmt.fprintfln(out,"No account yet? Stop this and run %s login --handle <name>.",vcs.PROGRAM)
-    },out)
+signup :: proc(t:^remote.Machine,a:^Args,server:string) -> int {
+    operator:[32]u8
+    if a.operator!="" && !vcs.hex_parse(a.operator,operator[:]) {return usage_refuse()}
+    if !os.is_tty(os.stdin) || !os.is_tty(os.stderr) {
+        return fail_said("signup",.Invalid_Argument,"run "+vcs.PROGRAM+" signup in an interactive terminal so the recovery code is not written to logs")
+    }
+    handle:=strings.trim_prefix(a.handle,"@")
+    if handle=="" {return fail_said("signup",.Invalid_Argument,authority.HANDLE_RULE)}
+    fmt.fprintf(os.stderr,"Create new account @%s on %s? [y/N]: ",handle,remote.server_host(server))
+    buf:[32]u8
+    n,re:=os.read(os.stdin,buf[:])
+    answer:=strings.to_lower(strings.trim_space(string(buf[:max(n,0)])),context.temp_allocator)
+    if re!=nil || (answer!="y" && answer!="yes") {return fail_said("signup",.Invalid_Argument,"cancelled")}
+    code,e:=client.register(t,server,a.handle,a.name,a.device,operator)
+    if e!=.None {return fail_why("signup",t,e)}
+    fmt.eprintfln("\nRecovery code: %s\nKeep it somewhere safe. It gives the account back if you lose every device, and it is shown only this once.\n",code)
+    crypto.zero_explicit(raw_data(code),len(code))
+    if e=client.resume(t,server);e!=.None {
+        fmt.eprintln("The account was made, but reading it failed: "+vcs.PROGRAM+" login resumes it.")
+        return fail_why("signup",t,e)
+    }
+    return 0
 }
 
-// Told of every account a command makes (remote.Machine.registered), beside
-// what the command itself answers.
+// Joins an account that exists, saying what approves this device: on stderr
+// for web, whose token stdout holds alone. A person at a screen of this machine
+// also gets the page that approves it.
 @(private)
-recovery_said :: proc(t:^remote.Machine) {
-    fmt.eprintfln("\nRecovery code: %s\nKeep it somewhere safe. It gives the account back if you lose every device, and it is shown only this once.\n",t.recovery_code)
-    remote.machine_recovery_forget(t)
+pair :: proc(t:^remote.Machine,server,device:string,web:bool) -> vcs.Error {
+    Show :: struct {out:^os.File,open:bool}
+    set :: proc(name:string) -> bool {return os.get_env(name,context.temp_allocator)!=""}
+    show:=Show{out=web?os.stderr:os.stdout}
+    show.open=!web && os.is_tty(os.stdin) && os.is_tty(os.stderr) && !set("SSH_CONNECTION") && !set("SSH_TTY") &&
+              (ODIN_OS==.Darwin || ODIN_OS==.Linux && (set("DISPLAY") || set("WAYLAND_DISPLAY")))
+    return client.pair(t,server,device,proc(user:rawptr,x:remote.Pair_Request) {
+        show:=(^Show)(user)
+        fmt.fprintfln(show.out,"Code: %s (%d minutes). Approve this device from your account:",x.code,vcs.PAIR_SECONDS/60)
+        if x.approve_url!="" {fmt.fprintfln(show.out,"  in a browser          %s",x.approve_url)}
+        fmt.fprintfln(show.out,"  on a linked device    %s approve %s",vcs.PROGRAM,x.code)
+        fmt.fprintfln(show.out,"No account yet? Stop this and run %s signup --handle <name>.",vcs.PROGRAM)
+        if show.open && (strings.has_prefix(x.approve_url,"https://") || strings.has_prefix(x.approve_url,"http://")) {
+            _,_=subprocess.detached({command={ODIN_OS==.Darwin?"/usr/bin/open":"xdg-open",x.approve_url}})
+        }
+    },&show)
+}
+
+// Redeems an invitation, a code or a link of a server's web. A device with no
+// account there gets one, which only --handle asks for.
+@(private)
+join :: proc(t:^remote.Machine,a:^Args,server:string) -> int {
+    server:=server
+    code,host,ok:=invite_parse(a.positionals[0])
+    if !ok {return usage_refuse()}
+    if host!="" && a.server=="" {
+        // The web of a server says neither its port nor its key, and a code goes to its own server alone.
+        if !strings.equal_fold(host,vcs.OFFICIAL_HOST) {
+            return fail_said("join",.Invalid_Argument,fmt.tprintf("the invitation is of %s: name its server with --server host:port#key",host))
+        }
+        server=vcs.OFFICIAL_SERVER
+    }
+    x,made,e:=client.join(t,server,code,a.handle,a.name,a.device)
+    if made {
+        fmt.eprintfln("The account @%s has no recovery code: make one now in the web app, under Cuenta y seguridad (%s login --web). Without it the account is lost with its devices.",strings.trim_prefix(a.handle,"@"),vcs.PROGRAM)
+    }
+    if e!=.None {return fail_why("join",t,e)}
+    if x.scope.kind==.Team {
+        team,_,_:=remote.machine_team(t,vcs.Team_Id(x.scope.id))
+        fmt.printfln("Joined %s as %s.",team.handle,client.role_text(x.role))
+    } else {
+        repo,_:=remote.machine_repo(t,vcs.Repo_Id(x.scope.id))
+        fmt.printfln("Joined as %s. Run "+vcs.PROGRAM+" clone %s/%s.",client.role_text(x.role),client.owner_handle(t,&repo),repo.name)
+    }
+    return 0
+}
+
+// The code of an invitation, alone or in a link, and the host of the link; ""
+// for a code alone.
+@(private)
+invite_parse :: proc(text:string) -> (code,host:string,ok:bool) {
+    code=strings.trim_space(text)
+    for scheme in ([]string{"https://","http://"}) {
+        if !strings.has_prefix(code,scheme) {continue}
+        rest:=code[len(scheme):]
+        end:=strings.index_any(rest,"/?#")
+        if end<=0 || !strings.has_prefix(rest[end:],"/invite/") {return}
+        host=strings.trim_suffix(rest[:end],":443" if scheme=="https://" else ":80")
+        // user@host reads as a host it is not.
+        if host=="" || strings.contains_any(host,"@\\ ") {return "","",false}
+        code=rest[end+len("/invite/"):]
+        if cut:=strings.index_any(code,"?#");cut>=0 {code=code[:cut]}
+        code=strings.trim_suffix(code,"/")
+        break
+    }
+    _,ok=authority.code_hash(code)
+    return
 }
 
 @(private)

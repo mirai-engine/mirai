@@ -51,13 +51,13 @@ s3_aws_examples :: proc(t:^testing.T) {
         cfg.endpoint,cfg.public_endpoint=endpoint,""
         testing.expect(t,!s3_init(&c,cfg))
     }
-    url,e:=s3_presign(&c,"GET","test.txt",0,"a/\"\r\n.txt")
-    testing.expect(t,e==.None && strings.contains(url,"filename%3D%22a____.txt%22"))
-    env:=hub_curl_env({kai.ENV+"R2_ACCESS_KEY_ID=a","PATH=/bin","KAI_GOOGLE_CLIENT_SECRET=test","kai_google_client_id=test",kai.ENV_KAI+"TOKEN=b",
-                      kai.ENV+"R2_SECRET_ACCESS_KEY=c",strings.to_lower(kai.ENV+"other=d",context.temp_allocator),"HOME=here"})
+    url,e:=s3_presign(&c,"test.txt",5,3)
+    testing.expect(t,e==.None && strings.contains(url,"X-Amz-SignedHeaders=host%3Brange&"))
+    env:=hub_curl_env({kai.ENV+"S3_ACCESS_KEY_ID=a","PATH=/bin","KAI_GOOGLE_CLIENT_SECRET=test","kai_google_client_id=test",kai.ENV_KAI+"TOKEN=b",
+                      kai.ENV+"S3_SECRET_ACCESS_KEY=c",strings.to_lower(kai.ENV+"other=d",context.temp_allocator),"HOME=here"})
     testing.expect(t,len(env)==2 && env[0]=="PATH=/bin" && env[1]=="HOME=here")
-    testing.expect_value(t,serve_command({"--r2-secret-key","bad"}),2)
-    testing.expect_value(t,serve_command({"--r2-endpoint","file:///tmp"}),2)
+    testing.expect_value(t,serve_command({"--s3-secret-key","bad"}),2)
+    testing.expect_value(t,serve_command({"--s3-endpoint","file:///tmp"}),2)
 }
 
 Mock_S3 :: struct {
@@ -144,13 +144,9 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
         // Signed again from what it says of itself, it must say the same.
         date:=mock_param(signature,"X-Amz-Date=")
         expires,_:=strconv.parse_i64(mock_param(signature,"X-Amz-Expires="),10)
-        override:=""
-        if at:=strings.index(signature,"response-content-disposition=");at>=0 {
-            override=signature[at:strings.last_index(signature,"&X-Amz-Signature=")]
-        }
         if len(date)!=16 || expires<=0 {return}
-        _,want:=s3_sign(m.client.cfg,method,s3_host(m.client.cfg.public_endpoint),path,override,date,
-                        "UNSIGNED-PAYLOAD","",expires)
+        _,want:=s3_sign(m.client.cfg,method,s3_host(m.client.cfg.public_endpoint),path,"",date,
+                        "UNSIGNED-PAYLOAD",strings.contains(signature,"%3Brange&")?span:"",expires)
         auth=want==signature
     }
     if !auth {

@@ -96,11 +96,12 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{})
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
     if !blobs_open(sv,cfg) {
-        problem(&v,"invalid R2 configuration")
+        problem(&v,"invalid S3 configuration")
     } else if cfg!={} {
-        if _,e:=s3_usage(&sv.s3);e!=.None {problem(&v,"cannot list R2 storage (%v)",e)}
+        if _,e:=s3_usage(&sv.s3);e!=.None {problem(&v,"cannot list the bucket (%v)",e)}
     }
     if x.verify!=nil {x.verify(x.data,&v)}
+    blobs_close(sv)
     places:=make([dynamic]Verify_Place,sv.allocator)
     defer delete(places)
     add :: proc(places:^[dynamic]Verify_Place,team:kai.Team_Id,repo:kai.Repo_Id,objects:bool) {

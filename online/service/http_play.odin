@@ -424,24 +424,14 @@ http_download :: proc(j:^Http_Job,game:online.Game_Id,suffix,byte_range:string) 
     x,e:=public_release(j.sv.backing,game,id)
     if e!=.None {return 404}
     targets:=online.RELEASE_TARGETS
-    owners,oe:=release_objects(j.sv.backing,&x)
-    if oe!=.None {return 503}
-    for a,i in x.artifacts[:x.artifact_count] {
+    for a in x.artifacts[:x.artifact_count] {
         if rest!=targets[a.target] {continue}
-        s:=&j.sv.blobs
-        key:=Object_Key{owners[i],a.digest}
+        key:=Object_Key{x.publisher,a.digest}
         size:=i64(a.size)
         start,end,valid:=http_range(byte_range,size)
         if !valid {
             http_header(j,416,"application/octet-stream",0,
                         fmt.tprintf("Accept-Ranges: bytes\r\nContent-Range: bytes */%d\r\n",size))
-            return 0
-        }
-        if s.presign_read!=nil {
-            filename:=fmt.tprintf("mirai-%s-%s-%s.mrel",hub.id_text(game),hub.id_text(id),rest)
-            url,e:=s.presign_read(s.data,object_name(j.sv,key),0,filename)
-            if e!=.None {return 503}
-            http_header(j,307,"application/octet-stream",0,fmt.tprintf("Location: %s\r\n",url))
             return 0
         }
         actual,err:=object_head(j.sv,key)

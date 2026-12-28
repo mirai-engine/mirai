@@ -11,6 +11,14 @@ import "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:store"
 
+// Asks, before anything is built or sent, whether this device may publish a game
+// whose packages take size bytes in all. No_Space says why in l.why.
+release_room :: proc(l:^remote.Session,game:Game_Id,size:i64) -> kai.Error {
+    if game=={} || size<=0 {return .Invalid_Argument}
+    q:struct #packed {game:Game_Id,size:i64le}={game,i64le(size)}
+    return release_write(l,.Release_Room,mem.ptr_to_bytes(&q))
+}
+
 // Resume partial uploads after reconnecting. Completed uploads authorize the next
 // commit on this connection. Other commits can reuse exact artifacts from the game head.
 release_upload_begin :: proc(l:^remote.Session,digest:store.Hash,size:i64) -> (
@@ -44,15 +52,12 @@ release_upload_chunk :: proc(l:^remote.Session,offset:i64,bytes:[]u8) -> kai.Err
     return release_write(l,.Release_Upload_Chunk,mem.ptr_to_bytes(&at),bytes)
 }
 
-// Has the server take bytes from a release of the game instead, at from in its
-// package. false: they are not the same there, and have to be sent.
-release_upload_copy :: proc(l:^remote.Session,m:^Release_Manifest,target:Release_Target,
-                            from,offset:i64,bytes:[]u8) -> (copied:bool,error:kai.Error) {
+// Has the server take bytes from another package the account sealed instead, at
+// from in it. false: they are not the same there, and have to be sent.
+release_upload_copy :: proc(l:^remote.Session,source:store.Hash,from,offset:i64,bytes:[]u8) -> (copied:bool,error:kai.Error) {
     if from<0 || offset<0 || len(bytes)==0 || len(bytes)>RELEASE_COPY {return false,.Invalid_Argument}
-    q:struct #packed {game:Game_Id,id:Release_Id,target:Release_Target,
-                      from,offset:i64le,size:u32le,digest:store.Hash}
-    q={m.game_id,m.release_id,target,i64le(from),i64le(offset),u32le(len(bytes)),
-       store.address_of_bytes(bytes)}
+    q:struct #packed {source:store.Hash,from,offset:i64le,size:u32le,digest:store.Hash}
+    q={source,i64le(from),i64le(offset),u32le(len(bytes)),store.address_of_bytes(bytes)}
     reply:=call(l,.Release_Upload_Copy,mem.ptr_to_bytes(&q)) or_return
     if len(reply)!=1 || reply[0]>1 {return false,remote.session_fail(l,.Corrupt)}
     return reply[0]==1,.None
@@ -74,8 +79,10 @@ release_publish :: proc(l:^remote.Session,m:^Release_Manifest,packages:[][]u8) -
     release_manifest_verify(m) or_return
     if m.signing_key!=l.identity.key {return .Unauthorized}
     if len(packages)!=int(m.artifact_count) {return .Invalid_Argument}
+    held:=release_held(l,m.game_id) or_return
+    defer delete(held)
     for bytes,i in packages {
-        if len(bytes)>0 {release_upload(l,m.game_id,&m.artifacts[i],{bytes=bytes}) or_return}
+        if len(bytes)>0 {release_upload(l,&m.artifacts[i],{bytes=bytes},&held) or_return}
     }
     return release_commit(l,m)
 }
@@ -87,19 +94,16 @@ release_publish_file :: proc(l:^remote.Session,m:^Release_Manifest,paths:[]strin
     release_manifest_verify(m) or_return
     if m.signing_key!=l.identity.key {return .Unauthorized}
     if len(paths)!=int(m.artifact_count) {return .Invalid_Argument}
+    held:=release_held(l,m.game_id) or_return
+    defer delete(held)
     for path,i in paths {
-        if path!="" {release_upload_file(l,m.game_id,&m.artifacts[i],path,sent) or_return}
+        if path=="" {continue}
+        file,e:=os.open(path)
+        if e!=nil {return .Io}
+        defer os.close(file)
+        release_upload(l,&m.artifacts[i],{file=file},&held,sent) or_return
     }
     return release_commit(l,m)
-}
-
-// Uploads one package of a game for the next commit on this connection.
-release_upload_file :: proc(l:^remote.Session,game:Game_Id,a:^Release_Artifact,path:string,
-                            sent:^i64=nil) -> kai.Error {
-    file,e:=os.open(path)
-    if e!=nil {return .Io}
-    defer os.close(file)
-    return release_upload(l,game,a,{file=file},sent)
 }
 
 // A package in memory or in a file.
@@ -119,10 +123,10 @@ package_read :: proc(p:Package,offset:i64,buffer:[]u8) -> []u8 {
 
 RELEASE_WINDOW :: 8 // chunks of a package on their way to the server
 
-// Continues where the server has come to. What the current release of the game
-// holds of the package is copied there, and only the rest is sent.
+// Continues where the server has come to. What held says it has is copied there,
+// and only the rest is sent; the package is in held afterwards.
 @(private)
-release_upload :: proc(l:^remote.Session,game:Game_Id,a:^Release_Artifact,p:Package,
+release_upload :: proc(l:^remote.Session,a:^Release_Artifact,p:Package,held:^Release_Held,
                        sent:^i64=nil) -> (error:kai.Error) {
     size:=i64(a.size)
     buffer,me:=make([]u8,RELEASE_COPY)
@@ -143,8 +147,13 @@ release_upload :: proc(l:^remote.Session,game:Game_Id,a:^Release_Artifact,p:Pack
     }
     if store.Hash(blake3.final(&h))!=a.digest {return .Corrupt}
     at,sealed:=release_upload_begin(l,a.digest,size) or_return
+    parts:=package_parts(p,size) or_return
+    defer delete(parts)
+    defer if error==.None {
+        for part in parts {if part.address not_in held {held[part.address]={a.digest,part.offset,part.size}}}
+    }
     if sealed {return .None}
-    from,runs:=release_held(l,game,a,p) or_return
+    runs:=release_runs(held^,parts) or_return
     defer delete(runs)
     remote.progress_start(l,int((size-at+RELEASE_CHUNK-1)/RELEASE_CHUNK))
     flights:[RELEASE_WINDOW]u32
@@ -179,7 +188,7 @@ release_upload :: proc(l:^remote.Session,game:Game_Id,a:^Release_Artifact,p:Pack
                 n:=min(run.to+run.size-at,RELEASE_COPY)
                 part:=package_read(p,at,buffer[:n])
                 if part==nil {return .Io}
-                copied:=release_upload_copy(l,&from,a.target,run.from+at-run.to,at,part) or_return
+                copied:=release_upload_copy(l,run.source,run.from+at-run.to,at,part) or_return
                 if copied {
                     at+=n
                     if l.progress!=nil {
@@ -214,81 +223,92 @@ release_upload :: proc(l:^remote.Session,game:Game_Id,a:^Release_Artifact,p:Pack
     return release_upload_finish(l)
 }
 
-// Bytes of a package that are at from in an earlier one and at to in the new one.
+// Where the server has the frame of a chunk: in which package of the account, and
+// where in it.
 @(private)
-Release_Run :: struct {from,to,size:i64}
+Release_Place :: struct {source:store.Hash,offset,size:i64}
+@(private)
+Release_Held :: map[store.Hash]Release_Place
+
+// What the current release of the game holds, for every system: another one's
+// package has the same assets.
+@(private)
+release_held :: proc(l:^remote.Session,game:Game_Id) -> (held:Release_Held,error:kai.Error) {
+    held=make(Release_Held)
+    defer if error!=.None {delete(held)}
+    from,e:=release_get(l,game)
+    #partial switch e {
+    case .None:
+    case .Missing,.Unauthorized,.Version: return held,.None
+    case: return held,e
+    }
+    for &old in from.artifacts[:from.artifact_count] {
+        head:[size_of(Release_Header)]u8
+        if i64(old.size)<size_of(head) {continue}
+        release_read(l,&from,&old,0,head[:]) or_return
+        tree,table,le:=release_layout(head[:],i64(old.size))
+        if le!=.None {continue}
+        ends,me:=make([]u8,int(tree+table))
+        if me!=nil {return held,.Out_Of_Memory}
+        defer delete(ends)
+        release_read(l,&from,&old,0,ends[:tree]) or_return
+        if table>0 {release_read(l,&from,&old,i64(old.size)-table,ends[tree:]) or_return}
+        parts,pe:=release_parts(ends[:tree],ends[tree:],i64(old.size))
+        defer delete(parts)
+        if pe==.Out_Of_Memory {return held,pe}
+        for part in parts {if part.address not_in held {held[part.address]={old.digest,part.offset,part.size}}}
+    }
+    return held,.None
+}
+
+// The frames of a package; none of one that is no archive.
+@(private)
+package_parts :: proc(p:Package,size:i64) -> (parts:[]Release_Part,error:kai.Error) {
+    head:[size_of(Release_Header)]u8
+    if size<size_of(head) {return}
+    start:=package_read(p,0,head[:])
+    if start==nil {return nil,.Io}
+    tree,table,le:=release_layout(start,size)
+    if le!=.None {return}
+    ends,me:=make([]u8,int(tree+table))
+    if me!=nil {return nil,.Out_Of_Memory}
+    defer delete(ends)
+    x,y:=package_read(p,0,ends[:tree]),package_read(p,size-table,ends[tree:])
+    if x==nil || y==nil && table>0 {return nil,.Io}
+    pe:kai.Error
+    parts,pe=release_parts(x,y,size)
+    return parts,pe==.Out_Of_Memory?pe:.None
+}
+
+// Bytes at to in a new package that are at from in one the server has.
+@(private)
+Release_Run :: struct {source:store.Hash,from,to,size:i64}
 
 // A shorter run of held bytes is sent: a copy takes a round trip of its own.
 @(private)
 RELEASE_RUN_MIN :: 32<<10
 
-// What the current release of the game holds of a package, in the order of
-// their places in the package, which may be none. The caller deletes runs.
+// What the server has of a package, in the order of its places there.
 @(private)
-release_held :: proc(l:^remote.Session,game:Game_Id,a:^Release_Artifact,p:Package) -> (
-    from:Release_Manifest,runs:[]Release_Run,error:kai.Error,
-) {
-    head:[size_of(Release_Header)]u8
-    if i64(a.size)<size_of(head) {return}
-    start:=package_read(p,0,head[:])
-    if start==nil {return {},nil,.Io}
-    tree,table,le:=release_layout(start,i64(a.size))
-    if le!=.None {return}
-    old:^Release_Artifact
-    e:kai.Error
-    from,e=release_get(l,game)
-    #partial switch e {
-    case .None:
-    case .Missing,.Unauthorized,.Version: return from,nil,.None
-    case: return from,nil,e
-    }
-    for &x in from.artifacts[:from.artifact_count] {
-        if x.target==a.target {old=&x}
-    }
-    if old==nil || i64(old.size)<size_of(head) {return}
-    release_read(l,&from,old,0,head[:]) or_return
-    old_tree,old_table,oe:=release_layout(head[:],i64(old.size))
-    if oe!=.None {return}
-
-    bytes,me:=make([]u8,int(tree+table+old_tree+old_table))
-    if me!=nil {return from,nil,.Out_Of_Memory}
-    defer delete(bytes)
-    a_tree,a_table:=bytes[:tree],bytes[tree:][:table]
-    b_tree,b_table:=bytes[tree+table:][:old_tree],bytes[tree+table+old_tree:]
-    x,y:=package_read(p,0,a_tree),package_read(p,i64(a.size)-table,a_table)
-    if x==nil || y==nil && table>0 {return from,nil,.Io}
-    release_read(l,&from,old,0,b_tree) or_return
-    release_read(l,&from,old,i64(old.size)-old_table,b_table) or_return
-    parts,pe:=release_parts(x,y,i64(a.size))
-    defer delete(parts)
-    held,he:=release_parts(b_tree,b_table,i64(old.size))
-    defer delete(held)
-    if pe==.Out_Of_Memory || he==.Out_Of_Memory {return from,nil,.Out_Of_Memory}
-    if pe!=.None || he!=.None {return}
-
-    at:map[store.Hash]int
-    defer delete(at)
-    if reserve(&at,len(held))!=nil {return from,nil,.Out_Of_Memory}
-    for part,i in held {at[part.address]=i}
-    out:[dynamic]Release_Run
+release_runs :: proc(held:Release_Held,parts:[]Release_Part) -> (runs:[dynamic]Release_Run,error:kai.Error) {
     for part in parts {
-        i,found:=at[part.address]
-        if !found || held[i].size!=part.size {continue}
-        if n:=len(out);n>0 {
-            last:=&out[n-1]
-            if last.to+last.size==part.offset && last.from+last.size==held[i].offset {
+        at,found:=held[part.address]
+        if !found || at.size!=part.size {continue}
+        if n:=len(runs);n>0 {
+            last:=&runs[n-1]
+            if last.source==at.source && last.to+last.size==part.offset && last.from+last.size==at.offset {
                 last.size+=part.size
                 continue
             }
-            if last.size<RELEASE_RUN_MIN {pop(&out)}
+            if last.size<RELEASE_RUN_MIN {pop(&runs)}
         }
-        if _,ae:=append(&out,Release_Run{held[i].offset,part.offset,part.size});ae!=nil {
-            delete(out)
-            return from,nil,.Out_Of_Memory
+        if _,ae:=append(&runs,Release_Run{at.source,at.offset,part.offset,part.size});ae!=nil {
+            delete(runs)
+            return nil,.Out_Of_Memory
         }
     }
-    if n:=len(out);n>0 && out[n-1].size<RELEASE_RUN_MIN {pop(&out)}
-    return from,out[:],.None
+    if n:=len(runs);n>0 && runs[n-1].size<RELEASE_RUN_MIN {pop(&runs)}
+    return
 }
 
 @(private)
@@ -308,6 +328,39 @@ release_get :: proc(l:^remote.Session,game:Game_Id,id:Release_Id={}) -> (
     if e!=.None {return {},remote.session_fail(l,e)}
     if m.game_id!=game || id!={} && id!=m.release_id {return {},remote.session_fail(l,.Corrupt)}
     return m,.None
+}
+
+// Takes a game of this account out of the server, with all its releases. With the
+// operator's secret, anyone's, whose id stays barred until allow lifts it.
+release_remove :: proc(l:^remote.Session,game:Game_Id,operator:=[32]u8{},allow:=false) -> kai.Error {
+    if game=={} {return .Invalid_Argument}
+    q:struct #packed {game:Game_Id,operator:[32]u8,allow:u8}={game,operator,u8(allow)}
+    return release_write(l,.Release_Remove,mem.ptr_to_bytes(&q))
+}
+
+// Reads ranges of a package ({offset, size}, ascending) from the server's bucket,
+// each part checked, and gives them to keep in no order and from several threads.
+// What it does not give, all of it on a server with no bucket, is the caller's to
+// read with release_read.
+release_read_direct :: proc(l:^remote.Session,m:^Release_Manifest,a:^Release_Artifact,spans:[][2]i64,
+                            data:rawptr,keep:proc(data:rawptr,offset:i64,bytes:[]u8) -> bool) -> kai.Error {
+    q:struct #packed {game:Game_Id,id:Release_Id,target:Release_Target}={m.game_id,m.release_id,a.target}
+    rest:=make([dynamic][2]i64,context.temp_allocator)
+    append(&rest,..spans)
+    for at:=0;at<len(rest); {
+        asked:=rest[at:min(len(rest),at+RELEASE_SPANS)]
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,q)
+        kai.write_value(&w,u16le(len(asked)))
+        for span in asked {kai.write_value(&w,Release_Span{u64le(span[0]),u64le(span[1])})}
+        answer:=send(l,.Release_Locate,&w) or_return
+        end,ok:=remote.located_read(l,answer,data,keep) or_return
+        if !ok || end<=rest[at][0] {return .None}
+        // An answer that filled up says no more past its last part.
+        for at<len(rest) && rest[at][0]+rest[at][1]<=end {at+=1}
+        if at<len(rest) && rest[at][0]<end {rest[at]={end,rest[at][0]+rest[at][1]-end}}
+    }
+    return .None
 }
 
 @(private)

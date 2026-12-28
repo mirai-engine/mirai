@@ -154,11 +154,12 @@ cache_maintain :: proc(s:^Store,options:Cache_Maintain) -> (result:Cache_Maintai
     refs:=cache_refs(s,namespaces[:caches]) or_return
     going:=refs[:cache_expiring(s,refs,now,options.policy)]
     if len(going)==0 && !result.low {return}
-    result.forgotten=cache_forget(s,going,now) or_return
-    if others && options.roots==nil {return}
+    // Roots that are not known leave everything as it is.
     live:=make([dynamic]Hash,context.temp_allocator)
     defer delete(live)
     if options.roots!=nil {options.roots(options.user,s,&live) or_return}
+    result.forgotten=cache_forget(s,going,now) or_return
+    if others && options.roots==nil {return}
     result.sweep=sweep(s,live[:],{now=now,reserve=options.reserve}) or_return
     result.swept=!result.sweep.busy
     return

@@ -6,19 +6,12 @@ import vcs "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/remote"
 
-// The system's name for whoever uses this machine, or one of its key where a
-// server takes no such handle (authority.handle_valid): root, ana.torres.
-handle_default :: proc(account:string,key:vcs.Key) -> string {
-    if authority.handle_valid(account) {return account}
-    k:=key
-    return strings.concatenate({"user-",hex(k[:4])},context.temp_allocator)
-}
-
+// What an account is made with where a command does not say: the names of the
+// person and of this device. handle: as given, with no @.
 account_defaults :: proc(t:^remote.Machine,handle,name,device:string) -> (h,n,d:string) {
     h,n,d=strings.trim_prefix(handle,"@"),name,device
     account,_:=os.lookup_env("USER",context.temp_allocator)
     if account=="" {account,_=os.lookup_env("USERNAME",context.temp_allocator)}
-    if h=="" {h=handle_default(account,t.identity.key)}
     if n=="" {n=t.name!=""?t.name:vcs.name_valid(account)?account:h}
     if d=="" {
         buf:[256]u8
@@ -33,10 +26,43 @@ login_server :: proc(t:^remote.Machine,server:string) -> string {
     return server!=""?server:t.server!=""?t.server:vcs.default_server()
 }
 
-// Resumes this machine's account on server, or makes one (remote.machine_login).
-login :: proc(t:^remote.Machine,server:="",handle:="",name:="",device:="",operator:=[32]u8{}) -> vcs.Error {
+// Resumes the account this device has on server: Unauthorized when it has none
+// (remote.machine_resume).
+resume :: proc(t:^remote.Machine,server:="") -> vcs.Error {
+    return remote.machine_resume(t,login_server(t,server))
+}
+
+// Makes the account handle on server for this device: keep or show code, then
+// resume (remote.machine_register).
+register :: proc(t:^remote.Machine,server,handle,name,device:string,operator:=[32]u8{}) -> (code:string,error:vcs.Error) {
     h,n,d:=account_defaults(t,handle,name,device)
-    return remote.machine_login(t,login_server(t,server),h,n,d,operator)
+    return remote.machine_register(t,login_server(t,server),h,n,d,operator)
+}
+
+// Redeems the invitation code on server. A device with no account there gets
+// one, but only with a handle to make it with. made: it did, also when an error
+// came after, and the server gives such an account no recovery code, which
+// whoever calls says.
+join :: proc(t:^remote.Machine,server,code,handle,name,device:string) -> (x:remote.Redemption,made:bool,error:vcs.Error) {
+    h,n,d:=account_defaults(t,handle,name,device)
+    // The server may know this device by an account the machine was not told of.
+    resumed:=remote.machine_resume(t,server)
+    if resumed!=.None && resumed!=.Unauthorized {return {},false,resumed}
+    if resumed==.Unauthorized && h=="" {
+        t.why=strings.concatenate({"this device has no account on ",remote.server_host(server),": "+vcs.PROGRAM+" login joins yours, or make one with the invitation by giving its name (--handle <name>)"},context.temp_allocator)
+        return {},false,.Unauthorized
+    }
+    t.why=""
+    x,error=remote.machine_invite_redeem(t,server,code,h,n,d)
+    if resumed==.None {return x,false,error}
+    // The server makes the account before it redeems: a failure may leave it there.
+    made=error==.None || x.scope.id!={}
+    if error!=.None {
+        why:=t.why
+        made||=remote.machine_resume(t,server)==.None
+        t.why=why
+    }
+    return x,made,error
 }
 
 // Resumes this machine's account on server, or joins one that exists once a
@@ -55,8 +81,11 @@ push_link :: proc(p:^Project,t:^remote.Machine,options:Push_Options) -> (l:remot
         }
         return held,.None
     }
+    if t.user_id=={} {
+        t.why="this device has no account yet: "+vcs.PROGRAM+" login joins yours, or "+vcs.PROGRAM+" signup --handle <name> makes one. Then push again"
+        return {},.Unauthorized
+    }
     if options.public {secrets_refuse(r.s,&r.graph,t,"the push",nil,vcs.repo_working(r),vcs.repo_working(r)) or_return}
-    if t.user_id=={} {login(t) or_return}
     owner:=options.team=={}?authority.user_owner(t.user_id):authority.team_owner(options.team)
     return project_join(p,t,owner,options.public?.Public:.Private)
 }

@@ -15,11 +15,12 @@ RELEASE_TARGETS :: [Release_Target]string{
     .Linux_X86_64="linux_x86_64",.Windows_X86_64="windows_x86_64",.Darwin_Arm64="darwin_arm64",
 }
 
-// MREL v2, a tree of content-defined chunks: the header, then each file's record, its UTF-8
+// MREL v3, a tree of content-defined chunks, which begin anew where the bulk of an
+// asset does, so that two imports of one source share it: the header, then each file's record, its UTF-8
 // path and its chunks; the frames of the distinct chunks in order of first use; then a
 // Release_Frame per frame. The header and records are the tree the manifest signs, the same
 // bytes whether read from the archive or rebuilt from installed files.
-RELEASE_FORMAT :: 2
+RELEASE_FORMAT :: 3
 
 Release_Header :: struct #packed {
     magic: [4]u8,
@@ -126,6 +127,20 @@ release_parts :: proc(tree,table:[]u8,size:i64,allocator:=context.allocator) -> 
     return parts,.None
 }
 
+// What an archive of size bytes adds to those weighed into seen before: a
+// chunk that several hold weighs once, as a server keeps it.
+release_weigh :: proc(seen:^map[store.Hash]struct{},tree,table:[]u8,size:i64) -> (bytes:i64,error:kai.Error) {
+    parts:=release_parts(tree,table,size) or_return
+    defer delete(parts)
+    bytes=i64(len(tree)+len(table))
+    for part in parts {
+        if part.address in seen {continue}
+        seen[part.address]={}
+        bytes+=part.size
+    }
+    return
+}
+
 // end: where the frames end and the table begins.
 @(private)
 release_parts_fill :: proc(parts:[]Release_Part,tree,table:[]u8,end:i64) -> kai.Error {
@@ -183,6 +198,10 @@ Public_Game_Detail :: struct {
 }
 
 RELEASE_VERSION :: 3
+// A range of a package.
+Release_Span :: struct #packed {offset,size:u64le}
+RELEASE_SPANS :: 4096 // that one Release_Locate asks
+
 RELEASES_MAX :: 128 // of a game its server keeps
 RELEASE_CHUNK :: 128<<10 // fits a guest frame including request headers
 RELEASE_COPY :: 4<<20    // of an earlier release, taken over in one request

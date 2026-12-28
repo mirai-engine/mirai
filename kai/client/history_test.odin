@@ -547,8 +547,9 @@ a_report_reads_as_json :: proc(t:^testing.T) {
     testing.expectf(t,ue==.None && report.up_to_date && report.branch=="main" && report.commit!="","%v",report)
 }
 
+// No command makes an account but the one that asks for it.
 @(test)
-first_push_registers_a_personal_account :: proc(t:^testing.T) {
+a_push_with_no_account_asks_to_sign_in :: proc(t:^testing.T) {
     x:Solo
     if !solo_open(t,&x,"kai-first-push") {return}
     defer solo_close(&x)
@@ -562,11 +563,50 @@ first_push_registers_a_personal_account :: proc(t:^testing.T) {
     defer if set {os.set_env(vcs.SERVER_ENV,old)} else {os.unset_env(vcs.SERVER_ENV)}
     local,_:=status_report(&x.p,&x.m)
     testing.expect(t,local.server=="" && local.owner=="" && len(local.repo_id)==32)
-    _,_,e:=push(&x.p,&x.m,{public=true},nil)
-    if !testing.expectf(t,e==.None,"%v %s",e,x.m.why) {return}
-    testing.expect(t,x.m.user_id!={} && x.m.server==server && x.m.name!="" && x.m.handle!="" && x.m.device!="")
-    repo,re:=repo_find(&x.m,"","game")
-    testing.expect(t,re==.None && repo.owner==authority.user_owner(x.m.user_id) && repo.visibility==.Public)
+    for public in ([]bool{false,true}) {
+        x.m.why=""
+        _,_,e:=push(&x.p,&x.m,{public=public},nil)
+        testing.expectf(t,e==.Unauthorized && strings.contains(x.m.why,"kai login"),"%v %s",e,x.m.why)
+    }
+    _,_,we:=wip_push(&x.p,&x.m)
+    testing.expect(t,we!=.None)
+    _,linked:=remote.machine_link_of(&x.m,x.p.workspace.repo.id)
+    testing.expect(t,!linked && x.m.user_id=={} && x.m.server=="" && x.m.handle=="")
+    testing.expect(t,authority.user_of(sv.backing,x.m.identity.key)=={},"the server knows nothing of this device")
+}
+
+// A store another version of Kai wrote to keeps all it holds.
+@(test)
+a_clean_drops_nothing_beside_a_record_it_does_not_read :: proc(t:^testing.T) {
+    x:Solo
+    if !solo_open(t,&x,"kai-later-clean") {return}
+    defer solo_close(&x)
+    // The other version runs apart: a sweep touches no pack of a store still open.
+    other,oe:=store.open(x.s.root)
+    if !testing.expect_value(t,oe,store.Error.None) {return}
+    held,_:=store.put(&other,transmute([]u8)string("a later record names it"))
+    p,_:=store.put_begin(&other)
+    store.put_write(&p,held[:])
+    head:=transmute(vcs.Meta)vcs.object_meta(.Commit)
+    head.version+=1
+    meta:=transmute([size_of(vcs.Meta)]u8)head
+    record,_,pe:=store.put_finish(&p,meta[:])
+    testing.expect_value(t,pe,store.Error.None)
+    testing.expect_value(t,store.ref_set(&other,"kai-later","tip",record),store.Error.None)
+    store.close(&other)
+    later:=time.now()._nsec+i64(2*24*time.Hour)
+    before,_:=store.usage(&x.s)
+    cleaned,e:=clean(&x.s,&x.m,later)
+    testing.expectf(t,e==.Corrupt && cleaned.swept=={},"%v %v",e,cleaned.swept)
+    _,e=sweep(&x.s)
+    testing.expect_value(t,e,vcs.Error.Corrupt)
+    after,_:=store.usage(&x.s)
+    testing.expect(t,after.packs>=before.packs && after.bytes>=before.bytes)
+    testing.expect(t,store.chunk_here(&x.s,held) && store.chunk_here(&x.s,record))
+    // What kept it was the record alone.
+    testing.expect_value(t,store.ref_remove(&x.s,"kai-later","tip"),store.Error.None)
+    cleaned,e=clean(&x.s,&x.m,later)
+    testing.expectf(t,e==.None && !store.chunk_here(&x.s,held),"%v %v",e,cleaned.swept)
 }
 
 @(test)

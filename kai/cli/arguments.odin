@@ -55,9 +55,8 @@ USAGE_SETUP ::
     "kai init [--reset] | " +
     "kai clone [<owner>/]<repo> [folder] [--only path,...] [--token T] | " +
     "kai only <path...>|--all|--drop-unused | " +
-    "kai login --handle H [--name person] [--device machine] [--operator hex] [--server host:port#key] | " +
+    "kai signup --handle H [--name person] [--device machine] [--operator hex] [--server host:port#key] | " +
     "kai login [--web [--json]] [--device machine] [--server host:port#key] | " +
-    "kai pair [--device machine] [--server host:port#key] | " +
     "kai approve <code> | " +
     "kai join <code|url> [--server host:port#key] [--handle H] [--name person] [--device machine] | " +
     "kai whoami [<name> <device>] | " +
@@ -114,7 +113,8 @@ OPTIONS :: [?][2]string{
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
     {"branch","--project --cow --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
     {"clean","--project --cache-max --remote --json"},{"push","--project -m --team --wip --public --retry --json"},{"clone","--only --token"},{"pull","--project --wip --json"},{"lock","--project --release --force"},
-    {"login","--server --operator --web --json --handle --name --device"},{"pair","--server --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},
+    {"signup","--server --operator --handle --name --device"},
+    {"login","--server --web --json --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},
     {"access","--project --json"},{"members","--project --role --days --uses --label --json"},
     {"watch","--project --once --json"},{"artifacts","--project --platform --label --keep --keep-days --json"},
     {"team",""},{"team stats","--json"},{"team new",""},{"team list",""},{"team show",""},
@@ -333,9 +333,9 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
     case "proposal": fits=proposal_args(a,sub)
     case "private": fits=n==0 || n==1 && sub=="list" || n==2 && (sub=="add" || sub=="remove")
     case "clean": fits=n==0 || n==1 && .Remote in f
-    case "login":
-        fits=n==0 && (.Web in f?a.operator=="" && a.handle=="" && a.name=="":.Json not_in f)
-    case "pair": fits=n==0
+    case "signup": fits=n==0 && strings.trim_prefix(a.handle,"@")!=""
+    case "login": fits=n==0 && (.Web in f || .Json not_in f)
+    case "join": fits=n==1 && a.handle!="@"
     case "approve":
         _,code:=authority.code_hash(sub,2)
         fits=n==1 && code
@@ -380,11 +380,11 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
         if .Remote in f {fits&&=card(f&{.Remove,.Protect,.Unprotect})==1}
         if .Force in f {fits&&=.Remove in f && .Remote in f}
     case "only": fits=n>0?f&{.All,.Drop_Unused}=={}:card(f&{.All,.Drop_Unused})==1
-    case "push": fits=n==0 && (.Wip not_in f || a.message=="" && .Retry not_in f)
+    case "push": fits=n==0 && (.Wip not_in f || a.message=="" && a.team=="" && f&{.Retry,.Public}=={})
     case "clone": fits=n>=1 && n<=3 && (n<3 || !strings.contains(sub,"/"))
     case "pull": fits=n<=1
     case "lock": fits=.Release in f || n>0 || .Force not_in f
-    case "join","switch","merge","revert","drop": fits=n==1
+    case "switch","merge","revert","drop": fits=n==1
     case "team":
         action:=n>2?a.positionals[2]:""
         switch sub {

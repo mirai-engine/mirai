@@ -50,7 +50,7 @@ KEY_FILE :: "key" // under the root, where the server's secrets are while option
 
 Server_Options :: struct {
     s3:S3_Config,
-    r2_chunks:bool, // what repositories publish is kept as packs in the bucket of s3 too, for downloads to read there
+    s3_repos:bool, // what repositories publish is kept as packs in the bucket of s3 too, for downloads to read there
     extension:Extension, // what the program that runs it adds (extension.odin)
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
@@ -85,9 +85,8 @@ Server :: struct {
     membership_lock:sync.Mutex, // membership changes and device bindings
     options:Server_Options,
     root:string,
-    blobs:Blob_Backend, // the packs of --r2-chunks, and what an extension seals
-    disk:Disk_Blobs,    // of blobs with no bucket
-    s3:S3_Client,
+    blobs:Blobs, // what an extension seals
+    s3:S3_Client, // zero without a bucket
     disk_said:time.Tick, // when the log last said the disk is at its reserve; under lock
     identity:kai.Identity,
     operator:[32]u8,        // the secret that lets its holder make a team
@@ -137,8 +136,19 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         server_free(sv)
         return why,false
     }
-    if !blobs_open(sv,options.s3) {return fail(sv,"invalid R2 configuration")}
-    if options.r2_chunks && options.s3=={} {return fail(sv,"--r2-chunks needs the bucket --r2-endpoint and --r2-bucket name")}
+    if !blobs_open(sv,options.s3) {return fail(sv,"invalid S3 configuration")}
+    if options.s3_repos && options.s3=={} {return fail(sv,"--s3-repos needs the bucket --s3-endpoint and --s3-bucket name")}
+    if options.s3!={} {
+        if e:=s3_ready(&sv.s3);e!=.None {
+            why:="did not answer as S3 does: check --s3-endpoint, --s3-region and the network"
+            #partial switch e {
+            case .Unauthorized: why="refused its key: check the access key, its right to read, write and delete, and the clock of this machine"
+            case .Missing: why="is not there: check --s3-bucket"
+            case .Corrupt: why="gave back other bytes than it was given: give this server a --s3-prefix of its own"
+            }
+            return fail(sv,fmt.tprintf("the bucket %s %s",options.s3.bucket,why))
+        }
+    }
     if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     sv.backing=folder_backing(&sv.folder)
@@ -300,6 +310,7 @@ server_free :: proc(sv:^Server) {
     delete(sv.senders)
     if x:=&sv.options.extension;x.close!=nil {x.close(x.data,sv)}
     sv.s3={}
+    blobs_close(sv)
     delete(sv.slots,sv.allocator)
     delete(sv.threads,sv.allocator)
     delete(sv.open.made)

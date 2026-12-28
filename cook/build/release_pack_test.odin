@@ -4,6 +4,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:asset"
 import "mirai:cook/textures"
 import "mirai:cook/workspace"
 import "mirai:kai"
@@ -16,6 +17,7 @@ import "mirai:online"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
+import "mirai:std/serial"
 import "mirai:store"
 
 @(test)
@@ -184,6 +186,17 @@ release_hostile_archives_never_create_the_install_parent :: proc(t:^testing.T) {
 
 // An update rebuilds the new release from an installed one and fetches only the frames of
 // chunks it lacks, merged into few reads.
+@(private="file")
+noise :: proc(n:int,seed:u64) -> []u8 {
+    bytes:=make([]u8,n)
+    x:=seed
+    for &b in bytes {
+        x~=x<<13;x~=x>>7;x~=x<<17
+        b=u8(x>>56)
+    }
+    return bytes
+}
+
 @(test)
 release_update_fetches_only_missing_chunks :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
@@ -194,15 +207,6 @@ release_update_fetches_only_missing_chunks :: proc(t:^testing.T) {
         {name="a longer tail",change=-1,grow=1000,missing=2,reads=1},
         {name="a new file",change=-1,extra=100<<10,missing=3,reads=1},
         {name="two far edits",change=64<<10,grow=1,missing=4,reads=2},
-    }
-    noise :: proc(n:int,seed:u64) -> []u8 {
-        bytes:=make([]u8,n)
-        x:=seed
-        for &b in bytes {
-            x~=x<<13;x~=x>>7;x~=x<<17
-            b=u8(x>>56)
-        }
-        return bytes
     }
     write_ship :: proc(ship:string,asset,extra:[]u8) -> bool {
         m:=project.manifest_default("Pilot")
@@ -241,6 +245,7 @@ release_update_fetches_only_missing_chunks :: proc(t:^testing.T) {
         defer release_plan_destroy(&p)
         local:=make(map[store.Hash]Release_Local)
         for frame in p.frames {local[frame.address]={}}
+        tree_keep(t,project.path(root,"old.mrel"),installed)
         release_local_index({installed},&local)
         spans:=make([dynamic][2]i64)
         for frame in p.frames {
@@ -273,6 +278,52 @@ release_update_fetches_only_missing_chunks :: proc(t:^testing.T) {
         if c.missing==0 {
             testing.expect(t,before.tree==after.tree && before.digest==after.digest)
         }
+    }
+}
+
+// Two imports of one source differ in the ids they are given alone, and share
+// every chunk of their bulk, wherever it begins and whatever its size.
+@(test)
+two_imports_of_a_source_share_their_bulk :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"release-bulk")
+    for c in ([]struct {head,bulk:int}{{100,20_000},{100,900_000},{70_001,400_000},{1_300_000,300_000},{100,0}}) {
+        seen:[2]map[store.Hash]int
+        head,bulk:=noise(c.head,3),noise(c.bulk,5)
+        for &found,i in seen {
+            id:=base.Asset_Id{0=u64(i+1)}
+            w:serial.Writer
+            serial.writer_init(&w)
+            scratch:[dynamic]u8
+            chunks:=[]asset.Build_Chunk{
+                {tag=asset.TAG_DEPS,alignment=1,data=mem.ptr_to_bytes(&id)},
+                {tag=asset.TAG_RECS,alignment=1,data=head},
+                {tag=asset.TAG_BULK,alignment=16,data=bulk},
+            }
+            testing.expect_value(t,asset.blob_build(&w,asset.fourcc("TEST"),1,id,{},{},chunks[:c.bulk>0?3:2],&scratch),asset.Error.None)
+            path:=project.path(root,"asset")
+            testing.expect(t,os.write_entire_file(path,serial.writer_bytes(&w))==nil)
+            file,fe:=os.open(path)
+            size,_:=os.file_size(file)
+            if !testing.expect(t,fe==nil) {return}
+            defer os.close(file)
+            cutter:Release_Cutter
+            defer cutter_destroy(&cutter)
+            testing.expect(t,cutter_init(&cutter))
+            cutter_start(&cutter,file,size,nil)
+            whole:=make([dynamic]u8)
+            for {
+                chunk,ok,failed:=cutter_next(&cutter)
+                testing.expect(t,!failed)
+                if !ok {break}
+                append(&whole,..chunk)
+                found[store.address_of_bytes(chunk)]=len(chunk)
+            }
+            testing.expectf(t,string(whole[:])==string(serial.writer_bytes(&w)),"%v: the chunks are the file",c)
+        }
+        shared:=0
+        for address,size in seen[0] {if address in seen[1] {shared+=size}}
+        testing.expectf(t,shared>=c.bulk,"%v: %d bytes shared",c,shared)
     }
 }
 
@@ -338,6 +389,14 @@ release_entry_names :: proc(t:^testing.T) {
     }
 }
 
+// Puts the tree of an archive beside its files, as an installation does.
+@(private="file")
+tree_keep :: proc(t:^testing.T,archive,dir:string) {
+    bytes,e:=os.read_entire_file(archive,context.temp_allocator)
+    tree,_,le:=online.release_layout(bytes,i64(len(bytes)))
+    testing.expect(t,e==nil && le==.None && os.write_entire_file(project.path(dir,INSTALL_TREE,allocator=context.temp_allocator),bytes[:tree])==nil)
+}
+
 @(test)
 release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
@@ -367,6 +426,8 @@ release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
         if !testing.expect_value(t,online.release_manifest_sign(&m,&publisher),kai.Error.None) {return}
         if !testing.expect_value(t,release_extract_safe(archive,info.tree,dest,1024,2),
                                  Release_Pack_Error.None) {return}
+        testing.expect(t,!release_installed(dest,&m,x,false))
+        tree_keep(t,archive,dest)
         if !testing.expect(t,release_installed(dest,&m,x,true)) {return}
         play:=project.path(dest,"mirai.play")
         data,e:=os.read_entire_file(play,context.allocator)
@@ -375,6 +436,12 @@ release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
         testing.expect(t,os.write_entire_file(play,source)==nil)
         testing.expect(t,!release_installed(dest,&m,x,false))
         testing.expect(t,os.write_entire_file(play,expected)==nil)
+        // Nothing changed, more or less.
+        stray:=project.path(dest,"stray")
+        testing.expect(t,os.write_entire_file(stray,"x")==nil && !release_installed(dest,&m,x,false) && os.remove(stray)==nil)
+        program:=project.path(dest,entry)
+        testing.expect(t,os.write_entire_file(program,"gone")==nil && !release_installed(dest,&m,x,false))
+        testing.expect(t,os.write_entire_file(program,"game")==nil && release_installed(dest,&m,x,false))
         testing.expect(t,os.write_entire_file(project.path(dest,PLAY_SOURCE),expected)==nil &&
                        !release_installed(dest,&m,x,false))
     }

@@ -283,8 +283,13 @@ account_create :: proc(q:^Account_Task) {
         return
     }
     if q.error=account_machine(q,&m);q.error==.None {
-        q.error=client.login(&m,p.server,handle,p.display_name,p.device,operator)
-        q.recovery.length=copy(q.recovery.text[:],m.recovery_code)
+        code:string
+        code,q.error=client.register(&m,p.server,handle,p.display_name,p.device,operator)
+        if q.error==.None {
+            q.recovery.length=copy(q.recovery.text[:],code)
+            crypto.zero_explicit(raw_data(code),len(code))
+            q.error=client.resume(&m,p.server)
+        }
         q.logged=true
     }
     if q.error!=.None {q.why=strings.clone(m.why!=""?m.why:vcs.error_text(q.error),context.temp_allocator)}

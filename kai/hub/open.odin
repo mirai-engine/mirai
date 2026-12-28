@@ -43,7 +43,6 @@ open_check_ip :: proc(sv:^Server,from:kai.Ip,now:i64) -> string {
 }
 
 // Whether secret is the operator's.
-@(private)
 is_operator :: proc(sv:^Server,secret:[32]u8) -> bool {
     s:=secret
     return crypto.compare_constant_time(s[:],sv.operator[:])==1

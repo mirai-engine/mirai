@@ -148,5 +148,5 @@ gone_reclaim :: proc(t:^remote.Machine,repo:vcs.Repo_Id,before:int) {
     if !here {return}
     live:=make([dynamic]store.Hash,context.temp_allocator)
     if vcs.store_live(t.store,&live,{g})!=.None {return}
-    store.machine_sweep(t.store,live[:],reclaim=true)
+    store.machine_sweep(t.store,live[:],reclaim=true,cache={}) // the caches are not a pull's to expire
 }

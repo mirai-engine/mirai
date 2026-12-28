@@ -31,13 +31,14 @@ Range_Job :: struct {
 }
 
 @(private)
-Range_Chunk :: struct {pack:int,offset,size:i64,address:store.Hash}
+Range_Chunk :: struct {pack:int,offset,size:i64,address:store.Hash,to:i64} // to: its place, for keep
 
 @(private)
 Range_Pass :: struct {
     l:^Session,
-    s:^store.Store,
     jobs:[]Range_Job,
+    data:rawptr,
+    keep:proc(data:rawptr,x:Range_Chunk,bytes:[]u8) -> bool, // bytes that are the chunk's; from several threads
     next:int,    // atomic: the first no thread took
     failed:bool, // atomic: a read failed, and the rest is the server's to send
     done:sync.Wait_Group,
@@ -61,24 +62,69 @@ packed_get :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]store.
             l.unpacked=true
             break
         }
-        p:=Range_Pass{l=l,s=s,jobs=jobs}
-        c:=runtime.default_context()
-        c.allocator,c.logger=l.allocator,context.logger
-        for _ in 0..<min(RANGE_STREAMS,len(jobs))-1 {
-            sync.wait_group_add(&p.done,1)
-            started:=thread.create_and_start_with_poly_data(&p,proc(p:^Range_Pass) {
-                defer kai.thread_end()
-                defer sync.wait_group_done(&p.done)
-                packed_run(p)
-            },c,self_cleanup=true)
-            if started==nil {sync.wait_group_done(&p.done)}
-        }
-        packed_run(&p)
-        sync.wait_group_wait(&p.done)
+        failed:=ranges_run(l,jobs,s,proc(data:rawptr,x:Range_Chunk,bytes:[]u8) -> bool {
+            return store.chunk_put((^store.Store)(data),x.address,bytes)==.None
+        })
         if l.cancel!=nil && sync.atomic_load(l.cancel) {return .Unreachable}
-        l.unpacked=sync.atomic_load(&p.failed)
+        l.unpacked=failed
     }
     return .None
+}
+
+// Reads all of jobs, several at once. failed: one did not read, or was not kept.
+@(private)
+ranges_run :: proc(l:^Session,jobs:[]Range_Job,data:rawptr,
+                   keep:proc(data:rawptr,x:Range_Chunk,bytes:[]u8) -> bool) -> (failed:bool) {
+    p:=Range_Pass{l=l,jobs=jobs,data=data,keep=keep}
+    c:=runtime.default_context()
+    c.allocator,c.logger=l.allocator,context.logger
+    for _ in 0..<min(RANGE_STREAMS,len(jobs))-1 {
+        sync.wait_group_add(&p.done,1)
+        started:=thread.create_and_start_with_poly_data(&p,proc(p:^Range_Pass) {
+            defer kai.thread_end()
+            defer sync.wait_group_done(&p.done)
+            packed_run(p)
+        },c,self_cleanup=true)
+        if started==nil {sync.wait_group_done(&p.done)}
+    }
+    packed_run(&p)
+    sync.wait_group_wait(&p.done)
+    return sync.atomic_load(&p.failed)
+}
+
+// Reads what an answer of hub.blob_locate says and gives each part, checked, to
+// keep with its place in the file. end: past the last part it names, 0 for none.
+// ok: all of it was read.
+located_read :: proc(l:^Session,answer:[]u8,data:rawptr,
+                     keep:proc(data:rawptr,offset:i64,bytes:[]u8) -> bool) -> (end:i64,ok:bool,error:kai.Error) {
+    r:=kai.Reader{data=answer}
+    jobs:=make([]Range_Job,int(kai.read_value(&r,u16le)),context.temp_allocator)
+    for &job in jobs {
+        job.url=strings.clone(kai.read_sized(&r),context.temp_allocator)
+        job.read.offset=i64(kai.read_value(&r,u64le))
+        job.read.size=i64(kai.read_value(&r,u32le))
+        parts:=make([]Range_Chunk,int(kai.read_value(&r,u16le)),context.temp_allocator)
+        if r.short || !url_reads(job.url) || job.read.offset<0 || job.read.size<=0 ||
+           job.read.size>kai.LOCATED_READ || len(parts)==0 {return 0,false,session_fail(l,.Corrupt)}
+        for &x in parts {
+            y:=kai.read_value(&r,kai.Located_Part)
+            x={0,job.read.offset+i64(y.at),i64(y.size),y.address,i64(y.offset)}
+            if r.short || y.size==0 || i64(y.at)+i64(y.size)>job.read.size || i64(y.offset)<end ||
+               i64(y.offset)>max(i64)-i64(y.size) {return 0,false,session_fail(l,.Corrupt)}
+            end=i64(y.offset)+i64(y.size)
+        }
+        job.chunks=parts
+    }
+    if r.short || r.at!=len(answer) {return 0,false,session_fail(l,.Corrupt)}
+    if len(jobs)==0 {return 0,true,.None}
+    To :: struct {data:rawptr,keep:proc(data:rawptr,offset:i64,bytes:[]u8) -> bool}
+    to:=To{data,keep}
+    failed:=ranges_run(l,jobs,&to,proc(data:rawptr,x:Range_Chunk,bytes:[]u8) -> bool {
+        to:=(^To)(data)
+        return to.keep(to.data,x.to,bytes)
+    })
+    if l.cancel!=nil && sync.atomic_load(l.cancel) {return 0,false,.Unreachable}
+    return end,!failed,.None
 }
 
 // The reads an answer to Packed comes to, each URL and range checked, in the
@@ -101,7 +147,7 @@ packed_jobs :: proc(answer:[]u8,asked:[]store.Hash) -> (jobs:[]Range_Job,error:k
             return nil,.Corrupt
         }
         seen[x.index]=true
-        c={int(x.pack),i64(x.offset),i64(x.size),asked[x.index]}
+        c={int(x.pack),i64(x.offset),i64(x.size),asked[x.index],0}
     }
     if r.short || r.at!=len(answer) {return nil,.Corrupt}
     slice.sort_by(chunks,proc(a,b:Range_Chunk) -> bool {return a.pack!=b.pack?a.pack<b.pack:a.offset<b.offset})
@@ -143,7 +189,7 @@ packed_run :: proc(p:^Range_Pass) {
         for x in job.chunks {
             if !whole {break}
             bytes:=buffer[x.offset-job.read.offset:][:x.size]
-            whole=store.address_of_bytes(bytes)==x.address && store.chunk_put(p.s,x.address,bytes)==.None
+            whole=store.address_of_bytes(bytes)==x.address && p.keep(p.data,x,bytes)
             if whole && l.progress!=nil {
                 sync.atomic_add(&l.progress.chunks,1)
                 sync.atomic_add(&l.progress.bytes,x.size)

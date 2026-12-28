@@ -109,16 +109,18 @@ Api_Kai_Token :: struct {
 Api_Kai_Join_Params :: struct {
     server:string `mirai:"optional,label=Server of the invite code. Defaults to the current server."`,
     invite:string `mirai:"label=The invite's text, as kai.invite gave it"`,
+    handle:string `mirai:"optional,label=Username of the account to make, for a device with none there"`,
 }
 Api_Kai_Joined :: struct {
     repository:string,
     team:string,
     name:string,
+    account_made:bool `mirai:"optional,label=With a new account, which has no recovery code until Kai Web makes one"`,
 }
 Api_Kai_Job :: struct {
     kind:string `mirai:"label=none, push, pull, clone, switch, merge, revert, restore, branch open, branch close or branch remove"`,
     state:string `mirai:"label=none, running, done, failed or cancelled"`,
-    reason:string `mirai:"optional,label=Of a failure: stale (someone pushed meanwhile: kai.push with retry), offline, unauthorized, conflicts, locked or other"`,
+    reason:string `mirai:"optional,label=Of a failure: stale (someone pushed meanwhile: kai.push with retry), offline, unauthorized, signed_out (this device has no account: account.pair), conflicts, locked or other"`,
     why:string `mirai:"optional,label=Of a failure: what failed and how to fix it"`,
     said:string `mirai:"optional,label=What it did"`,
     commit:string `mirai:"optional,label=The commit it pushed or pulled, or the working copy it stood on"`,
@@ -624,11 +626,12 @@ api_kai_join :: proc(s:^Session,call:^api.Call) {
             api.call_fail(call,api.INVALID_PARAMS,"paste an invite code")
             return
         }
-        api_kai_ask(s,call,{kind=.Join,text=text,server=p.server})
+        api_kai_ask(s,call,{kind=.Join,text=text,server=p.server,handle=strings.trim_prefix(strings.trim_space(p.handle),"@")})
         return
     }
     if q==nil {return}
     r:=api.call_result(call,Api_Kai_Joined)
+    r.account_made=q.made
     if q.repo!={} {
         x,_:=remote.machine_repo(t,q.repo)
         r.repository=ka.hex(q.repo[:],call.allocator)

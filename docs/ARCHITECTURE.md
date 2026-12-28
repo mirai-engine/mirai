@@ -439,7 +439,7 @@ Numbered layers; a package only imports lower layers.
   `place`, the only way to teleport) and world queries (`World_Queries`).
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
-  local project links and the wire to the server (`kai/30`, where each connection
+  local project links and the wire to the server (`kai/31`, where each connection
   is a stream of `transport`). Its formats and what later versions owe to them
   are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready for a repository of its own: `store`,
   `std/diff`, `transport`, `kai`, `kai/*` and `tools/kai` import only each other, `std/base`,
@@ -462,8 +462,9 @@ Numbered layers; a package only imports lower layers.
   drivers, fields in conflict, what keeps one from being published); with none it is any folder.
 - **7** `kai/hub`: the Kai server, the authority for users and teams: `kai/authority` over a folder
   of documents, one store per repository and one per team cache, the introductions and the sweep.
-  [Sealed MPAK files](../kai/hub/packs.odin) on Cloudflare R2, via S3 SigV4, serve large downloads
-  and support trailer-only index recovery on a blank node. It has no service of the game platform: a
+  Any S3 bucket can hold its heavy content in [sealed MPAK files](../kai/hub/packs.odin), which
+  large downloads read directly. What an extension seals is a [blob](../kai/hub/blob.odin), whose
+  equal chunks are kept once. It has no service of the game platform: a
   `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
 - **8** `kai/cli`: the command line of Kai over `kai/client` and `kai/hub`, for `tools/kai` and
   `mirai kai`.
@@ -475,9 +476,8 @@ Numbered layers; a package only imports lower layers.
   [Play service](../online/service/play.odin) is an endpoint of `transport` with a port of its own,
   which introduces the host of a match to the guests it admitted and never relays. The read-only
   Play HTTP API returns the same join code as the host. The
-  [object store](../online/service/object_store.odin) keeps releases locally or on R2, whose
-  downloads get HTTP 307 to a presigned GET after an access check. Authority documents and SQLite
-  need their own consistent checkpoint.
+  [packages of releases](../online/service/object_store.odin) are blobs of the hub. Authority
+  documents and SQLite need their own consistent checkpoint.
 - **7** `kai/cache` (package `kai_cache`): the client of a team's build cache, keys to outputs,
   as a member or a token's bearer. After a local miss it tries authorized producers over LAN,
   then opt-in WAN, then the hosted DDC. It checks peer object integrity and rejects

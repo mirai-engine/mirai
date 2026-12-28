@@ -1195,8 +1195,14 @@ an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history ::
     remote.session_close(&se)
 
     // The member's pull drops it from its store, and from its disk with main.
+    // A cache result past its time stays: a pull expires none.
     testing.expect_value(t,held(&bo.s,own[:]),len(own))
+    old:=time.time_add(time.now(),-2*store.CACHE_TTL)
+    result,_:=store.put(&bo.s,transmute([]u8)string("a cache result"),old)
+    testing.expect_value(t,store.ref_set(&bo.s,"cache-meshes","old",result,old),store.Error.None)
     if _,pe:=pull(&b,&bo.machine,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.machine.why) {return}
+    _,ce:=store.ref_get(&bo.s,"cache-meshes","old")
+    testing.expect_value(t,ce,store.Error.None)
     testing.expectf(t,held(&bo.s,own[:])==0 && held(&bo.s,shared[:])==len(shared),"the member's store keeps only what is shared: %d %d",held(&bo.s,own[:]),held(&bo.s,shared[:]))
     testing.expect_value(t,read_text(b_root,"art/secret.bin"),"<missing>")
     testing.expect_value(t,read_text(b_root,"art/kept.bin")==kept,true)
@@ -2249,7 +2255,7 @@ a_workspace_whose_branch_does_not_open_is_let_go :: proc(t:^testing.T) {
 
 @(private)
 test_team :: proc(t:^remote.Machine,server,handle:string,operator:[32]u8) -> (id:vcs.Team_Id,error:vcs.Error) {
-    remote.machine_login(t,server,t.name,t.name,t.device,operator) or_return
+    test_account(t,server,t.name,t.name,t.device,operator) or_return
     return remote.machine_team_create(t,handle,handle)
 }
 
@@ -2268,7 +2274,7 @@ clone_and_first_push_to_empty_repository :: proc(t:^testing.T) {
     why,ok:=hub.server_start(&sv,{root=fmt.tprintf("%s-hub",x.root),host="127.0.0.1",port=-1,open=true})
     if !testing.expect(t,ok,why) {return}
     defer hub.server_stop(&sv)
-    if !testing.expect_value(t,login(&x.m,test_server(&sv),"ana","Ana","desk"),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(&x.m,test_server(&sv),"ana","Ana","desk"),vcs.Error.None) {return}
     id,e:=remote.machine_repo_create(&x.m,"game",visibility=.Public)
     if !testing.expect_value(t,e,vcs.Error.None) {return}
     _,ce:=project_clone_folder(&x.s,&x.m,fmt.tprintf("%s-clone",x.root),id)

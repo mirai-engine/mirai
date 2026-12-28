@@ -61,7 +61,7 @@ play_request :: proc(t:^testing.T,sv:^Rig,path:string,body:="",want:=200,headers
 @(test)
 match_play_over_http_and_restart :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-match")
-    opts:=Options{http_addr="127.0.0.1:0",web_root=folder,release_open=true,
+    opts:=Options{http_addr="127.0.0.1:0",web_root=folder,
                          public_play="play.example.org:9000"}
     sv:Rig
     if !rig_start(t,&sv,folder,opts) {return}
@@ -112,11 +112,11 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
         copy(large[split:],bytes[tree:])
         stage:=fmt.tprintf("%s/catalog-boundary",sv.root)
         if !testing.expect(t,os.write_entire_file(stage,large)==nil) {return}
-        assets:Catalog_Assets
-        key:=Object_Key{digest=store.address_of_bytes(large)}
-        testing.expect_value(t,object_verify(nil,key,i64(len(large)),staged=stage,catalog=&assets),kai.Error.None)
-        testing.expect(t,string(assets.cover)==png && string(assets.about)==about)
-        os.remove(stage)
+        key:=Object_Key{{0=9},store.address_of_bytes(large)}
+        testing.expect_value(t,object_verify(&sv,key,i64(len(large)),stage),kai.Error.None)
+        testing.expect_value(t,object_seal(&sv,key,stage),kai.Error.None)
+        testing.expect_value(t,string(object_catalog_file(&sv,key,i64(len(large)),online.RELEASE_COVER)),png)
+        testing.expect_value(t,string(object_catalog_file(&sv,key,i64(len(large)),online.RELEASE_ABOUT)),about)
     }
     digest:=store.address_of_bytes(bytes)
     m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=user,created_at=1,
@@ -248,12 +248,11 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     play_request(t,&sv,download,"",404)
     testing.expect_value(t,release_set_visibility(sv.backing,m.game_id,owner.key,
                           .Public),authority.Error.None)
-    file:=object_path(&sv,{owner.key,digest})
     bytes[0]~=1
-    testing.expect(t,os.write_entire_file(file,bytes)==nil)
+    object_swap(t,&sv,{m.publisher,digest},bytes)
     testing.expect(t,play_request(t,&sv,download,"",206,"Range: bytes=1-4\r\n")==string(bytes[1:5]))
     play_request(t,&sv,download,"",416,"Range: bytes=8-2\r\n")
-    testing.expect(t,os.write_entire_file(file,bytes[:4])==nil)
+    object_swap(t,&sv,{m.publisher,digest},bytes[:4])
     play_request(t,&sv,download,"",404)
 }
 
@@ -357,20 +356,17 @@ match_announce_capacity_and_expiry :: proc(t:^testing.T) {
 @(private)
 stalled_downloads :: proc(t:^testing.T,sv:^Rig,game:online.Game_Id,release:online.Release_Id,
                           token:[32]u8) {
-    sv.blobs.head=proc(data:rawptr,name:string) -> (i64,kai.Error) {return 1,.None}
-    sv.blobs.get_range=proc(data:rawptr,name:string,offset:i64,out:[]u8) -> kai.Error {
-        sv:=container_of(container_of((^hub.Disk_Blobs)(data),hub.Server,"disk"),Rig,"own")
-        sync.mutex_lock(&sv.release_lock)
-        sync.mutex_unlock(&sv.release_lock)
-        out[0]=1
-        return .None
-    }
+    x,e:=public_release(sv.backing,game,release)
+    if !testing.expect_value(t,e,authority.Error.None) {return}
+    file:=fmt.tprintf("%s/held",sv.root)
+    testing.expect(t,os.write_entire_file(file,make([]u8,int(x.artifacts[0].size),context.temp_allocator))==nil)
+    testing.expect_value(t,hub.blob_put(&sv.blobs,object_name({x.publisher,x.artifacts[0].digest}),file),kai.Error.None)
     sv.config.http_addr="127.0.0.1:0"
     sv.config.public_play="example.org:9000"
     sv.config.trusted_proxy=kai.ip_of(net.IP4_Loopback)
     if !testing.expect(t,http_start(sv)) {return}
-    sync.mutex_lock(&sv.release_lock)
-    defer sync.mutex_unlock(&sv.release_lock)
+    sync.rw_mutex_lock(&sv.blobs.gate)
+    defer sync.rw_mutex_unlock(&sv.blobs.gate)
     path:=fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/linux_x86_64",
                       hub.id_text(game),hub.id_text(release))
     sockets:[len(sv.play_http.downloads)]net.TCP_Socket
@@ -403,7 +399,7 @@ stalled_downloads :: proc(t:^testing.T,sv:^Rig,game:online.Game_Id,release:onlin
 public_catalog_pages_newest_first_with_ties_and_new_uploads :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"catalog-pages")
     sv:Rig
-    if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0",release_open=true}) {return}
+    if !rig_start(t,&sv,folder,{http_addr="127.0.0.1:0"}) {return}
     defer rig_stop(&sv)
     owner:=kai.identity_make()
     p:remote.Session

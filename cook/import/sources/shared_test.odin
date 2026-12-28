@@ -74,7 +74,7 @@ two_machines_of_a_team_share_derived_data_through_its_cache :: proc(t:^testing.T
     defer machine_close(&ana)
     defer machine_close(&ben)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
-    if !testing.expect_value(t,remote.machine_login(&ana.machine,server,"ana","Ana","mac",sv.operator),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(&ana.machine,server,"ana","Ana","mac",sv.operator),vcs.Error.None) {return}
     team,oe:=remote.machine_team_create(&ana.machine,"studio","Studio")
     if !testing.expectf(t,oe==.None,"the team is made: %s",ana.machine.why) {return}
     link:remote.Link
@@ -153,4 +153,11 @@ two_machines_of_a_team_share_derived_data_through_its_cache :: proc(t:^testing.T
     testing.expect(t,!cache.has(use,"textures",KEY+2,VERSION),"with the server down a miss is built here")
     testing.expect(t,cache.has(use,"textures",KEY,VERSION),"what was taken before is here")
     ka.shared_close(&shared)
+}
+
+// Makes an account and takes it; nobody needs its recovery code.
+@(private)
+test_account :: proc(m:^remote.Machine,server,handle,name,device:string,operator:=[32]u8{}) -> vcs.Error {
+    _=remote.machine_register(m,server,handle,name,device,operator) or_return
+    return remote.machine_resume(m,server)
 }

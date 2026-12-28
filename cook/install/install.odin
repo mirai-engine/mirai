@@ -40,6 +40,11 @@ add :: proc(root,engine_root,url,ref:string,allocator:=context.allocator) -> (re
     manifest_path:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
     manifest,read_error:=project.manifest_read(manifest_path)
     if read_error.code!=.None {return fail(allocator,"%s",project.error_text(root,read_error,context.temp_allocator))}
+    slot:=-1
+    for &source,i in manifest.sources {
+        if base.text_len(source.name[:])==0 {slot=i;break}
+    }
+    if slot<0 {return fail(allocator,"A project has at most %d plugins from git",project.MAX_SOURCES)}
     staging,staging_ok:=staging_folder(root)
     if !staging_ok {return fail(allocator,"%s could not be made",staging)}
     defer os.remove_all(staging)
@@ -60,11 +65,6 @@ add :: proc(root,engine_root,url,ref:string,allocator:=context.allocator) -> (re
     if engine_root!="" && os.is_file(project.path(engine_root,"plugins",name,project.PLUGIN_FILE,allocator=context.temp_allocator)) {
         return fail(allocator,"The engine has a plugin %s: two plugins cannot have one name",name)
     }
-    slot:=-1
-    for &source,i in manifest.sources {
-        if base.text_len(source.name[:])==0 {slot=i;break}
-    }
-    if slot<0 {return fail(allocator,"A project has at most %d plugins from git",project.MAX_SOURCES)}
     before:=manifest
     source:=&manifest.sources[slot]
     source.name=plugin.name

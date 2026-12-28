@@ -247,15 +247,25 @@ meta_check :: proc "contextless" (meta:[]u8,kind:Object_Kind,extra:int) -> Error
 
 // The kind of the Kai record at address; None when it is none.
 object_kind :: proc(s:^store.Store,address:store.Hash) -> Object_Kind {
+    kind,_:=object_kind_read(s,address)
+    return kind
+}
+
+// The same, with why it is not known: Missing when the object is not here,
+// Corrupt when its root does not read or it is a record of a kind or a version
+// this program does not know.
+@(private)
+object_kind_read :: proc(s:^store.Store,address:store.Hash) -> (kind:Object_Kind,error:Error) {
     o,e:=store.object_open(s,address)
-    if e!=.None {return .None}
+    if e!=.None {return .None,store_error(e)}
     defer store.object_close(&o)
     meta:=store.object_meta(&o)
-    if len(meta)<size_of(Meta) {return .None}
+    if len(meta)<size_of(Meta) {return .None,.None}
     head:=(^Meta)(raw_data(meta))^
+    if head.magic!=KAI_MAGIC {return .None,.None}
     versions:=VERSIONS
-    if head.magic!=KAI_MAGIC || head.kind>max(Object_Kind) || head.version==0 || head.version!=versions[head.kind] {return .None}
-    return head.kind
+    if head.kind>max(Object_Kind) || head.version==0 || head.version!=versions[head.kind] {return .None,.Corrupt}
+    return head.kind,.None
 }
 
 // Random bytes for ids.

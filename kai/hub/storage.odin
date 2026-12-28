@@ -567,7 +567,7 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         addresses:=kai.addresses_read(r)
         if !whole(r) {return false}
         if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"ask an admin of this repository for read access")}
-        if !sv.options.r2_chunks || repo==kai.CACHE {return answer(se,id,{0,0,0,0})}
+        if !sv.options.s3_repos || repo==kai.CACHE {return answer(se,id,{0,0,0,0})}
         gone,refs,refused:=repo_gone(sv,team,repo)
         if refused!=.None {return refuse(se,id,refused,"the refs of that repository do not read on the server")}
         k,refusal:=store_take(sv,team,repo)

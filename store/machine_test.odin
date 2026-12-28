@@ -38,3 +38,44 @@ the_machine_sweep_forgets_old_cache_refs_alone :: proc(t:^testing.T) {
         testing.expectf(t,(got==.None)==c.stays,"%s/%s stays: %v",c.namespace,c.name,c.stays)
     }
 }
+
+// One rule says the store of the machine to Mirai and to the kai of its own.
+@(test)
+the_machine_folder_is_one_for_mirai_and_kai :: proc(t:^testing.T) {
+    set,_:=os.lookup_env(HOME_ENV,context.temp_allocator)
+    home,_:=os.user_home_dir(context.temp_allocator)
+    testing.expect_value(t,machine_folder(),set!=""?folder_join(set,"/store"):folder_join(home,"/.kai/store"))
+    for folder in ([]string{"/other/kai","/other/kai/","\\other\\kai\\"}) {
+        testing.expect_value(t,folder_join(folder,"/store"),"/other/kai/store")
+    }
+    testing.expect_value(t,folder_join("","/store"),"")
+}
+
+// Only where the tests have a machine store of their own (KAI_HOME).
+@(test)
+the_home_of_the_machine_store_is_made_for_its_user_alone :: proc(t:^testing.T) {
+    home,_:=os.lookup_env(HOME_ENV,context.temp_allocator)
+    if home=="" || os.exists(home) {return}
+    for _ in 0..<2 {
+        s,e:=open(machine_folder(),context.temp_allocator)
+        if !testing.expect_value(t,e,Error.None) {return}
+        close(&s)
+        when ODIN_OS!=.Windows {
+            info,stat:=os.stat(home,context.temp_allocator)
+            testing.expect(t,stat==nil && info.mode&os.Permissions_All=={.Read_User,.Write_User,.Execute_User})
+        }
+    }
+}
+
+// A pack layout of another version moves the packs apart, never the folder
+// that holds the device key.
+@(test)
+the_machine_root_stays_across_layouts :: proc(t:^testing.T) {
+    folder:=machine_folder()
+    if folder=="" {return}
+    versioned:=fmt.tprintf("%s%s",folder,LAYOUT_FOLDER)
+    testing.expect_value(t,machine_root(&Store{root=versioned}),folder)
+    testing.expect_value(t,machine_root(&Store{root=folder}),folder)
+    elsewhere:=fmt.tprintf("/elsewhere/store%s",LAYOUT_FOLDER)
+    testing.expect_value(t,machine_root(&Store{root=elsewhere}),elsewhere)
+}

@@ -45,6 +45,7 @@ says how to fix each finding.
 | `mirai build game . --release [--out dir]` | the game you ship: slow |
 | `mirai build game . --target all` | build for Linux x64, Windows x64 and macOS ARM64 |
 | `mirai release publish` | build and publish the three platforms together in Kai |
+| `mirai release remove GAME_ID` | take the game out of the server and free its room |
 | `mirai build server . [--out dir]` | a dedicated server folder, run with `--dedicated` |
 | `mirai package engine --out dir` | assembles the engine itself as an installed engine |
 

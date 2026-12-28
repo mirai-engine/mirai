@@ -19,11 +19,12 @@ import "mirai:store"
 // What the program these commands run in brings to them.
 Setup :: struct {
     host:client.Host,        // what it knows of its projects; none: any folder
-    cache:store.Cache_Policy, // how `clean` keeps the caches of the machine's store
+    cache:store.Cache_Policy, // how `clean` keeps the caches of the machine's store; none: they stay whole
     serve:proc(store_root:string,args:[]string) -> int, // `serve` with the services it adds; nil: the server alone
 }
 
-SETUP :: Setup{cache=store.MACHINE_CACHE}
+// The kai of its own: the caches of the store it shares with Mirai are Mirai's to expire.
+SETUP :: Setup{}
 
 // Runs a command of Kai (args[0]) and gives its exit code: the version control
 // of a folder and the teams it is shared with on their servers, through
@@ -51,9 +52,8 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     t:remote.Machine
     if e:=remote.machine_open(&t,&s);e!=.None {return fail_why(verb,&t)}
     defer remote.machine_close(&t)
-    t.registered=recovery_said
     switch verb {
-    case "login","pair","approve","join","whoami": return cmd_account(verb,&t,&a)
+    case "signup","login","approve","join","whoami": return cmd_account(verb,&t,&a)
     case "team": return cmd_team(&t,&a)
     case "clean": return cmd_clean(&s,&t,setup.cache,&a)
     case "clone": return cmd_clone(&t,&a)
@@ -188,7 +188,7 @@ fail_said :: proc(command:string,e:vcs.Error,why:string,w:^vcs.Workspace=nil) ->
 @(private)
 refresh_account :: proc(t:^remote.Machine) -> vcs.Error {
     if t.user_id=={} {
-        t.why="sign in with "+vcs.PROGRAM+" login first"
+        t.why="sign in with "+vcs.PROGRAM+" login first, or make an account with "+vcs.PROGRAM+" signup --handle <name>"
         return .Unauthorized
     }
     se:remote.Session
@@ -270,6 +270,7 @@ cmd_clean :: proc(s:^store.Store,t:^remote.Machine,cache:store.Cache_Policy,a:^A
         }
     }
     cleaned,pe:=client.clean(s,t,time.now()._nsec,cache,a.cache_max)
+    if pe==.Corrupt {return fail_said("clean",pe,"a record of the store does not read, as one a newer "+vcs.PRODUCT+" wrote: what the store still needs is not known, so no stored data was swept. Operations past the retention may have left the log. Update this program and clean again")}
     if pe!=.None {return fail_error("clean",pe)}
     if .Json in a.flags {return print_report(client.clean_report(&cleaned,retired))}
     result:=cleaned.swept

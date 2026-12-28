@@ -32,8 +32,8 @@ personal_repo_pair_invite_and_transfer_across_restarts :: proc(t:^testing.T) {
         if !testing.expect_value(t,remote.machine_open(&m,&stores[i]),kai.Error.None) {return}
     }
     a,b,c:=&machines[0],&machines[1],&machines[2]
-    testing.expect_value(t,remote.machine_login(a,server,"ana","Ana","pc"),kai.Error.Unauthorized)
-    if !testing.expect_value(t,remote.machine_login(a,server,"ana","Ana","pc",sv.operator),kai.Error.None) {return}
+    testing.expect_value(t,test_account(a,server,"ana","Ana","pc"),kai.Error.Unauthorized)
+    if !testing.expect_value(t,test_account(a,server,"ana","Ana","pc",sv.operator),kai.Error.None) {return}
     repo,e:=remote.machine_repo_create(a,"game")
     if !testing.expect_value(t,e,kai.Error.None) {return}
     link:=remote.Link{local=kai.random_id(kai.Repo_Id),repo=repo,server=server}
@@ -78,7 +78,7 @@ personal_repo_pair_invite_and_transfer_across_restarts :: proc(t:^testing.T) {
     running=true
     testing.expect_value(t,sv.identity.key,key)
     server=rig_name(&sv)
-    if !testing.expect_value(t,remote.machine_login(a,server,"ana","Ana","pc"),kai.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_resume(a,server),kai.Error.None) {return}
     x,xe:=remote.machine_invite_redeem(c,server,invite,"ben","Ben","other")
     if !testing.expect_value(t,xe,kai.Error.None) {return}
     testing.expect(t,x.scope==scope && x.role==.Writer && c.user_id!=user)
@@ -292,18 +292,22 @@ registration_answers_a_recovery_code_once :: proc(t:^testing.T) {
     m:remote.Machine
     if !testing.expect_value(t,remote.machine_open(&m,&s),kai.Error.None) {return}
     defer remote.machine_close(&m)
-    @(static) told:int
-    told=0
-    m.registered=proc(t:^remote.Machine) {told+=len(t.recovery_code)}
-    testing.expect_value(t,remote.machine_login(&m,rig_name(&sv),"root","Root","pc"),kai.Error.Invalid_Argument)
+    server:=rig_name(&sv)
+    testing.expect_value(t,remote.machine_resume(&m,server),kai.Error.Unauthorized)
+    code,e:=remote.machine_register(&m,server,"root","Root","pc")
+    testing.expect(t,e==.Invalid_Argument && code=="")
     testing.expect_value(t,m.why,authority.HANDLE_RULE)
-    testing.expect_value(t,remote.machine_login(&m,rig_name(&sv),"ana","Ana","pc"),kai.Error.None)
-    testing.expect_value(t,told,remote.RECOVERY_CODE_LENGTH)
+    testing.expect(t,authority.user_of(sv.backing,m.identity.key)=={})
+    code,e=remote.machine_register(&m,server,"ana","Ana","pc")
+    if !testing.expect_value(t,e,kai.Error.None) {return}
+    // Whoever calls has the code before the machine is told of the account.
+    testing.expect(t,len(code)==remote.RECOVERY_CODE_LENGTH && m.user_id=={} && m.server=="")
+    testing.expect_value(t,remote.machine_resume(&m,server),kai.Error.None)
     u,ue:=authority.user_read(sv.backing,m.user_id)
-    testing.expect(t,ue==.None && u.recovery_hash!={} && u.recovery_hash==recovery_hash(m.recovery_code))
-    remote.machine_recovery_forget(&m)
-    testing.expect_value(t,remote.machine_login(&m,rig_name(&sv),"ana","Ana","pc"),kai.Error.None)
-    testing.expect(t,m.recovery_code=="" && told==remote.RECOVERY_CODE_LENGTH)
+    testing.expect(t,ue==.None && u.recovery_hash!={} && u.recovery_hash==recovery_hash(code))
+    // Asked again, it says whose the device is and makes nothing.
+    code,e=remote.machine_register(&m,server,"ben","Ben","pc")
+    testing.expect(t,e==.Invalid_Argument && code=="" && strings.contains(m.why,"@ana"),m.why)
 }
 
 @(test)

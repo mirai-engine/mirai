@@ -15,10 +15,10 @@ ACCOUNT_USAGE :: "account me | profile [--display-name NAME] [--presence on|off]
 FRIENDS_USAGE :: "friends list | add @HANDLE | accept ID | decline ID | remove ID | " +
     "block @HANDLE|ID [--unblock] | invite ID --match ID " +
     "[--expires SECONDS] | invites [--server host:port#key]"
-ACCOUNT_NONE :: "This device has no account there. Run mirai kai login --handle NAME to create one, " +
-    "or mirai kai pair to join yours"
+ACCOUNT_NONE :: "This device has no account there. Run mirai kai login to join yours, " +
+    "or mirai kai signup --handle NAME to create one"
 
-// The account is the user of Kai that mirai kai login, pair and approve work
+// The account is the user of Kai that mirai kai signup, login and approve work
 // on: these commands add what Mirai keeps of it and its friends.
 cmd_account :: proc(root:string,args:[]string) -> int {return account_command(args,false)}
 cmd_friends :: proc(root:string,args:[]string) -> int {return account_command(args,true)}

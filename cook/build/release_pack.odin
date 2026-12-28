@@ -7,6 +7,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
+import "mirai:asset"
 import "mirai:kai"
 import "mirai:online"
 import "mirai:project"
@@ -109,6 +110,7 @@ release_append :: proc(b:^[dynamic]u8,data:[]u8) -> bool {
 }
 
 // Cuts a file, or bytes in memory, into the store's content-defined chunks.
+// The bulk of an asset is cut apart from what is before it (asset.bulk_offset).
 @(private)
 Release_Cutter :: struct {
     chunker:store.Chunker,
@@ -116,6 +118,9 @@ Release_Cutter :: struct {
     file:^os.File,
     left:i64,
     bytes:[]u8,
+    rest:[]u8,  // read and not yet given to the chunker
+    split:int,  // bytes up to the bulk, while they are not given
+    first:bool, // nothing was read yet
     done:bool,
 }
 
@@ -136,7 +141,8 @@ cutter_destroy :: proc(c:^Release_Cutter) {
 @(private)
 cutter_start :: proc(c:^Release_Cutter,file:^os.File,size:i64,bytes:[]u8) {
     store.chunker_reset(&c.chunker)
-    c.file,c.left,c.bytes,c.done=file,size,bytes,false
+    c.file,c.left,c.bytes=file,size,bytes
+    c.rest,c.split,c.first,c.done=nil,0,true,false
 }
 
 // The next chunk, valid until the next call. failed: the file is shorter than its size.
@@ -145,17 +151,32 @@ cutter_next :: proc(c:^Release_Cutter) -> (chunk:[]u8,ok,failed:bool) {
     for {
         if chunk,ok=store.chunker_next(&c.chunker);ok {return chunk,true,false}
         if c.done {return nil,false,false}
-        piece:=c.bytes
-        if c.file!=nil {
-            piece=c.buffer[:min(c.left,i64(len(c.buffer)))]
-            if len(piece)>0 {
-                if n,e:=os.read_full(c.file,piece);e!=nil || n!=len(piece) {return nil,false,true}
+        if c.chunker.ended {store.chunker_reset(&c.chunker)} // the bulk, after what was before it
+        if len(c.rest)==0 {
+            c.rest=c.bytes
+            if c.file!=nil {
+                c.rest=c.buffer[:min(c.left,i64(len(c.buffer)))]
+                if len(c.rest)>0 {
+                    if n,e:=os.read_full(c.file,c.rest);e!=nil || n!=len(c.rest) {return nil,false,true}
+                }
+                c.left-=i64(len(c.rest))
             }
-            c.left-=i64(len(piece))
+            c.bytes=nil
+            if c.first {c.split=asset.bulk_offset(c.rest)}
+            c.first=false
         }
+        piece:=c.rest
+        if c.split>0 {piece=piece[:min(c.split,len(piece))]}
+        c.rest=c.rest[len(piece):]
         if len(piece)>0 && store.chunker_feed(&c.chunker,piece)!=.None {return nil,false,true}
-        c.bytes=nil
-        if c.file==nil || c.left==0 {
+        if c.split>0 {
+            c.split-=len(piece)
+            if c.split==0 {
+                store.chunker_end(&c.chunker)
+                continue
+            }
+        }
+        if len(c.rest)==0 && (c.file==nil || c.left==0) {
             store.chunker_end(&c.chunker)
             c.done=true
         }
@@ -164,7 +185,7 @@ cutter_next :: proc(c:^Release_Cutter) -> (chunk:[]u8,ok,failed:bool) {
 
 @(private)
 release_build :: proc(
-    shipped,archive,entry:string,play:string,windows:bool,installed:=false,omit_receipt:=false,
+    shipped,archive,entry:string,play:string,windows:bool,omit_receipt:=false,
 ) -> (info:Release_Pack_Info,error:Release_Pack_Error) {
     Item :: struct {name:string, record:online.Release_Record}
     a:=context.temp_allocator
@@ -176,7 +197,6 @@ release_build :: proc(
     files:=make([dynamic]Item,a)
     walker:=os.walker_create(root)
     defer os.walker_destroy(&walker)
-    found_play,found_source:=false,false
     for f in os.walker_walk(&walker) {
         if f.fullpath=="" {return {},.IO}
         name,e:=os.get_relative_path(root,f.fullpath,a)
@@ -188,14 +208,6 @@ release_build :: proc(
         if omit_receipt && name==GAME_RECEIPT {continue}
         executable:=.Execute_User in f.mode
         if windows {executable=strings.equal_fold(filepath.ext(name),".exe")}
-        if installed && name=="mirai.play" {
-            found_play=true
-            continue
-        }
-        if installed && name==PLAY_SOURCE {
-            found_source=true
-            continue
-        }
         if play!="" && (strings.equal_fold(name,"mirai.play") ||
                         strings.equal_fold(name,PLAY_SOURCE)) {return {},.Unsafe_Path}
         record:=online.Release_Record{u16le(len(name)),u16le(executable),0,u64le(f.size)}
@@ -204,7 +216,6 @@ release_build :: proc(
         info.uncompressed_bytes+=f.size
     }
     if _,e:=os.walker_error(&walker);e!=nil {return {},.IO}
-    if installed && !(found_play && found_source) {return {},.Corrupt}
     if play!="" {
         if i64(len(play))>max(i64)-info.uncompressed_bytes {return {},.Limit}
         item:=Item{"mirai.play",{len("mirai.play"),0,0,u64le(len(play))}}
@@ -436,8 +447,6 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
     if src.size<size_of(h) || !src.read(src.data,0,mem.ptr_to_bytes(&h)) {return p,.Corrupt}
     if h.magic!=online.RELEASE_MAGIC {return p,.Bad_Magic}
     if h.version!=online.RELEASE_FORMAT {return p,.Version_Mismatch}
-    if h.entry>=h.files {return p,.Invalid_Entry}
-    if limit<0 || i64(h.files)>i64(count) {return p,.Limit}
     table:=i64(h.chunks)*size_of(online.Release_Frame)
     if u64(h.tree)<size_of(h) || u64(h.tree)>RELEASE_TREE_MAX || i64(h.tree)>src.size-table {
         return p,.Corrupt
@@ -446,49 +455,8 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
     if p.tree,e=make([]u8,int(h.tree));e!=nil {return p,.Out_Of_Memory}
     if !src.read(src.data,0,p.tree) {return p,.IO}
     if blake3.hash(p.tree)!=tree {return p,.Digest_Mismatch}
-    if p.files,e=make([]Release_File,int(h.files));e!=nil {return p,.Out_Of_Memory}
-    chunks,frame_of,frames:=&p.chunks,&p.frame_of,&p.frames
-    index:map[store.Hash]u32
-    defer delete(index)
-    r:=kai.Reader{data=p.tree,at=size_of(h)}
-    remaining:=limit
-    previous:string
-    for &f,i in p.files {
-        start:=r.at
-        f.record=kai.read_value(&r,online.Release_Record)
-        if r.short || f.record.executable>1 {return p,.Corrupt}
-        if i==int(h.entry) && f.record.executable!=1 {return p,.Invalid_Entry}
-        if f.record.length==0 || f.record.length>RELEASE_PATH_MAX {return p,.Unsafe_Path}
-        f.path=string(kai.read_bytes(&r,int(f.record.length)))
-        if r.short {return p,.Corrupt}
-        release_path_check(f.path) or_return
-        if f.path<=previous {return p,.Unsafe_Path}
-        previous=f.path
-        if u64(f.record.size)>u64(remaining) {return p,.Limit}
-        remaining-=i64(f.record.size)
-        f.chunks[0]=len(chunks^)
-        sum:u64
-        for _ in 0..<int(f.record.chunks) {
-            c:=kai.read_value(&r,online.Release_Chunk)
-            if r.short || c.size==0 || c.size>store.CHUNK_MAX {return p,.Corrupt}
-            sum+=u64(c.size)
-            if sum>u64(f.record.size) {return p,.Corrupt}
-            k,known:=index[c.address]
-            if !known {
-                k=u32(len(frames^))
-                if _,me:=map_insert(&index,c.address,k);me!=nil {return p,.Out_Of_Memory}
-                if _,ae:=append(frames,Release_Frame_At{address=c.address,raw=u32(c.size)});ae!=nil {
-                    return p,.Out_Of_Memory
-                }
-            } else if p.frames[k].raw!=u32(c.size) {return p,.Corrupt}
-            if _,ae:=append(chunks,c);ae!=nil {return p,.Out_Of_Memory}
-            if _,ae:=append(frame_of,k);ae!=nil {return p,.Out_Of_Memory}
-        }
-        if sum!=u64(f.record.size) {return p,.Corrupt}
-        f.chunks[1]=len(chunks^)
-        f.tree={start,r.at}
-    }
-    if r.at!=len(p.tree) || len(frames^)!=int(h.chunks) {return p,.Corrupt}
+    release_plan_tree(&p,limit,count) or_return
+    frames:=&p.frames
     entries,te:=make([]online.Release_Frame,len(frames^))
     if te!=nil {return p,.Out_Of_Memory}
     defer delete(entries)
@@ -505,40 +473,150 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
         at+=i64(x.stored)
     }
     if at!=src.size-table {return p,.Corrupt}
-    p.entry=int(h.entry)
     return p,.None
+}
+
+// Reads the files and the chunks of p.tree, whose bytes are checked already, and
+// leaves where their frames are.
+@(private)
+release_plan_tree :: proc(p:^Release_Plan,limit:i64,count:int) -> Release_Pack_Error {
+    head:=kai.Reader{data=p.tree}
+    h:=kai.read_value(&head,online.Release_Header)
+    if head.short || h.magic!=online.RELEASE_MAGIC || h.version!=online.RELEASE_FORMAT || u64(h.tree)!=u64(len(p.tree)) {return .Corrupt}
+    if h.entry>=h.files {return .Invalid_Entry}
+    if limit<0 || i64(h.files)>i64(count) {return .Limit}
+    e:runtime.Allocator_Error
+    if p.files,e=make([]Release_File,int(h.files));e!=nil {return .Out_Of_Memory}
+    p.entry=int(h.entry)
+    chunks,frame_of,frames:=&p.chunks,&p.frame_of,&p.frames
+    index:map[store.Hash]u32
+    defer delete(index)
+    r:=kai.Reader{data=p.tree,at=size_of(h)}
+    remaining:=limit
+    previous:string
+    for &f,i in p.files {
+        start:=r.at
+        f.record=kai.read_value(&r,online.Release_Record)
+        if r.short || f.record.executable>1 {return .Corrupt}
+        if i==int(h.entry) && f.record.executable!=1 {return .Invalid_Entry}
+        if f.record.length==0 || f.record.length>RELEASE_PATH_MAX {return .Unsafe_Path}
+        f.path=string(kai.read_bytes(&r,int(f.record.length)))
+        if r.short {return .Corrupt}
+        release_path_check(f.path) or_return
+        if f.path<=previous {return .Unsafe_Path}
+        previous=f.path
+        if u64(f.record.size)>u64(remaining) {return .Limit}
+        remaining-=i64(f.record.size)
+        f.chunks[0]=len(chunks^)
+        sum:u64
+        for _ in 0..<int(f.record.chunks) {
+            c:=kai.read_value(&r,online.Release_Chunk)
+            if r.short || c.size==0 || c.size>store.CHUNK_MAX {return .Corrupt}
+            sum+=u64(c.size)
+            if sum>u64(f.record.size) {return .Corrupt}
+            k,known:=index[c.address]
+            if !known {
+                k=u32(len(frames^))
+                if _,me:=map_insert(&index,c.address,k);me!=nil {return .Out_Of_Memory}
+                if _,ae:=append(frames,Release_Frame_At{address=c.address,raw=u32(c.size)});ae!=nil {
+                    return .Out_Of_Memory
+                }
+            } else if p.frames[k].raw!=u32(c.size) {return .Corrupt}
+            if _,ae:=append(chunks,c);ae!=nil {return .Out_Of_Memory}
+            if _,ae:=append(frame_of,k);ae!=nil {return .Out_Of_Memory}
+        }
+        if sum!=u64(f.record.size) {return .Corrupt}
+        f.chunks[1]=len(chunks^)
+        f.tree={start,r.at}
+    }
+    if r.at!=len(p.tree) || len(frames^)!=int(h.chunks) {return .Corrupt}
+    return .None
+}
+
+@(private)
+INSTALL_TREE :: "mirai.tree" // of an installed game: the signed tree of its files
+
+// Whether the files under dir are those of p and no others. play stands for the
+// mirai.play of the release, which the installation wrote again for itself.
+@(private)
+release_tree_holds :: proc(p:^Release_Plan,dir,play:string,windows:bool) -> bool {
+    a:=context.temp_allocator
+    at:=make(map[string]int,a)
+    for f,i in p.files {at[f.path]=i}
+    walker:=os.walker_create(dir)
+    defer os.walker_destroy(&walker)
+    found:=0
+    for f in os.walker_walk(&walker) {
+        name,e:=os.get_relative_path(dir,f.fullpath,a)
+        if e!=nil || f.fullpath=="" {return false}
+        when ODIN_OS==.Windows {name=slashes(name,a)}
+        if f.type==.Directory {continue}
+        if f.type!=.Regular {return false}
+        if name=="mirai.play" || name==PLAY_SOURCE || name==INSTALL_TREE {continue}
+        i,known:=at[name]
+        if !known {return false}
+        x:=&p.files[i].record
+        executable:=.Execute_User in f.mode
+        if windows {executable=strings.equal_fold(filepath.ext(name),".exe")}
+        if f.size!=i64(x.size) || u16(executable)!=u16(x.executable) {return false}
+        found+=1
+    }
+    if _,e:=os.walker_error(&walker);e!=nil {return false}
+    buffer,me:=make([]u8,store.CHUNK_MAX)
+    if me!=nil {return false}
+    defer delete(buffer)
+    for f in p.files {
+        file:^os.File
+        if f.path=="mirai.play" {
+            found+=1
+            if i64(f.record.size)!=i64(len(play)) {return false}
+        } else {
+            e:os.Error
+            if file,e=os.open(project.path(dir,f.path,allocator=a));e!=nil {return false}
+        }
+        defer if file!=nil {os.close(file)}
+        from:=0
+        for c in p.chunks[f.chunks[0]:f.chunks[1]] {
+            bytes:=buffer[:c.size]
+            if file==nil {copy(bytes,play[from:])}
+            else if n,e:=os.read_full(file,bytes);e!=nil || n!=len(bytes) {return false}
+            if store.address_of_bytes(bytes)!=c.address {return false}
+            from+=len(bytes)
+        }
+    }
+    return found==len(p.files)
 }
 
 // Where an installed copy holds a chunk; a wanted chunk no copy holds has no path.
 @(private)
 Release_Local :: struct {path:string,offset:i64}
 
-// Indexes the wanted chunks the files under dirs hold. Each is checked again when read.
+// Finds the wanted chunks in the games installed at dirs, by the tree each keeps.
+// A file that changed since holds none of its chunks where the tree says.
 @(private)
 release_local_index :: proc(dirs:[]string,local:^map[store.Hash]Release_Local) {
-    cutter:Release_Cutter
-    defer cutter_destroy(&cutter)
-    if !cutter_init(&cutter) {return}
+    buffer,me:=make([]u8,store.CHUNK_MAX)
+    if me!=nil {return}
+    defer delete(buffer)
     for dir in dirs {
-        walker:=os.walker_create(dir)
-        defer os.walker_destroy(&walker)
-        for f in os.walker_walk(&walker) {
-            if f.type!=.Regular || f.size<=0 {continue}
-            file,e:=os.open(f.fullpath)
-            if e!=nil {continue}
+        p:Release_Plan
+        defer release_plan_destroy(&p)
+        e:os.Error
+        if p.tree,e=os.read_entire_file(project.path(dir,INSTALL_TREE,allocator=context.temp_allocator),context.allocator);e!=nil {continue}
+        if release_plan_tree(&p,max(i64),max(int))!=.None {continue}
+        for f in p.files {
+            path:=project.path(dir,f.path,allocator=context.temp_allocator)
+            file,fe:=os.open(path)
+            if fe!=nil {continue}
             defer os.close(file)
-            cutter_start(&cutter,file,f.size,nil)
-            path:string
             offset:i64
-            for {
-                chunk,ok,_:=cutter_next(&cutter)
-                if !ok {break}
-                address:=store.address_of_bytes(chunk)
-                if l,wanted:=local[address];wanted && l.path=="" {
-                    if path=="" {path=strings.clone(f.fullpath,context.temp_allocator)}
-                    local[address]={path,offset}
+            for c in p.chunks[f.chunks[0]:f.chunks[1]] {
+                if l,wanted:=local[c.address];wanted && l.path=="" {
+                    bytes:=buffer[:c.size]
+                    n,re:=os.read_at(file,bytes,offset)
+                    if re==nil && n==len(bytes) && store.address_of_bytes(bytes)==c.address {local[c.address]={path,offset}}
                 }
-                offset+=i64(len(chunk))
+                offset+=i64(c.size)
             }
         }
     }

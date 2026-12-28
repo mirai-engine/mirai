@@ -28,8 +28,6 @@ Machine :: struct {
     name:string,
     device:string,     // of this machine
     why:string,        // what the last failure was and how to fix it, in the temp allocator
-    recovery_code:string, // of the account a login just made, to be shown once: nothing keeps it but this
-    registered:proc(t:^Machine), // nil, or told of recovery_code as soon as there is one, before anything that may fail or take long
     generation:u64,    // atomic: moves whenever what a server said changes here
     cancel:^bool,      // set by another thread: ends the waits of the sessions the machine opens with no cancel of their own
     allocator:runtime.Allocator,
@@ -89,7 +87,6 @@ machine_close :: proc(t:^Machine) {
     delete(t.handle,t.allocator)
     delete(t.name,t.allocator)
     delete(t.device,t.allocator)
-    machine_recovery_forget(t)
     crypto.zero_explicit(&t.identity,size_of(kai.Identity))
     t^={}
 }
@@ -384,30 +381,34 @@ link_name :: proc(local:kai.Repo_Id,buffer:^[len(LINK_PREFIX)+32]u8) -> string {
     return string(buffer[:])
 }
 
-machine_recovery_forget :: proc(t:^Machine) {
-    if t.recovery_code=="" {return}
-    crypto.zero_explicit(raw_data(t.recovery_code),len(t.recovery_code))
-    delete(t.recovery_code,t.allocator)
-    t.recovery_code=""
-}
-
-// Login resumes the account bound to this key, or registers this device as a
-// new one, whose recovery code is then in t.recovery_code.
-machine_login :: proc(t:^Machine,server,handle,name,device:string,operator:=[32]u8{}) -> kai.Error {
+// Resumes the account of server this device is of: Unauthorized, with nothing
+// made, when it is of none.
+machine_resume :: proc(t:^Machine,server:string) -> kai.Error {
     l:Session
     machine_dial(t,server,&l) or_return
     defer session_close(&l)
-    _,e:=user_read(&l)
-    if e==.Unauthorized || e==.Missing {
-        made,re:=user_register(&l,handle,name,device,operator)
-        if re!=.None {return machine_said(t,&l,re)}
-        machine_recovery_forget(t)
-        code,me:=strings.clone(made.recovery_code,t.allocator)
-        if me!=nil {return machine_fail(t,.Out_Of_Memory,"the account was made but its recovery code was lost to memory: generate another in the web app")}
-        t.recovery_code=code
-        if t.registered!=nil {t.registered(t)}
+    if _,e:=user_read(&l);e==.Unauthorized || e==.Missing {
+        return machine_fail(t,.Unauthorized,fmt.tprintf("this device has no account on %s: "+kai.PROGRAM+" login joins yours, or "+kai.PROGRAM+" signup --handle <name> makes one",server_host(server)))
     } else if e!=.None {return machine_said(t,&l,e)}
     return machine_refresh(t,&l)
+}
+
+// Makes a new account of server with this device in it, and only that: code
+// gives the account back, no server says it again, and whoever calls keeps or
+// shows it before machine_resume takes the account. It is in the temp
+// allocator. A device that is of an account already makes none: Invalid_Argument.
+machine_register :: proc(t:^Machine,server,handle,name,device:string,operator:=[32]u8{}) -> (code:string,error:kai.Error) {
+    l:Session
+    machine_dial(t,server,&l) or_return
+    defer session_close(&l)
+    a,e:=user_read(&l)
+    if e==.None {
+        return "",machine_fail(t,.Invalid_Argument,fmt.tprintf("this device is of the account @%s on %s already: "+kai.PROGRAM+" login resumes it",a.user.handle,server_host(server)))
+    }
+    if e!=.Unauthorized && e!=.Missing {return "",machine_said(t,&l,e)}
+    made,re:=user_register(&l,handle,name,device,operator)
+    if re!=.None {return "",machine_said(t,&l,re)}
+    return made.recovery_code,.None
 }
 
 machine_refresh :: proc(t:^Machine,l:^Session) -> kai.Error {

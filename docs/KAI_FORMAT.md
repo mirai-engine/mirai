@@ -255,7 +255,7 @@ Workspace state lives under `.kai/`, outside every tree. The local store default
 to `~/.kai/store`. Set `KAI_HOME` to relocate the parent directory. A Told record tracks overlay
 synchronization, rules and conflicts. The tracked `.kaiprivate` patterns themselves are public.
 
-## Wire · kai/30
+## Wire · kai/31
 
 The [UDP transport](../transport/README.md) authenticates the device with an
 Ed25519 identity claim bound to its transport key and the exact protocol string.

@@ -879,14 +879,27 @@ job_test_advance :: proc(job:^Job,wait:bool) {
             job_done(job)
             return
         }
-        environment:=program_environment(job,context.temp_allocator)
-        if !test_run_start(&job.test_run,b,job.package_folder,job.test,environment,a) {
+        // A test never opens the store of the machine: it has one of its own.
+        environment:=make([dynamic]string,context.temp_allocator)
+        append(&environment,..program_environment(job,context.temp_allocator))
+        if len(environment)==0 {
+            inherited,_:=subprocess.inherited_environment(context.temp_allocator)
+            append(&environment,..inherited[:])
+        }
+        for i:=0;i<len(environment); {
+            if strings.has_prefix(environment[i],store.HOME_ENV+"=") {unordered_remove(&environment,i)} else {i+=1}
+        }
+        home:=job_test_home(job)
+        _=os.remove_all(home)
+        append(&environment,strings.concatenate({store.HOME_ENV,"=",home},context.temp_allocator))
+        if !test_run_start(&job.test_run,b,job.package_folder,job.test,environment[:],a) {
             job.result.text=strings.join(job.test_run.lines[:],"\n",a)
             job_fail(job,.Tests)
         }
         return
     }
     if !test_run_poll(&job.test_run,WAIT_STEP if wait else 0) {return}
+    _=os.remove_all(job_test_home(job))
     ok:bool
     job.result.tests,ok=test_run_report(&job.test_run,a)
     job.result.text=strings.join(job.test_run.lines[:],"\n",a)
@@ -897,6 +910,12 @@ job_test_advance :: proc(job:^Job,wait:bool) {
     job.result.status=.Built
     job_files_remove(job)
     job_done(job)
+}
+
+// What store.HOME_ENV is for the tests a job runs, beside their executable.
+@(private="file")
+job_test_home :: proc(job:^Job) -> string {
+    return project.path_absolute(strings.concatenate({job.test_build.executable,".kai"},context.temp_allocator),context.temp_allocator)
 }
 
 // The environment an executable a Test or a Program job built runs with: it

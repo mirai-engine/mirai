@@ -281,6 +281,7 @@ request_invite :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader,user:kai.Pri
         if !ok {return settle(se,id,.Missing)}
         if user=={} {
             // A valid invitation can bootstrap a new account on a closed host.
+            // One that would not redeem makes none.
             list:[]authority.Invite
             if scope.kind==.Repo {
                 x,re:=authority.repo_read(b,kai.Repo_Id(scope.id))
@@ -292,7 +293,7 @@ request_invite :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader,user:kai.Pri
                 list=x.invites[:]
             }
             valid:=false
-            for x in list {if x.hash==hash && x.expires>now {valid=true}}
+            for x in list {if x.hash==hash && x.expires>now && (x.max_uses==0 || x.uses<x.max_uses) {valid=true}}
             if !valid {return settle(se,id,.Expired)}
             if !authority.handle_valid(handle) {return refuse(se,id,.Invalid,authority.HANDLE_RULE)}
             if _,e=register(se,handle,name,device,now);e!=.None {return settle(se,id,e)}

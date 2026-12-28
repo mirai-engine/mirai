@@ -3,13 +3,12 @@ package hub
 import "core:fmt"
 import "core:mem"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "mirai:kai"
 import "mirai:std/blake3"
 import "mirai:store"
 
-Pack_Kind :: enum u8 {Meta,Data,Ddc}
+Pack_Kind :: enum u8 {Meta,Data,Release}
 Pack_Chunk :: struct {hash:store.Hash,bytes:[]u8}
 Pack_Entry :: struct {hash:store.Hash,offset:i64,size:int}
 Pack_Location :: struct {pack:store.Hash,entry:Pack_Entry}
@@ -23,9 +22,8 @@ PACK_ENTRY :: 44
 // trailer BLAKE3, then the BLAKE3 of all preceding bytes (the object name).
 PACK_FOOTER :: 92
 
-pack_prefix :: proc(c:^S3_Client,team:kai.Team_Id,repo:kai.Repo_Id,kind:Pack_Kind) -> string {
-    if kind==.Ddc && team=={} {return ""}
-    if kind==.Ddc {return fmt.tprintf("%s/ddc/%s/",c.cfg.prefix,id_text(team))}
+pack_prefix :: proc(c:^S3_Client,repo:kai.Repo_Id,kind:Pack_Kind) -> string {
+    if kind==.Release {return fmt.tprintf("%s/releases/",c.cfg.prefix)}
     if repo=={} {return ""}
     return fmt.tprintf("%s/repos/%s/%s/",c.cfg.prefix,id_text(repo),
                        kind==.Meta?"meta":"data")
@@ -36,16 +34,14 @@ pack_space :: proc(c:^S3_Client,prefix:string) -> (kind:Pack_Kind,error:kai.Erro
     rest:=strings.trim_prefix(prefix,fmt.tprintf("%s/",c.cfg.prefix))
     space,_:=strings.split_iterator(&rest,"/")
     owner,_:=strings.split_iterator(&rest,"/")
-    team:kai.Team_Id
     repo:kai.Repo_Id
-    if space=="ddc" {
-        if !kai.hex_parse(owner,team[:]) || team=={} {return {},.Invalid_Argument}
-        kind=.Ddc
+    if space=="releases" {
+        kind=.Release
     } else {
         if space!="repos" || !kai.hex_parse(owner,repo[:]) || repo=={} {return {},.Invalid_Argument}
         kind=rest=="meta/"?.Meta:.Data
     }
-    if prefix!=pack_prefix(c,team,repo,kind) {return {},.Invalid_Argument}
+    if prefix!=pack_prefix(c,repo,kind) {return {},.Invalid_Argument}
     return
 }
 
@@ -76,8 +72,8 @@ pack_upload :: proc(c:^S3_Client,key:string,data:[]u8) -> kai.Error {
     return .None
 }
 
-// Sorting the records too makes identical sets converge and lets a trailer
-// reader prove that offsets partition the payload without fetching it.
+// The records keep the order of chunks, so what follows in a file does in the
+// pack and is read at once. No chunk is given twice.
 pack_seal :: proc(c:^S3_Client,prefix:string,kind:Pack_Kind,chunks:[]Pack_Chunk,
                   allocator:=context.temp_allocator) ->
     (digest:store.Hash,entries:[]Pack_Entry,error:kai.Error) {
@@ -90,23 +86,15 @@ pack_seal :: proc(c:^S3_Client,prefix:string,kind:Pack_Kind,chunks:[]Pack_Chunk,
         size+=36+len(chunk.bytes)+PACK_ENTRY
         if store.Hash(blake3.hash(chunk.bytes))!=chunk.hash {return {},nil,.Corrupt}
     }
-    sorted,e:=slice.clone(chunks,context.allocator)
-    if e!=nil {return {},nil,.Out_Of_Memory}
-    defer delete(sorted)
-    slice.sort_by(sorted,proc(a,b:Pack_Chunk)->bool {
-        x,y:=a.hash,b.hash
-        return mem.compare(x[:],y[:])<0
-    })
     buf,be:=make([dynamic]u8,0,size,context.allocator)
     if be!=nil {return {},nil,.Out_Of_Memory}
     defer delete(buf)
     w:=kai.Writer{data=buf}
     pack_header(&w,kind)
-    index,ie:=make([]Pack_Entry,len(sorted),allocator)
+    index,ie:=make([]Pack_Entry,len(chunks),allocator)
     if ie!=nil {return {},nil,.Out_Of_Memory}
     defer if error!=.None {delete(index,allocator)}
-    for chunk,i in sorted {
-        if i>0 && chunk.hash==sorted[i-1].hash {return {},nil,.Invalid_Argument}
+    for chunk,i in chunks {
         kai.write_value(&w,chunk.hash)
         kai.write_value(&w,u32le(len(chunk.bytes)))
         index[i]={chunk.hash,i64(len(w.data)),len(chunk.bytes)}
@@ -189,12 +177,11 @@ pack_trailer :: proc(c:^S3_Client,prefix:string,kind:Pack_Kind,item:S3_Item) ->
     defer if error!=.None {delete(index)}
     r={data=trailer}
     at:i64=PACK_HEADER
-    for &entry,i in index {
+    for &entry in index {
         entry.hash=kai.read_value(&r,store.Hash)
         entry.offset=i64(kai.read_value(&r,u64le))
         entry.size=int(kai.read_value(&r,u32le))
-        if entry.offset!=at+36 || entry.size==0 ||
-           i>0 && mem.compare(index[i-1].hash[:],entry.hash[:])>=0 {return {},nil,.Corrupt}
+        if entry.offset!=at+36 || entry.size==0 {return {},nil,.Corrupt}
         at=entry.offset+i64(entry.size)
     }
     if at!=start || r.short {return {},nil,.Corrupt}

@@ -194,9 +194,9 @@ working across several. Builds are [dev](../../../../AGENTS.md#common-commands) 
 | Generate / Content | `mirai generate [project]` / `mirai content [project] [-- args]` |
 | Migrate older assets | [`mirai migrate <project>`](../../mirai-assets/references/formats.md#versions) with the editor closed |
 | Import | `mirai import <file>... [--project P] [--folder F] [--rebuild]` |
-| Kai VCS & sync | `mirai kai init\|status\|diff\|log\|commit\|switch\|restore\|undo\|redo\|resolve\|branch\|only\|publish\|clone\|pull\|lock\|login\|pair\|approve\|join\|team\|serve ...` |
+| Kai VCS & sync | `mirai kai init\|status\|diff\|log\|commit\|switch\|restore\|undo\|redo\|resolve\|branch\|only\|publish\|clone\|pull\|lock\|signup\|login\|approve\|join\|team\|serve ...` |
 | Signed game builds | `mirai release status\|publish\|play\|rollback\|list ... [--project P] [--server host:port#key]` |
-| Account and devices | `mirai kai login --handle H\|pair\|approve CODE\|whoami`, `mirai account me\|profile\|revoke ... [--server host:port#key]` |
+| Account and devices | `mirai kai signup --handle H\|login\|approve CODE\|whoami`, `mirai account me\|profile\|revoke ... [--server host:port#key]` |
 | Friends and match invitations | `mirai friends list\|add\|accept\|decline\|remove\|block\|invite\|invites ... [--server host:port#key]` |
 | Docs without editor | `mirai ui\|scene read\|write\|patch\|check ... [--project P]`, `mirai records create\|read\|write\|patch\|check ...`, `mirai texts ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
@@ -255,6 +255,8 @@ shaders.
   and memory. Project tests, benchmarks and `--verbose` run one by one.
 - Tests run from the engine root at `-o:minimal`. On macOS those of `host` with GPU run on the main
   thread.
+- Each `mirai test` invocation, and each test job of an editor, gives its suites a temporary
+  `KAI_HOME`, so no test opens the store of the machine.
 - On Linux each `mirai test` invocation gives its suites a temporary `XDG_DATA_HOME`. Their
   settings, saves and trash live on the same volume as their temporary projects.
 - With `-sanitize:address`, changing a filter rebuilds its test executable. Tests linked with

@@ -298,8 +298,35 @@ model_write :: proc(model:^importer.Imported_Model,path:string,options:importer.
     if _,onto:=importer.settings_skeleton(options.settings);len(model.nodes)>0 && !onto && options.world==nil {
         return {},importer.error_make(.Write,"the prefab of %s needs the game types from the project's editor library: %s",path,author.BUILD_FIX)
     }
+    if _,onto:=importer.settings_skeleton(options.settings);len(model.nodes)>0 && !onto {
+        // Before the meshes and textures, which take most of an import.
+        if why:=prefab_lacks(model,options.world);why!="" {
+            return {},importer.error_make(.Write,"the prefab of %s could not be written: %s",path,why)
+        }
+    }
     return importer.import_write(model,options,allocator,write_prefab)
 }
+
+// The plugin a prefab of the model needs and the project has not; "" for none.
+@(private)
+prefab_lacks :: proc(model:^importer.Imported_Model,info:^core.World_Info) -> string {
+    hooks,e:=decorators(info)
+    if e!=.None {return ""} // model_prefab says it
+    animated:=len(model.skeletons)>0 || len(model.animations)>0
+    collides:=false
+    for node in model.nodes {
+        if node.mesh<0 || node.mesh>=len(model.meshes) {continue}
+        mesh:=&model.meshes[node.mesh]
+        animated||=len(mesh.morphs)>0
+        collides||=len(mesh.collision.colliders)>0
+    }
+    if animated && hooks.animation==nil {return LACKS_ANIMATION}
+    if collides && hooks.collider==nil {return LACKS_PHYSICS}
+    return ""
+}
+
+@(private) LACKS_ANIMATION :: "animation data needs the animation plugin's prefab decorator"
+@(private) LACKS_PHYSICS :: "source colliders need the physics plugin's prefab decorator"
 
 @(private)
 write_prefab :: proc(model:^importer.Imported_Model,report:^importer.Import_Report,
@@ -311,10 +338,10 @@ write_prefab :: proc(model:^importer.Imported_Model,report:^importer.Import_Repo
     built,err:=model_prefab(model,report,&types,options.world,report.prefab,name,path,
         &report.prefab_info,report.allocator)
     if err==.Missing_Physics_Decorator {
-        return 0,"source colliders need the physics plugin's prefab decorator"
+        return 0,LACKS_PHYSICS
     }
     if err==.Missing_Animation_Decorator {
-        return 0,"animation data needs the animation plugin's prefab decorator"
+        return 0,LACKS_ANIMATION
     }
     if err!=.None {return 0,fmt.tprintf("%v",err)}
     return built.entities,""

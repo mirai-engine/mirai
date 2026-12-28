@@ -9,7 +9,7 @@ import "mirai:kai/authority"
 import "mirai:store"
 
 // The files a repository published, kept a second time as packs in the server's
-// bucket (--r2-chunks), so a large download reads them from there, by ranges of
+// bucket (--s3-repos), so a large download reads them from there, by ranges of
 // URLs the server signs, and not through the server's own line. The store on the
 // disk stays the authority: the bucket is only offered for what the store holds,
 // whoever downloads checks each chunk against its address, and what the bucket
@@ -22,7 +22,7 @@ PACKED_ANSWER :: 512<<10 // bytes of an answer past which it offers no more pack
 // that are mostly dead, or hold anything removed for good, are written again.
 // A failure of the bucket leaves the rest to the next pass.
 server_packs :: proc(sv:^Server,now:=time.Time{}) -> (sealed:int,compacted:int,error:kai.Error) {
-    if !sv.options.r2_chunks || sv.s3.cfg=={} {return}
+    if !sv.options.s3_repos || sv.s3.cfg=={} {return}
     at:=now=={}?time.now():now
     c,e:=authority.catalog_read(sv.backing)
     if e!=.None {return 0,0,.Io}
@@ -42,10 +42,12 @@ server_packs :: proc(sv:^Server,now:=time.Time{}) -> (sealed:int,compacted:int,e
 // Takes from the bucket the packs of the repositories no team lists any more.
 @(private)
 packs_forget :: proc(sv:^Server) -> kai.Error {
-    blobs:=sv.blobs.list(sv.blobs.data,"repos/") or_return
+    c:=&sv.s3
+    space:=strings.concatenate({c.cfg.prefix,"/repos/"},context.temp_allocator)
+    blobs:=s3_list(c,space) or_return
     kept:=make(map[Store_Place]bool,context.temp_allocator)
     for x in blobs {
-        rest:=strings.trim_prefix(x.name,"repos/")
+        rest:=strings.trim_prefix(x.key,space)
         repo_name,_:=strings.split_iterator(&rest,"/")
         p:Store_Place
         if !kai.hex_parse(repo_name,p.repo[:]) {continue}
@@ -55,7 +57,7 @@ packs_forget :: proc(sv:^Server) -> kai.Error {
             keep=e!=.Missing
             kept[p]=keep
         }
-        if !keep {sv.blobs.delete(sv.blobs.data,x.name) or_return}
+        if !keep {_=s3_request(c,"DELETE",x.key) or_return}
     }
     return .None
 }
@@ -63,7 +65,7 @@ packs_forget :: proc(sv:^Server) -> kai.Error {
 @(private)
 repo_packs :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,now:time.Time,sealed,compacted:^int) -> kai.Error {
     c:=&sv.s3
-    prefix:=pack_prefix(c,team,repo,.Data)
+    prefix:=pack_prefix(c,repo,.Data)
     // Only the public store is eligible for the bucket. Never enumerate
     // subdirectories or walk private_overlay, even for a member.
     // Held, the repository is not removed; its store is, between two packs, everyone's.
@@ -162,7 +164,7 @@ packs_set :: proc(k:^Kept,index:Pack_Index) {
 packed_answer :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,k:^Kept,may:^map[store.Hash]struct{},addresses:[]store.Hash) -> bool {
     sv:=se.sv
     c:=&sv.s3
-    prefix:=pack_prefix(c,team,repo,.Data)
+    prefix:=pack_prefix(c,repo,.Data)
     urls:=kai.writer_make(context.temp_allocator)
     ranges:=kai.writer_make(context.temp_allocator)
     packs:=make(map[store.Hash]u16,context.temp_allocator)
@@ -174,7 +176,7 @@ packed_answer :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,k:^Kep
         n,named:=packs[x.pack]
         if !named {
             if len(urls.data)>PACKED_ANSWER {continue}
-            url,e:=s3_presign(c,"GET",pack_key(prefix,x.pack),0)
+            url,e:=s3_presign(c,pack_key(prefix,x.pack))
             if e!=.None {continue}
             n=u16(len(packs))
             packs[x.pack]=n

@@ -181,6 +181,7 @@ upload_finish :: proc(se:^Caller,repo:kai.Repo_Id) {
 server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     at:=now=={}?time.now():now
     if x:=&sv.options.extension;x.sweep!=nil {x.sweep(x.data,sv,time.to_unix_seconds(at))}
+    blobs_sweep(sv,at,&swept)
     teams,_:=authority.owners_list(sv.backing)
     // A deleted repo may have left a partial store or documents at shutdown.
     kept,_:=authority.repos_kept(sv.backing)

@@ -19,7 +19,7 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
 | `transport` | 0 | The [UDP transport](../../../transport/README.md) of the engine, which carries every connection of Kai (`core:`). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/30`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/31`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
 | `kai/authority` | 5 | Server documents (user, team, repo, catalog, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources) and `Machine` (what this machine was told of its teams). |
 | `kai/cache` | 7 | Team build-cache client (`kai_cache`). |
@@ -55,7 +55,7 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
   [cache](references/sync.md#the-cache) and [offline](references/sync.md#with-the-server-away).
 - **Server (`mirai kai serve`):** [server](references/server.md#the-server),
   [state on disk](references/server.md#state-on-disk),
-  [R2 and pack recovery](references/server.md#object-storage-and-recovery),
+  [Buckets and pack recovery](references/server.md#object-storage-and-recovery),
   [`--verify`](references/server.md#checking-a-servers-folder),
   [limits & quotas](references/server.md#limits-and-quotas),
   [extensions](references/server.md#extensions),
@@ -94,15 +94,22 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 - **Publish.** `mirai release publish` builds Linux x64, Windows x64 and macOS ARM64 on any of them;
   the editor offers Publish Game or Update Game. The head advances only after every upload succeeds.
   `--visibility public` lists the game in Explore; pass `--dev` or `--release` to choose build mode
-  (defaults to release for public, dev for private).
+  (defaults to release for public, dev for private). The account and its room
+  ([quota](references/server.md#the-server)) are checked before the build. If publishing fails
+  afterwards, `.mirai/release_build` keeps the packages and the next try with the same inputs sends
+  them.
 - **Targets.** Every artifact of a manifest signs the same revision of project, engine and build
   mode. A comma-separated `--target` updates some platforms and keeps the others from the current
   head; if revisions differ, rebuild all. For prebuilt packages use `--shipped DIR` (native) or
   repeat `--shipped TARGET=DIR` (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). `--drop-targets`
   removes omitted platforms.
-- **Artifacts.** An archive is a tree of content-defined chunks that the manifest signs. An update
-  reads only the chunks no installed version holds, and each is checked before it is written.
-  Uploads send the whole archive.
+- **Artifacts.** An archive is a tree of content-defined chunks that the manifest signs, cut anew
+  where the bulk of an asset begins (`asset.bulk_offset`). An installed game keeps its tree
+  (`mirai.tree`) and is verified by it. An update reads only the chunks no installed version holds,
+  from the bucket of the server when it has one, and each is checked before it is written.
+- **Remove.** `mirai release remove GAME_ID` takes a game of the account out with all its releases
+  and frees their room; its id stays the account's. With `--operator SECRET` it takes out anyone's
+  and bars the id until `--allow`.
 - **Play endpoint.** Each archive pins it from `--play-service host:port`, then
   `MIRAI_PLAY_SERVICE`, then the Kai host on UDP 7351: use the same on every machine. Verification
   checks it before launch.
@@ -180,7 +187,7 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
 | Authority documents & roles | `mirai test kai/authority --no-gpu` |
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
 | Hub server, sweep, verify & introductions | `mirai test kai/hub --no-gpu` |
-| R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
+| Buckets, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
 | Quotas and server folder step | `mirai test kai/hub quota_test.odin migrate_test.odin --no-gpu` |
 | Friends, releases, matches and HTTP routes | `mirai test online online/service --no-gpu` |
 | Workspace & flows | `mirai test kai/client --no-gpu` |

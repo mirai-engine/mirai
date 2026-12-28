@@ -8,7 +8,7 @@ import "mirai:transport"
 // that does not parse ends the connection. Two that speak different ones find
 // it out as they connect (PROTOCOL).
 
-PROTOCOL :: "kai/30"
+PROTOCOL :: "kai/31"
 KAI_PORT :: 7350 // UDP of a server
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
@@ -184,6 +184,15 @@ Packed_Chunk :: struct #packed {
     pack:u16le,  // of the packs of the answer
     offset,size:u32le,
 }
+
+// A part of a file that a read of a bucket holds: where in the file, where in
+// what is read, its size, and the BLAKE3 of its bytes.
+Located_Part :: struct #packed {
+    offset:u64le,
+    at,size:u32le,
+    address:store.Hash,
+}
+LOCATED_READ :: 16<<20 // bytes of one read, unless one part is larger
 
 // A member that serves another: its device, and the node of the link it is met at (conn_meet).
 Source :: struct #packed {key:Key,node:transport.Key}

@@ -1,7 +1,9 @@
 package service
 
+import "core:log"
 import "core:sync"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/hub"
 import "mirai:online"
 
@@ -14,6 +16,9 @@ service_sweep :: proc(data:rawptr,server:^hub.Server,now:i64) {
         clear(&sv.staged)
         sv.release_used=-1
         staging_scan(sv,now-3600)
+    }
+    if e:=release_sweep(sv,now);e!=.None {
+        log.warnf("sweep: the packages of releases were not reclaimed: %s",authority.error_text(e))
     }
     {
         a:=&sv.accounts

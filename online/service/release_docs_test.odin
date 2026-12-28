@@ -29,7 +29,6 @@ release_conditional_history :: proc(t:^testing.T) {
     testing.expect_value(t,online.release_manifest_sign(&m,&stranger),kai.Error.None)
     testing.expect_value(t,release_publish(b,stranger.key,&m,proof),authority.Error.Unauthorized)
     testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
-    testing.expect_value(t,release_publish(b,owner.key,&m,proof,source={0=6}),authority.Error.Stale)
     s.conflict=release_name(GAME)
     testing.expect_value(t,release_publish(b,owner.key,&m,proof),authority.Error.None)
     version:=doc.v

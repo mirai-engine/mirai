@@ -111,7 +111,7 @@ social_state_is_checkpointed_and_verified :: proc(t:^testing.T) {
 friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-social")
     sv:Rig
-    if !rig_start(t,&sv,folder,{release_open=true}) {return}
+    if !rig_start(t,&sv,folder) {return}
     defer rig_stop(&sv)
     a,b,second:remote.Session
     for l in ([3]^remote.Session{&a,&b,&second}) {

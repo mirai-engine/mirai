@@ -115,8 +115,8 @@ s3_sha :: proc(bytes:[]u8) -> string {
     return id_text(digest)
 }
 
-// Canonical headers are also the source of the wire headers. Range is signed
-// on hub reads and deliberately left to the downloader on presigned GETs.
+// Canonical headers are also the source of the wire headers. A range is signed
+// too, so a presigned URL opens the bytes it was made for and no others.
 @(private)
 s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
                 expires:i64=0) -> (headers,authorization:string) {
@@ -129,17 +129,15 @@ s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
         headers=fmt.tprintf("%sif-none-match:*\n",headers)
         signed="host;if-none-match"
     }
+    if span!="" {
+        headers=fmt.tprintf("%srange:%s\n",headers,span)
+        signed="host;range"
+    }
     if expires>0 {
         params=fmt.tprintf("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=%s"+
             "&X-Amz-Date=%s&X-Amz-Expires=%d&X-Amz-SignedHeaders=%s",
             s3_escape(credential),date,expires,s3_escape(signed))
-        // Lowercase response overrides sort after all X-Amz parameters.
-        if query!="" {params=fmt.tprintf("%s&%s",params,query)}
     } else {
-        if span!="" {
-            headers=fmt.tprintf("%srange:%s\n",headers,span)
-            signed="host;range"
-        }
         headers=fmt.tprintf("%sx-amz-content-sha256:%s\nx-amz-date:%s\n",headers,payload,date)
         signed=fmt.tprintf("%s;x-amz-content-sha256;x-amz-date",signed)
     }
@@ -157,30 +155,31 @@ s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
                                credential,signed,id_text(mac))
 }
 
+// A URL that reads size bytes of key from offset on, or all of it (size 0), for
+// the seconds of c.cfg. Whoever uses it asks for that very range.
 @(private)
-s3_presign :: proc(c:^S3_Client,method,key:string,expires:i64,filename:="",
-                       allocator:=context.temp_allocator) ->
+s3_presign :: proc(c:^S3_Client,key:string,offset:i64=0,size:i64=0,allocator:=context.temp_allocator) ->
     (url:string,error:kai.Error) {
     v:=c.cfg
-    seconds:=expires==0?v.presign_seconds:expires
-    if !s3_valid_key(key) || seconds<1 || seconds>604800 {return "",.Invalid_Argument}
+    if !s3_valid_key(key) || offset<0 || size<0 {return "",.Invalid_Argument}
     path:=fmt.tprintf("/%s/%s",v.bucket,key)
-    override:=""
-    if filename!="" {
-        safe:[255]u8
-        if len(filename)>len(safe) {return "",.Invalid_Argument}
-        for b,i in transmute([]u8)filename {
-            valid:=b>='a' && b<='z' || b>='A' && b<='Z' || b>='0' && b<='9' ||
-                   b=='-' || b=='_' || b=='.' && i>0
-            safe[i]=valid?b:'_'
-        }
-        value:=fmt.tprintf(`attachment; filename="%s"`,string(safe[:len(filename)]))
-        override=fmt.tprintf("response-content-disposition=%s",s3_escape(value))
-    }
-    _,query:=s3_sign(v,method,s3_host(v.public_endpoint),path,override,s3_date(time.now()),
-                     "UNSIGNED-PAYLOAD","",seconds)
+    span:=size>0?fmt.tprintf("bytes=%d-%d",offset,offset+size-1):""
+    _,query:=s3_sign(v,"GET",s3_host(v.public_endpoint),path,"",s3_date(time.now()),
+                     "UNSIGNED-PAYLOAD",span,v.presign_seconds)
     cloned,e:=strings.clone(fmt.tprintf("%s%s?%s",v.public_endpoint,path,query),allocator)
     return cloned,e==nil?.None:.Out_Of_Memory
+}
+
+// Writes and reads back a small object, so that a bucket that is not there, a
+// key without the right or a clock that is off is known before anything needs it.
+@(private)
+s3_ready :: proc(c:^S3_Client) -> kai.Error {
+    key:=fmt.tprintf("%s/ready",c.cfg.prefix)
+    text:="kai"
+    pack_upload(c,key,transmute([]u8)text) or_return
+    back:[3]u8
+    _=s3_request(c,"GET",key,0,back[:]) or_return
+    return string(back[:])==text?.None:.Corrupt
 }
 
 @(private)
@@ -550,11 +549,10 @@ s3_bytes :: proc(c:^S3_Client,space:string) -> (bytes:i64,error:kai.Error) {
     return
 }
 
-S3_Usage :: struct {releases,repos,ddc:i64}
+S3_Usage :: struct {releases,repos:i64}
 
 s3_usage :: proc(c:^S3_Client) -> (usage:S3_Usage,error:kai.Error) {
     usage.releases=s3_bytes(c,"releases") or_return
     usage.repos=s3_bytes(c,"repos") or_return
-    usage.ddc=s3_bytes(c,"ddc") or_return
     return
 }

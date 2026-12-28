@@ -18,7 +18,7 @@ private_store_isolated :: proc(t:^testing.T) {
     defer mock_stop(&m)
     m.client.cfg.public_endpoint=m.client.cfg.endpoint
     sv:Server
-    if !rig_start(t,&sv,folder,{s3=m.client.cfg,r2_chunks=true,sweep_reclaim=true}) {return}
+    if !rig_start(t,&sv,folder,{s3=m.client.cfg,s3_repos=true,sweep_reclaim=true}) {return}
     stopped:=false
     defer if !stopped {server_stop(&sv)}
     a,b:Machine

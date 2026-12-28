@@ -11,7 +11,6 @@ import "mirai:online/service"
 // matches of Mirai.
 kai_serve :: proc(store_root:string,args:[]string) -> int {
     v:service.Service
-    defer service.options_destroy(&v.config)
     return hub.serve_command(args,store_root,service.extension(&v))
 }
 

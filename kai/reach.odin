@@ -41,46 +41,55 @@ walk_make :: proc(s:^store.Store,whole:bool) -> Walk {
 }
 
 // The item a ref names, by the kind of its object, for the sweep: whatever
-// namespace holds it. An operation is not one: op_retained walks them.
+// namespace holds it. An operation is not one: op_retained walks them. An
+// object that is here and does not say its kind is an error.
 @(private)
-ref_item :: proc(s:^store.Store,address:store.Hash) -> Walk_Item {
-    #partial switch object_kind(s,address) {
-    case .Commit: return {address,.Commit}
-    case .Told: return {address,.Told}
+ref_item :: proc(s:^store.Store,address:store.Hash) -> (item:Walk_Item,error:Error) {
+    kind,e:=object_kind_read(s,address)
+    if e!=.None && e!=.Missing {return {},e}
+    #partial switch kind {
+    case .Commit: return {address,.Commit},.None
+    case .Told: return {address,.Told},.None
     }
-    return {address,.File}
+    return {address,.File},.None
 }
 
-// Pushes the objects item names onto stack.
+// Pushes the objects item names onto stack. An error says that what it names
+// is not known: item, or the kind of what it attaches, does not read.
 @(private)
-walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
+walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) -> Error {
     s:=w.s
     switch item.kind {
     case .Commit:
-        c,e:=commit_get(s,item.address,context.temp_allocator)
-        if e!=.None {return}
+        c:=commit_get(s,item.address,context.temp_allocator) or_return
         for p in c.parents {append(stack,Walk_Item{p,.Commit})}
         append(stack,Walk_Item{c.tree,.Folder})
-        for a in c.attachments {append(stack,Walk_Item{a.object,attachment_kind(s,a)})}
+        unknown:Error
+        for a in c.attachments {
+            kind,e:=attachment_kind_read(s,a)
+            if e!=.None && e!=.Missing {unknown=e}
+            append(stack,Walk_Item{a.object,kind})
+        }
+        return unknown
     case .Folder:
         clear(&w.tree)
-        if _,e:=folder_get(s,item.address,&w.tree,nil,context.temp_allocator);e!=.None {return}
+        folder_get(s,item.address,&w.tree,nil,context.temp_allocator) or_return
         for entry in w.tree {
             append(stack,Walk_Item{entry.address,walk_kind(entry.kind)})
         }
     case .Conflict:
         clear(&w.terms.adds)
         clear(&w.terms.removes)
-        if conflict_get(s,item.address,&w.terms)!=.None {return}
+        conflict_get(s,item.address,&w.terms) or_return
         for list in ([2][]Term{w.terms.adds[:],w.terms.removes[:]}) {
             for t in list {append(stack,Walk_Item{t.address,walk_kind(t.kind)})}
         }
     case .Told:
-        revisions,_,e:=told_read(s,item.address,context.temp_allocator)
-        if e!=.None {return}
+        revisions,_:=told_read(s,item.address,context.temp_allocator) or_return
         for r in revisions {append(stack,Walk_Item{r,.Commit})}
     case .File:
     }
+    return .None
 }
 
 // What a walk takes an entry of a folder for.
@@ -99,20 +108,29 @@ walk_kind :: proc "contextless" (kind:Entry_Kind) -> Walk_Kind {
 // it names stays, is checked and travels with it. The rest is bytes.
 @(private)
 attachment_kind :: proc(s:^store.Store,a:Attachment) -> Walk_Kind {
-    if a.type==ATTACHED_NEXUS_CODE {return .Folder}
-    #partial switch object_kind(s,a.object) {
-    case .Folder: return .Folder
-    case .Conflict: return .Conflict
+    kind,_:=attachment_kind_read(s,a)
+    return kind
+}
+
+@(private)
+attachment_kind_read :: proc(s:^store.Store,a:Attachment) -> (kind:Walk_Kind,error:Error) {
+    if a.type==ATTACHED_NEXUS_CODE {return .Folder,.None}
+    record,e:=object_kind_read(s,a.object)
+    #partial switch record {
+    case .Folder: return .Folder,e
+    case .Conflict: return .Conflict,e
     }
-    return .File
+    return .File,e
 }
 
 // The objects roots reach: present gets those in the store (whole, when the
 // walk asks it), missing those that are not (what lies under them is not
 // walked). An object is walked once per kind it is named as, so one both a
-// file and a record is listed twice and read as the record.
+// file and a record is listed twice and read as the record. A walk that is not
+// whole is a sweep's: it ends at a record that is here and does not read, since
+// what it names is not known, and a file whose root does not read is present.
 @(private)
-walk_all :: proc(w:^Walk,roots:[]Walk_Item,present,missing:^[dynamic]Walk_Item) {
+walk_all :: proc(w:^Walk,roots:[]Walk_Item,present,missing:^[dynamic]Walk_Item) -> Error {
     stack:=make([dynamic]Walk_Item,context.temp_allocator)
     append(&stack,..roots)
     empty:=empty_address()
@@ -120,13 +138,23 @@ walk_all :: proc(w:^Walk,roots:[]Walk_Item,present,missing:^[dynamic]Walk_Item) 
         item:=pop(&stack)
         if item.address=={} || item in w.seen || item.kind==.File && hash_listed(w.skip,item.address) {continue}
         w.seen[item]={}
-        if !(w.whole?object_whole(w.s,item.address,w.scratch):object_present(w.s,item.address)) {
+        e:=Error.None
+        if w.whole {
+            if !object_whole(w.s,item.address,w.scratch) {e=.Missing}
+        } else {
+            e=object_reads(w.s,item.address)
+            if e==.Corrupt && item.kind==.File {e=.None}
+        }
+        if e==.Missing {
             if item.address!=empty {append(missing,item)}
             continue
         }
+        if e!=.None {return e}
         append(present,item)
-        walk_children(w,item,&stack)
+        e=walk_children(w,item,&stack)
+        if !w.whole && e!=.None && e!=.Missing {return e}
     }
+    return .None
 }
 
 // The Kai objects reachable from revisions: commits, their parents, their
@@ -140,17 +168,20 @@ closure_walk :: proc(s:^store.Store,revisions:[]Revision,present,missing:^[dynam
     w:=walk_make(s,true)
     here:=make([dynamic]Walk_Item,context.temp_allocator)
     lacking:=make([dynamic]Walk_Item,context.temp_allocator)
-    walk_all(&w,roots[:],&here,&lacking)
+    _=walk_all(&w,roots[:],&here,&lacking)
     if present!=nil {for x in here {append(present,x.address)}}
     for x in lacking {append(missing,x.address)}
 }
 
 @(private)
-object_present :: proc(s:^store.Store,address:store.Hash) -> bool {
+object_present :: proc(s:^store.Store,address:store.Hash) -> bool {return object_reads(s,address)==.None}
+
+// Whether the root of the object at address reads: Missing when it is not here.
+@(private)
+object_reads :: proc(s:^store.Store,address:store.Hash) -> Error {
     o,e:=store.object_open(s,address)
-    if e!=.None {return false}
-    store.object_close(&o)
-    return true
+    if e==.None {store.object_close(&o)}
+    return store_error(e)
 }
 
 // Whether every chunk of the object at address is in the store. Its nodes are
@@ -477,7 +508,10 @@ Tombstones :: struct {
 // everything the refs of every other namespace reach (reach.odin): the
 // versions of each team, the closures of the commits the views and the shared
 // branches name, and every object of the outputs of the derived data kept;
-// but the files of gone that only the roots of their repository reach.
+// but the files of gone that only the roots of their repository reach. An
+// error, and then nothing may be swept, when a record that is here does not
+// read, as one another version of Kai wrote: what it names is not known, and a
+// sweep would take it.
 store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash,gone:[]Tombstones=nil) -> Error {
     namespaces,e:=store.ref_namespaces(s,context.temp_allocator)
     if e!=.None {return store_error(e)}
@@ -486,14 +520,18 @@ store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash,gone:[]Tombstones=ni
     for &g in groups {g=make([dynamic]Walk_Item,context.temp_allocator)}
     for namespace in namespaces {
         refs,le:=store.ref_list(s,namespace,context.temp_allocator)
-        if le!=.None {continue}
+        if le!=.None {return store_error(le)}
         if !strings.has_prefix(namespace,LOCAL_PREFIX) || len(namespace)!=len(LOCAL_PREFIX)+2*size_of(Repo_Id) {
             for ref in refs {
                 at:=0
                 for x,i in gone {
                     if namespace==SERVER_NAMESPACE && ref.name==x.told {at=i+1}
                 }
-                append(&groups[at],ref_item(s,ref.hash))
+                item,ie:=ref_item(s,ref.hash)
+                // A damaged result of a cache is built again, and holds nothing else.
+                if ie==.Corrupt && strings.has_prefix(namespace,store.CACHE_PREFIX) && object_reads(s,ref.hash)==.Corrupt {item,ie={ref.hash,.File},.None}
+                if ie!=.None {return ie}
+                append(&groups[at],item)
             }
             continue
         }
@@ -511,11 +549,11 @@ store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash,gone:[]Tombstones=ni
         op_retained(s,heads[:],&ops) or_return
         for address in ops {
             append(live,address)
-            o:=op_get_kept(s,address) or_continue
+            o:=op_get(s,address,context.temp_allocator) or_return
             append(live,o.view)
             v:View
             view_init(&v,context.temp_allocator)
-            if view_get(s,o.view,&v)!=.None {continue}
+            if e:=view_get(s,o.view,&v);e==.Missing {continue} else if e!=.None {return e}
             for h in v.heads {append(roots,Walk_Item{h,.Commit})}
             for x in v.workspaces {append(roots,Walk_Item{x.revision,.Commit})}
             for b in v.branches {
@@ -529,7 +567,7 @@ store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash,gone:[]Tombstones=ni
     missing:=make([dynamic]Walk_Item,context.temp_allocator)
     for g,i in groups {
         w.skip=i>0?gone[i-1].objects:nil
-        walk_all(&w,g[:],&present,&missing)
+        walk_all(&w,g[:],&present,&missing) or_return
     }
     for x in present {append(live,x.address)}
     return .None

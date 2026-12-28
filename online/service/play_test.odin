@@ -92,7 +92,7 @@ match_ends_run :: proc(ends:[]^Match_End,within:time.Duration,done:proc(ends:[]^
 a_match_is_announced_found_and_joined_by_its_code :: proc(t:^testing.T) {
     sv:Rig
     if !rig_start(t,&sv,base.test_folder(t,"play-admission"),
-                  {play_port=-1,http_addr="127.0.0.1:0",release_open=true}) {return}
+                  {play_port=-1,http_addr="127.0.0.1:0"}) {return}
     defer rig_stop(&sv)
     owner,member:remote.Session
     if !testing.expect_value(t,remote.session_open_guest(&owner,rig_name(&sv)),kai.Error.None) {

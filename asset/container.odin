@@ -194,6 +194,22 @@ directory_read :: proc(path:string,head:[]u8,header:Header,allocator:=context.al
     return entries,.None
 }
 
+// Where the bulk of an asset begins, by the first bytes of its file: 0 for
+// one without bulk, and for what is no asset of this version or whose directory
+// does not fit in head. What names the asset, as its ids and those it depends
+// on, is before it, and the bulk itself names nothing.
+bulk_offset :: proc(head:[]u8) -> int {
+    header,e:=header_read(head)
+    if e!=.None || HEADER_SIZE+int(header.chunk_count)*CHUNK_ENTRY_SIZE>len(head) {return 0}
+    blob:=Blob{data=head,header=header}
+    for i in 0..<int(header.chunk_count) {
+        entry:=blob_chunk(&blob,i)
+        if !chunk_entry_check(header,entry) || entry.offset>u64(max(int)) {return 0}
+        if entry.tag==TAG_BULK {return int(entry.offset)}
+    }
+    return 0
+}
+
 // Validates a whole file held in memory. limit: the most its chunks may take
 // once decompressed.
 blob_open :: proc(data:[]u8,limit:=u64(DEFAULT_MEMORY_LIMIT)) -> (blob:Blob,error:Error) {

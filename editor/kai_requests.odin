@@ -67,6 +67,7 @@ Kai_Request_Params :: struct {
     scopes:authority.Scopes, // Token
     seconds:u32,             // Invite, Token: how long it holds
     server:string,           // Join: host:port#key
+    handle:string,           // Join: of the account it makes, for a device with none
     text:string,             // Team_New: its name; Invite: who it is for; Token: its label; Join: the invite; Protect: its path; Branch_Remove, Branch_Protect: its name
     paths:[]string,          // Lock, Unlock
     flag:bool,               // Lock, Unlock, Branch_Remove: force; Protect: ends it; Branch_Protect: on
@@ -99,6 +100,7 @@ Kai_Request :: struct {
     results:[]vcs.Error, // one result per requested lock
     locks:[]ka.Lock_View,    // Lock, Unlock: those of the repository after it, when locks_read
     locks_read:bool,
+    made:bool,               // Join: with a new account, which has no recovery code yet
 }
 
 // Whether a request runs, or ended for a call that waits for it still.
@@ -141,6 +143,7 @@ kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> st
     x:=&q.asked
     e:runtime.Allocator_Error
     if !failed {x.server,e=strings.clone(params.server,a);failed=e!=nil}
+    if !failed {x.handle,e=strings.clone(params.handle,a);failed=e!=nil}
     if !failed {x.text,e=strings.clone(params.text,a);failed=e!=nil}
     if !failed {x.note,e=slice.clone(params.note,a);failed=e!=nil}
     if !failed {x.keys,e=slice.clone(params.keys,a);failed=e!=nil}
@@ -191,7 +194,7 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
     switch a.kind {
     case .None:
     case .Team_New:
-        if t.user_id=={} {t.why="sign this device in first, in Projects > Account or with "+vcs.PROGRAM+" pair";return .Unauthorized}
+        if t.user_id=={} {t.why="sign this device in first, in Projects > Account or with "+vcs.PROGRAM+" login";return .Unauthorized}
         q.team=remote.machine_team_create(t,a.text,a.text) or_return
     case .Repo_Access:
         if a.text!="" {
@@ -219,8 +222,12 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
         q.secret_length=copy(q.secret[:],text)
     case .Join:
         server:=a.server!=""?a.server:t.server!=""?t.server:vcs.default_server()
-        h,n,d:=client.account_defaults(t,kai_handle(t),t.name,t.device)
-        result:=remote.machine_invite_redeem(t,server,a.text,h,n,d) or_return
+        result,made,e:=client.join(t,server,a.text,a.handle,t.name,t.device)
+        q.made=made
+        if e==.Unauthorized && a.handle=="" && (t.user_id=={} || t.server!=server) {
+            t.why="this device has no account there: sign in first, in Projects > Account, or give the username of a new one"
+        }
+        if e!=.None {return e}
         if result.scope.kind==.Team {q.team=vcs.Team_Id(result.scope.id)}
         else {q.repo=vcs.Repo_Id(result.scope.id)}
     case .Invite_Drop,.Token,.Token_Drop:
@@ -319,6 +326,7 @@ kai_request_poll :: proc(s:^Session) {
         return
     }
     q.state=.Idle
+    if q.made {notify(s,"Your new account has no recovery code. Make one in Kai Web, under Account.")}
     if q.error==.Stale && a.kind==.Lock {
         notify(s,"Newer on main. Update from main before locking this file.")
     } else if q.error!=.None && !(a.edited && q.error==.Locked) {
@@ -360,10 +368,4 @@ kai_locks_settle :: proc(s:^Session,q:^Kai_Request) {
         }
         if m.state==.Retry {st.retry_at=platform.clock_seconds()+5}
     }
-}
-
-kai_handle :: proc(t:^remote.Machine) -> string {
-    if t.handle!="" {return t.handle}
-    if authority.handle_valid(t.name) {return t.name}
-    return ""
 }

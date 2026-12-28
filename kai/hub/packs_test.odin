@@ -35,7 +35,7 @@ pack_blank_node :: proc(t:^testing.T) {
     c:=&m.client
     chunks:=[]Pack_Chunk{pack_sample("alpha"),pack_sample("beta"),pack_sample("third")}
     for kind in Pack_Kind {
-        prefix:=pack_prefix(c,{0=1},{0=2},kind)
+        prefix:=pack_prefix(c,{0=2},kind)
         digest,entries,e:=pack_seal(c,prefix,kind,chunks,context.allocator)
         if !testing.expect_value(t,e,kai.Error.None) {return}
         key:=pack_key(prefix,digest)
@@ -74,12 +74,11 @@ pack_blank_node :: proc(t:^testing.T) {
         sync.mutex_lock(&m.lock)
         delete_key(&m.objects,other_key)
         sync.mutex_unlock(&m.lock)
-        swapped:=[]Pack_Chunk{chunks[1],chunks[2],chunks[0]}
-        same,_,se:=pack_seal(c,prefix,kind,swapped)
-        testing.expect(t,se==.None && same==digest)
+        same,again,se:=pack_seal(c,prefix,kind,chunks)
+        testing.expect(t,se==.None && same==digest && again[0].hash==chunks[0].hash && again[1].offset>again[0].offset)
     }
     usage,ue:=s3_usage(c)
-    testing.expect(t,ue==.None && usage.ddc>0 && usage.repos==2*usage.ddc && usage.releases==0)
+    testing.expect(t,ue==.None && usage.releases>0 && usage.repos==2*usage.releases)
     sync.mutex_lock(&m.lock)
     defer sync.mutex_unlock(&m.lock)
     testing.expect_value(t,m.puts,3)
@@ -91,8 +90,8 @@ pack_sweep_liveness :: proc(t:^testing.T) {
     if !testing.expect(t,mock_start(&m)) {return}
     defer mock_stop(&m)
     c:=&m.client
-    prefix:=pack_prefix(c,{0=1},{0=2},.Data)
-    cache:=pack_prefix(c,{0=1},{},.Ddc)
+    prefix:=pack_prefix(c,{0=2},.Data)
+    cache:=pack_prefix(c,{},.Release)
     live:=make(map[store.Hash]bool,context.temp_allocator)
     chunks:=[]Pack_Chunk{pack_sample("aa"),pack_sample("bb"),pack_sample("cc"),
                          pack_sample("dd"),pack_sample("ee"),pack_sample("ff")}
@@ -104,7 +103,7 @@ pack_sweep_liveness :: proc(t:^testing.T) {
     if !testing.expect_value(t,he,kai.Error.None) {return}
     _,_,de:=pack_seal(c,prefix,.Data,chunks[5:])
     if !testing.expect_value(t,de,kai.Error.None) {return}
-    testing.expect_value(t,pack_write(c,cache,.Ddc,chunks,270),kai.Error.None)
+    testing.expect_value(t,pack_write(c,cache,.Release,chunks,270),kai.Error.None)
     testing.expect_value(t,pack_sweep(c,prefix,live,1),kai.Error.None)
     sync.mutex_lock(&m.lock)
     testing.expect(t,m.deletes==0 && m.puts==6)
@@ -155,7 +154,7 @@ pack_sweep_merges_reads :: proc(t:^testing.T) {
     if !testing.expect(t,mock_start(&m)) {return}
     defer mock_stop(&m)
     c:=&m.client
-    prefix:=pack_prefix(c,{0=1},{0=2},.Data)
+    prefix:=pack_prefix(c,{0=2},.Data)
     texts:=[]string{"c0","c1","c2","c3","c4","c5","c6","c7","c8","c9"}
     chunks:=make([]Pack_Chunk,len(texts),context.temp_allocator)
     for text,i in texts {chunks[i]=pack_sample(text)}

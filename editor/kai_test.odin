@@ -481,7 +481,7 @@ kai_test_profile :: proc(t:^testing.T,s:^Session,name,device:string,loc:=#caller
 kai_test_account :: proc(t:^testing.T,s:^Session,sv:^hub.Server,loc:=#caller_location) -> bool {
     kai_team_open(s)
     m:=&s.kai.team.machine
-    e:=remote.machine_login(m,kai_server_text(sv),strings.to_lower(m.name,context.temp_allocator),m.name,m.device,sv.operator)
+    e:=test_account(m,kai_server_text(sv),strings.to_lower(m.name,context.temp_allocator),m.name,m.device,sv.operator)
     return testing.expectf(t,e==.None,"%s signs in: %s",m.name,m.why,loc=loc)
 }
 
@@ -580,8 +580,13 @@ editor_kai_pushes_through_the_server_and_a_launcher_clones_it :: proc(t:^testing
     if !kai_ok(t,call,"invite") || !testing.expectf(t,invited.invite!="" && len(invited.invites)==1 && invited.invites[0].name=="bob" && invited.invites[0].role=="writer","%v",invited^) {return}
     join:=Api_Kai_Join_Params{server=kai_server_text(&sv),invite=strings.clone(invited.invite,context.temp_allocator)}
     joined:^Api_Kai_Joined
+    // An account is made only where its username is given.
+    call,_=kai_call(b,api_kai_join,&join,Api_Kai_Joined)
+    testing.expectf(t,call.failed && strings.contains(call.error.message,"sign in") && b.kai.team.machine.user_id=={},"%v",call.error)
+    join.handle="@bob"
     call,joined=kai_call(b,api_kai_join,&join,Api_Kai_Joined)
     if !kai_ok(t,call,"join") || !testing.expect_value(t,joined.name,"studio") {return}
+    testing.expect(t,joined.account_made && b.kai.team.machine.handle=="bob",b.kai.team.machine.handle)
     call,_=kai_call(b,api_kai_join,&join,Api_Kai_Joined)
     testing.expect(t,call.failed,"an invite admits one machine once")
 

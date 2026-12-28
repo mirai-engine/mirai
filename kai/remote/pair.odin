@@ -101,10 +101,10 @@ machine_pair :: proc(t:^Machine,server,device:string,show:proc(user:rawptr,x:Pai
         switch a.state {
         case .Pending:
         case .Approved: return machine_refresh(t,&l)
-        case .Expired: return machine_fail(t,.Expired,"nobody approved the code in time: ask for another with "+kai.PROGRAM+" pair")
+        case .Expired: return machine_fail(t,.Expired,"nobody approved the code in time: ask for another with "+kai.PROGRAM+" login")
         }
     }
-    return machine_fail(t,.Unreachable,"the server did not answer while the code lasted: check the network and ask for another with "+kai.PROGRAM+" pair")
+    return machine_fail(t,.Unreachable,"the server did not answer while the code lasted: check the network and ask for another with "+kai.PROGRAM+" login")
 }
 
 machine_pair_approve :: proc(t:^Machine,code:string) -> (label:string,error:kai.Error) {

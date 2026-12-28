@@ -5,7 +5,6 @@ import "core:strings"
 import "core:testing"
 import "mirai:kai"
 import "mirai:kai/authority"
-import "mirai:kai/cli"
 import "mirai:kai/client"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
@@ -19,7 +18,7 @@ import "mirai:transport"
 @(test)
 account_commands_on_independent_machines :: proc(t:^testing.T) {
     sv:hub.Server
-    v:=service.Service{config={release_open=true,play_port=-1}}
+    v:=service.Service{config={play_port=-1}}
     why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
         root=base.test_folder(t,"cli-account-hub"),extension=service.extension(&v)})
     if !testing.expectf(t,started,"%s",why) {return}
@@ -43,24 +42,20 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
         if !success {out=why}
         return
     }
-    // The account is made and joined with the commands of Kai.
-    login :: proc(t:^testing.T,server,machine:string,args:..string) -> (user:kai.Principal_Id) {
-        argv:=make([dynamic]string,context.temp_allocator)
-        append(&argv,..args)
-        append(&argv,"--server",server,"--store",machine)
-        testing.expect_value(t,cli.run(argv[:]),0)
+    make_account :: proc(t:^testing.T,server,machine,handle,name,device:string) -> (user:kai.Principal_Id) {
         s,se:=store.open(machine)
         if !testing.expect_value(t,se,store.Error.None) {return}
         defer store.close(&s)
         m:remote.Machine
         testing.expect_value(t,remote.machine_open(&m,&s),kai.Error.None)
         defer remote.machine_close(&m)
+        testing.expect_value(t,test_account(&m,server,handle,name,device),kai.Error.None)
         return m.user_id
     }
     alone:=run(t,server,first,false,false,"me")
-    testing.expect(t,strings.contains(alone,"mirai kai login") && strings.contains(alone,"mirai kai pair"),alone)
-    alice_id:=login(t,server,first,"login","--handle","alice","--name","Alice","--device","Desktop")
-    bob_id:=login(t,server,other,"login","--handle","bob","--name","Bob","--device","PC")
+    testing.expect(t,strings.contains(alone,"mirai kai login") && strings.contains(alone,"mirai kai signup"),alone)
+    alice_id:=make_account(t,server,first,"alice","Alice","Desktop")
+    bob_id:=make_account(t,server,other,"bob","Bob","PC")
     alice,target:=release_hex(alice_id[:]),release_hex(bob_id[:])
     // Two more devices ask to join, and the first lets them in.
     for machine,k in ([2]string{second,third}) {
@@ -159,4 +154,11 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     run(t,server,other,true,true,"decline",alice)
     run(t,server,third,true,true,"add","bob")
     run(t,server,other,true,true,"remove",alice)
+}
+
+// Makes an account and takes it; nobody needs its recovery code.
+@(private)
+test_account :: proc(m:^remote.Machine,server,handle,name,device:string,operator:=[32]u8{}) -> kai.Error {
+    _=remote.machine_register(m,server,handle,name,device,operator) or_return
+    return remote.machine_resume(m,server)
 }

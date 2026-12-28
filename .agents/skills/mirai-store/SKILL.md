@@ -43,9 +43,12 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
 
 - **Layout.** `LAYOUT` fixes the pack, frame, generation, node and FastCDC formats. From Kai v1.0
   (layout 6) a newer store reads every older layout
-  ([contract](../../../docs/KAI_FORMAT.md#the-contract)); any other is refused. If the default
-  `Mirai/store` has another layout, `default_root` selects `Mirai/store/v<layout>` and leaves the
-  original in place; `machine_root` keeps the machine files that are not packs at the shared root.
+  ([contract](../../../docs/KAI_FORMAT.md#the-contract)); any other is refused. The store
+  of the machine, one for Mirai and the standalone kai, is `$KAI_HOME/store` when set, otherwise
+  `~/.kai/store`. If it has another layout, `default_root` selects its `v<layout>` folder and
+  leaves the original in place; `machine_root` keeps the machine files that are not packs at the
+  shared root. The folder that holds the store is made for its user alone (0700); one that is there
+  keeps its permissions.
   An explicit `--store` path is used as is. A project's `.mirai/store` cache rotates to a sibling
   `store.incompatible-*` and starts fresh.
 - **Durability.** A commit is durable on success and flushes once; torn tails are ignored.

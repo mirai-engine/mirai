@@ -37,3 +37,10 @@ test_repo :: proc(l:^remote.Session,team:kai.Team_Id,x:authority.Repo) -> kai.Er
     doc.owner=test_owner(team)
     return remote.repo_create(l,doc)
 }
+
+// Makes an account and takes it; nobody needs its recovery code.
+@(private)
+test_account :: proc(m:^remote.Machine,server,handle,name,device:string,operator:=[32]u8{}) -> kai.Error {
+    _=remote.machine_register(m,server,handle,name,device,operator) or_return
+    return remote.machine_resume(m,server)
+}

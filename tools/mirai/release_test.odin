@@ -32,7 +32,7 @@ release_local_game :: proc(t:^testing.T) {
         testing.expect(t,project.manifest_write(path,&m).code==.None)
     }
     sv:hub.Server
-    v:=service.Service{config={release_open=true,http_addr="127.0.0.1:0"}}
+    v:=service.Service{config={http_addr="127.0.0.1:0"}}
     why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
         root=project.path(folder,"server",allocator=a),extension=service.extension(&v)})
     if !testing.expectf(t,started,"%s",why) {return}
@@ -56,7 +56,7 @@ release_local_game :: proc(t:^testing.T) {
         m:remote.Machine
         testing.expect_value(t,remote.machine_open(&m,&s),kai.Error.None)
         defer remote.machine_close(&m)
-        testing.expect_value(t,remote.machine_login(&m,server,i==0?"pilot":"rival","Pilot","Desktop"),kai.Error.None)
+        testing.expect_value(t,test_account(&m,server,i==0?"pilot":"rival","Pilot","Desktop"),kai.Error.None)
     }
     run :: proc(t:^testing.T,owner,machine:string,args:..string) -> Release_Result {
         options:=make([dynamic]string,context.temp_allocator)
@@ -304,7 +304,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         if !testing.expect(t,project.manifest_write(path,&manifest).code==.None) {return}
     }
     sv:hub.Server
-    v:=service.Service{config={release_open=true}}
+    v:=service.Service{config={}}
     why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
         root=project.path(root,"hub",allocator=a),extension=service.extension(&v)})
     if !testing.expectf(t,started,"%s",why) {return}
@@ -366,10 +366,36 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         if i==0 {
             alone:=state
             why:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&alone,target)
-            testing.expectf(t,strings.contains(why,"mirai kai pair"),"a device with no account hears how to get one: %s",why)
+            testing.expectf(t,strings.contains(why,"mirai kai login"),"a device with no account hears how to get one: %s",why)
+            // It hears it before the build, which here has no tool to run.
+            alone=state
+            labels:=online.RELEASE_TARGETS
+            building:=Release_Options{target=labels[target]}
+            why=release_publish_game("",owner,scratch,game,identity,building,&alone,target)
+            testing.expectf(t,strings.contains(why,"mirai kai login"),"no build comes first: %s",why)
             made,e:=remote.user_register(l,"pilot","Pilot",name)
             if !testing.expect_value(t,e,kai.Error.None) {return}
             publisher=made.user
+            // The build of a publication that failed is there for the next, and goes with it.
+            kept:=project.path(scratch,"release_build",allocator=a)
+            service_name,key,_:=build.release_play_endpoint(server)
+            again:=state
+            again.play=fmt.tprintf("%s\n\n%s#%s\n",state.game_id,service_name,release_hex(key[:]))
+            inputs:=build.release_sources(owner,"")
+            folders,archives:[online.Release_Target]string
+            packages:[online.Release_Target]Release_Package
+            folders[target]=ship
+            testing.expect(t,os.make_directory_all(kept)==nil)
+            testing.expect_value(t,release_pack(folders,kept,&again,inputs,&archives,&packages),"")
+            testing.expect(t,release_packages_write(kept,release_build_stamp(inputs,again.play,false,{target}),{target},&packages))
+            for quota in ([]i64{1,service.RELEASE_ACCOUNT_QUOTA}) {
+                v.config.release_account_quota=quota
+                again=state
+                why=release_publish_game("",owner,scratch,game,identity,building,&again,target)
+                testing.expectf(t,quota==1?strings.contains(why,"No room") && strings.contains(why,building.target):why=="",
+                                "quota %d: %s",quota,why)
+                testing.expect_value(t,os.exists(kept),quota==1)
+            }
         }
         error:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&state,target)
         if !testing.expectf(t,error=="","%s: %s",name,error) {return}
@@ -398,7 +424,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         }
     }
     _,ids,e:=online.release_list(&desktop,game)
-    testing.expect(t,e==.None && len(ids)==3)
+    testing.expect(t,e==.None && len(ids)==4)
 }
 
 @(test)

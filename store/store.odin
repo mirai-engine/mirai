@@ -176,17 +176,25 @@ close :: proc(s:^Store) {
     s^={}
 }
 
-// Keep the machine identity at a stable path across pack layout changes.
+// The store of the machine, one for Mirai and the kai of its own, whose device
+// key stays there across pack layout changes: $KAI_HOME/store when it is set,
+// otherwise ~/.kai/store. "" when the system says no folder.
 @(private)
 machine_folder :: proc() -> string {
-    data,error:=os.user_data_dir(context.temp_allocator)
-    if error!=nil || data=="" {return ""}
-    path,e:=strings.concatenate({data,"/Mirai/store"},context.temp_allocator)
-    if e!=nil {return ""}
-    for &c in transmute([]u8)path {
-        if c=='\\' {c='/'}
-    }
-    return path
+    if set,_:=os.lookup_env(HOME_ENV,context.temp_allocator);set!="" {return folder_join(set,"/store")}
+    home,_:=os.user_home_dir(context.temp_allocator)
+    return folder_join(home,"/.kai/store")
+}
+
+HOME_ENV :: "KAI_HOME" // the folder that holds the store of the machine
+
+// folder and rest with '/' alone, in the temp allocator; "" for no folder.
+@(private)
+folder_join :: proc(folder,rest:string) -> string {
+    if folder=="" {return ""}
+    clean,_:=strings.replace_all(folder,"\\","/",context.temp_allocator)
+    path,e:=strings.concatenate({strings.trim_right(clean,"/"),rest},context.temp_allocator)
+    return e==nil?path:""
 }
 
 // Only the automatic machine store may select a separate pack tree. Explicit
@@ -232,6 +240,14 @@ layout_open :: proc(root:string,local:bool) -> Error {
         guard=file
         locked:=file_lock(guard,.Exclusive,true) or_return
         if !locked {return .Io}
+    }
+    // The folder of the machine's store is its user's alone when it is made here.
+    if folder:=machine_folder();folder!="" && (root==folder || strings.trim_suffix(root,LAYOUT_FOLDER)==folder) {
+        home:=strings.trim_suffix(folder,"/store")
+        if !os.exists(home) {
+            folder_make(os.dir(home)) or_return
+            if made:=base.folder_create_new(home,{.Read_User,.Write_User,.Execute_User});made!=nil && made!=.Exist {return os_error(made)}
+        }
     }
     folder_make(root) or_return
     fresh,error:=layout_check(root)

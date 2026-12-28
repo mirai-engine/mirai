@@ -24,7 +24,7 @@ a_large_download_reads_the_bucket :: proc(t:^testing.T) {
     defer mock_stop(&m)
     m.client.cfg.public_endpoint=m.client.cfg.endpoint
     sv:Server
-    if !rig_start(t,&sv,folder,{s3=m.client.cfg,r2_chunks=true}) {return}
+    if !rig_start(t,&sv,folder,{s3=m.client.cfg,s3_repos=true}) {return}
     defer server_stop(&sv)
     a:Machine
     if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
@@ -74,7 +74,7 @@ a_large_download_reads_the_bucket :: proc(t:^testing.T) {
     sealed,_,se=server_packs(&sv)
     testing.expect(t,se==.None && sealed==0)
 
-    prefix:=pack_prefix(&sv.s3,team,repo,.Data)
+    prefix:=pack_prefix(&sv.s3,repo,.Data)
     pack:=""
     sync.mutex_lock(&m.lock)
     for name in m.objects {if strings.has_prefix(name,prefix) {pack=name}}
@@ -122,7 +122,7 @@ a_large_download_reads_the_bucket :: proc(t:^testing.T) {
     testing.expect_value(t,remote.repo_delete(&a.l,repo),kai.Error.None)
     _,_,se=server_packs(&sv)
     _,_,left:=counts(&m)
-    testing.expect(t,se==.None && left==0,"a repository that went leaves nothing")
+    testing.expect(t,se==.None && left==1,"a repository that went leaves only what the start wrote")
 }
 
 @(private="file")

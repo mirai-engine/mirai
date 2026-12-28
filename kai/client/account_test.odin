@@ -19,7 +19,7 @@ personal_open :: proc(t:^testing.T,a:^Solo,sv:^hub.Server,label:string) -> bool 
     why,ok:=hub.server_start(sv,{root=fmt.tprintf("%s-hub",a.root),host="127.0.0.1",port=-1,open=true})
     if !testing.expect(t,ok,why) {return false}
     server:=hub.server_name(sv,fmt.tprintf("127.0.0.1:%d",sv.port))
-    if !testing.expect_value(t,login(&a.m,server,"ana","Ana","macpro"),vcs.Error.None) {return false}
+    if !testing.expect_value(t,test_account(&a.m,server,"ana","Ana","macpro"),vcs.Error.None) {return false}
     _,_,e:=push(&a.p,&a.m,{},nil)
     return testing.expectf(t,e==.None,"%v %s",e,a.m.why)
 }
@@ -41,11 +41,36 @@ personal_copy :: proc(t:^testing.T,a,b:^Solo,device:string) -> bool {
 }
 
 @(test)
-the_default_handle_is_one_a_server_takes :: proc(t:^testing.T) {
-    key:=vcs.Key{0=0x0a,1=0xff,2=1,3=2}
-    for name in ([]string{"ana","Ana-2"}) {testing.expect_value(t,handle_default(name,key),name)}
-    for name in ([]string{"","root","Admin","ana.torres","jo","1st"}) {testing.expect_value(t,handle_default(name,key),"user-0aff0102")}
-    testing.expect(t,authority.handle_valid(handle_default("root",key)))
+an_account_is_resumed_or_made_never_both :: proc(t:^testing.T) {
+    a,b:Solo
+    sv:hub.Server
+    if !personal_open(t,&a,&sv,"kai-resume") {return}
+    defer hub.server_stop(&sv)
+    defer solo_close(&a)
+    if !solo_open(t,&b,"kai-resume-other") {return}
+    defer solo_close(&b)
+    server:=strings.clone(a.m.server,context.temp_allocator)
+    testing.expect_value(t,resume(&b.m,server),vcs.Error.Unauthorized)
+    testing.expect(t,strings.contains(b.m.why,"kai login") && b.m.user_id=={} && b.m.server=="",b.m.why)
+    testing.expect_value(t,resume(&a.m),vcs.Error.None)
+    // A new store of the same device knows of no login, and takes that of the server.
+    id:=a.m.user_id
+    a.m.user_id={}
+    testing.expect_value(t,resume(&a.m,server),vcs.Error.None)
+    testing.expect_value(t,a.m.user_id,id)
+    testing.expect(t,a.m.server==server && b.m.user_id=={})
+    // Nor does it need a name to redeem an invitation, and no account is made.
+    team,te:=remote.machine_team_create(&a.m,"studio","Studio")
+    if !testing.expect_value(t,te,vcs.Error.None) {return}
+    code,ie:=remote.machine_invite_make(&a.m,team_scope(team),.Writer,label="")
+    if !testing.expect_value(t,ie,vcs.Error.None) {return}
+    a.m.user_id={}
+    _,made,je:=join(&a.m,server,code,"","","")
+    testing.expect(t,!made && je!=.Unauthorized && a.m.user_id==id,a.m.why)
+    for handle in ([]string{"","@"}) {
+        _,made,je=join(&b.m,server,code,handle,"","")
+        testing.expect(t,!made && je==.Unauthorized && strings.contains(b.m.why,"--handle"),b.m.why)
+    }
 }
 
 @(test)
@@ -230,4 +255,11 @@ watch_reconnects_and_backs_up_without_touching_files :: proc(t:^testing.T) {
     testing.expect_value(t,sync.atomic_load(&w.sent),2)
     testing.expect_value(t,read_text(a.root,"offline.txt"),"local edits after the commit")
     testing.expect(t,!os.exists(path_join(a.root,"foreign.txt")))
+}
+
+// Makes an account and takes it; nobody needs its recovery code.
+@(private)
+test_account :: proc(m:^remote.Machine,server,handle,name,device:string,operator:=[32]u8{}) -> vcs.Error {
+    _=remote.machine_register(m,server,handle,name,device,operator) or_return
+    return remote.machine_resume(m,server)
 }

@@ -13,13 +13,17 @@ Code: `kai/{machine,told,team}.odin`, `kai/authority`, `kai/remote/machine.odin`
 
 ## Accounts
 
-- **Create.** `mirai kai login --handle ana [--name N] [--server host:port#key]` creates an account,
-  with `--operator` on a closed server, and prints its recovery code once. In the editor, Projects >
-  Account shows the code until the person confirms it is saved. The code gives the account back in
-  the web app. Whatever calls `client.login` must show `Machine.recovery_code`.
-- **Sign in.** On another device, `mirai kai pair` (or `mirai kai login` with no handle) shows a
-  code and, when the server has a web, a link. Approve it with `mirai kai approve CODE`, in the
-  browser, or in Account > Link device. In the editor, Sign in opens the link by itself.
+- **Create.** `mirai kai signup --handle ana [--name N] [--server host:port#key]` creates an
+  account, with `--operator` on a closed server. Nothing else does, but `join` with `--handle`: a
+  push with no account is `Unauthorized` and says to sign in. The recovery code gives the account
+  back in the web app. `signup` shows it once and needs an interactive terminal, so the code never
+  reaches a log. In the editor, Projects > Account shows it until the person confirms it is saved.
+  In code, `machine_register` only makes the account and returns the code: keep or show it, then
+  call `machine_resume`, which never makes an account.
+- **Sign in.** On another device, `mirai kai login` shows a code and, when the server has a web, a
+  link. Approve it with `mirai kai approve CODE`, in the browser, or in Account > Link device. The
+  editor opens the link by itself, as `login` does in a terminal of a machine with a screen, but not
+  over SSH or with `--web`.
 - **Inspect and revoke.** `mirai kai whoami` shows the login, `mirai account me` the devices, and
   `mirai account revoke KEY` ends one in Kai and Mirai at once. Its key never joins an account
   again.
@@ -163,7 +167,10 @@ segments. Device heads and own locks are omitted. Admins read it with
 
 - Project admins use `mirai kai members invite`. Team admins use `mirai kai team invite <team>`.
   Both accept `--role`, `--days`, `--uses` and `--label`. The server stores the code hash.
-- `mirai kai join <code|url> [--server host:port#key]` redeems a project or team invitation.
+- `mirai kai join <code|url> [--server host:port#key]` redeems a project or team invitation. A
+  device with no account there gives `--handle` (`kai.join` takes `handle`) to make one, which has
+  no recovery code until Kai Web makes it. A link of the official host goes to the official server;
+  one of any other host needs `--server`.
   Clone with `mirai kai clone <owner>/<repo> [folder]`.
 
 ## Tokens

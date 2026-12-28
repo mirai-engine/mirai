@@ -76,7 +76,7 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     bin:=project.path(ship,"Pilot"+project.EXECUTABLE_SUFFIX,allocator=a)
     testing.expect(t,os.write_entire_file(bin,"v1",os.perm(0o755))==nil)
     sv:hub.Server
-    services:=service.Service{config={release_open=true}}
+    services:=service.Service{config={}}
     why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
         root=project.path(root,"server",allocator=a),extension=service.extension(&services)})
     if !testing.expectf(t,started,"%s",why) {return}
@@ -89,7 +89,7 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
         m:remote.Machine
         testing.expect_value(t,remote.machine_open(&m,&held),vcs.Error.None)
         defer remote.machine_close(&m)
-        testing.expect_value(t,remote.machine_login(&m,server,"pilot","Pilot","Desktop"),vcs.Error.None)
+        testing.expect_value(t,test_account(&m,server,"pilot","Pilot","Desktop"),vcs.Error.None)
     }
     request :: proc(t:^testing.T,s:^Session,v:^Release_View,name:string,
                     params:=Api_Release_Params{}) -> Api_Release_Result {

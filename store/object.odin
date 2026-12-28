@@ -204,6 +204,32 @@ put_native :: proc(p:^Put,tag,index:u32,align:u8,data:[]u8,cuts:[]int) -> Error 
     return tree_put_native(&p.builder.tree,tag,index,align,data,cuts)
 }
 
+// Gives the next bytes of the object as one chunk, up to CHUNK_MAX, kept as they
+// are: for bytes that are encoded already and whose parts their caller knows.
+// An object is given whole this way or through put_write.
+put_piece :: proc(p:^Put,data:[]u8) -> Error {
+    put_piece_start(p) or_return
+    p.plain=true
+    defer p.plain=false
+    return tree_put_chunk(&p.builder.tree,data)
+}
+
+// The same for a chunk its caller keeps somewhere else: the object names it, and
+// reading it here is Missing.
+put_piece_elsewhere :: proc(p:^Put,address:Hash,size:int) -> Error {
+    put_piece_start(p) or_return
+    return tree_put_leaf(&p.builder.tree,address,u64(size))
+}
+
+@(private)
+put_piece_start :: proc(p:^Put) -> Error {
+    b:=p.builder
+    b.tree.sink={procedure=put_sink,data=p}
+    if b.started {return .None}
+    b.started=true
+    return tree_group(&b.tree,0,0)
+}
+
 // Ends the object: its root's address and the bytes under it.
 put_finish :: proc(p:^Put,meta:[]u8={}) -> (address:Hash,total:u64,error:Error) {
     defer put_abandon(p)
@@ -640,6 +666,12 @@ object_read :: proc(o:^Object,offset:u64,buffer:[]u8) -> Error {
         }
     }
     return .None
+}
+
+// The chunk that holds the byte at offset, which need not be here.
+object_leaf :: proc(o:^Object,offset:u64) -> (Leaf,Error) {
+    if o.s==nil {return {},.Invalid_Argument}
+    return group_locate(object_source(o),o.address,0,offset)
 }
 
 // Fills buffer with the bytes of a group of the object from offset.

@@ -15,6 +15,7 @@ import "mirai:cook/migrate"
 import shader_gen "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
+import "mirai:online"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -487,7 +488,22 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     engine_writes:workspace.Lock
     defer workspace.lock_release(&engine_writes)
     backends:=shader_gen.Backends{shader_gen.HOST_BACKEND}
+    crosses:[online.Release_Target]build.Cross_Game
     if target==.Game {
+        // What another platform lacks, or a folder that takes nothing, is known before the first is built.
+        probe:=project.path(out,".mirai-write",allocator=context.temp_allocator)
+        if !os.is_dir(out) && os.make_directory_all(out)!=nil || os.write_entire_file(probe,"")!=nil {
+            fmt.eprintfln("mirai build: cannot write in %s",out)
+            return 1,"",false
+        }
+        os.remove(probe)
+        if portable {
+            for platform in targets {
+                ready:bool
+                crosses[platform],ready=cross_prepare(root,platform)
+                if !ready {return 1,"",false}
+            }
+        }
         if !project.path_same(root,p.root) {engine_writes=build_lock(root,"prepare game build")}
         // ui and audio link FreeType and stb_vorbis, the importer ufbx.
         if !ensure_runtime_dependencies(root) {return 1,"",false}
@@ -524,15 +540,9 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     cooked:=""
     for platform in targets {
-        cross:build.Cross_Game
-        if portable {
-            ready:bool
-            cross,ready=cross_prepare(root,platform)
-            if !ready {return 1,"",false}
-        }
         folder:=game_folder(out,targets,platform)
         job:=build.job_start({project=p,target=target,output=folder,server=server,dev=mode==.Dev,
-            cross=cross,cooked_assets=cooked,game_backends=backends,
+            cross=crosses[platform],cooked_assets=cooked,game_backends=backends,
             engine=engine.mode,store_root=store_root,asset_skip=library_only,team_cache=kai_assets.team_cache_open,parsed=parsed})
         if targets=={build.release_target()} {workspace.lock_release(&engine_writes)}
         defer build.job_destroy(job)

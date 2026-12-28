@@ -663,14 +663,6 @@ cmd_wip :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> int 
     w:=&p.workspace
     x:=Transfer{out=said_to(a)}
     if verb=="push" {
-        options:=client.Push_Options{public=.Public in a.flags}
-        if a.team!="" {
-            e:vcs.Error
-            if options.team,e=client.team_find(t,a.team);e!=.None {return fail_why(verb,t,e)}
-        }
-        if _,e:=client.snapshot(w);e!=.None {return fail_error(verb,e,w)}
-        if _,e:=client.push_link(p,t,options);e!=.None {return fail_why(verb,t,e)}
-
         transfer_start(&x,"backing up")
         revision,pushed,e:=client.wip_push(p,t,&x.progress)
         transfer_stop(&x)

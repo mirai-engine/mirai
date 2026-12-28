@@ -21,7 +21,7 @@ private_overlay_sync :: proc(t:^testing.T) {
     if !testing.expect(t,ok,why) {return}
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
-    if !testing.expect_value(t,login(&a.m,server,"ana","Ana","macpro"),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(&a.m,server,"ana","Ana","macpro"),vcs.Error.None) {return}
     // Deliberately remove the default .env exclusion. The private rule alone protects it.
     write(t,a.root,vcs.IGNORE_FILE,"# custom\n")
     write(t,a.root,vcs.PRIVATE_FILE,".env\n")
@@ -72,7 +72,7 @@ private_overlay_sync :: proc(t:^testing.T) {
     pulled,err:=pull(&a.p,&a.m,"",nil)
     testing.expectf(t,err==.None && !pulled.up_to_date && pulled.conflicts==0,"%v %s",err,a.m.why)
     testing.expect_value(t,read_text(a.root,".env"),"A=rotated\nB=two\nC=three\n")
-    if !testing.expect_value(t,login(&guest.m,server,"gus","Guest","other"),vcs.Error.None) {return}
+    if !testing.expect_value(t,test_account(&guest.m,server,"gus","Guest","other"),vcs.Error.None) {return}
     _,ge=project_pull_folder(&guest.s,&guest.m,copy)
     testing.expect(t,ge==.None && read_text(copy,".env")=="<missing>")
     // A refresh must not advance the common base of the merge.

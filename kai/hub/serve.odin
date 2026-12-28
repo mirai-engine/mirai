@@ -11,7 +11,7 @@ import "mirai:std/base"
 
 SERVE_USAGE :: kai.PROGRAM+" serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
                "[--public host:port] [--http address:port] [--http-public url] [--open] [--max-teams N] "+
-               "[--r2-endpoint URL --r2-bucket NAME [--r2-region REGION] [--r2-prefix PATH] [--r2-chunks]] "+
+               "[--s3-endpoint URL --s3-bucket NAME [--s3-region REGION] [--s3-prefix PATH] [--s3-repos]] "+
                "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
                "[--disk-reserve <bytes>] [--relay-rate <bytes/s>] "+
                "[--reclaim] | "+kai.PROGRAM+" serve --verify [--root <folder>]"
@@ -21,11 +21,11 @@ SERVE_USAGE :: kai.PROGRAM+" serve [--root <folder>] [--key <file>] [--host <add
 // extension of its services a program that has more to serve. Its key and its operator's secret are in the file
 // --key names, <root>/key with none. It prints the name clients reach it by
 // (host:port#key, with --public for the address they dial) and the operator's
-// secret, which `kai login --operator` takes while the server is not
+// secret, which `kai signup --operator` takes while the server is not
 // --open. With --verify it starts no server: it checks what one left under
 // the root (server_verify), a line for each problem, and ends with 1 when
 // there is any. It takes --root and the same storage options as the server.
-// With --r2-chunks what repositories publish is in the bucket too, and large
+// With --s3-repos what repositories publish is in the bucket too, and large
 // downloads read it from there (pack_mirror.odin).
 // With --reclaim its sweeps take the bytes of what
 // nothing names off the disk at once, but what an earlier process wrote
@@ -35,10 +35,10 @@ SERVE_USAGE :: kai.PROGRAM+" serve [--root <folder>] [--key <file>] [--host <add
 serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> int {
     options:=Server_Options{extension=extension,cache_quota=CACHE_QUOTA,disk_reserve=DISK_RESERVE,relay_rate=RELAY_TOTAL}
     cfg:=&options.s3
-    cfg.endpoint,_=os.lookup_env(kai.ENV+"R2_ENDPOINT",context.temp_allocator)
-    cfg.bucket,_=os.lookup_env(kai.ENV+"R2_BUCKET",context.temp_allocator)
-    cfg.region,_=os.lookup_env(kai.ENV+"R2_REGION",context.temp_allocator)
-    cfg.prefix,_=os.lookup_env(kai.ENV+"R2_PREFIX",context.temp_allocator)
+    cfg.endpoint,_=os.lookup_env(kai.ENV+"S3_ENDPOINT",context.temp_allocator)
+    cfg.bucket,_=os.lookup_env(kai.ENV+"S3_BUCKET",context.temp_allocator)
+    cfg.region,_=os.lookup_env(kai.ENV+"S3_REGION",context.temp_allocator)
+    cfg.prefix,_=os.lookup_env(kai.ENV+"S3_PREFIX",context.temp_allocator)
     public:string
     verify,served:=false,false // served: an argument only a running server reads was given
     usage :: proc(extension:Extension) -> int {
@@ -50,8 +50,8 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
             options.open,served=true,true
             continue
         }
-        if args[k]=="--r2-chunks" {
-            options.r2_chunks,served=true,true
+        if args[k]=="--s3-repos" {
+            options.s3_repos,served=true,true
             continue
         }
         if args[k]=="--verify" {
@@ -75,13 +75,13 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         value:=args[k+1]
         k+=1
         ok:=true
-        if strings.has_prefix(args[k-1],"--r2-") && value=="" {return usage(extension)}
-        served||=args[k-1]!="--root" && !strings.has_prefix(args[k-1],"--r2-")
+        if strings.has_prefix(args[k-1],"--s3-") && value=="" {return usage(extension)}
+        served||=args[k-1]!="--root" && !strings.has_prefix(args[k-1],"--s3-")
         switch args[k-1] {
-        case "--r2-endpoint": cfg.endpoint=value
-        case "--r2-bucket": cfg.bucket=value
-        case "--r2-region": cfg.region=value
-        case "--r2-prefix": cfg.prefix=value
+        case "--s3-endpoint": cfg.endpoint=value
+        case "--s3-bucket": cfg.bucket=value
+        case "--s3-region": cfg.region=value
+        case "--s3-prefix": cfg.prefix=value
         case "--root": options.root=value
         case "--key": options.key=value
         case "--http": options.http=value
@@ -116,12 +116,12 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
         if !ok {return usage(extension)}
     }
     if cfg^!={} {
-        cfg.access_key,_=os.lookup_env(kai.ENV+"R2_ACCESS_KEY_ID",context.temp_allocator)
-        cfg.secret_key,_=os.lookup_env(kai.ENV+"R2_SECRET_ACCESS_KEY",context.temp_allocator)
+        cfg.access_key,_=os.lookup_env(kai.ENV+"S3_ACCESS_KEY_ID",context.temp_allocator)
+        cfg.secret_key,_=os.lookup_env(kai.ENV+"S3_SECRET_ACCESS_KEY",context.temp_allocator)
         client:S3_Client
         if !s3_init(&client,cfg^) {
-            fmt.eprintln("Invalid R2 endpoint, bucket, region, prefix or missing "+
-                         kai.ENV+"R2_ACCESS_KEY_ID / "+kai.ENV+"R2_SECRET_ACCESS_KEY")
+            fmt.eprintln("Invalid S3 endpoint, bucket, region, prefix or missing "+
+                         kai.ENV+"S3_ACCESS_KEY_ID / "+kai.ENV+"S3_SECRET_ACCESS_KEY")
             return 2
         }
     }
@@ -168,7 +168,7 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
     }
     fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
     if !options.open {
-        fmt.println(kai.PROGRAM+" login --server <server> --operator <operator>")
+        fmt.println(kai.PROGRAM+" signup --handle <name> --server <server> --operator <operator>")
     }
     for !kai.stop_asked(&stop,time.Hour) {}
     fmt.println("stopping: nobody more is admitted, and what is in flight ends first")
