@@ -164,7 +164,8 @@ a_fog_gives_the_shaders_where_it_begins_and_how_it_dims_the_light :: proc(t:^tes
         {-3,1,1,{0,1,1,0},0},
         {0,0,0,{0,0,0,0},1},
         {0,1,0.25,{0,1,0.25,0},1},
-        {2,-1,9,{2,0,4,0},1},
+        {2,-1,100,{2,0,100,0},1},
+        {0,9,-1,{0,4,0,0},1},
     }
     for c in cases {
         state:Fog_Gpu

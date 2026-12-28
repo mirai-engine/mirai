@@ -28,7 +28,7 @@ Optics :: struct {
 @(private)
 optics_of :: proc "contextless" (look:Water) -> Optics {
     loss:=absorption(look)
-    return {loss,diffuse_share(look),loss*linalg.clamp(look.scatter_color,0,1),max(look.caustics,0),clamp(look.sun_scale,0,4),clamp(look.ambient_scale,0,4)}
+    return {loss,diffuse_share(look),loss*linalg.clamp(look.scatter_color,0,1),max(look.caustics,0),clamp(look.sun_scale,0,4),max(look.ambient_scale,0)}
 }
 
 @(private)

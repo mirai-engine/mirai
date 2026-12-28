@@ -46,7 +46,7 @@ Fog_Volume :: struct {
     drift:[3]f32 `mirai:"unit=m/s"`,             // how fast its wisps move, and where to
     start_distance:f32 `mirai:"min=0,unit=m"`,   // from the eye: nearer than this it holds no medium, so what lies near the camera is clear
     sun_scale:f32 `mirai:"min=0,max=4"`,         // what the light of the sun is times where media scatter it in this volume, water and its caustics too: 0 in a cave no shaft reaches; an Add zone dims it over what is below
-    ambient_scale:f32 `mirai:"min=0,max=4"`,     // the same of the light around, of the sky and the probes; the lights and the glow stay
+    ambient_scale:f32 `mirai:"min=0"`,           // the same of the light around, of the sky and the probes; the lights and the glow stay
     zone:volume.Zone,
 }
 
@@ -410,7 +410,7 @@ volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Trans
         medium={color.r*fog.density,color.g*fog.density,color.b*fog.density,fog.density},
         params={wisps>0?1/wisps:0,clamp(fog.anisotropy,-0.95,0.95),max(fog.falloff,0),at.position.y},
         glow={max(fog.glow.r,0),max(fog.glow.g,0),max(fog.glow.b,0),0},
-        start={max(fog.start_distance,0),clamp(fog.sun_scale,0,4),clamp(fog.ambient_scale,0,4),0},
+        start={max(fog.start_distance,0),clamp(fog.sun_scale,0,4),max(fog.ambient_scale,0),0},
     }
     if entry.gpu.volume.kind.x>=volume.VOLUME_NONE {return false}
     // The base is the lowest point of a volume that has one.

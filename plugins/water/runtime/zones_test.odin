@@ -110,7 +110,7 @@ a_water_without_a_fluid_is_a_zone_and_no_second_surface :: proc(t:^testing.T) {
     defer phys.test_host_destroy(&f.host)
     f.renderer=new(render.Renderer)
     defer free(f.renderer)
-    red,dark,far:=zone_look({0.9,0.3,0.2}),zone_look({0.2,0.2,0.2},sun=0,sky=0.25,priority=2,blend=4),zone_look({1,1,1})
+    red,dark,far:=zone_look({0.9,0.3,0.2},sky=100),zone_look({0.2,0.2,0.2},sun=0,sky=0.25,priority=2,blend=4),zone_look({1,1,1})
     red.caustics,red.start_distance=3,7
     sea:=zoned_place(f,WATER_DEFAULT,volume.plane(),{},phys.Fluid{density=1025})
     cave:=zoned_place(f,dark,volume.capsule(6,20),{0,-60,0})
