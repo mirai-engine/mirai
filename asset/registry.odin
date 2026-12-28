@@ -333,7 +333,7 @@ registry_relative :: proc(r:^Registry,file:string) -> (path:string,ok:bool) {
     for mount in r.mounts {
         if registry_under(file,mount.folder) {return strings.concatenate({mount.prefix,file[len(mount.folder):]},context.temp_allocator),true}
     }
-    if registry_under(file,r.root) {return file[len(r.root)+1:],true}
+    if r.root!="" && registry_under(file,r.root) {return file[len(r.root)+1:],true}
     return
 }
 

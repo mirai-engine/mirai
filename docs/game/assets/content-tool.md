@@ -70,7 +70,8 @@ content.check(&w,"assets/hud/badge.tex",asset.texture_save("assets/hud/badge.tex
 ```
 
 - Every `asset.*_save(path,&w.types,desc)` (texture, material, mesh, sound set, animation...)
-  returns `asset.Error`: `content.check(&w,path,error)` counts the file or says the error.
+  returns `asset.Error`: `content.check(&w,path,error)` counts the file or says the error, and
+  `w.registry` finds it by its path for the rest of the run.
 - `content.id(&w,kind,name)` is the same on every run. `flags={.Srgb}` for color, `.Normal_Map`
   for normals; `mips` is level 0 first. `content.mesh(&w,path,&buffer)`: [props](props.md).
 

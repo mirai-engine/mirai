@@ -411,3 +411,39 @@ materials_and_documents_are_written_from_typed_values :: proc(t:^testing.T) {
     info.roughness=-1
     testing.expect(t,document_write(&w,"surfaces/worse.mat",info,build)=={} && w.failed)
 }
+
+// What the tool writes is found by its path for the rest of the run, whichever call wrote it.
+@(test)
+the_registry_lists_what_the_tool_just_wrote :: proc(t:^testing.T) {
+    w:Writer
+    if !writer_assets(t,&w,"content-listed") {return}
+    defer asset.types_destroy(&w.types)
+    defer asset.registry_destroy(&w.registry)
+    Case :: struct {path:string,kind:asset.Fourcc,write:proc(w:^Writer,file:string) -> base.Asset_Id}
+    for c in ([]Case{
+        {"props/ball.mesh",asset.KIND_MESH,proc(w:^Writer,file:string) -> base.Asset_Id {
+            m:geom.Mesh_Buffer
+            geom.mesh_buffer_init(&m,context.temp_allocator)
+            geom.icosphere_build(&m,1,1)
+            return mesh(w,file,&m)
+        }},
+        {"hud/dot.tex",asset.KIND_TEXTURE,proc(w:^Writer,file:string) -> base.Asset_Id {
+            made,pixels:=id(w,"texture","dot"),[4]u8{255,0,0,255}
+            folder(file)
+            check(w,file,asset.texture_save(file,&w.types,{id=made,width=1,height=1,format=.RGBA8,mips={pixels[:]}}))
+            return made
+        }},
+        {"surfaces/dot.mat",asset.KIND_MATERIAL,proc(w:^Writer,file:string) -> base.Asset_Id {
+            return material_write(w,"surfaces/dot.mat",asset.MATERIAL_DEFAULTS)
+        }},
+    }) {
+        made:=c.write(&w,fmt.tprintf("%s/%s",w.assets_root,c.path))
+        found,listed:=asset.registry_find_path(&w.registry,c.path)
+        testing.expectf(t,!w.failed && listed && found.id==made && found.kind==c.kind,"%s is listed once written",c.path)
+    }
+    // A file of no registry is written all the same.
+    outside:=base.test_folder(t,"content-outside")
+    pixels:=[4]u8{0,0,0,255}
+    file:=fmt.tprintf("%s/dot.tex",outside)
+    testing.expect(t,check(&w,file,asset.texture_save(file,&w.types,{id={1,2},width=1,height=1,format=.RGBA8,mips={pixels[:]}})) && w.written==4)
+}

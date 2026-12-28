@@ -91,14 +91,18 @@ close :: proc(w:^Writer) -> int {
 // asset.material_save, asset.sound_set_save...) for the file at path,
 // relative to the root of the project: it counts as written when the file
 // changed and as unchanged when it already held those bytes (the save
-// procedures leave such a file untouched). False on error, said with the line
-// of the caller.
+// procedures leave such a file untouched). The registry lists it from then on.
+// False on error, said with the line of the caller.
 check :: proc(w:^Writer,path:string,error:asset.Error,loc:=#caller_location) -> bool {
     if error!=.None {return fail(w,loc,fmt.tprintf("%s: %v",path,error))}
     // What names no file (a step of the tool) counts as neither.
     info,stat_error:=os.stat(path,context.temp_allocator)
     if stat_error!=nil {return true}
-    if time.diff(w.started,info.modification_time)<0 {w.unchanged+=1} else {note(w,path)}
+    if time.diff(w.started,info.modification_time)<0 {w.unchanged+=1;return true}
+    note(w,path)
+    // A file outside the assets (the output of a test) is of no registry.
+    file:=path if asset.registry_outside(path) else fmt.tprintf("%s/%s",w.root,path)
+    if relative,inside:=asset.registry_relative(&w.registry,file);inside {return listed(w,relative,loc)}
     return true
 }
 
@@ -342,6 +346,12 @@ file_write :: proc(w:^Writer,path,file:string,bytes:[]u8,loc:runtime.Source_Code
         return true
     }
     note(w,path)
+    return listed(w,path,loc)
+}
+
+// The registry lists the file just written at path under the assets, for the rest of the run to find it.
+@(private)
+listed :: proc(w:^Writer,path:string,loc:runtime.Source_Code_Location) -> bool {
     if refresh:=asset.registry_refresh(&w.registry,{path});refresh!=.None {
         return fail(w,loc,fmt.tprintf("%s was written, and the registry could not be refreshed: %s",
             path,asset.error_text(refresh)))
