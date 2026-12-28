@@ -303,6 +303,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
             return r,""
         }
         m,ge:=online.release_get(l,game,id)
+        if ge==.Missing {return {},"That server has no such release of this game. Publish it first"}
         if ge!=.None {return {},kai.error_text(ge)}
         if verb=="play" {return release_install(l,&m,p)}
         if verb!="rollback" {return {},"Unknown release action"}

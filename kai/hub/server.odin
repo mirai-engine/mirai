@@ -212,11 +212,15 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
                     sync.rw_mutex_shared_unlock(&sv.fence)
                     free_all(context.temp_allocator)
                 }
-                if sealed,compacted,_:=server_packs(sv);sealed>0 {
-                    log.infof("bucket: %d packs written, %d of them to replace others",sealed,compacted)
-                }
-                for waited:=time.Duration(0);waited<SWEEP_SECONDS*time.Second;waited+=RECEIVE_SLICE {
+                for waited,due:=time.Duration(0),true;waited<SWEEP_SECONDS*time.Second;waited+=RECEIVE_SLICE {
                     if sync.atomic_load(&sv.stopping) {return}
+                    if due || pool_waits(&sv.pool) {
+                        due=false
+                        if sealed,replaced,_:=server_packs(sv);sealed>0 {
+                            log.infof("bucket: %d packs written, %d replaced",sealed,replaced)
+                        }
+                        free_all(context.temp_allocator)
+                    }
                     time.sleep(RECEIVE_SLICE)
                 }
             }

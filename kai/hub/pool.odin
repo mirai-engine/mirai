@@ -30,6 +30,8 @@ Pool :: struct {
     gone:map[store.Hash]struct{}, // removed for good since the pass under way began
     lists:sync.Mutex,    // of what the disk says of each pack; taken before lock
     sealed,compacted:int, // packs, by the pass under way
+    waiting:i64,  // atomic: bytes put on the disk since the last pass
+    put_at:i64,   // atomic: when the last of them was, ns
 }
 
 @(private) POOL_PACKS :: "packs" // of the refs of s: a pack's name to its Pack_Head and its entries
@@ -99,7 +101,10 @@ pool_lend :: proc(sv:^Server,s:^store.Store) -> store.Error {
                     return int(x.stored),.None
                 }
             }
-            return p.inner.put(p.inner.data,address,codec,stored,raw)
+            size,error=p.inner.put(p.inner.data,address,codec,stored,raw)
+            sync.atomic_add(&p.waiting,i64(size))
+            sync.atomic_store(&p.put_at,time.now()._nsec)
+            return
         },
         commit=proc(data:rawptr) -> store.Error {
             p:=(^Pool)(data)
@@ -244,6 +249,14 @@ pool_sweep :: proc(sv:^Server,at:time.Time,swept:^Swept,dead:map[store.Hash]stru
     swept.incomplete+=own.incomplete
 }
 
+// Whether enough waits for the bucket, from uploads that ended, to go before the next sweep.
+@(private)
+pool_waits :: proc(p:^Pool) -> bool {
+    return p.bucket!=nil && sync.atomic_load(&p.waiting)>=PACK_LEAST &&
+           time.now()._nsec-sync.atomic_load(&p.put_at)>=i64(POOL_QUIET)
+}
+@(private) POOL_QUIET :: 10*time.Second
+
 // Brings the bucket up to date: packs that are mostly dead, or hold anything
 // removed for good, are written again, and what the disk alone has goes there.
 // least: fewer bytes than that stay on the disk. A failure of the bucket leaves
@@ -253,6 +266,7 @@ server_packs :: proc(sv:^Server,now:=time.Time{},least:=PACK_LEAST) -> (sealed,c
     if p.bucket==nil {return}
     at:=(now=={}?time.now():now)._nsec
     p.sealed,p.compacted=0,0
+    sync.atomic_store(&p.waiting,0)
     error=pool_pass(sv,p,at,least)
     if error!=.None {log.warnf("the bucket is not up to date: %s",kai.error_text(error))}
     return p.sealed,p.compacted,error
