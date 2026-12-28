@@ -323,6 +323,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
     if !testing.expect_value(t,err,serial.Schema_Error.None) {return}
     defer serial.schema_destroy(&schema)
     unlocked:=[]struct{library,name,want:string}{
+        {"render","Sky",`"tint": [1, 1, 1]`},
         {"physics","Character",`"mass": 80`},
         {"input","Mount",`"exit_count": 1`},
         {"volume","Spline",`"count": 2`},
