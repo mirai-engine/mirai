@@ -139,15 +139,16 @@ source_samples_held :: proc "contextless" (s:^Source) -> bool {
     return s.field.size=={int(s.samples.x),int(s.samples.y),int(s.samples.z)}
 }
 
-// region: only what a reader of those samples, inclusive, needs (grid_part).
-source_clone :: proc(dst,src:^Source,allocator:=context.allocator,region:=[2][3]int{{},max(int)}) -> bool {
+// region: only what a reader of those samples, inclusive, needs (grid_part), of
+// grids alone: the rest reads as those of a new source.
+source_clone :: proc(dst,src:^Source,allocator:=context.allocator,region:=[2][3]int{{},max(int)},grids:=GRIDS_ALL) -> bool {
     if !source_valid(src.info) || !source_samples_held(src) {return false}
     temporary:Source
     if !source_allocate(&temporary,src.info,allocator) {return false}
-    hold :: proc(dst,src:^Grid($T),region:[2][3]int,allocator:runtime.Allocator) -> bool {
-        return grid_none(src) || region[1]==max(int)?grid_clone(dst,src,allocator):grid_part(dst,src,region[0],region[1],allocator)
+    hold :: proc(dst,src:^Grid($T),region:[2][3]int,allocator:runtime.Allocator,wanted:bool) -> bool {
+        return !wanted || grid_none(src) || region[1]==max(int)?grid_clone(dst,src,allocator):grid_part(dst,src,region[0],region[1],allocator)
     }
-    if !hold(&temporary.field,&src.field,region,allocator) || !hold(&temporary.holes,&src.holes,region,allocator) || !hold(&temporary.weights,&src.weights,region,allocator) || !hold(&temporary.paint,&src.paint,region,allocator) || !edits_clone(&temporary,src,allocator) {source_destroy(&temporary);return false}
+    if !hold(&temporary.field,&src.field,region,allocator,.Field in grids) || !hold(&temporary.holes,&src.holes,region,allocator,.Holes in grids) || !hold(&temporary.weights,&src.weights,region,allocator,.Weights in grids) || !hold(&temporary.paint,&src.paint,region,allocator,.Paint in grids) || !edits_clone(&temporary,src,allocator) {source_destroy(&temporary);return false}
     if src.file!="" {
         error:runtime.Allocator_Error
         if temporary.file,error=strings.clone(src.file,allocator);error!=nil {source_destroy(&temporary);return false}

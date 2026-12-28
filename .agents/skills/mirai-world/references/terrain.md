@@ -39,7 +39,7 @@ saved.
 - Different levels of detail share their borders, so there are no cracks.
 - In a section that is `Loaded` and off, its terrain already collides: a Volume fills one node per
   turn, and the ground under its bodies turns exact before they are on. The tick that activates it
-  waits only for what is missing. Keep the terrain at the root of its scene: what hangs from an
+  waits only for what they stand on. Keep the terrain at the root of its scene: what hangs from an
   entity that is off is off too.
 
 ## Materials and layers
@@ -139,10 +139,15 @@ Counters and jobs:
 - The build of a piece of a Volume, and a collision job that outlives its tick, read their pages
   into private copies of the region they need (`work_views_own`, `grid_part`), so no edit waits for
   them. What collides enters the world only in the tick that needs it: when its job ends decides
-  nothing.
+  nothing. A collision job reads the field alone (`Work_Slot.grids`).
+- Those copies overlap, so the pages decoded last are kept by the hash of their block (`Page_Memo`)
+  and go to every job and edit that reads them again. It saves decoding and nothing else: which
+  pages a world holds never depends on it, or a rollback would find another ground.
 - Every move of a Volume to come is built ahead (`volume_ahead`): those that wait for their turn and
-  what the motion of a source brings within `collision_distance` next (`VOLUME_LEAD`). Results wait
-  in `Terrain_Resident.built`. A tick waits only for what had no time, as the first or a teleport.
+  what comes next within `collision_distance` of a source or within reach of any body
+  (`VOLUME_LEAD`). Results wait in `Terrain_Resident.built`. A tick waits only for what a body or a
+  source reaches, what an edit changed and the opening of the world. The rest goes in turns, also
+  what a terrain that loads beside changes along the side.
 - In Play the levels are chosen again once a view or a source moved a share of a chunk
   (`LOD_MOVE_CHUNK`), and at once on a `View.cut`.
 

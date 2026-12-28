@@ -1,10 +1,12 @@
 package terrain
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
+import "mirai:std/jobs"
 
 // A Volume of 97 samples a side: its solid box leaves blocks deep inside
 // that are all solid, and above its top blocks all air.
@@ -211,4 +213,65 @@ volume_snapshots_hold_only_their_blocks_and_give_back_each_stroke :: proc(t:^tes
     testing.expect(t,data_source_copy(&source,&after))
     blocks_same(t,&source,&after,{},{96,96,96})
     testing.expect(t,(source_value(&source,{40,24,40}) or_else 0)<0 && (source_value(&source,{40,10,40}) or_else 0)>0)
+}
+
+// A page a job decoded goes to every other that reads it, without its file, and only to those:
+// no source holds it for that. What collides reads the field alone. An edit takes values of
+// its own, and past its pages the memo lets go of the oldest.
+@(test)
+pages_decoded_once_go_to_every_reader_and_no_source_holds_them_for_it :: proc(t:^testing.T) {
+    source,paged:Source;defer source_destroy(&source);defer source_destroy(&paged)
+    if !blocks_volume(t,&source) {return}
+    testing.expect(t,source_layer_set(&source,0,LAYER_DEFAULT) && source_layer_set(&source,1,LAYER_DEFAULT))
+    testing.expect(t,source_edit(&source,{kind=.Paint,center=[3]f32{40,48,40}-48,radius=3,amount=1,layer=1}).changed)
+    path:=fmt.tprintf("%s/volume.terrain",base.test_folder(t,"terrain"))
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    testing.expect_value(t,source_save(&source,path,{447,448},&types),asset.Error.None)
+    front:asset.Asset
+    if !testing.expect_value(t,asset.asset_load_front(&front,path),asset.Error.None) {return}
+    _,ok:=source_read(&paged,&front,&types,pages=path)
+    asset.asset_close(&front)
+    if !testing.expect(t,ok) {return}
+    memo:=page_memo_make();defer page_memo_let_go(memo)
+    low,high:=[3]int{20,40,20},[3]int{60,56,60}
+    Reader :: struct {source:Source,memo:^Page_Memo,low,high:[3]int,grids:Grid_Kinds,ok:bool}
+    readers:[12]Reader
+    defer for &r in readers {source_destroy(&r.source)}
+    js:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&js,{threads=3,allocator=runtime.heap_allocator()})) {return}
+    defer jobs.system_destroy(&js)
+    read :: proc(r:^Reader,worker:int) {r.ok=source_region_read(&r.source,r.low,r.high,grids=r.grids,memo=r.memo)}
+    for round in 0..<2 {
+        counter:jobs.Counter
+        for &r,i in readers {
+            r={memo=memo,low=low,high=high,grids=i%2==0?GRIDS_ALL:{.Field}}
+            testing.expect(t,source_clone(&r.source,&paged,runtime.heap_allocator(),{low,high},r.grids))
+            jobs.run(&js,jobs.OWNER,.Frame,read,&r,&counter)
+        }
+        jobs.wait(&js,jobs.OWNER,&counter)
+        for &r,i in readers {
+            testing.expectf(t,r.ok,"round %d, reader %d",round,i)
+            blocks_same(t,&r.source,&source,low,high)
+            testing.expect(t,i%2==0?grid_value(&r.source.weights,{40,48,40})==grid_value(&source.weights,{40,48,40}):grid_dense(&r.source.weights)==0)
+        }
+        testing.expect(t,!source_region_held(&paged,low,high) && source_cost(&paged)==0,"the source holds a page others read")
+        // The next round has no file to read.
+        testing.expect(t,os.write_entire_file(path,[]u8{0})==nil)
+        testing.expect(t,round==1 || !source_region_read(&paged,low,high),"without the memo it is read from the file")
+        if round==0 {for &r in readers {source_destroy(&r.source)}}
+    }
+    // The values are shared: who writes them takes others first.
+    testing.expect(t,source_edit(&readers[0].source,{kind=.Carve,center=[3]f32{40,46,40}-48,radius=1.5,amount=1}).changed)
+    blocks_same(t,&readers[2].source,&source,low,high)
+    for i in 0..<PAGE_MEMO_PAGES+8 {
+        values,made:=shared_make(f32,1,runtime.heap_allocator())
+        testing.expect(t,made)
+        values[0]=f32(i)
+        page_memo_keep(memo,u64(i)+1,values)
+        shared_free(values)
+    }
+    testing.expect_value(t,base.lru_len(&memo.pages),PAGE_MEMO_PAGES)
+    testing.expect(t,page_memo_find(memo,1,f32,1)==nil && page_memo_find(memo,9,u8,4)==nil,"the oldest left, and one of another type is none")
+    last:=page_memo_find(memo,PAGE_MEMO_PAGES,f32,1);defer shared_free(last)
+    testing.expect(t,len(last)==1 && last[0]==PAGE_MEMO_PAGES-1)
 }

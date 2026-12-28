@@ -228,6 +228,7 @@ visual_prepare :: proc(
     data.phase.calls+=1
     changed:=v.change!=key || !resident.ready
     if changed {
+        if data.memo==nil {data.memo=page_memo_hold(input.memo)}
         if !visual_follow(data,input.ptr) || !work_ready(data,&app.jobs,app.allocator) {return false}
         if !resident.ready && !resident_sync(resident,data,app.assets,app.allocator,problems) {return false}
         v.change=key

@@ -291,8 +291,8 @@ a_volume_collides_the_same_whatever_shows_it_and_whenever_its_jobs_end :: proc(t
 // A Volume of a section that is loaded and off fills in turns, and what the
 // bodies of the section will stand on is refined before they are on. The
 // tick that turns it on waits for nothing if there was time, and otherwise
-// for what is missing: it has ground everywhere either way, and the same
-// whatever the threads.
+// for what its bodies stand on alone: the rest goes on in turns, the same
+// whatever the threads. A World that opens with it on has it all at once.
 @(test)
 a_volume_of_a_section_that_is_off_is_ready_to_collide_once_it_is_on :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
@@ -342,13 +342,14 @@ a_volume_of_a_section_that_is_off_is_ready_to_collide_once_it_is_on :: proc(t:^t
             }
             terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(held)+1,dt=1.0/60},settings=settings)
             if held==160 {testing.expect_value(t,[2]u64{resident.stats.fixed.waited,resident.stats.fixed.exact},[2]u64{waited,exact})}
+            hit,ok:=phys.raycast({&w.state},{40,1.4,40},{0,-1,0},100,crate)
+            testing.expect(t,ok && piece_depth(&w,hit)==0,"the crate stands on a chunk in its first tick")
+            if held==6 {for tick in held+2..=160 {terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(tick),dt=1.0/60},settings=settings)}}
             for j in 0..<VOLUME_RAYS {for i in 0..<VOLUME_RAYS {
                 at:=[3]f32{-56+14*f32(i)+0.37,30,-56+14*f32(j)+0.61}
                 _,ok:=phys.raycast({&w.state},at,{0,-1,0},100)
                 testing.expectf(t,ok,"%d ticks off, %d threads: no ground at %v",held,threads,at)
             }}
-            hit,ok:=phys.raycast({&w.state},{40,1.4,40},{0,-1,0},100,crate)
-            testing.expect(t,ok && piece_depth(&w,hit)==0,"the crate stands on a chunk in its first tick")
             for ground in w.grounds.values {covers[run]+=base.hash_mix(u64(ground.node),0x9e3779b97f4a7c15)}
             for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
         }
@@ -411,6 +412,75 @@ what_comes_within_the_collision_distance_was_built_ahead_and_no_tick_waits :: pr
         }
         if threads>0 {testing.expectf(t,resident.stats.fixed.waited==opened && ahead>8,"%d ticks waited for a job, %d nodes were built ahead",resident.stats.fixed.waited-opened,ahead)}
         testing.expect(t,seen[run][0].cover!=seen[run][TICKS-1].cover && seen[run][TICKS-1].cover!=0)
+        for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
+    }
+}
+
+// A player crosses a Volume while two beasts far from it cross others, and a Volume loads beside
+// the one under it. What a source or any body reaches next was built ahead, what a terrain that comes
+// changes along the side goes in its turns, and nothing far holds the tick: with workers that keep up
+// no tick after the first half second waits for a job, each stands on ground in every tick, and the World is that of
+// one without workers.
+@(test)
+no_tick_waits_for_the_ground_while_bodies_move_and_a_terrain_loads_beside :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{347,348}
+    volume_scene_source(t,root,id)
+    TICKS :: 300
+    LOADS :: 121
+    seen:[2][TICKS]u64
+    for threads,run in ([2]int{0,3}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=2048}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        if threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=threads,allocator=runtime.heap_allocator()}))}
+        defer if threads>0 {jobs.system_destroy(&app.jobs)}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer work_wait(&w.data)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        w.settings={bodies=16,shapes=1024,contacts=64,joints=1,characters=1,hulls=1,meshes=1024,heightfields=16}
+        volume :: proc(w:^Terrain_Test_World,id:base.Asset_Id,x:f32) {
+            e:=core.create(&w.entities)
+            place:=core.TRANSFORM_IDENTITY
+            place.position.x=x
+            core.add(&w.transforms,e,place)
+            core.add(&w.worlds,e,core.World_Transform{transform={position=place.position,rotation=1,scale=1}})
+            core.add(&w.terrains,e,Terrain{source=id,solid=true})
+        }
+        for x in ([2]f32{0,1000}) {volume(&w,id,x)}
+        beasts:=[2]core.Entity{volume_scene_body(&w,{950,4,-40}),volume_scene_body(&w,{1050,4,40})}
+        test_world_settle(&w.w)
+        for e in beasts {core.edit(&w.rigids,e).type=.Kinematic}
+        settings:=Terrain_Settings{resident_distance=48,collision_distance=24}
+        opened:u64
+        for tick in 0..<TICKS {
+            way:=f32(tick)/60
+            at:=[3]f32{-40+15*way,2,3}
+            w.simulation.items[0],w.simulation.count={at,at+{15,0,0},0},1
+            for e,i in beasts {
+                p:=[3]f32{i==0?950+15*way:1050-15*way,4,i==0?-40:40}
+                phys.move_kinematic(&w.requests,e,p)
+                core.edit(&w.worlds,e).transform.position=p
+            }
+            if tick==LOADS {
+                volume(&w,id,128)
+                test_world_settle(&w.w)
+            }
+            terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(tick),dt=1.0/60},settings=settings)
+            // The workers keep up with the ticks.
+            for slot in w.data.work {if slot.kind!=.None {work_await(&w.data,w.data.jobs,&slot.counter)}}
+            if tick<=30 {opened=resident.stats.fixed.waited}
+            if threads>0 {testing.expectf(t,resident.stats.fixed.waited==opened,"tick %d waited for %d jobs",tick,resident.stats.fixed.waited-opened)}
+            s:=&seen[run][tick]
+            s^=phys.state_hash({&w.state})
+            for ground in w.grounds.values[:core.count(&w.grounds)] {s^+=base.hash_mix(u64(ground.node),u64(ground.owner))}
+            for p in ([3][3]f32{at,core.edit(&w.worlds,beasts[0]).transform.position,core.edit(&w.worlds,beasts[1]).transform.position}) {
+                _,ok:=phys.raycast({&w.state},{p.x,3,p.z},{0,-1,0},100)
+                testing.expectf(t,ok,"%d threads, tick %d: no ground at %v",threads,tick,p)
+            }
+            testing.expectf(t,seen[0][tick]==s^,"%d threads, tick %d: another World than without them",threads,tick)
+        }
         for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
     }
 }

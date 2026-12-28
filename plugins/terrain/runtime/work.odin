@@ -56,6 +56,8 @@ Work_Slot :: struct {
     reading:[WORK_VIEWS]base.Asset_Id, // the live source of each; none: no view
     private:bool,      // of a Volume: views are copies that read their own pages (work_views_own), and nothing waits for its job but what writes a ground it joins
     regions:[WORK_VIEWS][2][3]int, // private: the samples its job reads of each view that is a copy, those reading does not name
+    grids:Grid_Kinds,  // private: those its job reads of them
+    memo:^Page_Memo,   // of its data: what its job has decoded pages from
     samples:int,       // Build of a Volume: what its job reads, of Terrain_Settings.samples (terrain_schedule)
     owner:core.Entity, // Build: the terrain whose piece it is
     index:int,        // of the chunk or node, or the id of the page in its grid
@@ -151,6 +153,8 @@ work_pending :: proc "contextless" (slot:^Work_Slot) -> bool {return slot.system
 work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runtime.Allocator) -> bool {
     workers:=job_system!=nil?jobs.worker_count(job_system):1
     data.jobs=workers>1?job_system:nil
+    // Without memory for it every page is decoded where it is read.
+    if data.memo==nil {data.memo=page_memo_make()}
     if len(data.work)>0 {return true}
     count:=clamp(2*workers,WORK_SLOTS_MIN,WORK_SLOTS_MAX)+GROUND_SLOTS
     block,error:=make([]Work_Slot,count,allocator)
@@ -185,7 +189,8 @@ work_free :: proc(data:^Terrain_Data) {
         free(data.work[0],allocator) // the block of every slot
         delete(data.work,allocator)
     }
-    data.work,data.room=nil,0
+    page_memo_let_go(data.memo)
+    data.work,data.room,data.memo=nil,0,nil
 }
 
 // Whether the job of a slot reads the live source id.
@@ -330,7 +335,7 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     work_views(data,slot,entry,join,key.join,edges)
     if entry.source.kind==.Volume {
         low,high:=piece_pages_region(&entry.source,&entry.quad,index)
-        work_views_own(slot,entry,{low,high},edges) or_return
+        work_views_own(data,slot,entry,{low,high},edges) or_return
     }
     work_start(data,slot,waited)
     return true
@@ -365,14 +370,15 @@ work_views :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,join:^T
 // Makes the views of a slot of a Volume copies of its own, whose pages over
 // region, and those the piece reads across the edges, its job reads
 // (work_views_read): neither an edit nor a World copied over this one waits
-// for it. The ground it joins stays that of the World. False without memory
-// for the copies, with the slot free.
+// for it. The ground it joins stays that of the World. What collides reads
+// the field alone. False without memory for the copies, with the slot free.
 @(private)
-work_views_own :: proc(slot:^Work_Slot,entry:^Data_Source,region:[2][3]int,edges:[SIDES]Edge_Read) -> bool {
+work_views_own :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,region:[2][3]int,edges:[SIDES]Edge_Read) -> bool {
     context.allocator=slot.mesh.uv1s.allocator
     slot.private,slot.reads,slot.regions=true,slot.join.ground!=nil,{}
+    slot.grids,slot.memo=slot.kind==.Build?GRIDS_ALL:{.Field},data.memo
     slot.views[0],slot.reading[0],slot.regions[0]={},{},region
-    held:=source_clone(&slot.views[0],&entry.source,region=region)
+    held:=source_clone(&slot.views[0],&entry.source,region=region,grids=slot.grids)
     for edge,k in edges {
         if edge.s==nil {continue}
         slot.views[1+k],slot.reading[1+k]={},{}
@@ -380,7 +386,7 @@ work_views_own :: proc(slot:^Work_Slot,entry:^Data_Source,region:[2][3]int,edges
         beside:=edge
         from,to,reached:=edge_region(&entry.source,&beside,k,region[0],region[1])
         slot.regions[1+k]={from,to} if reached else {{},-1}
-        held=held && source_clone(&slot.views[1+k],edge.s,region=reached?{from,to}:{})
+        held=held && source_clone(&slot.views[1+k],edge.s,region=reached?{from,to}:{},grids=slot.grids)
     }
     if !held {work_views_free(slot);slot.kind=.None}
     return held
@@ -393,7 +399,7 @@ work_views_read :: proc(slot:^Work_Slot) -> bool {
     for &view,k in slot.views {
         region:=slot.regions[k]
         if slot.reading[k]!={} || view.field.size=={} || region[1].x<0 {continue}
-        source_region_read(&view,region[0],region[1]) or_return
+        source_region_read(&view,region[0],region[1],grids=slot.grids,memo=slot.memo) or_return
     }
     return true
 }
@@ -434,7 +440,7 @@ work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     slot.due,slot.asked,slot.scale=0,0,scale
     work_views(data,slot,entry,join,key,edges)
     slot.join.coarse=index>=entry.quad.first[1]
-    if private {work_views_own(slot,entry,region,edges) or_return}
+    if private {work_views_own(data,slot,entry,region,edges) or_return}
     work_start(data,slot,now)
     return true
 }

@@ -1,8 +1,10 @@
 package terrain
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:math/linalg"
 import "core:mem"
+import "core:sync"
 import "mirai:std/base"
 import "mirai:std/geom"
 
@@ -13,6 +15,69 @@ import "mirai:std/geom"
 
 // The grids of a source, which paging, the network, residency and saves go through alike.
 Grid_Kind :: enum u8 {Field,Weights,Holes,Paint}
+Grid_Kinds :: bit_set[Grid_Kind;u8]
+GRIDS_ALL :: Grid_Kinds{.Field,.Weights,.Holes,.Paint}
+
+// The pages the jobs of a Volume decoded last, by the hash of their block: the pieces of a region
+// read the same ones, and each reads them into a source of its own (work_views_own). It only saves
+// decoding them again. What a World holds never depends on it, and nothing asks it what it has.
+// Its values are of the heap, which any thread can give them back to.
+@(private)
+Page_Memo :: struct {
+    lock:sync.Mutex,
+    holders:i32,
+    pages:base.Lru(Page_Decoded),
+}
+@(private)
+Page_Decoded :: struct {type:typeid,values:[]u8} // type: of a value, which were found valid as such; values: shared_make
+// Of 16 KB at most each.
+@(private) PAGE_MEMO_PAGES :: 4096
+
+@(private)
+page_memo_make :: proc() -> ^Page_Memo {
+    heap:=runtime.heap_allocator()
+    m,error:=new(Page_Memo,heap)
+    if error!=nil {return nil}
+    m.holders=1
+    if !base.lru_init(&m.pages,PAGE_MEMO_PAGES,heap) {free(m,heap);return nil}
+    return m
+}
+@(private)
+page_memo_hold :: proc "contextless" (m:^Page_Memo) -> ^Page_Memo {
+    if m!=nil {intrinsics.atomic_add(&m.holders,1)}
+    return m
+}
+@(private)
+page_memo_let_go :: proc(m:^Page_Memo) {
+    if m==nil || intrinsics.atomic_sub(&m.holders,1)!=1 {return}
+    for key,page in base.lru_oldest(&m.pages) {
+        shared_free(page.values)
+        base.lru_remove(&m.pages,key)
+    }
+    base.lru_destroy(&m.pages)
+    free(m,runtime.heap_allocator())
+}
+
+// The values of the page of a block, with one more holder; nil when it holds none.
+@(private)
+page_memo_find :: proc(m:^Page_Memo,hash:u64,$T:typeid,count:int) -> []T {
+    if m==nil {return nil}
+    sync.guard(&m.lock)
+    page:=base.lru_get(&m.pages,hash)
+    if page==nil || page.type!=T || len(page.values)!=count*size_of(T) {return nil}
+    return mem.slice_data_cast([]T,shared_hold(page.values))
+}
+@(private)
+page_memo_keep :: proc(m:^Page_Memo,hash:u64,values:[]$T) {
+    if m==nil {return}
+    kept:=Page_Decoded{T,mem.slice_to_bytes(shared_hold(values))}
+    left:Page_Decoded
+    {
+        sync.guard(&m.lock)
+        if known:=base.lru_peek(&m.pages,hash);known!=nil {left,known^=known^,kept} else {_,left,_=base.lru_put(&m.pages,hash,kept)}
+    }
+    shared_free(left.values)
+}
 
 // The samples a build of a Volume chunk reads past its own along each axis,
 // also of the Volume beside its source: its gradients, and the cells its
@@ -186,15 +251,22 @@ source_page_region :: proc "contextless" (s:^Source,grid:Grid_Kind,index:int) ->
     return
 }
 
-// A page whose values are in its block, into memory: false when the block
-// cannot be read or does not hold valid values, or without memory.
+// A page whose values are in its block, into memory, as memo holds them if it
+// does: false when the block cannot be read or does not hold valid values, or
+// without memory.
 @(private)
-grid_page_read :: proc(g:^Grid($T),id:int,file:string,room:^Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator) -> bool {
+grid_page_read :: proc(g:^Grid($T),id:int,file:string,room:^Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,memo:^Page_Memo=nil) -> bool {
     if !grid_absent(g,id) {return true}
     _,count:=grid_page_extent(g,id)
-    values,made:=shared_make(T,count,allocator)
-    if !made || room.block==nil && !page_reader_init(room,context.temp_allocator) {shared_free(values);return false}
-    if !page_load(grid_block(g,id),file,room,mem.slice_to_bytes(values)) || !page_valid(values,valid) {shared_free(values);return false}
+    block:=grid_block(g,id)
+    values:=page_memo_find(memo,block.hash,T,count)
+    if values==nil {
+        made:bool
+        values,made=shared_make(T,count,memo!=nil?runtime.heap_allocator():allocator)
+        if !made || room.block==nil && !page_reader_init(room,context.temp_allocator) {shared_free(values);return false}
+        if !page_load(block,file,room,mem.slice_to_bytes(values)) || !page_valid(values,valid) {shared_free(values);return false}
+        page_memo_keep(memo,block.hash,values)
+    }
     if !grid_page_install(g,id,values) {shared_free(values);return false}
     return true
 }
@@ -229,11 +301,11 @@ grid_page_install :: proc(g:^Grid($T),id:int,values:[]T) -> bool {
 // Reads every page of the grids of a source over the region that is in its
 // block, now: what an edit and a chunk that cannot wait need. False when one
 // cannot be read or there is no memory. Each page read marks for entry, if
-// given, the chunks that read it (data_pages_arrived).
-source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> bool {
+// given, the chunks that read it (data_pages_arrived). grids: of these alone.
+source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil,grids:=GRIDS_ALL,memo:^Page_Memo=nil) -> bool {
     if !source_paged(s) {return true}
-    read :: proc(g:^Grid($T),low,high:[3]int,file:string,room:^Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,entry:^Data_Source,limit:f32=0) -> bool {
-        if !g.paged {return true}
+    read :: proc(g:^Grid($T),low,high:[3]int,file:string,room:^Page_Reader,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,entry:^Data_Source,memo:^Page_Memo,wanted:bool,limit:f32=0) -> bool {
+        if !g.paged || !wanted {return true}
         from,to:=grid_pages(g,low,high)
         for pz in from.z..=to.z {for py in from.y..=to.y {for px:=from.x;px<=to.x; {
             slot,_:=grid_find(g,{px,py,pz})
@@ -246,7 +318,7 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
             id:=grid_page_id(g,{px-1,py,pz})
             if !grid_absent(g,id) {continue}
             returning:=grid_block(g,id).returning
-            if !grid_page_read(g,id,file,room,valid,allocator) {return false}
+            if !grid_page_read(g,id,file,room,valid,allocator,memo) {return false}
             when T==f32 {
                 if limit>0 && !values_within(grid_at(g,slot).values,limit) {
                     shared_free(grid_at(g,slot).values)
@@ -263,7 +335,10 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
     }
     room:Page_Reader // of every page it reads
     defer page_reader_destroy(&room,context.temp_allocator)
-    return read(&s.field,low,high,s.file,&room,value_finite,s.allocator,entry,field_limit(s.info)) && read(&s.weights,low,high,s.file,&room,weights_full,s.allocator,entry) && read(&s.holes,low,high,s.file,&room,hole_valid,s.allocator,entry) && read(&s.paint,low,high,s.file,&room,paint_valid,s.allocator,entry)
+    return read(&s.field,low,high,s.file,&room,value_finite,s.allocator,entry,memo,.Field in grids,field_limit(s.info)) &&
+        read(&s.weights,low,high,s.file,&room,weights_full,s.allocator,entry,memo,.Weights in grids) &&
+        read(&s.holes,low,high,s.file,&room,hole_valid,s.allocator,entry,memo,.Holes in grids) &&
+        read(&s.paint,low,high,s.file,&room,paint_valid,s.allocator,entry,memo,.Paint in grids)
 }
 
 // A page makes the ground queryable again. A first arrival of a Heightfield

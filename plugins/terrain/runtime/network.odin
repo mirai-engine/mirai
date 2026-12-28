@@ -155,7 +155,7 @@ data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush) -> (change:
     work_wait(data,entry.id)
     previous_cost:=source_cost(&entry.source)
     entry.whole=true
-    if !brush_pages_read(entry,brush) {return {error=.Out_Of_Memory}}
+    if !brush_pages_read(entry,brush,data.memo) {return {error=.Out_Of_Memory}}
     data.samples=u32(int(data.samples)-previous_cost+source_cost(&entry.source))
     previous_cost=source_cost(&entry.source)
     change=source_edit(&entry.source,brush)

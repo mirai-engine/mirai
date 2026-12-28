@@ -95,6 +95,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     pass:=resident.pass
     resident.covered=pass
     resident.volumes_reach=volumes_reach(resident,data,terrains,worlds,len(sources),settings,physics)
+    resident.opening=core.count(c.grounds)==0
     resident.looks=volume_looks(data,resident,time.playing)
     // What this call writes is its own.
     defer {

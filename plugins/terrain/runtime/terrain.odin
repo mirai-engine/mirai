@@ -74,6 +74,7 @@ Terrain_Data :: struct {
     // pointers, as loads: what a job writes is not read with the storage
     // until work_take takes it.
     work:[]^Work_Slot `mirai:"transient"`,
+    memo:^Page_Memo `mirai:"transient"`, // what they decoded last, which copies of this data and what shows it share
     jobs:^jobs.Job_System, // that runs them; nil: each runs where it is made
     unread:[dynamic]base.Asset_Id `mirai:"transient"`, // sources a load could not read: none waits for them until the registry changes
     // The resident that builds for these sources, which a copy names too, and
@@ -304,6 +305,7 @@ Terrain_Resident :: struct {
     rest:[dynamic]Volume_Move, // those of them not of this call, by what comes first
     targets:[dynamic]u32,   // the nodes one of them builds
     built:[dynamic]Volume_Built, // what was built ahead for the moves to come (volume_keep)
+    opening:bool,           // no terrain collides yet in the World: this call waits for all that will (volume_cover)
     looks,left:bool,        // this call looks at what to build ahead; the last look found no job for all of it (volume_looks)
     resting:[dynamic][3]f32, // where those of the sections that are loaded and off wait to be on
     bodies:[dynamic][3]f32, // where the bodies that move and the characters are, in the world, at the last call
@@ -610,6 +612,7 @@ terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
         dst.link=src.link
     }
     dst.link_serial=src.link_serial
+    if dst.memo==nil {dst.memo=page_memo_hold(src.memo)}
     return true
 }
 

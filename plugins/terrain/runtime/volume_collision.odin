@@ -31,10 +31,10 @@ import phys "plugins:physics/runtime"
 // when all of them are built, and nodes to the one over them when it is.
 //
 // When a move is made is chosen in each fixed call too. In that call, which
-// waits for its jobs: where nothing collides, the coarsest node that holds
-// no chunk the simulation stands on; a node with a chunk within GROUND_REACH
-// of a body or a simulation source under it, down to that chunk; and what
-// collides and changed (an edit). Of the rest of every Volume the nearest to
+// waits for its jobs: what holds a chunk within GROUND_REACH of a body or a
+// simulation source, down to that chunk; what collides and an edit changed;
+// and all of it in the call that finds a World where no terrain collides yet.
+// What a terrain that comes or goes beside it changes is no edit. Of the rest of every Volume the nearest to
 // a simulation source, one every GROUND_TURN ticks, built ahead with the
 // GROUND_AHEAD after it so that the tick of its turn finds it built. The rest of
 // them are built ahead too, as what the motion of a source brings within the
@@ -53,7 +53,8 @@ VOLUME_AHEAD_JOBS :: GROUND_SLOTS/2
 // How many nodes may be kept built ahead, those found empty too.
 VOLUME_AHEAD_KEPT :: 256
 // Chunk widths past Terrain_Settings.collision_distance of where a source will
-// be, twice as far as Source.ahead, within which a node is built ahead.
+// be, twice as far as Source.ahead, or past GROUND_REACH of a body, within
+// which a node is built ahead.
 VOLUME_LEAD :: f32(1)
 // Calls between two looks at what to build ahead: it enters the World only when
 // a move needs it, so when it is asked for decides nothing.
@@ -157,17 +158,24 @@ volume_children_empty :: proc "contextless" (place:^Ground_Place,entry:^Data_Sou
     return true
 }
 
-// Whether a node of a Volume may collide in this call: a simulation source or
-// a body reaches its box. A world has more Volumes than the simulation reaches.
+// How far a box is from the nearest body, in the space of its source.
+@(private)
+volume_bodies :: proc "contextless" (resident:^Terrain_Resident,place:^Ground_Place,low,high:[3]f32) -> f32 {
+    nearest:=max(f32)
+    for bodies in ([2][][3]f32{resident.bodies[:],resident.resting[:]}) {
+        for body in bodies {nearest=min(nearest,scene.box_distance(low,high,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz))}
+    }
+    return nearest
+}
+
+// Whether a node of a Volume may collide in this call, or soon: a simulation
+// source or a body reaches its box. A world has more Volumes than the simulation reaches.
 @(private)
 volume_reached :: proc(resident:^Terrain_Resident,place:^Ground_Place,soon:[][3]f32,s:^Source,near:f32) -> bool {
     if !(place.distance>0) {return true}
     low,high:=source_box(s,{},s.field.size-1)
     if ground_distance(place,low,high)<=max(near,place.distance*LOD_HYSTERESIS) || volume_coming(place,soon,low,high)<=place.distance+VOLUME_LEAD*place.width {return true}
-    for bodies in ([2][][3]f32{resident.bodies[:],resident.resting[:]}) {
-        for body in bodies {if scene.box_distance(low,high,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz)<=near {return true}}
-    }
-    return false
+    return volume_bodies(resident,place,low,high)<=near+VOLUME_LEAD*place.width
 }
 
 // Whether a call looks at what to build ahead: in its turn, or as a job is free for what the last look left.
@@ -286,6 +294,14 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
         ground.wanted=volume_ground_key(resident,data,owner,s,source,q,i)
         // A node with chunks the simulation keeps under it.
         open:=i>=chunks && (!place.stream || .Open in marks^)
+        // How far what brings it here first is: a source or a body. max(f32): none does soon.
+        coming:=max(f32)
+        if !within && looks {
+            low,high:=node_box(s,q,s.coarse.ranges,i)
+            about:=volume_bodies(resident,&place,low,high)
+            if about<=near+VOLUME_LEAD*place.width {open||=i>=chunks} else if volume_coming(&place,soon,low,high)>place.distance+VOLUME_LEAD*place.width {about=max(f32)} else {about=min(about,ground_distance(&place,low,high))}
+            coming=about
+        }
         // One past what collides is built ahead as it will be once it comes.
         if !within && looks && i>=chunks && !open {
             low,high:=node_box(s,q,s.coarse.ranges,i)
@@ -301,7 +317,7 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
             // Past the distance it goes (grounds_update), with what is under it.
             if !within {continue}
             marks^+={.Member}
-            if !volume_fresh(ground,entry,i) || ground.empty {append(moves,Volume_Move{kind=.Rebuild,now=true,owner=o,node=u32(i)})}
+            if !volume_fresh(ground,entry,i) || ground.empty {append(moves,Volume_Move{kind=.Rebuild,now=ground.empty || ground.revision!=data_edits(entry,i),owner=o,node=u32(i),far=far})}
             if open {append(moves,Volume_Move{kind=.Split,now=.Near in marks^,owner=o,node=u32(i),far=far})}
             continue
         }
@@ -311,9 +327,8 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
         }
         if !within {
             if !looks || volume_empty(ground,entry,i) || .Under in marks^ {continue}
-            low,high:=node_box(s,q,s.coarse.ranges,i)
-            d:=volume_coming(&place,soon,low,high)
-            if !(d<=place.distance+VOLUME_LEAD*place.width) {continue}
+            if coming==max(f32) {continue}
+            d:=coming
             append(moves,Volume_Move{kind=.Fill,soon=true,owner=o,node=u32(i),far=d*place.scale})
             // Once it collides it gives way to its children in its turn.
             if open {append(moves,Volume_Move{kind=.Split,soon=true,owner=o,node=u32(i),far=d*place.scale})}
@@ -325,9 +340,9 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
             append(moves,Volume_Move{kind=.Merge,owner=o,node=u32(i),far=far})
             continue
         }
-        // Nothing collides here nor under it: this node, the coarsest, in this call.
+        // Nothing collides here nor under it: this node, the coarsest.
         if volume_empty(ground,entry,i) {continue}
-        append(moves,Volume_Move{kind=.Fill,now=!owner.held || .Near in marks^,owner=o,node=u32(i),far=far})
+        append(moves,Volume_Move{kind=.Fill,now=.Near in marks^ || resident.opening && !owner.held,owner=o,node=u32(i),far=far})
         // What was built ahead of its children stays for the turn they take its place in.
         if open && looks {append(moves,Volume_Move{kind=.Split,soon=true,owner=o,node=u32(i),far=far})}
     }
@@ -430,6 +445,10 @@ volume_targets :: proc(v:^Volume_Call,move:Volume_Move) {
             if !soon && !volume_within(&at.place,s,q,ground,child,pass) {continue}
             if deep && child>=q.first[1] && ground.seen==pass && .Near in ground.marks {children(v,targets,child,true,false);continue}
             append(targets,u32(child))
+            // Where the simulation will stand next, down to the chunks: they collide in the call it does.
+            if !soon || child<q.first[1] {continue}
+            low,high:=node_box(s,q,s.coarse.ranges,child)
+            if min(ground_distance(&at.place,low,high),volume_bodies(v.resident,&at.place,low,high))<=(GROUND_REACH+VOLUME_LEAD)*at.place.width {children(v,targets,child,false,true)}
         }
     }
     children(v,targets,int(move.node),move.now,move.soon)

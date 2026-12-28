@@ -91,6 +91,7 @@ bench_volume_swim :: proc(t:^testing.T) {
         job :: proc(name:string,j:Terrain_Job_Stats) {fmt.printfln("BENCH   %s: %d jobs, queued %.1f ms, ran %.1f ms, longest %.1f",name,j.count,f64(j.queued_ns)/1e6/f64(max(j.count,1)),f64(j.ran_ns)/1e6/f64(max(j.count,1)),f64(j.longest_ns)/1e6)}
         job("grounds",fixed.stats.grounds);job("builds",v.resident.stats.builds);job("pages",v.resident.stats.pages)
         fmt.printfln("BENCH   %d colliders, %d built, visited %d, %d problems",core.count(&w.grounds),v.resident.stats.built,v.resident.stats.visited,w.problems.count)
+        if m:=w.data.memo;m!=nil {fmt.printfln("BENCH   decoded pages: %d read again, %d decoded, %d let go",m.pages.hits,m.pages.misses,m.pages.evictions)}
         for &p in core.problems_list(&w.problems) {fmt.println("   ",core.problem_text(&p))}
     }
 }

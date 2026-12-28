@@ -181,7 +181,8 @@ node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Borde
                            border=border,holes=holes,cuts=join.cuts,spacing=spacing,edges=&edges},mesh) {return false}
     case .Volume:
         edges:=join.edges
-        if !node_volume_surface(s,q,index,mesh,join) || !volume_palette(s,mesh,&edges) {return false}
+        low,high:=quad_region3(s,q,index)
+        if !source_region_held(s,low,high) || !node_volume_surface(s,q,index,mesh,join) || !volume_palette(s,mesh,&edges) {return false}
     }
     chunk_place(s,quad_place(s,q,index),mesh)
     return true
@@ -332,7 +333,7 @@ chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_L
     // Every sample: what is far shows through the nodes above, at the levels the renderer makes of them.
     if s.kind==.Volume {
         edges:=join.edges
-        return chunk_volume_surface(s,low,high,mesh,false,join) && volume_palette(s,mesh,&edges)
+        return source_region_held(s,low,high) && chunk_volume_surface(s,low,high,mesh,false,join) && volume_palette(s,mesh,&edges)
     }
     m:=&mesh.geometry
     columns,rows:=high.x-low.x+1,high.z-low.z+1
@@ -531,7 +532,7 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
         grid.samples[axis],grid.origin[axis]=before+count[axis]+after,-f32(before)
     }
     from,to:=linalg.max(first,0),linalg.min(last,count-1)
-    if !source_region_held(s,from,to) {return}
+    if grid_region_absent(&s.field,from,to) {return}
     closed:=join.ground==nil
     edges:=join.edges
     sign:=volume_region_sign(s,from,to,closed)
@@ -562,7 +563,7 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
     for &e,side in edges {
         a,b:=edge_region(s,&e,side,from,to) or_continue
         a,b=linalg.max(a,first-e.offset),linalg.min(b,last-e.offset)
-        if a.x>b.x || a.y>b.y || a.z>b.z || !source_region_held(e.s,a,b) {continue}
+        if a.x>b.x || a.y>b.y || a.z>b.z || grid_region_absent(&e.s.field,a,b) {continue}
         volume_read(&e.s.field,a,b,grid.values,extent,a+e.offset-first)
     }
     if closed {for side in 0..<SIDES {

@@ -1368,7 +1368,7 @@ layer_report :: proc(problems:^core.Problems,owner:core.Entity,a:^host.Assets,en
 // The pages of a paged source a brush reads and writes, into memory: an edit
 // is applied in its tick wherever it is.
 @(private)
-brush_pages_read :: proc(entry:^Data_Source,brush:Brush) -> bool {
+brush_pages_read :: proc(entry:^Data_Source,brush:Brush,memo:^Page_Memo) -> bool {
     s:=&entry.source
     if !source_paged(s) {return true}
     if brush_check(brush)!=.None {return true}
@@ -1384,7 +1384,7 @@ brush_pages_read :: proc(entry:^Data_Source,brush:Brush) -> bool {
         low[axis],high[axis]=int(clamp(min(center,end)-reach,-1,limit)),int(clamp(max(center,end)+reach,-1,limit))
         if high[axis]<0 {return true}
     }
-    return source_region_read(s,low,high,nil)
+    return source_region_read(s,low,high,nil,memo=memo)
 }
 
 @(private)
