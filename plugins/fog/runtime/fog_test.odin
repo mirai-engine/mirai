@@ -335,6 +335,46 @@ the_frame_gathers_every_volume_in_the_order_they_apply :: proc(t:^testing.T) {
     testing.expect(t,!volume_gpu(&state,FOG_VOLUME_DEFAULT,volume.outline(4),{rotation=1,scale=1},nil) && len(state.volumes)==count)
 }
 
+// The fog of the graphics settings off, a frame takes the media the plugins added and keeps nothing to draw;
+// on again, it has the volumes of the world and none of the media of the frames without it.
+@(test)
+the_fog_off_draws_none_and_keeps_no_medium_for_later :: proc(t:^testing.T) {
+    f:Fog_World
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    state:Fog_Gpu
+    defer fog_gpu_free(&state)
+    media:Fog_Media
+    defer delete(media.queue.items)
+    problems:core.Problems
+    renderer:=new(render.Renderer)
+    defer free(renderer)
+    app:=new(host.App)
+    defer free(app)
+    app.renderer=renderer
+    // It dims the light and stops none, so its frame asks the renderer for no pipeline.
+    dim:=FOG_VOLUME_DEFAULT
+    dim.density,dim.sun_scale=0,0.5
+    e:=core.create(&f.entities)
+    core.add(&f.fogs,e,dim)
+    core.add(&f.places,e,volume.box({5,5,5}))
+    core.add(&f.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
+    test_world_settle(&f)
+    for c in ([]struct{name:string,fog:bool,added,volumes,media:int}{
+        {"on, as by default",render.GRAPHICS_SETTINGS_DEFAULT.fog,2,3,2},
+        {"off",false,2,0,0},
+        {"still off, with nothing added",false,0,0,0},
+        {"on again",true,0,1,0},
+    }) {
+        for _ in 0..<c.added {medium_add(&media,{box={rotation=1,scale=4},dry=true})}
+        graphics:=render.GRAPHICS_SETTINGS_DEFAULT
+        graphics.fog=c.fog
+        fog_render(&state,core.read(&f.fogs),core.read(&f.places),&media,core.read(&f.worlds),core.read(&f.hidden),core.read(&f.parents),core.read(&f.sections),core.read(&f.splines),graphics,app,&problems,{},{})
+        testing.expectf(t,len(state.volumes)==c.volumes && state.media==c.media,"%s: %d volumes, %d of them media",c.name,len(state.volumes),state.media)
+        testing.expectf(t,len(core.take(&media.queue))==0,"%s: the queue is empty",c.name)
+    }
+}
+
 // A layer of the wisps is where the world and the time put it, whatever the
 // origin the renderer draws from: a place far from the centre of the world
 // falls on the same point of the noise from two origins, and the layer moves

@@ -20,7 +20,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),23) {return}
+    if !testing.expect_value(t,len(rows),24) {return}
     // The rows of a section follow one another, as their cards show them.
     for row,i in rows[1:] {
         if row.section==rows[i].section {continue}
@@ -35,6 +35,8 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
         {"Render scale",proc(g:^erender.Graphics_Settings) {},"83","Resolution"},
         {"Render scale",proc(g:^erender.Graphics_Settings) {g.render_scale=50},"50","Resolution"},
         {"Render scale",proc(g:^erender.Graphics_Settings) {g.render_scale=60},"","Resolution"},
+        {"Fog",proc(g:^erender.Graphics_Settings) {},"On","Lighting"},
+        {"Fog",proc(g:^erender.Graphics_Settings) {g.fog=false},"Off","Lighting"},
         {"Volumetric fog",proc(g:^erender.Graphics_Settings) {g.volumetric_fog=.Ultra},"Ultra","Lighting"},
         {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='o',1='f',2='f'}},"Off","Resolution"},
         {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='x'}},"TAA","Resolution"},
@@ -96,7 +98,7 @@ a_plugin_row_goes_to_the_section_it_names :: proc(t:^testing.T) {
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),24) {return}
+    if !testing.expect_value(t,len(rows),25) {return}
     at:=-1
     for row,i in rows {if row.label=="Plugin updates" {at=i}}
     if !testing.expect(t,at>0,"a row Plugin updates") {return}

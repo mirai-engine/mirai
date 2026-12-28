@@ -95,6 +95,9 @@ $P scene.write '{"entities":[{"name":"Valley mist","position":[0,0,0],"component
   and water scatter inside the volume, not what reaches its walls; lamps and `glow` stay. Both at 0
   keep daylight out of the fog of a cave; with a density of 0 and `Add`, they only dim.
 - Each view draws the 64 volumes it sees of the highest priority and, among equals, the nearest.
+- The player turns fog off with `Graphics_Settings.fog` (bind a `check_row` to it): no `Fog_Volume`
+  is drawn and the view under water is clear to any distance. The light, the surface and the
+  caustics of the water stay, and so does its look from above.
 
 ## Pitfalls that fail silently
 

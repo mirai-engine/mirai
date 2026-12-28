@@ -21,6 +21,7 @@ Simulated fluids are the external plugin `fluids`
   from inside as part of its way, blends and particles, and the fog. The light coming down, the view
   from above and the cameras of textures and portals ignore it. A river has no medium. The
   zones over the eye change that start by their weight there (`zones_start`), as what they absorb.
+  With `Graphics_Settings.fog` off it is `CLEAR_VIEW` for those eyes, whatever the water says.
 - **One surface:** physics evaluates the waves and the shader repeats the same terms, so what floats
   matches what is drawn. Waves too short for the grid pass to the normal, and what does not fit in a
   pixel, to the roughness.

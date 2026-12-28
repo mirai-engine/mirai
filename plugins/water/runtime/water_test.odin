@@ -449,7 +449,7 @@ the_water_that_wins_over_the_eye_says_where_it_starts :: proc(t:^testing.T) {
         state.room_count=1
         r:=new(render.Renderer)
         defer free(r)
-        eye_place(state,core.read(&waters),{},r,{0.5,0.5,0})
+        eye_place(state,core.read(&waters),{},r,{0.5,0.5,0},true)
         got:=r.eye_media[0].clear if r.eye_medium_count>0 else 0
         testing.expectf(t,got==c.clear,"%s: clear to %v m, not %v",c.name,got,c.clear)
     }
@@ -492,7 +492,16 @@ a_zone_over_the_eye_says_where_the_water_starts :: proc(t:^testing.T) {
         state.zone_count=len(c.zones)
         r:=new(render.Renderer)
         defer free(r)
-        eye_place(state,core.read(&waters),{},r,{})
+        // Without fog a view under the water is clear all the way, whatever the zones say; one in the air stays as it is.
+        bodies,zones,starts:=state.bodies,state.zones,state.zone_starts
+        eye_place(state,core.read(&waters),{},r,{},false)
+        hazeless:=r.eye_media[0].clear if r.eye_medium_count>0 else 0
+        testing.expectf(t,hazeless==(c.dry?0:CLEAR_VIEW),"%s: without fog clear to %v m",c.name,hazeless)
+        testing.expectf(t,state.bodies==bodies && state.zones==zones && state.zone_starts==starts,"%s: the light and the caustics of the water stay",c.name)
+        tops:=r.solid_top_count
+        r.eye_medium_count,r.solid_top_count=0,0
+        eye_place(state,core.read(&waters),{},r,{},true)
+        testing.expectf(t,r.solid_top_count==tops,"%s: the surface over the eye is the same with fog and without",c.name)
         got:=r.eye_media[0].clear if r.eye_medium_count>0 else 0
         testing.expectf(t,abs(got-c.clear)<1e-4,"%s: clear to %v m, not %v",c.name,got,c.clear)
         testing.expectf(t,zones_start_most(state,c.sea)==c.most,"%s: the fog waits to %v m, not %v",c.name,zones_start_most(state,c.sea),c.most)

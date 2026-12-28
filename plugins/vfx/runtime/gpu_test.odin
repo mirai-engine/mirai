@@ -1787,7 +1787,7 @@ test_volume_fog :: proc(f: ^Gpu_Fixture, state: ^fog.Fog_Gpu, media: ^fog.Fog_Me
 	for _ in 0 ..< count {
 		fog.medium_add(media, {box = {position = {0, 0, -6}, rotation = 1, scale = {12, 12, 2}}, density = 0.2 / f32(count)})
 	}
-	fog.fog_render(state, core.read(&volumes), core.read(&places), media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, &f.app, nil, {}, {})
+	fog.fog_render(state, core.read(&volumes), core.read(&places), media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, erender.GRAPHICS_SETTINGS_DEFAULT, &f.app, nil, {}, {})
 }
 
 // A projection supplied as a matrix and the identical perspective give the
@@ -2343,7 +2343,7 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 				erender.frame_media(r, {{shape = .Plane, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}})
 				erender.frame_solid_top(r, 4, 0, {}, 40)
 			}
-			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, &f.app, nil, {}, {})
+			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, erender.GRAPHICS_SETTINGS_DEFAULT, &f.app, nil, {}, {})
 			seconds += DT
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds}), r.error)
 		}

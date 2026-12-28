@@ -83,6 +83,7 @@ Graphics_Settings :: struct {
     light_half_resolution:bool `mirai:"graphics=Light resolution,choices=Full|Half"`, // the samples of the direct light are taken at one pixel of each 2x2, and the others take theirs by their surfaces
     glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
     subsurface:Subsurface `mirai:"graphics=Subsurface"`,
+    fog:bool `mirai:"graphics=Fog"`, // off, no fog is drawn and the water hides nothing from an eye under it; its light, its surface and its caustics stay. No preset changes it
     volumetric_fog:Volumetric_Fog `mirai:"graphics=Volumetric fog"`,
     shadows:Shadows `mirai:"section=Shadows,graphics=Shadows"`,
     contact_shadows:bool `mirai:"graphics=Contact shadows"`, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (gpu.Settings.contact_shadows)
@@ -102,7 +103,7 @@ Graphics_Settings :: struct {
 // span (Auto at its render scale), on any display, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
     render_scale=83,dynamic_resolution=true,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
-    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,
+    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,fog=true,volumetric_fog=.High,shadows=.High,contact_shadows=true,
     textures=.High,detail=.High,foliage=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
@@ -111,9 +112,10 @@ GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
 // are at is graphics_quality_of.
 Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 // Of each preset only the fields of the quality count: graphics_preset_apply.
-// The technique of antialiasing, the resolution, dynamic resolution, the frame
-// limit and VSync are not of them: a preset leaves them where they are, and
-// its render scale draws while the resolution is Auto. The lower presets save
+// The technique of antialiasing, the resolution, dynamic resolution, whether
+// there is fog, the frame limit and VSync are not of them: a preset leaves
+// them where they are, and its render scale draws while the resolution is
+// Auto. The lower presets save
 // per pixel too: fewer pixels, fewer samples of the direct light, coarser
 // subsurface and fog cells. Low has no contact occlusion, contact shadows or
 // subsurface, and one sample of the direct light. It keeps the indirect light,

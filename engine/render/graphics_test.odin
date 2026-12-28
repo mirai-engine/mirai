@@ -554,6 +554,35 @@ each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T)
     }
 }
 
+// The fog is on unless the player says otherwise. Off, every preset keeps it off and is still itself, with the
+// cells of its own fog for when it comes back; the file of the machine keeps it, and one that says nothing has it on.
+@(test)
+the_fog_off_is_of_no_preset_and_stays_in_the_settings :: proc(t:^testing.T) {
+    testing.expect(t,GRAPHICS_SETTINGS_DEFAULT.fog)
+    presets:=GRAPHICS_PRESETS
+    held,below:=GRAPHICS_SETTINGS_DEFAULT,GRAPHICS_SETTINGS_DEFAULT
+    setting :: proc(value:^Graphics_Settings) -> [1]project.Setting {
+        return {{name="Graphics_Settings",info=type_info_of(Graphics_Settings),value=value,machine=true}}
+    }
+    for preset in Graphics_Quality {
+        if preset==.Custom {continue}
+        for fog in ([]bool{true,false}) {
+            g:=GRAPHICS_SETTINGS_DEFAULT
+            g.fog=fog
+            graphics_preset_apply(&g,preset)
+            testing.expectf(t,g.fog==fog && g.volumetric_fog==presets[preset].volumetric_fog && graphics_quality_of(g)==preset,"%v, fog %v: %v",preset,fog,g)
+            held=g
+            own,under:=setting(&held),setting(&below)
+            text:=project.settings_text(own[:],under[:],allocator=context.temp_allocator)
+            testing.expectf(t,strings.contains(text,`"fog": false`)==!fog,"%v, fog %v: %s",preset,fog,text)
+            read:=GRAPHICS_SETTINGS_DEFAULT
+            into:=setting(&read)
+            testing.expect_value(t,project.settings_parse(text,into[:]).code,project.Error_Code.None)
+            testing.expect_value(t,read,g)
+        }
+    }
+}
+
 @(test)
 memory_chosen_in_megabytes_replaces_the_automatic_pools_and_no_preset_touches_it :: proc(t:^testing.T) {
     g:=GRAPHICS_SETTINGS_DEFAULT

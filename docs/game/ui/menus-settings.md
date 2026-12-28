@@ -74,8 +74,8 @@ do not queue scene actions for resume.
 From a frame step, `render.graphics_preset_apply(graphics,.Medium)` applies a preset.
 Write individual fields of `Graphics_Settings` or `Display_Settings` for custom values.
 
-Presets preserve `resolution`, `dynamic_resolution`, `frame_limit`, `vsync`, `antialiasing` and
-`show_fps`. Bind `Graphics_Preset.quality` to `"options":"Low|Medium|High|Ultra"`.
+Presets preserve `resolution`, `dynamic_resolution`, `fog`, `frame_limit`, `vsync`, `antialiasing`
+and `show_fps`. Bind `Graphics_Preset.quality` to `"options":"Low|Medium|High|Ultra"`.
 `render.graphics_quality_of(graphics^)` returns Custom for unmatched settings. Low keeps shadow
 maps, indirect light at its fewest probes and one light sample; contact effects and subsurface off.
 

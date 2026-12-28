@@ -82,6 +82,9 @@
   the same in 32 MB, High 12 px 64+32 in 64 MB, Ultra 8 px 96+32 in 128 MB. At 4K, Ultra lights
   240x135 cells (16 px, 119 MB). Medium at 67% of 1440x900 lights 185 k cells (5.4 MB), where
   every view used to light 1.54 M (45 MB).
+- `Graphics_Settings.fog` (on by default, no preset changes it) off: `fog_render` takes its queue
+  and draws nothing, and the water is clear to an eye under it (`Water.start_distance`). Smoke of
+  `vfx`, the air of the `Sky` and the light of the water stay.
 
 ## Inspection modes
 

@@ -339,15 +339,16 @@ Fog_Media :: struct {
 
 medium_add :: proc(media:^Fog_Media,medium:Medium) {core.push(&media.queue,medium)}
 
-// The volumes of the world and, over them, the media of the frame into the frame.
+// The volumes of the world and, over them, the media of the frame into the frame; none with the fog of the
+// graphics settings off.
 @(step="render",loops="game editor",after="render_sync")
 fog_render :: proc(
     state:^Fog_Gpu,volumes:^core.Table(Fog_Volume,.Read),places:^core.Table(volume.Volume,.Read),media:^Fog_Media,worlds:^core.Table(core.World_Transform,.Read),
-    hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),app:^host.App,problems:^core.Problems,
+    hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),graphics:render.Graphics_Settings,app:^host.App,problems:^core.Problems,
     time:core.Time,frame:core.Frame_Time,
 ) {
     added:=core.take(&media.queue)
-    if app.renderer==nil || core.count(volumes)==0 && len(added)==0 {
+    if app.renderer==nil || !graphics.fog || core.count(volumes)==0 && len(added)==0 {
         fog_clear(state)
         return
     }

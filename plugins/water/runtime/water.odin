@@ -94,6 +94,7 @@ water_savings :: proc "contextless" (settings:Water_Settings,graphics:render.Gra
     return {on(settings.shafts_unpatterned,graphics.volumetric_fog==.Low),on(settings.caustics_sharp,coarse),on(settings.light_unrippled,coarse)}
 }
 
+CLEAR_VIEW :: f32(1e9) // m, past what any view reaches: a view clear so far sees no haze of the water
 CAUSTIC_CASCADE :: 2 // the cascade of a spectral ocean whose maps make its caustic pattern, one repeat of its patch
 
 WATER_DEFAULT :: Water{attenuation_color={0.3,0.7,0.75},attenuation_distance=4,scatter_color={0.1,0.6,0.7},caustics=1,caustics_size=2,caustics_speed=0.4,foam_bias=0.4,foam_rate=20,foam_decay=2.5,sun_scale=1,ambient_scale=1,zone=volume.ZONE_DEFAULT}
@@ -885,21 +886,22 @@ water_render :: proc(
 @(step="render",loops="game editor",after="camera_local_views")
 water_eyes :: proc(
     state:^Water_Gpu,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),view:core.View,
-    locals:core.Ref(camera.Local_Views),seats:core.Ref(input.Seats),renderer:^render.Renderer,
+    locals:core.Ref(camera.Local_Views),seats:core.Ref(input.Seats),graphics:render.Graphics_Settings,renderer:^render.Renderer,
 ) {
     if renderer==nil {return}
-    eye_place(state,waters,physics,renderer,view.position)
+    eye_place(state,waters,physics,renderer,view.position,graphics.fog)
     if locals.ptr==nil || seats.ptr==nil || seats.local_count<2 {return}
     for &local in locals.items[:min(seats.local_count,len(locals.items))] {
-        if local.camera!=core.NONE && local.position!=view.position {eye_place(state,waters,physics,renderer,local.position)}
+        if local.camera!=core.NONE && local.position!=view.position {eye_place(state,waters,physics,renderer,local.position,graphics.fog)}
     }
 }
 
 // Pass the wave top of every water surface over an eye and its higher-priority
 // dry cuts, so glass clips the surface per fragment and integrates only wet
-// ray segments, and what the water the eye is under does to its view.
+// ray segments, and what the water the eye is under does to its view: without
+// haze, nothing, whatever that water and its zones say.
 @(private)
-eye_place :: proc(state:^Water_Gpu,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),renderer:^render.Renderer,at:[3]f32) {
+eye_place :: proc(state:^Water_Gpu,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),renderer:^render.Renderer,at:[3]f32,haze:bool) {
     kept:=state.kept[:state.count]
     eye,entity,found:=phys.fluid_at(physics,at)
     // The physics answers at the time of the world; the waves are drawn at state.time (between its last two
@@ -935,7 +937,7 @@ eye_place :: proc(state:^Water_Gpu,waters:^core.Table(Water,.Read),physics:core.
         render.frame_solid_top(renderer,u64(info.entity),base.name_hash("water"),at,surface,cuts[:count])
     }
     // The view exposes for the light that comes down around an eye under the surface.
-    if under!=nil {clear=zones_start(state,clear,at)}
+    if under!=nil {clear=haze?zones_start(state,clear,at):CLEAR_VIEW}
     render.frame_eye_medium(renderer,at,found && eye.density>0?eye.height-at.y:0,clear)
 }
 

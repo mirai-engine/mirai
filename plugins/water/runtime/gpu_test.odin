@@ -115,7 +115,7 @@ waters_render :: proc(f: ^Gpu_Fixture, view: core.View, settings := Water_Settin
 	w := &f.world
 	waters := core.read(&w.waters)
 	water_render(&f.state, &f.media, waters, {&w.state}, settings, erender.GRAPHICS_SETTINGS_DEFAULT, view, &f.app, {}, {}, {}, core.read(&w.volumes), core.read(&w.worlds), {&f.seats}, core.read(&w.fluids), core.read(&w.parents), nil, &f.host.problems)
-	water_eyes(&f.state, waters, {&w.state}, view, {&f.locals}, {&f.seats}, &f.renderer)
+	water_eyes(&f.state, waters, {&w.state}, view, {&f.locals}, {&f.seats}, erender.GRAPHICS_SETTINGS_DEFAULT, &f.renderer)
 }
 
 // A frame of the water of the physics over a dark floor at y 0 and what is
@@ -134,7 +134,7 @@ water_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, light := Frame_Light{sky = {
 			fogs: core.Table(fog.Fog_Volume)
 			splines: core.Table(volume.Spline)
 			hidden: core.Table(erender.Hidden)
-			fog.fog_render(f.fog, core.read(&fogs), core.read(&f.world.volumes), &f.media, core.read(&f.world.worlds), core.read(&hidden), core.read(&f.world.parents), nil, core.read(&splines), &f.app, &f.host.problems, {}, {})
+			fog.fog_render(f.fog, core.read(&fogs), core.read(&f.world.volumes), &f.media, core.read(&f.world.worlds), core.read(&hidden), core.read(&f.world.parents), nil, core.read(&splines), erender.GRAPHICS_SETTINGS_DEFAULT, &f.app, &f.host.problems, {}, {})
 		}
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
