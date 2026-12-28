@@ -40,7 +40,7 @@ shown_destroy :: proc(x:^Shown,allocator:mem.Allocator) {
 @(private)
 session_shown :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id) -> Shown_To {
     x,_:=session_standing(se,team,repo)
-    if repo==kai.CACHE || x.repo_role>=.Writer || session_scope(se,team,.Read) {return .Whole}
+    if repo==kai.CACHE || repo==kai.RELEASES || x.repo_role>=.Writer || session_scope(se,team,.Read) {return .Whole}
     return x.peer?.Readers:.Anyone
 }
 

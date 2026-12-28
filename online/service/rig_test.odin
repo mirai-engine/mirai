@@ -1,8 +1,6 @@
 package service
 
 import "base:runtime"
-import "core:os"
-import "core:strings"
 import "core:testing"
 import "mirai:kai"
 import "mirai:kai/authority"
@@ -48,15 +46,6 @@ rig_verify :: proc(folder:string) -> int {
 rig_verify_clean :: proc(t:^testing.T,folder:string,loc:=#caller_location) -> bool {
     v:Service
     return hub.verify_clean(t,folder,extension(&v),loc)
-}
-
-// Has a sealed package hold other bytes than its digest says.
-@(private)
-object_swap :: proc(t:^testing.T,sv:^Rig,key:Object_Key,bytes:[]u8,loc:=#caller_location) {
-    path:=strings.concatenate({sv.root,"/swap"},context.temp_allocator)
-    testing.expect(t,os.write_entire_file(path,bytes)==nil,loc=loc)
-    testing.expect_value(t,hub.blob_delete(&sv.blobs,object_name(key)),kai.Error.None,loc=loc)
-    testing.expect_value(t,hub.blob_put(&sv.blobs,object_name(key),path),kai.Error.None,loc=loc)
 }
 
 // Makes the device of l the first of a new account.

@@ -18,7 +18,7 @@ private_store_isolated :: proc(t:^testing.T) {
     defer mock_stop(&m)
     m.client.cfg.public_endpoint=m.client.cfg.endpoint
     sv:Server
-    if !rig_start(t,&sv,folder,{s3=m.client.cfg,s3_repos=true,sweep_reclaim=true}) {return}
+    if !rig_start(t,&sv,folder,{s3=m.client.cfg,sweep_reclaim=true}) {return}
     stopped:=false
     defer if !stopped {server_stop(&sv)}
     a,b:Machine
@@ -29,7 +29,7 @@ private_store_isolated :: proc(t:^testing.T) {
     team,repo,ok:=rig_team(t,&a)
     if !ok {return}
     testing.expect_value(t,remote.repo_update(&a.l,{owner=test_owner(team),id=repo,name="game",visibility=.Public}),kai.Error.None)
-    main:=rig_commit(t,&a.s,&a.identity,{{".kaiprivate",".env\n"},{"readme","hello"}})
+    main:=rig_commit(t,&a.s,&a.identity,{{".kaiprivate",".env\n"},{"readme",rig_noise(200_000)}})
     _,pe:=remote.publish(&a.l,&a.s,repo,"main",{},main,nil)
     if !testing.expect_value(t,pe,kai.Error.None) {return}
     path:=team_store_root(&sv,team,repo,true)
@@ -84,13 +84,13 @@ private_store_isolated :: proc(t:^testing.T) {
     testing.expect(t,e!=.None && a.l.refusal==.Diverged)
     stale,se:=remote.private_move(&a.l,repo,{},unrelated)
     testing.expect(t,se==.None && stale.held==tip)
-    sealed,_,err:=server_packs(&sv)
+    sealed,_,err:=server_packs(&sv,least=1)
     testing.expect(t,err==.None && sealed==1)
     k,_:=store_take(&sv,team,repo)
     if !testing.expect(t,k!=nil && k.overlay!=nil) {return}
     store_done(&sv,k)
     for chunk in rig_chunks(t,&a.s,tip) {
-        testing.expect(t,!store.chunk_here(&k.s,chunk) && store.chunk_here(&k.overlay.s,chunk) && chunk not_in k.packs)
+        testing.expect(t,!store.chunk_here(&k.s,chunk) && store.chunk_here(&k.overlay.s,chunk) && !store.chunk_here(&sv.pool.s,chunk))
     }
     sync.mutex_lock(&m.lock)
     for _,data in m.objects {testing.expect(t,!strings.contains(string(data),text))}
@@ -106,9 +106,9 @@ private_store_isolated :: proc(t:^testing.T) {
     testing.expect_value(t,held.private_overlay,next)
     server_stop(&sv)
     stopped=true
-    problems,why:=verify_text(folder)
+    problems,why:=verify_text(folder,cfg=m.client.cfg)
     testing.expectf(t,problems==0,"%d problems: %s",problems,why)
     os.remove_all(path)
-    problems,why=verify_text(folder)
+    problems,why=verify_text(folder,cfg=m.client.cfg)
     testing.expectf(t,problems>0 && strings.contains(why,"private"),"%d problems: %s",problems,why)
 }

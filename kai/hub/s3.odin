@@ -2,7 +2,6 @@ package hub
 
 import "core:crypto/hmac"
 import "core:crypto/sha2"
-import "core:encoding/xml"
 import "core:fmt"
 import "core:mem"
 import "core:net"
@@ -477,82 +476,12 @@ s3_request :: proc(c:^S3_Client,method,key:string,offset:i64=-1,out:[]u8=nil,
 }
 
 @(private)
-S3_Item :: struct {key:string,size,modified:i64}
-
-@(private)
-s3_xml :: proc(doc:^xml.Document,parent:xml.Element_ID,name:string) -> string {
-    id,ok:=xml.find_child_by_ident(doc,parent,name)
-    if !ok || len(doc.elements[id].value)!=1 {return ""}
-    value,_:=doc.elements[id].value[0].(string)
-    return value
-}
-
-// Only retained keys and the continuation token survive reuse of the page buffer.
-@(private)
-s3_list :: proc(c:^S3_Client,prefix:string,suffix:="") ->
-    (items:[dynamic]S3_Item,error:kai.Error) {
-    if !strings.has_suffix(prefix,"/") || !s3_valid_key(prefix[:len(prefix)-1]) {
-        return nil,.Invalid_Argument
+object_stat :: proc(path:string) -> (size:i64,error:kai.Error) {
+    info,e:=os.lstat(path,context.temp_allocator)
+    if e==nil {
+        if info.type!=.Regular {return 0,.Io}
+        return info.size,.None
     }
-    buf,e:=make([]u8,4<<20,context.allocator)
-    if e!=nil {return nil,.Out_Of_Memory}
-    defer delete(buf)
-    items=make([dynamic]S3_Item,context.temp_allocator)
-    token:string
-    seen:=make(map[string]bool,context.temp_allocator)
-    for {
-        query:=fmt.tprintf("list-type=2&prefix=%s",s3_escape(prefix))
-        if token!="" {query=fmt.tprintf("continuation-token=%s&%s",s3_escape(token),query)}
-        n:=s3_request(c,"GET","",out=buf,query=query) or_return
-        doc,xe:=xml.parse_bytes(buf[:n],{flags={.Input_May_Be_Modified,.Trim_Whitespace}},
-                                error_handler=nil)
-        defer xml.destroy(doc)
-        if xe!=.None {return nil,.Corrupt}
-        if len(doc.elements)==0 || doc.elements[0].ident!="ListBucketResult" {return nil,.Corrupt}
-        for child in doc.elements[0].value {
-            id,ok:=child.(xml.Element_ID)
-            if !ok || doc.elements[id].ident!="Contents" {continue}
-            key:=s3_xml(doc,id,"Key")
-            if !strings.has_prefix(key,prefix) {return nil,.Corrupt}
-            if !strings.has_suffix(key,suffix) {continue}
-            size,valid:=strconv.parse_i64(s3_xml(doc,id,"Size"),10)
-            stamp:=s3_xml(doc,id,"LastModified")
-            when_written,used:=time.iso8601_to_time_utc(stamp)
-            if !s3_valid_key(key) ||
-               !valid || size<0 || used!=len(stamp) || used==0 {return nil,.Corrupt}
-            name,me:=strings.clone(key,context.temp_allocator)
-            if me!=nil {return nil,.Out_Of_Memory}
-            item:=S3_Item{name,size,time.to_unix_seconds(when_written)}
-            if _,ae:=append(&items,item);ae!=nil {return nil,.Out_Of_Memory}
-        }
-        switch s3_xml(doc,0,"IsTruncated") {
-        case "false": return
-        case "true":
-            next:=s3_xml(doc,0,"NextContinuationToken")
-            if next=="" || len(next)>4096 || seen[next] {return nil,.Corrupt}
-            copy_token,te:=strings.clone(next,context.temp_allocator)
-            if te!=nil {return nil,.Out_Of_Memory}
-            token=copy_token
-            if _,me:=map_insert(&seen,token,true);me!=nil {return nil,.Out_Of_Memory}
-        case: return nil,.Corrupt
-        }
-    }
-}
-
-@(private)
-s3_bytes :: proc(c:^S3_Client,space:string) -> (bytes:i64,error:kai.Error) {
-    objects:=s3_list(c,fmt.tprintf("%s/%s/",c.cfg.prefix,space)) or_return
-    for item in objects {
-        if item.size>max(i64)-bytes {return 0,.Too_Large}
-        bytes+=item.size
-    }
-    return
-}
-
-S3_Usage :: struct {releases,repos:i64}
-
-s3_usage :: proc(c:^S3_Client) -> (usage:S3_Usage,error:kai.Error) {
-    usage.releases=s3_bytes(c,"releases") or_return
-    usage.repos=s3_bytes(c,"repos") or_return
-    return
+    if code,ok:=e.(os.General_Error);ok && code==.Not_Exist {return 0,.Missing}
+    return 0,.Io
 }

@@ -72,54 +72,45 @@ pipelined_get_fills_high_latency_link :: proc(t:^testing.T) {
     testing.expect(t,len(lacking)==len(addresses) && mem.compare(mem.slice_to_bytes(lacking[:]),mem.slice_to_bytes(addresses))==0,"what is lacked is in the order it was asked")
 }
 
-// Where a server says its bucket has chunks comes to few reads, each of one
-// URL, that cover them all; an answer that names what was not asked, a URL that
-// is no web address or would write another line for curl, or ranges that overlap
-// is no answer.
+// Where a server says its bucket has chunks is reads of one URL each; an answer
+// that names what was not asked, or bytes out of its read, or a URL that is no web
+// address or would write another line for curl, is no answer.
 @(test)
-packed_chunks_come_in_few_reads :: proc(t:^testing.T) {
+packed_reads_are_of_what_was_asked :: proc(t:^testing.T) {
     asked:=make([]store.Hash,6,context.temp_allocator)
     for &a,i in asked {a[0]=u8(i+1)}
-    MIB :: 1<<20
     URL :: "https://bucket.test/p?X-Amz-Signature=1"
-    P :: kai.Packed_Chunk
-    for c in ([]struct {name:string,urls:[]string,chunks:[]P,reads:int,error:kai.Error}{
-        {"nothing",{},{},0,.None},
-        {"one",{URL},{{0,0,44,100}},1,.None},
-        {"near, in any order",{URL},{{0,0,44+2*MIB,100},{1,0,44,100},{2,0,144+4*MIB,5}},1,.None},
-        {"two too far apart",{URL},{{0,0,44,100},{1,0,145+2*MIB,100}},2,.None},
-        {"of two packs",{URL,URL+"2"},{{0,0,44,100},{1,1,44,100},{2,0,144,100}},2,.None},
-        {"the last alone",{URL},{{0,0,44,1},{1,0,45+2*MIB,3},{2,0,48+4*MIB,3},{3,0,60+17*MIB,1}},2,.None},
-        {"no pack for a chunk",{},{{0,0,44,100}},0,.Corrupt},
-        {"a pack with no chunk",{URL},{},0,.Corrupt},
-        {"a pack it does not name",{URL},{{0,1,44,100}},0,.Corrupt},
-        {"what was not asked",{URL},{{6,0,44,100}},0,.Corrupt},
-        {"one twice",{URL},{{0,0,44,100},{0,0,144,100}},0,.Corrupt},
-        {"ranges that overlap",{URL},{{0,0,44,100},{1,0,143,100}},0,.Corrupt},
-        {"no bytes",{URL},{{0,0,44,0}},0,.Corrupt},
-        {"more than a chunk",{URL},{{0,0,44,store.CHUNK_MAX+1}},0,.Corrupt},
-        {"a file of this machine",{"file:///etc/hosts"},{{0,0,44,1}},0,.Corrupt},
-        {"a host of the network in the clear",{"http://10.0.0.1:80/x"},{{0,0,44,1}},0,.Corrupt},
-        {"a second line",{"https://a.test/\"\noutput = \"/tmp/x"},{{0,0,44,1}},0,.Corrupt},
+    P :: kai.Packed_Part
+    Read :: struct {url:string,size:u32le,parts:[]P}
+    for c in ([]struct {name:string,reads:[]Read,ok:bool}{
+        {"nothing",{},true},
+        {"one",{{URL,100,{{0,0,100,200,6}}}},true},
+        {"two of one read",{{URL,100,{{3,0,40,40,0},{1,40,60,90,6}}}},true},
+        {"two reads",{{URL,100,{{0,0,100,200,6}}},{URL+"2",7,{{1,0,7,7,0}}}},true},
+        {"a read with no chunk",{{URL,100,{}}},false},
+        {"a read of nothing",{{URL,0,{{0,0,1,1,0}}}},false},
+        {"what was not asked",{{URL,100,{{6,0,100,200,6}}}},false},
+        {"one twice",{{URL,100,{{0,0,50,200,6},{0,50,50,200,6}}}},false},
+        {"past the read",{{URL,100,{{0,1,100,200,6}}}},false},
+        {"no bytes",{{URL,100,{{0,0,0,200,6}}}},false},
+        {"more than a chunk",{{URL,100,{{0,0,100,store.CHUNK_MAX+1,6}}}},false},
+        {"a read past the most",{{URL,kai.PACKED_READ+1,{{0,0,100,200,6}}}},false},
+        {"a file of this machine",{{"file:///etc/hosts",1,{{0,0,1,1,0}}}},false},
+        {"a host of the network in the clear",{{"http://10.0.0.1:80/x",1,{{0,0,1,1,0}}}},false},
+        {"a second line",{{"https://a.test/\"\noutput = \"/tmp/x",1,{{0,0,1,1,0}}}},false},
     }) {
         w:=kai.writer_make(context.temp_allocator)
-        kai.write_value(&w,u16le(len(c.urls)))
-        kai.write_value(&w,u16le(len(c.chunks)))
-        for u in c.urls {kai.write_sized(&w,u)}
-        for x in c.chunks {kai.write_value(&w,x)}
-        jobs,e:=packed_jobs(w.data[:],asked)
-        testing.expectf(t,e==c.error && len(jobs)==c.reads,"%s: %d reads, %v",c.name,len(jobs),e)
-        covered:=0
-        for j in jobs {
-            for x in j.chunks {
-                covered+=1
-                testing.expectf(t,x.offset>=j.read.offset && x.offset+x.size<=j.read.offset+j.read.size,"%s: a chunk out of its read",c.name)
-            }
+        kai.write_value(&w,u16le(len(c.reads)))
+        for x in c.reads {
+            kai.write_sized(&w,x.url)
+            kai.write_value(&w,u32le(44))
+            kai.write_value(&w,x.size)
+            kai.write_value(&w,u16le(len(x.parts)))
+            for p in x.parts {kai.write_value(&w,p)}
         }
-        if e==.None {testing.expect_value(t,covered,len(c.chunks))}
-        if len(w.data)>4 {
-            _,e=packed_jobs(w.data[:len(w.data)-1],asked)
-            testing.expectf(t,e==.Corrupt,"%s, cut short: %v",c.name,e)
-        }
+        jobs,ok:=packed_jobs(w.data[:],asked)
+        testing.expectf(t,ok==c.ok && (!ok || len(jobs)==len(c.reads)),"%s: %d reads, %v",c.name,len(jobs),ok)
+        _,ok=packed_jobs(w.data[:len(w.data)-1],asked)
+        testing.expectf(t,!ok,"%s, cut short",c.name)
     }
 }

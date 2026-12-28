@@ -209,7 +209,7 @@ tree_empty :: proc(s:^store.Store) -> (root:store.Hash,error:Error) {
 }
 
 // Puts the folders of files, sorted by path, their objects being in the store
-// already: the address of the root. Each folder put is added to folders. Two
+// already: the address of the root, which with no store is all it gives. Each folder put is added to folders. Two
 // paths no tree holds together (a file and a folder of one name, or names
 // that differ only in case) are Invalid_Argument, with them in clash, in the
 // temp allocator, when given. A file with no id, or the id of one before it,

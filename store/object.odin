@@ -3,6 +3,7 @@ package store
 import "base:runtime"
 import "core:sync"
 import "core:time"
+import "mirai:std/compressor/data"
 import "mirai:std/jobs"
 
 // Puts cut bytes into chunks, look each one up and append only the missing
@@ -25,6 +26,7 @@ Put :: struct {
     codec:u8,    // of stored, the frame of the chunk chunk_put_frame is given
     stored:[]u8,
     plain:bool,  // the chunk is kept as its bytes, with no try to encode it
+    profile:data.Profile, // of what it encodes; what is stored already stays as it is
 }
 
 // Two runs of cut chunks: one the jobs work on while the caller cuts the other.
@@ -41,6 +43,7 @@ Put_Batches :: struct {
 @(private)
 Put_Chunk :: struct {
     s:^Store,
+    profile:data.Profile,
     now:i64,
     bytes:[]u8,
     address:Hash,
@@ -85,10 +88,10 @@ put :: proc(s:^Store,data:[]u8,now:Maybe(time.Time)=nil,worker:=jobs.Worker_Ref{
     return
 }
 
-put_begin :: proc(s:^Store,now:Maybe(time.Time)=nil,worker:=jobs.Worker_Ref{}) -> (p:Put,error:Error) {
+put_begin :: proc(s:^Store,now:Maybe(time.Time)=nil,worker:=jobs.Worker_Ref{},profile:=data.Profile.Fast) -> (p:Put,error:Error) {
     if s==nil || s.state==nil {return {},.Invalid_Argument}
     p.now=(now.? or_else time.now())._nsec
-    p.worker=worker
+    p.worker,p.profile=worker,profile
     batch_enter(s) or_return
     p.stage,error=stage_take(s)
     if error!=.None {
@@ -148,7 +151,7 @@ put_run_add :: proc(p:^Put,chunk:[]u8) -> Error {
     at:=b.used[b.turn]
     copy(b.bytes[b.turn][at:],chunk)
     b.used[b.turn]+=len(chunk)
-    if _,e:=append(&b.chunks[b.turn],Put_Chunk{s=p.s,now=p.now,bytes=b.bytes[b.turn][at:][:len(chunk)]});e!=nil {return .Out_Of_Memory}
+    if _,e:=append(&b.chunks[b.turn],Put_Chunk{s=p.s,profile=p.profile,now=p.now,bytes=b.bytes[b.turn][at:][:len(chunk)]});e!=nil {return .Out_Of_Memory}
     return .None
 }
 
@@ -191,7 +194,7 @@ put_chunk_job :: proc(c:^Put_Chunk,worker:int) {
         return
     }
     defer stage_give(c.s,st)
-    p:=Put{s=c.s,stage=st,now=c.now}
+    p:=Put{s=c.s,stage=st,now=c.now,profile=c.profile}
     if c.error=put_chunk(&p,c.address,c.bytes);c.error!=.None {return}
     c.error=stage_write(c.s,st,c.now)
 }
@@ -202,32 +205,6 @@ put_native :: proc(p:^Put,tag,index:u32,align:u8,data:[]u8,cuts:[]int) -> Error 
     p.builder.tree.sink={procedure=put_sink,data=p}
     p.builder.started=true
     return tree_put_native(&p.builder.tree,tag,index,align,data,cuts)
-}
-
-// Gives the next bytes of the object as one chunk, up to CHUNK_MAX, kept as they
-// are: for bytes that are encoded already and whose parts their caller knows.
-// An object is given whole this way or through put_write.
-put_piece :: proc(p:^Put,data:[]u8) -> Error {
-    put_piece_start(p) or_return
-    p.plain=true
-    defer p.plain=false
-    return tree_put_chunk(&p.builder.tree,data)
-}
-
-// The same for a chunk its caller keeps somewhere else: the object names it, and
-// reading it here is Missing.
-put_piece_elsewhere :: proc(p:^Put,address:Hash,size:int) -> Error {
-    put_piece_start(p) or_return
-    return tree_put_leaf(&p.builder.tree,address,u64(size))
-}
-
-@(private)
-put_piece_start :: proc(p:^Put) -> Error {
-    b:=p.builder
-    b.tree.sink={procedure=put_sink,data=p}
-    if b.started {return .None}
-    b.started=true
-    return tree_group(&b.tree,0,0)
 }
 
 // Ends the object: its root's address and the bytes under it.
@@ -314,7 +291,7 @@ put_chunk :: proc(p:^Put,address:Hash,bytes:[]u8) -> Error {
             stored=bytes
             if !p.plain {
                 if p.stage.coder==nil {p.stage.coder=coder_new(s) or_return}
-                codec,stored=frame_encode(p.stage.coder,bytes)
+                codec,stored=frame_encode(p.stage.coder,bytes,p.profile)
             }
         }
         payload:=lend(s,address,codec,stored,bytes) or_return
@@ -331,7 +308,7 @@ put_chunk :: proc(p:^Put,address:Hash,bytes:[]u8) -> Error {
         stage_frame(p.stage,.Chunk,address,bytes) or_return
     } else {
         if p.stage.coder==nil {p.stage.coder=coder_new(s) or_return}
-        codec,stored:=frame_encode(p.stage.coder,bytes)
+        codec,stored:=frame_encode(p.stage.coder,bytes,p.profile)
         stage_frame(p.stage,.Chunk,address,stored,0,codec,len(bytes)) or_return
     }
     if len(p.stage.bytes)>=STAGE_BYTES {
@@ -697,12 +674,6 @@ object_read :: proc(o:^Object,offset:u64,buffer:[]u8) -> Error {
         }
     }
     return .None
-}
-
-// The chunk that holds the byte at offset, which need not be here.
-object_leaf :: proc(o:^Object,offset:u64) -> (Leaf,Error) {
-    if o.s==nil {return {},.Invalid_Argument}
-    return group_locate(object_source(o),o.address,0,offset)
 }
 
 // Fills buffer with the bytes of a group of the object from offset.

@@ -146,13 +146,14 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     team:=kai.random_id(kai.Team_Id)
     testing.expect_value(t,remote.team_create(&a,team,"studio","Studio"),kai.Error.None)
     testing.expect_value(t,remote.repo_create(&a,{owner=authority.team_owner(team),id={0=1},name="project"}),kai.Error.None)
-    bytes:=transmute([]u8)string("game")
-    digest:=store.address_of_bytes(bytes)
+    s,se:=store.open(fmt.tprintf("%s/publisher",sv.root))
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    defer store.close(&s)
     m:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=alice,created_at=1,
-        engine_version={0='1'},net_version=1,visibility=.Private,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
+        engine_version={0='1'},net_version=1,visibility=.Private}
+    online.release_sample(t,&s,&m,{{"a","game"}})
     testing.expect_value(t,online.release_manifest_sign(&m,&a.identity),kai.Error.None)
-    testing.expect_value(t,online.release_publish(&a,&m,{bytes}),kai.Error.None)
+    testing.expect_value(t,online.release_publish(&a,&s,&m),kai.Error.None)
     if !rig_pair(t,&a,&second,"Other") {return}
     expect_account_event(t,&a)
     _,private:=online.release_get(&second,m.game_id)
@@ -161,7 +162,7 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     testing.expect_value(t,denied,kai.Error.Unauthorized)
     m.release_id,m.visibility={0=3},.Public
     testing.expect_value(t,online.release_manifest_sign(&m,&second.identity),kai.Error.None)
-    testing.expect_value(t,online.release_publish(&second,&m,{bytes}),kai.Error.None)
+    testing.expect_value(t,online.release_publish(&second,&s,&m),kai.Error.None)
     testing.expect_value(t,remote.user_device_revoke(&a,second.identity.key),kai.Error.None)
     expect_account_event(t,&a)
     _,denied=online.release_get(&second,m.game_id)

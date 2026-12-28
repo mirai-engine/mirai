@@ -139,7 +139,7 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
         }
     }
     presigned:=strings.has_prefix(signature,"X-Amz-Algorithm=")
-    if length<0 || length>PACK_MAX {return}
+    if length<0 || length>2*PACK_TARGET {return}
     if presigned {
         // Signed again from what it says of itself, it must say the same.
         date:=mock_param(signature,"X-Amz-Date=")
@@ -161,30 +161,7 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
     payload,found:=m.objects[key]
     status:=200
     extra:=""
-    if strings.has_prefix(target,"/bucket?") {
-        if !strings.contains(target,"list-type=2&prefix=") {return}
-        prefix:=target[strings.index(target,"prefix=")+7:]
-        page:="<ListBucketResult>"
-        skip:=0
-        if strings.contains(target,"continuation-token=") {
-            if !strings.contains(target,"continuation-token=x%2B%2F%3D&") {return}
-            skip=1
-        }
-        more:=false
-        count:=0
-        for name,bytes in m.objects {
-            if !strings.has_prefix(s3_escape(name),prefix) {continue}
-            count+=1
-            if count<=skip {continue}
-            if skip==0 && count>1 {more=true;break}
-            page=fmt.tprintf("%s<Contents><Key>%s</Key><Size>%d</Size>"+
-                "<LastModified>2024-01-01T00:00:00.000Z</LastModified></Contents>",
-                page,name,len(bytes))
-        }
-        if more {page=fmt.tprintf("%s<NextContinuationToken>x+/=</NextContinuationToken>",page)}
-        payload=transmute([]u8)fmt.tprintf("%s<IsTruncated>%t</IsTruncated></ListBucketResult>",
-                                          page,more)
-    } else if key=="retry" && m.retries<2 {
+    if key=="retry" && m.retries<2 {
         status=m.retries==0?429:503
         m.retries+=1
     } else if key=="denied" {status=403}
@@ -250,4 +227,63 @@ s3_curl_stream :: proc(t:^testing.T) {
         if method=="GET" {testing.expect(t,string(buf[:])==source[2:65538])}
         if method=="HEAD" {testing.expect_value(t,res.length,i64(len(source)))}
     }
+}
+
+// One request to a URL of loopback: its status and its body.
+@(private)
+url_request :: proc(method,url,headers:string,body:="") -> (code:int,answer:string) {
+    rest:=strings.trim_prefix(url,"http://")
+    host:=rest[:strings.index_byte(rest,'/')]
+    socket,e:=net.dial_tcp_from_hostname_and_port_string(host)
+    if e!=nil {return}
+    defer net.close(socket)
+    net.set_option(socket,.Receive_Timeout,5*time.Second)
+    request:=fmt.tprintf("%s %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n%s\r\n%s",
+                         method,rest[len(host):],host,len(body),headers,body)
+    if !http_send(socket,transmute([]u8)request) {return}
+    s:=S3_Stream{socket=socket,started=time.tick_now()}
+    buffer:=make([dynamic]u8,context.temp_allocator)
+    part:[4096]u8
+    for {
+        n:=s3_receive(&s,part[:])
+        if n==0 {break}
+        append(&buffer,..part[:n])
+    }
+    text:=string(buffer[:])
+    at:=strings.index(text,"\r\n\r\n")
+    if at<0 || len(text)<12 {return}
+    for c in text[9:12] {code=code*10+int(c-'0')}
+    return code,text[at+4:]
+}
+
+// A URL opens the range it was signed for and no other. A bucket that takes nothing
+// is known at once; what it answers for now is asked again, and what it denies is not.
+@(test)
+a_bucket_opens_what_was_signed :: proc(t:^testing.T) {
+    m:Mock_S3
+    if !testing.expect(t,mock_start(&m)) {return}
+    defer mock_stop(&m)
+    m.client.cfg.public_endpoint=m.client.cfg.endpoint
+    whole:=rig_noise(1000)
+    testing.expect_value(t,pack_upload(&m.client,"x/one",transmute([]u8)whole),kai.Error.None)
+    url,e:=s3_presign(&m.client,"x/one",100,50)
+    testing.expect_value(t,e,kai.Error.None)
+    code,body:=url_request("GET",url,"Range: bytes=100-149\r\n")
+    testing.expect(t,code==206 && body==whole[100:150])
+    for wrong in ([]string{"Range: bytes=100-150\r\n","Range: bytes=101-149\r\n",""}) {
+        code,_=url_request("GET",url,wrong)
+        testing.expectf(t,code==403,"a URL opened %q: %d",wrong,code)
+    }
+    for _ in 0..<2 {testing.expect_value(t,s3_ready(&m.client),kai.Error.None)}
+    sync.mutex_lock(&m.lock)
+    m.fail_put=true
+    sync.mutex_unlock(&m.lock)
+    other:=m.client
+    other.cfg.prefix="other"
+    testing.expect_value(t,s3_ready(&other),kai.Error.Unauthorized)
+    for name,i in ([]string{"retry","denied"}) {
+        _,re:=s3_request(&m.client,"HEAD",name)
+        testing.expect_value(t,re,i==0?kai.Error.Missing:kai.Error.Unauthorized)
+    }
+    testing.expect_value(t,m.retries,2)
 }

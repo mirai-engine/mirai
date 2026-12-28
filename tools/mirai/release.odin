@@ -8,7 +8,6 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "core:thread"
 import "core:time"
 import "mirai:cook/build"
 import ka "mirai:cook/kai"
@@ -354,8 +353,11 @@ release_build_stamp :: proc(inputs,play:string,optimized:bool,targets:Game_Targe
     return fmt.tprintf("%s %t %v %s",inputs,optimized,targets,play)
 }
 
-// A package that was made and not published, as the next try reads it.
-Release_Package :: struct {entry,digest,tree:string,size:i64,optimized:bool}
+// What a system of a game was packed as: the folder of Kai at tree, in the machine's
+// store. The next try to publish reads those that were made and not published.
+Release_Package :: struct {entry,tree:string,size:i64,optimized:bool}
+Release_Packages :: [online.Release_Target]Release_Package
+Release_Kept :: struct {made:string,packages:Release_Packages}
 
 // Connects as the account that publishes. why also when size bytes of the game do not fit in it.
 release_publisher :: proc(l:^remote.Session,server:string,identity:kai.Identity,
@@ -401,92 +403,55 @@ release_foreseen :: proc(l:^remote.Session,server,name:string,game:online.Game_I
     return fmt.tprintf("Cannot check current release: %s %s",kai.error_text(e),l.why)
 }
 
-// Packs the folder of each platform into dir, all at once, and checks that what it
-// holds is a build of the project.
-release_pack :: proc(folders:[online.Release_Target]string,dir:string,state:^Release_State,inputs:string,
-                     archives:^[online.Release_Target]string,packages:^[online.Release_Target]Release_Package) -> string {
-    Job :: struct {folder,archive,play,why:string,windows:bool,info:build.Release_Pack_Info,error:build.Release_Pack_Error,worker:^thread.Thread}
-    jobs:[online.Release_Target]Job
-    run :: proc(j:^Job) {
-        j.info,j.error=build.release_pack_dir(j.folder,j.archive,allocator=runtime.heap_allocator(),play=j.play,windows=j.windows)
-    }
-    labels:=online.RELEASE_TARGETS
+// Puts the folder of each platform in s, one after the other so what they share is
+// compressed once, and checks that what it holds is a build of the project.
+release_pack :: proc(s:^store.Store,folders:[online.Release_Target]string,state:^Release_State,inputs:string,packages:^Release_Packages) -> string {
     for folder,target in folders {
         if folder=="" {continue}
-        j:=&jobs[target]
-        j^={folder=folder,play=state.play,windows=target==.Windows_X86_64,
-            archive=project.path(dir,fmt.tprintf("%s.mrel",labels[target]),allocator=context.temp_allocator)}
-        j.worker=thread.create_and_start_with_poly_data(j,run)
-        if j.worker==nil {run(j)}
-    }
-    for &j in jobs {
-        if j.worker!=nil {thread.join(j.worker);thread.destroy(j.worker)}
-    }
-    defer for &j in jobs {delete(j.info.entry_path,runtime.heap_allocator())}
-    for &j,target in jobs {
-        if j.folder=="" {continue}
-        if j.error!=.None {return fmt.tprintf("Check %v shipped files and executable: %v",target,j.error)}
+        info,e:=build.release_pack_dir(s,folder,allocator=context.temp_allocator,play=state.play,windows=target==.Windows_X86_64)
+        if e!=.None {return fmt.tprintf("Check %v shipped files and executable: %v",target,e)}
         optimized:bool
-        if why:=build.game_archive_check(j.archive,j.info.tree,j.info.entry_path,
-            state.game_id,inputs,target,&optimized);why!="" {return fmt.tprintf("%v: %s",target,why)}
-        if j.info.archive_bytes>online.RELEASE_BYTES_MAX {return "Game archive exceeds the release limit"}
-        archives[target]=j.archive
-        packages[target]={strings.clone(j.info.entry_path,context.temp_allocator),
-                          release_hex(j.info.digest[:]),release_hex(j.info.tree[:]),j.info.archive_bytes,optimized}
+        if why:=build.game_tree_check(s,info.tree,info.entry_path,state.game_id,inputs,target,&optimized);why!="" {return fmt.tprintf("%v: %s",target,why)}
+        packages[target]={info.entry_path,release_hex(info.tree[:]),info.stored,optimized}
     }
     return ""
 }
 
-// The packages of an earlier try, when they were made of the same.
-release_packages_read :: proc(dir,made:string,targets:Game_Targets,archives:^[online.Release_Target]string,
-                              packages:^[online.Release_Target]Release_Package) -> bool {
-    a:=context.temp_allocator
-    held,e:=os.read_entire_file(project.path(dir,"inputs",allocator=a),a)
-    if e!=nil || string(held)!=made {return false}
-    labels:=online.RELEASE_TARGETS
-    for target in targets {
-        path:=project.path(dir,fmt.tprintf("%s.mrel",labels[target]),allocator=a)
-        text,te:=os.read_entire_file(project.path(dir,fmt.tprintf("%s.json",labels[target]),allocator=a),a)
-        info,ie:=os.lstat(path,a)
-        if te!=nil || ie!=nil || json.unmarshal(text,&packages[target],allocator=a)!=nil ||
-           info.size!=packages[target].size {return false}
-        archives[target]=path
+// The packages of an earlier try, when they were made of the same and the store has them still.
+release_packages_read :: proc(s:^store.Store,path,made:string,targets:Game_Targets,packages:^Release_Packages) -> bool {
+    text,e:=os.read_entire_file(path,context.temp_allocator)
+    kept:Release_Kept
+    if e!=nil || json.unmarshal(text,&kept,allocator=context.temp_allocator)!=nil || kept.made!=made {return false}
+    for x,target in kept.packages {
+        if (x.tree!="")!=(target in targets) {return false}
+        if _,ok:=release_weigh(s,{x.tree});x.tree!="" && !ok {return false}
     }
+    packages^=kept.packages
     return true
 }
 
-// Written last, what they were made of says that they are whole.
-release_packages_write :: proc(dir,made:string,targets:Game_Targets,packages:^[online.Release_Target]Release_Package) -> bool {
-    a:=context.temp_allocator
-    labels:=online.RELEASE_TARGETS
-    for target in targets {
-        text,e:=json.marshal(packages[target],allocator=a)
-        if e!=nil || serial.file_write_atomic(project.path(dir,fmt.tprintf("%s.json",labels[target]),allocator=a),text)!=.None {return false}
-    }
-    return serial.file_write_atomic(project.path(dir,"inputs",allocator=a),transmute([]u8)made)==.None
+release_packages_write :: proc(path,made:string,packages:^Release_Packages) -> bool {
+    text,e:=json.marshal(Release_Kept{made,packages^},allocator=context.temp_allocator)
+    return e==nil && serial.file_write_atomic(path,text)==.None
 }
 
-release_weigh_file :: proc(seen:^map[store.Hash]struct{},path:string) -> (bytes:i64,ok:bool) {
-    f,fe:=os.open(path)
-    if fe!=nil {return}
-    defer os.close(f)
-    size,se:=os.file_size(f)
-    head:[size_of(online.Release_Header)]u8
-    if se!=nil || size<size_of(head) {return}
-    if n,_:=os.read_at(f,head[:],0);n!=len(head) {return}
-    tree,table,le:=online.release_layout(head[:],size)
-    if le!=.None {return}
-    ends:=make([]u8,int(tree+table))
-    defer delete(ends)
-    if n,_:=os.read_at(f,ends[:tree],0);n!=int(tree) {return}
-    if n,_:=os.read_at(f,ends[tree:],size-table);n!=int(table) {return}
-    weight,e:=online.release_weigh(seen,ends[:tree],ends[tree:],size)
-    return weight,e==.None
+// What the folders at trees take together, each chunk once, as the server keeps them.
+release_weigh :: proc(s:^store.Store,trees:[]string) -> (bytes:i64,ok:bool) {
+    seen:=make(map[store.Hash]struct{},context.temp_allocator)
+    for text in trees {
+        if text=="" {continue}
+        tree:store.Hash
+        if !kai.hex_parse(text,tree[:]) {return 0,false}
+        added,e:=build.release_weigh(s,tree,&seen)
+        if e!=.None {return 0,false}
+        bytes+=added
+    }
+    return bytes,true
 }
 
 release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,identity:kai.Identity,
                              p:Release_Options,state:^Release_State,
-                             native:online.Release_Target,s:^store.Store=nil) -> string {
+                             native:online.Release_Target,s:^store.Store) -> string {
     a:=context.temp_allocator
     if os.make_directory_all(scratch)!=nil {return "Cannot create .mirai"}
     stage,e:=os.make_directory_temp(scratch,"release-*",a)
@@ -494,12 +459,10 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
     defer os.remove_all(stage)
     shipped:=p.shipped
     snapshot:kai.Snapshot_Index
-    machine:=""
     versioned:=ka.project_exists(owner)
     if versioned {
         if why:=release_check_kai(s,owner,index_out=&snapshot);why!="" {return why}
     }
-    if s!=nil {machine=s.root}
     // Metadata can survive an in-place edit. Hash every source before the long build so stale
     // cache rows are refreshed, then again before contacting the hub to catch edits made meanwhile.
     checked:kai.Stat_Index
@@ -520,10 +483,9 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
     service,key,valid:=build.release_play_endpoint(state.server,p.play_service)
     if !valid {return "Invalid Play endpoint"}
     state.play=fmt.tprintf("%s\n\n%s#%s\n",state.game_id,service,release_hex(key[:]))
-    archives:[online.Release_Target]string
-    packages:[online.Release_Target]Release_Package
+    packages:Release_Packages
     // What was packed and could not be published is what the next try publishes.
-    kept:=project.path(scratch,"release_build",allocator=a)
+    kept:=project.path(scratch,"release_build.json",allocator=a)
     if built:=shipped=="";built {
         {
             // Hear before the long build of what would end it.
@@ -540,22 +502,20 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
             if why!="" {return why}
         }
         made:=release_build_stamp(inputs,state.play,optimized_build,targets)
-        if !release_packages_read(kept,made,targets,&archives,&packages) {
-            if os.exists(kept) && os.remove_all(kept)!=nil {return "Cannot clear .mirai/release_build"}
-            if os.make_directory_all(kept)!=nil {return "Cannot create .mirai/release_build"}
-            shipped=project.path(kept,"ship",allocator=a)
+        if !release_packages_read(s,kept,made,targets,&packages) {
+            shipped=project.path(stage,"ship",allocator=a)
             tool:=project.path(root,"bin","mirai"+project.EXECUTABLE_SUFFIX,allocator=a)
-            args,n:=release_build_args(tool,owner,shipped,optimized_build,selection,machine)
+            args,n:=release_build_args(tool,owner,shipped,optimized_build,selection,s.root)
             result,out,err,failed:=subprocess.exec({command=args[:n]},a)
             if failed!=nil || result.exit_code!=0 {
                 return fmt.tprintf("Game build failed: %v %s %s",failed,string(out),string(err))
             }
             for target in targets {folders[target]=game_folder(shipped,targets,target)}
-            if why:=release_pack(folders,kept,state,inputs,&archives,&packages);why!="" {return why}
+            if why:=release_pack(s,folders,state,inputs,&packages);why!="" {return why}
             os.remove_all(shipped)
-            if !release_packages_write(kept,made,targets,&packages) {return "Cannot write .mirai/release_build"}
+            if !release_packages_write(kept,made,&packages) {return "Cannot write .mirai/release_build.json"}
         }
-    } else if why:=release_pack(folders,stage,state,inputs,&archives,&packages);why!="" {return why}
+    } else if why:=release_pack(s,folders,state,inputs,&packages);why!="" {return why}
     m:=online.Release_Manifest{game_id=game,created_at=i64le(time.to_unix_nanoseconds(time.now())/1e9),
         visibility=public?.Public:.Private,net_version=RELEASE_NET_VERSION}
     crypto.rand_bytes(m.release_id[:])
@@ -563,12 +523,11 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
     state.last_release_id=release_hex(m.release_id[:])
     state.sources={}
     for x,target in packages {
-        if archives[target]=="" {continue}
+        if x.tree=="" {continue}
         i:=int(m.artifact_count)
         item:=&m.artifacts[i]
         item.target,item.size=target,i64le(x.size)
-        if len(x.entry)>=len(item.entry) || !kai.hex_parse(x.digest,item.digest[:]) ||
-           !kai.hex_parse(x.tree,item.tree[:]) {return "Invalid game package"}
+        if len(x.entry)>=len(item.entry) || !kai.hex_parse(x.tree,item.tree[:]) {return "Invalid game package"}
         base.text_set(item.entry[:],x.entry)
         item.revision=release_revision(inputs,x.optimized)
         if i>0 && item.revision!=m.artifacts[0].revision {
@@ -591,18 +550,14 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
     publisher,refused:=release_publisher(&l,state.server,identity,game,1)
     if refused!="" {return refused}
     m.publisher=publisher
-    if why:=release_publish_prepare(&l,state.server,&m,p,&archives);why!="" {return why}
-    // What the packages share counts once, as the server keeps it.
-    size:=i64(1)
-    seen:=make(map[store.Hash]struct{},a)
+    if why:=release_publish_prepare(&l,state.server,&m,p);why!="" {return why}
+    trees:[online.Release_Target]string
+    for x,target in packages {trees[target]=x.tree}
+    size,weighed:=release_weigh(s,slice.enumerated_array(&trees))
+    if !weighed {return "Cannot read the game back from the store. Publish again"}
     parts:=make([]string,int(m.artifact_count),a)
     labels:=online.RELEASE_TARGETS
     for &item,i in m.artifacts[:m.artifact_count] {
-        if archives[item.target]!="" {
-            added,ok:=release_weigh_file(&seen,archives[item.target])
-            if !ok {return "Cannot read a package back from .mirai"}
-            size+=added
-        }
         parts[i]=fmt.tprintf("%s %s",labels[item.target],base.bytes_text(i64(item.size)))
     }
     if why:=release_fits(&l,game,size);why!="" {
@@ -616,13 +571,11 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
     state.last_inputs_digest=inputs
     stamp:=project.path(scratch,fmt.tprintf("release-%s.json",state.last_release_id),allocator=a)
     if !release_save(stamp,state^) {return "Cannot save release inputs in .mirai"}
-    paths:[len(m.artifacts)]string
-    for &item,i in m.artifacts[:m.artifact_count] {paths[i]=archives[item.target]}
-    if err:=online.release_publish_file(&l,&m,paths[:m.artifact_count]);err!=.None {
+    if err:=online.release_publish(&l,s,&m);err!=.None {
         os.remove(stamp)
         return fmt.tprintf("Publish failed: %s %s",kai.error_text(err),l.why)
     }
-    os.remove_all(kept)
+    os.remove(kept)
     return ""
 }
 
@@ -671,7 +624,7 @@ release_name_free :: proc(server:string,names:[]string,game:online.Game_Id,publi
 }
 
 release_publish_prepare :: proc(l:^remote.Session,server:string,m:^online.Release_Manifest,
-    p:Release_Options,archives:^[online.Release_Target]string) -> string {
+    p:Release_Options) -> string {
     // A complete replacement can advance a channel whose previous manifest is obsolete.
     head,e:=online.release_get(l,m.game_id)
     if e==.Version {
@@ -688,10 +641,7 @@ release_publish_prepare :: proc(l:^remote.Session,server:string,m:^online.Releas
     for &item in head.artifacts[:head.artifact_count] {
         i:=0
         for i<int(m.artifact_count) && m.artifacts[i].target<item.target {i+=1}
-        if i<int(m.artifact_count) && m.artifacts[i].target==item.target {
-            if m.artifacts[i]==item {archives[item.target]=""}
-            continue
-        }
+        if i<int(m.artifact_count) && m.artifacts[i].target==item.target {continue}
         if p.drop_targets {continue}
         if head.net_version!=m.net_version || head.engine_version!=m.engine_version ||
            item.revision!=m.artifacts[0].revision {

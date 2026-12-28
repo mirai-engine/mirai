@@ -3,7 +3,6 @@ package build
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:sync"
 import ka "mirai:cook/kai"
@@ -15,7 +14,6 @@ import wire "mirai:net"
 import "mirai:online"
 import "mirai:project"
 import "mirai:std/base"
-import "mirai:std/blake3"
 import "mirai:std/subprocess"
 import "mirai:store"
 
@@ -130,12 +128,6 @@ PLAY_SOURCE :: "mirai.play.source"
 release_installed :: proc(dir:string,m:^online.Release_Manifest,item:^online.Release_Artifact,
                           fresh:bool) -> bool {
     a:=context.temp_allocator
-    p:Release_Plan
-    defer release_plan_destroy(&p)
-    te:os.Error
-    if p.tree,te=os.read_entire_file(project.path(dir,INSTALL_TREE,allocator=a),context.allocator);te!=nil {return false}
-    if blake3.hash(p.tree)!=blake3.Hash(item.tree) || release_plan_tree(&p,max(i64),max(int))!=.None ||
-       p.files[p.entry].path!=base.text_get(item.entry[:]) {return false}
     play:=project.path(dir,"mirai.play",allocator=a)
     source:=project.path(dir,PLAY_SOURCE,allocator=a)
     if fresh {
@@ -156,7 +148,10 @@ release_installed :: proc(dir:string,m:^online.Release_Manifest,item:^online.Rel
     meta:=fmt.tprintf("%s\n%s\n%s",game,ka.hex(m.release_id[:]),rest)
     if fresh && os.write_entire_file(play,meta)!=nil {return false}
     if read(play)!=meta {return false}
-    return release_tree_holds(&p,dir,template,item.target==.Windows_X86_64)
+    files,_,error:=release_files(nil,dir,base.text_get(item.entry[:]),template,item.target==.Windows_X86_64,installed=true)
+    if error!=.None {return false}
+    tree,e:=kai.tree_build(nil,files)
+    return e==.None && tree==item.tree
 }
 
 // The launcher and CLI verify the same immutable files on every launch.
@@ -254,115 +249,30 @@ release_install :: proc(l:^remote.Session,m:^online.Release_Manifest,install_roo
     return r,""
 }
 
-@(private)
-Release_Remote :: struct {l:^remote.Session,m:^online.Release_Manifest,a:^online.Release_Artifact}
-
-@(private)
-release_remote_read :: proc(data:rawptr,offset:i64,out:[]u8) -> bool {
-    r:=(^Release_Remote)(data)
-    return online.release_read(r.l,r.m,r.a,offset,out)==.None
-}
-
-// The ranges of an archive fetched into file, each {offset, size, where file holds it}.
-@(private)
-Release_Fetched :: struct {file:^os.File,ranges:[dynamic][3]i64}
-
-@(private)
-release_fetched_read :: proc(data:rawptr,offset:i64,out:[]u8) -> bool {
-    f:=(^Release_Fetched)(data)
-    at,held:=release_fetched_at(f,offset,i64(len(out)))
-    if !held {return false}
-    n,e:=os.read_at(f.file,out,at)
-    return e==nil && n==len(out)
-}
-
-// Where the file holds a range of the archive.
-@(private)
-release_fetched_at :: proc(f:^Release_Fetched,offset,size:i64) -> (at:i64,held:bool) {
-    lo,hi:=0,len(f.ranges)
-    for lo<hi {
-        mid:=(lo+hi)/2
-        if f.ranges[mid][0]<=offset {lo=mid+1} else {hi=mid}
-    }
-    if lo==0 {return}
-    r:=f.ranges[lo-1]
-    return r[2]+offset-r[0],offset+size<=r[0]+r[1]
-}
-
-// A gap of frames already held that a download reads through rather than asking again.
-@(private) RELEASE_FETCH_SLACK :: 64<<10
-
-// Downloads the tree, then only the frames no installed copy of the game holds, and rebuilds
-// the files into fresh. Every chunk is checked against the signed tree.
+// Brings what names the files of a release, then only the chunks no installed copy of
+// the game holds, and rebuilds the files into fresh.
 @(private)
 release_fetch :: proc(l:^remote.Session,m:^online.Release_Manifest,item:^online.Release_Artifact,
                       copies:[]string,stage,fresh:string,transfer:^Release_Transfer) -> string {
-    a:=context.temp_allocator
-    rr:=Release_Remote{l,m,item}
-    p,pe:=release_plan({&rr,release_remote_read,i64(item.size)},blake3.Hash(item.tree),
-                       online.RELEASE_BYTES_MAX,1000000)
-    if pe!=.None {
+    failed :: proc(l:^remote.Session,e:Release_Pack_Error) -> string {
         if l.cancel!=nil && sync.atomic_load(l.cancel) {return "Cancelled"}
-        return fmt.tprintf("Cannot install game: %v",pe)
+        return fmt.tprintf("Cannot install game: %v",e)
     }
-    defer release_plan_destroy(&p)
-    local:=make(map[store.Hash]Release_Local,len(p.frames),a)
-    for frame in p.frames {local[frame.address]={}}
-    release_local_index(copies,&local)
-    spans:=make([dynamic][2]i64,0,len(p.frames),a)
-    for frame in p.frames {
-        if local[frame.address].path=="" {append(&spans,[2]i64{frame.offset,i64(frame.stored)})}
+    s,se:=store.open(project.path(stage,"store",allocator=context.temp_allocator))
+    if se!=.None {return "Cannot stage the game's files"}
+    defer store.close(&s)
+    if e:=online.release_get_chunks(l,&s,m,item.target,nil);e!=.None {return kai.error_text(e)}
+    p,pe:=release_plan(&s,item.tree,base.text_get(item.entry[:]),copies)
+    if pe!=.None {return failed(l,pe)}
+    if free,known:=base.disk_free(stage);known && free<p.bytes+p.missing_bytes {
+        return fmt.tprintf("The disk has %s free and the game needs %s to install.",base.bytes_text(free),
+                           base.bytes_text(p.bytes+p.missing_bytes))
     }
-    // What is asked of the server at once. The bucket gives the frames alone.
-    reads:=make([dynamic]kai.Span_Read,a)
-    if kai.reads_merge(spans[:],RELEASE_FETCH_SLACK,kai.FRAME_FILL,&reads)!=.None {return "Invalid game archive"}
-    needed:i64
-    for r in reads {needed+=r.size}
-    for f in p.files {needed+=i64(f.record.size)}
-    if free,known:=base.disk_free(stage);known && free<needed {
-        return fmt.tprintf("The disk has %s free and the game needs %s to install.",base.bytes_text(free),base.bytes_text(needed))
+    if transfer!=nil {sync.atomic_store(&transfer.size,p.missing_bytes)}
+    if len(p.missing)>0 {
+        if e:=online.release_get_chunks(l,&s,m,item.target,p.missing[:]);e!=.None {return kai.error_text(e)}
     }
-    if transfer!=nil {
-        planned:=i64(len(p.tree)+len(p.frames)*size_of(online.Release_Frame))
-        for r in reads {planned+=r.size}
-        sync.atomic_store(&transfer.size,planned)
-    }
-    file,e:=os.open(project.path(stage,"fetched",allocator=a),{.Read,.Write,.Create,.Excl},
-                    {.Read_User,.Write_User})
-    if e!=nil {return "Cannot stage game archive"}
-    defer os.close(file)
-    fetched:=Release_Fetched{file=file,ranges=make([dynamic][3]i64,0,len(reads),a)}
-    at:i64
-    for r in reads {
-        append(&fetched.ranges,[3]i64{r.offset,r.size,at})
-        at+=r.size
-    }
-    Direct :: struct {fetched:^Release_Fetched,spans:[][2]i64,done:[]bool}
-    direct:=Direct{&fetched,spans[:],make([]bool,len(spans),a)}
-    err:=online.release_read_direct(l,m,item,spans[:],&direct,proc(data:rawptr,offset:i64,bytes:[]u8) -> bool {
-        d:=(^Direct)(data)
-        i,found:=slice.binary_search_by(d.spans,offset,proc(span:[2]i64,offset:i64) -> slice.Ordering {return slice.cmp(span[0],offset)})
-        if !found || d.spans[i][1]!=i64(len(bytes)) {return false}
-        place,held:=release_fetched_at(d.fetched,offset,i64(len(bytes)))
-        if !held {return false}
-        n,we:=os.write_at(d.fetched.file,bytes,place)
-        d.done[i]=we==nil && n==len(bytes)
-        return d.done[i]
-    })
-    if err!=.None {return kai.error_text(err)}
-    buffer:=make([]u8,kai.FRAME_FILL,a)
-    for r,i in reads {
-        whole:=true
-        for done in direct.done[r.first:][:r.count] {whole&&=done}
-        if whole {continue}
-        piece:=buffer[:r.size]
-        if re:=online.release_read(l,m,item,r.offset,piece);re!=.None {return kai.error_text(re)}
-        if n,we:=os.write_at(file,piece,fetched.ranges[i][2]);we!=nil || n!=len(piece) {return "Cannot stage game archive"}
-    }
-    if ue:=release_unpack(&p,{&fetched,release_fetched_read,i64(item.size)},&local,fresh);ue!=.None {
-        return fmt.tprintf("Cannot install game: %v",ue)
-    }
-    if os.write_entire_file(project.path(fresh,INSTALL_TREE,allocator=a),p.tree)!=nil {return "Cannot stage game archive"}
+    if e:=release_rebuild(&s,&p,fresh);e!=.None {return failed(l,e)}
     return ""
 }
 

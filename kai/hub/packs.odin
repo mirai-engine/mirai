@@ -1,60 +1,31 @@
 package hub
 
 import "core:fmt"
-import "core:mem"
 import "core:os"
-import "core:strings"
+import "core:slice"
+import "core:sync"
 import "mirai:kai"
 import "mirai:std/blake3"
 import "mirai:store"
 
-Pack_Kind :: enum u8 {Meta,Data,Release}
-Pack_Chunk :: struct {hash:store.Hash,bytes:[]u8}
-Pack_Entry :: struct {hash:store.Hash,offset:i64,size:int}
-Pack_Location :: struct {pack:store.Hash,entry:Pack_Entry}
-Pack_Index :: map[store.Hash]Pack_Location
+// A pack is an object of the server's bucket: frames of chunks one after the
+// other and nothing else, named by the BLAKE3 of all of it. What each holds is
+// written on the server's disk (Pool), so a pack alone tells nothing.
 
-PACK_TARGET :: 48<<20
-PACK_MAX :: 64<<20
-PACK_HEADER :: 8
-PACK_ENTRY :: 44
-// MPAK, version u16, kind u8, reserved u8, count u32, offset and size u64,
-// trailer BLAKE3, then the BLAKE3 of all preceding bytes (the object name).
-PACK_FOOTER :: 92
+PACK_TARGET :: 48<<20 // bytes a pack is closed at
+PACK_LEAST :: 8<<20   // fewer wait on the disk for more to go with
 
-pack_prefix :: proc(c:^S3_Client,repo:kai.Repo_Id,kind:Pack_Kind) -> string {
-    if kind==.Release {return fmt.tprintf("%s/releases/",c.cfg.prefix)}
-    if repo=={} {return ""}
-    return fmt.tprintf("%s/repos/%s/%s/",c.cfg.prefix,id_text(repo),
-                       kind==.Meta?"meta":"data")
+// A chunk of a pack, as the disk keeps it too.
+Pack_Entry :: struct #packed {
+    hash:store.Hash,
+    offset,stored,raw:u32le, // of its frame in the pack, and its bytes decoded
+    codec:u8,
 }
+Pack_Location :: struct {pack:store.Hash,using entry:Pack_Entry}
 
 @(private)
-pack_space :: proc(c:^S3_Client,prefix:string) -> (kind:Pack_Kind,error:kai.Error) {
-    rest:=strings.trim_prefix(prefix,fmt.tprintf("%s/",c.cfg.prefix))
-    space,_:=strings.split_iterator(&rest,"/")
-    owner,_:=strings.split_iterator(&rest,"/")
-    repo:kai.Repo_Id
-    if space=="releases" {
-        kind=.Release
-    } else {
-        if space!="repos" || !kai.hex_parse(owner,repo[:]) || repo=={} {return {},.Invalid_Argument}
-        kind=rest=="meta/"?.Meta:.Data
-    }
-    if prefix!=pack_prefix(c,repo,kind) {return {},.Invalid_Argument}
-    return
-}
-
-pack_key :: proc(prefix:string,digest:store.Hash) -> string {
-    return fmt.tprintf("%s%s.mpak",prefix,id_text(digest))
-}
-
-@(private)
-pack_header :: proc(w:^kai.Writer,kind:Pack_Kind) {
-    kai.write_string(w,"MPAK")
-    kai.write_value(w,u16le(1))
-    kai.write_value(w,kind)
-    kai.write_value(w,u8(0))
+pack_key :: proc(c:^S3_Client,digest:store.Hash) -> string {
+    return fmt.tprintf("%s/content/%s.pack",c.cfg.prefix,id_text(digest))
 }
 
 @(private)
@@ -72,207 +43,125 @@ pack_upload :: proc(c:^S3_Client,key:string,data:[]u8) -> kai.Error {
     return .None
 }
 
-// The records keep the order of chunks, so what follows in a file does in the
-// pack and is read at once. No chunk is given twice.
-pack_seal :: proc(c:^S3_Client,prefix:string,kind:Pack_Kind,chunks:[]Pack_Chunk,
-                  allocator:=context.temp_allocator) ->
-    (digest:store.Hash,entries:[]Pack_Entry,error:kai.Error) {
-    space:=pack_space(c,prefix) or_return
-    if kind!=space || len(chunks)==0 {return {},nil,.Invalid_Argument}
-    size:=PACK_HEADER+PACK_FOOTER
-    for chunk in chunks {
-        if len(chunk.bytes)==0 {return {},nil,.Invalid_Argument}
-        if len(chunk.bytes)>PACK_MAX-size-36-PACK_ENTRY {return {},nil,.Too_Large}
-        size+=36+len(chunk.bytes)+PACK_ENTRY
-        if store.Hash(blake3.hash(chunk.bytes))!=chunk.hash {return {},nil,.Corrupt}
-    }
-    buf,be:=make([dynamic]u8,0,size,context.allocator)
-    if be!=nil {return {},nil,.Out_Of_Memory}
-    defer delete(buf)
-    w:=kai.Writer{data=buf}
-    pack_header(&w,kind)
-    index,ie:=make([]Pack_Entry,len(chunks),allocator)
-    if ie!=nil {return {},nil,.Out_Of_Memory}
-    defer if error!=.None {delete(index,allocator)}
-    for chunk,i in chunks {
-        kai.write_value(&w,chunk.hash)
-        kai.write_value(&w,u32le(len(chunk.bytes)))
-        index[i]={chunk.hash,i64(len(w.data)),len(chunk.bytes)}
-        kai.write_bytes(&w,chunk.bytes)
-    }
-    start:=len(w.data)
-    for entry in index {
-        kai.write_value(&w,entry.hash)
-        kai.write_value(&w,u64le(entry.offset))
-        kai.write_value(&w,u32le(entry.size))
-    }
-    trailer:=blake3.hash(w.data[start:])
-    pack_header(&w,kind)
-    kai.write_value(&w,u32le(len(index)))
-    kai.write_value(&w,u64le(start))
-    kai.write_value(&w,u64le(len(index)*PACK_ENTRY))
-    kai.write_value(&w,trailer)
-    digest=store.Hash(blake3.hash(w.data[:]))
-    kai.write_value(&w,digest)
-    if w.failed || len(w.data)!=size {return {},nil,.Out_Of_Memory}
-    pack_upload(c,pack_key(prefix,digest),w.data[:]) or_return
-    return digest,index,.None
-}
-
-// A short final pack is sealed before the caller acknowledges a durable write.
-pack_write :: proc(c:^S3_Client,prefix:string,kind:Pack_Kind,chunks:[]Pack_Chunk,
-                   target:=PACK_TARGET) -> kai.Error {
-    if target<=PACK_HEADER+PACK_FOOTER || target>PACK_MAX {return .Invalid_Argument}
-    for first:=0;first<len(chunks); {
-        end:=first
-        size:=PACK_HEADER+PACK_FOOTER
-        for end<len(chunks) {
-            n:=len(chunks[end].bytes)
-            if n>PACK_MAX {return .Too_Large}
-            size+=36+n+PACK_ENTRY
-            if size>target && end>first {break}
-            end+=1
-        }
-        _,entries:=pack_seal(c,prefix,kind,chunks[first:end],context.allocator) or_return
-        delete(entries)
-        first=end
-    }
-    return .None
-}
-
-pack_read_chunk :: proc(c:^S3_Client,key:string,entry:Pack_Entry,out:[]u8) -> kai.Error {
-    if entry.size<=0 || entry.size!=len(out) || entry.offset<PACK_HEADER+36 ||
-       entry.offset>PACK_MAX-i64(entry.size)-PACK_FOOTER {return .Invalid_Argument}
-    _=s3_request(c,"GET",key,entry.offset,out) or_return
-    return store.Hash(blake3.hash(out))==entry.hash?.None:.Corrupt
+// Frames on their way to one pack, and the packs that go once it is there.
+@(private)
+Pack_Batch :: struct {
+    bytes:[dynamic]u8,
+    entries:[dynamic]Pack_Entry,
+    replaced:[dynamic]store.Hash,
 }
 
 @(private)
-pack_trailer :: proc(c:^S3_Client,prefix:string,kind:Pack_Kind,item:S3_Item) ->
-    (digest:store.Hash,entries:[]Pack_Entry,error:kai.Error) {
-    name:=strings.trim_suffix(strings.trim_prefix(item.key,prefix),".mpak")
-    if !kai.hex_parse(name,digest[:]) || pack_key(prefix,digest)!=item.key ||
-       item.size<PACK_HEADER+PACK_FOOTER || item.size>PACK_MAX {return {},nil,.Corrupt}
-    footer:[PACK_FOOTER]u8
-    _=s3_request(c,"GET",item.key,item.size-PACK_FOOTER,footer[:]) or_return
-    r:=kai.Reader{data=footer[:]}
-    if string(kai.read_bytes(&r,4))!="MPAK" {return {},nil,.Corrupt}
-    if kai.read_value(&r,u16le)!=1 {return {},nil,.Version}
-    if kai.read_value(&r,u8)!=u8(kind) || kai.read_value(&r,u8)!=0 {return {},nil,.Corrupt}
-    count:=int(kai.read_value(&r,u32le))
-    start:=i64(kai.read_value(&r,u64le))
-    size:=int(kai.read_value(&r,u64le))
-    checksum:=kai.read_value(&r,blake3.Hash)
-    if kai.read_value(&r,store.Hash)!=digest || r.short || count==0 ||
-       size!=count*PACK_ENTRY || start<PACK_HEADER || start!=item.size-PACK_FOOTER-i64(size) {
-        return {},nil,.Corrupt
-    }
-    trailer,e:=make([]u8,size,context.allocator)
-    if e!=nil {return {},nil,.Out_Of_Memory}
-    defer delete(trailer)
-    _=s3_request(c,"GET",item.key,start,trailer) or_return
-    if blake3.hash(trailer)!=checksum {return {},nil,.Corrupt}
-    index,ie:=make([]Pack_Entry,count,context.allocator)
-    if ie!=nil {return {},nil,.Out_Of_Memory}
-    defer if error!=.None {delete(index)}
-    r={data=trailer}
-    at:i64=PACK_HEADER
-    for &entry in index {
-        entry.hash=kai.read_value(&r,store.Hash)
-        entry.offset=i64(kai.read_value(&r,u64le))
-        entry.size=int(kai.read_value(&r,u32le))
-        if entry.offset!=at+36 || entry.size==0 {return {},nil,.Corrupt}
-        at=entry.offset+i64(entry.size)
-    }
-    if at!=start || r.short {return {},nil,.Corrupt}
-    return digest,index,.None
+pack_batch_destroy :: proc(b:^Pack_Batch) {
+    delete(b.bytes)
+    delete(b.entries)
+    delete(b.replaced)
 }
 
-pack_rebuild_index :: proc(c:^S3_Client,prefix:string,allocator:=context.allocator) ->
-    (index:Pack_Index,error:kai.Error) {
-    kind:=pack_space(c,prefix) or_return
-    items:=s3_list(c,prefix,".mpak") or_return
-    rebuilt:=make(Pack_Index,allocator)
-    defer if error!=.None {delete(rebuilt)}
-    for item in items {
-        digest,entries:=pack_trailer(c,prefix,kind,item) or_return
-        defer delete(entries)
-        for entry in entries {
-            if _,me:=map_insert(&rebuilt,entry.hash,Pack_Location{digest,entry});me!=nil {
-                return nil,.Out_Of_Memory
-            }
-        }
-    }
-    return rebuilt,.None
+@(private)
+pack_batch_add :: proc(p:^Pool,b:^Pack_Batch,hash:store.Hash,codec:u8,stored:[]u8,raw:int) -> kai.Error {
+    if len(b.bytes)+len(stored)>PACK_TARGET {pack_batch_seal(p,b) or_return}
+    if cap(b.bytes)==0 && reserve(&b.bytes,PACK_TARGET)!=nil {return .Out_Of_Memory}
+    if _,e:=append(&b.entries,Pack_Entry{hash,u32le(len(b.bytes)),u32le(len(stored)),u32le(raw),codec});e!=nil {return .Out_Of_Memory}
+    append(&b.bytes,..stored)
+    return .None
 }
 
-// Dead bytes read through between live chunks rather than paying another request.
-PACK_READ_SLACK :: 1<<20
+// Writes the pack, then what it holds on the disk, and only then lets go of those it replaces.
+@(private)
+pack_batch_seal :: proc(p:^Pool,b:^Pack_Batch) -> kai.Error {
+    if len(b.entries)>0 {
+        digest:=store.Hash(blake3.hash(b.bytes[:]))
+        pack_upload(p.bucket,pack_key(p.bucket,digest),b.bytes[:]) or_return
+        pool_packs_add(p,digest,i64(len(b.bytes)),b.entries[:]) or_return
+        p.sealed+=1
+    }
+    for pack in b.replaced {
+        pool_pack_forget(p,pack) or_return
+        _=s3_request(p.bucket,"DELETE",pack_key(p.bucket,pack)) or_return
+        p.compacted+=1
+    }
+    clear(&b.bytes)
+    clear(&b.entries)
+    clear(&b.replaced)
+    return .None
+}
+
+PACK_READ_SLACK :: 1<<20 // dead bytes read through between live frames rather than asking again
 PACK_READ_MOST :: 16<<20
 
-// The live chunks of a pack in few ranged reads, each chunk checked against its hash.
+// Adds the frames of entries, sorted by their place in pack, to b, each decoded
+// and checked: a damaged one goes no further.
 @(private)
-pack_read_live :: proc(c:^S3_Client,key:string,entries:[]Pack_Entry,live_set:map[store.Hash]bool,
-                       live,count:int) -> (data:[]u8,chunks:[]Pack_Chunk,error:kai.Error) {
-    spans:=make([dynamic][2]i64,0,count,context.temp_allocator)
+pack_live_add :: proc(p:^Pool,b:^Pack_Batch,pack:store.Hash,entries:[]Pack_Entry) -> kai.Error {
+    spans:=make([][2]i64,len(entries),context.temp_allocator)
+    for x,i in entries {spans[i]={i64(x.offset),i64(x.stored)}}
     reads:=make([dynamic]kai.Span_Read,context.temp_allocator)
-    data_e,chunks_e:mem.Allocator_Error
-    data,data_e=make([]u8,live,context.allocator)
-    chunks,chunks_e=make([]Pack_Chunk,count,context.allocator)
-    defer if error!=.None {delete(data);delete(chunks)}
-    if data_e!=nil || chunks_e!=nil {return data,chunks,.Out_Of_Memory}
-    for entry in entries {
-        if !live_set[entry.hash] {continue}
-        if _,e:=append(&spans,[2]i64{entry.offset,i64(entry.size)});e!=nil {return data,chunks,.Out_Of_Memory}
-        chunks[len(spans)-1].hash=entry.hash
-    }
-    kai.reads_merge(spans[:],PACK_READ_SLACK,PACK_READ_MOST,&reads) or_return
+    kai.reads_merge(spans,PACK_READ_SLACK,PACK_READ_MOST,&reads) or_return
     buffer:[dynamic]u8
     defer delete(buffer)
-    at:=0
+    raw:=kai.scratch_make()
     for r in reads {
-        if r.offset<PACK_HEADER+36 || r.offset>PACK_MAX-r.size-PACK_FOOTER {return data,chunks,.Corrupt}
-        if resize(&buffer,int(r.size))!=nil {return data,chunks,.Out_Of_Memory}
-        _=s3_request(c,"GET",key,r.offset,buffer[:]) or_return
-        for span,i in spans[r.first:][:r.count] {
-            out:=data[at:][:span[1]]
-            copy(out,buffer[span[0]-r.offset:][:span[1]])
-            chunk:=&chunks[r.first+i]
-            if store.Hash(blake3.hash(out))!=chunk.hash {return data,chunks,.Corrupt}
-            chunk.bytes=out
-            at+=len(out)
+        if resize(&buffer,int(r.size))!=nil {return .Out_Of_Memory}
+        _=s3_request(p.bucket,"GET",pack_key(p.bucket,pack),r.offset,buffer[:]) or_return
+        for x in entries[r.first:][:r.count] {
+            stored:=buffer[i64(x.offset)-r.offset:][:x.stored]
+            if store.chunk_decode(&p.s,x.codec,stored,raw[:x.raw])!=.None || store.address_of_bytes(raw[:x.raw])!=x.hash {return .Corrupt}
+            pack_batch_add(p,b,x.hash,x.codec,stored,int(x.raw)) or_return
         }
-    }
-    return data,chunks,.None
-}
-
-// The caller holds the space's writer lock and supplies its complete live set.
-// The cutoff is an inclusive Unix second. Replace before removing any source.
-// purge: whatever is not live leaves the bucket now, for it was removed for good,
-// and not only from old packs that are mostly dead. compacted counts the packs
-// that went.
-pack_sweep :: proc(c:^S3_Client,prefix:string,live_set:map[store.Hash]bool,
-                   grace_cutoff:i64,purge:=false,compacted:^int=nil) -> kai.Error {
-    kind:=pack_space(c,prefix) or_return
-    items:=s3_list(c,prefix,".mpak") or_return
-    for item in items {
-        if item.modified>grace_cutoff && !purge {continue}
-        _,entries:=pack_trailer(c,prefix,kind,item) or_return
-        defer delete(entries)
-        live,total,count:=0,0,0
-        for entry in entries {
-            total+=entry.size
-            if live_set[entry.hash] {live+=entry.size;count+=1}
-        }
-        if purge?live==total:live*2>=total {continue}
-        if live>0 {
-            data,chunks:=pack_read_live(c,item.key,entries,live_set,live,count) or_return
-            defer {delete(data);delete(chunks)}
-            _,sealed:=pack_seal(c,prefix,kind,chunks,context.allocator) or_return
-            delete(sealed)
-        }
-        _=s3_request(c,"DELETE",item.key) or_return
-        if compacted!=nil {compacted^+=1}
     }
     return .None
+}
+
+// Where the bucket has the chunks of addresses that k holds and may names, as the
+// answer to Packed: reads of whole runs of chunks asked for, each with a URL that
+// opens those bytes alone, for what lies beside them may be another's. A run too
+// short to be worth a read of its own is not said, and comes by Get.
+@(private)
+packed_answer :: proc(se:^Caller,id:u32,k:^Kept,may:^map[store.Hash]struct{},addresses:[]store.Hash) -> bool {
+    p:=&se.sv.pool
+    Part :: struct {index:int,at:Pack_Location}
+    parts:=make([dynamic]Part,0,len(addresses),context.temp_allocator)
+    sync.rw_mutex_shared_lock(&p.lock)
+    for a,i in addresses {
+        x,held:=p.packs[a]
+        if !held || may!=nil && a not_in may^ || !store.chunk_here(&k.s,a) {continue}
+        append(&parts,Part{i,x})
+    }
+    sync.rw_mutex_shared_unlock(&p.lock)
+    slice.sort_by(parts[:],proc(a,b:Part) -> bool {
+        a,b:=a,b
+        return a.at.pack!=b.at.pack?string(a.at.pack[:])<string(b.at.pack[:]):a.at.offset<b.at.offset
+    })
+    w:=kai.writer_make(context.temp_allocator)
+    kai.write_value(&w,u16le(0))
+    reads:=0
+    for first:=0;first<len(parts) && len(w.data)<kai.PACKED_ANSWER; {
+        from:=&parts[first].at
+        end,to:=first+1,int(from.offset+from.stored)
+        for ;end<len(parts);end+=1 {
+            x:=&parts[end].at
+            if x.pack!=from.pack || int(x.offset)!=to || to+int(x.stored)-int(from.offset)>kai.PACKED_READ {break}
+            to+=int(x.stored)
+        }
+        size:=to-int(from.offset)
+        if size>=kai.PACKED_LEAST {
+            url,e:=s3_presign(p.bucket,pack_key(p.bucket,from.pack),i64(from.offset),i64(size))
+            if e==.None {
+                kai.write_sized(&w,url)
+                kai.write_value(&w,from.offset)
+                kai.write_value(&w,u32le(size))
+                kai.write_value(&w,u16le(end-first))
+                for x in parts[first:end] {
+                    kai.write_value(&w,kai.Packed_Part{u16le(x.index),x.at.offset-from.offset,x.at.stored,x.at.raw,x.at.codec})
+                }
+                reads+=1
+            }
+        }
+        first=end
+    }
+    if w.failed {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
+    count:=transmute([2]u8)u16le(reads)
+    copy(w.data[:],count[:])
+    return answer(se,id,w.data[:])
 }

@@ -6,7 +6,6 @@ import "core:fmt"
 import "core:net"
 import "core:os"
 import "core:slice"
-import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -27,7 +26,6 @@ Play_Http :: struct {
     accept:^thread.Thread,
     jobs:[HTTP_JOBS]Http_Job,
     lock:sync.Mutex,
-    downloads:[16]Download_Job,
     reads:hub.Rate_Table,
 }
 
@@ -36,7 +34,6 @@ Http_Job :: struct {
     sv:^Service,
     socket:net.TCP_Socket,
     ip:kai.Ip,
-    handed_off:bool,
     worker:^thread.Thread,
 }
 
@@ -75,7 +72,6 @@ http_stop :: proc(sv:^Service) {
         net.close(h.listener)
         for &j in h.jobs {hub.connection_join(&j.worker)}
     }
-    for &d in h.downloads {hub.connection_join(&d.worker)}
 }
 
 @(private)
@@ -103,7 +99,7 @@ http_accept :: proc(sv:^Service) {
 
 // One request per connection, no transfer codings or pipelining.
 @(private)
-Http_Request :: struct {path,forwarded,byte_range:string}
+Http_Request :: struct {path,forwarded:string}
 
 @(private)
 http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
@@ -142,9 +138,6 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
         } else if strings.equal_fold(name,"X-Forwarded-For") {
             if q.forwarded!="" || value=="" {return}
             q.forwarded=value
-        } else if strings.equal_fold(name,"Range") {
-            if q.byte_range!="" || value=="" {return}
-            q.byte_range=value
         } else if strings.equal_fold(name,"Content-Length") {
             if length || value!="0" {return}
             length=true
@@ -169,9 +162,6 @@ http_header :: proc(j:^Http_Job,status:int,mime:string,size:i64,extra:="") -> bo
     reason:="Bad Request"
     switch status {
     case 200: reason="OK"
-    case 206: reason="Partial Content"
-    case 307: reason="Temporary Redirect"
-    case 416: reason="Range Not Satisfiable"
     case 503: reason="Service Unavailable"
     case 403: reason="Forbidden"
     case 404: reason="Not Found"
@@ -198,7 +188,7 @@ http_json :: proc(j:^Http_Job,data:any,status:=200) -> int {
 @(private)
 http_run :: proc(j:^Http_Job) {
     defer kai.thread_end()
-    defer {if !j.handed_off {net.close(j.socket)}}
+    defer net.close(j.socket)
     net.set_option(j.socket,.TCP_Nodelay,true)
     if net.set_option(j.socket,.Receive_Timeout,3*time.Second)!=nil ||
        net.set_option(j.socket,.Send_Timeout,3*time.Second)!=nil {return}
@@ -257,7 +247,7 @@ http_dispatch :: proc(j:^Http_Job,q:Http_Request) -> int {
     case "games":
         game:online.Game_Id
         if !kai.hex_parse(id,game[:]) || game=={} {return 404}
-        if path!="" {return http_download(j,game,path,q.byte_range)}
+        if path!="" {return 404}
         x,e:=public_release(j.sv.backing,game)
         if e!=.None {return 404}
         return http_json(j,online.Public_Game_Detail{hub.id_text(game),hub.id_text(x.release_id),hub.id_text(x.publisher),
@@ -351,111 +341,9 @@ http_artifacts :: proc(x:^Release_Entry) -> []online.Public_Artifact {
     if e!=nil {return nil}
     targets:=online.RELEASE_TARGETS
     for &a,i in x.artifacts[:x.artifact_count] {
-        out[i]={targets[a.target],i64(a.size),hub.id_text(a.digest),base.text_get(a.entry[:])}
+        out[i]={targets[a.target],i64(a.size),hub.id_text(a.tree),base.text_get(a.entry[:])}
     }
     return out
-}
-
-@(private)
-DOWNLOADS_PER_IP :: 2
-
-@(private)
-Download_Job :: struct {
-    job:Http_Job,
-    key:Object_Key,
-    start,end,size:i64, // exclusive end
-    partial:bool,
-    worker:^thread.Thread,
-}
-
-@(private)
-http_range :: proc(value:string,size:i64) -> (start,end:i64,ok:bool) {
-    if value=="" {return 0,size,true}
-    if !strings.has_prefix(value,"bytes=") {return}
-    rest:=value[6:]
-    dash:=strings.index_byte(rest,'-')
-    if dash<0 || len(rest)==1 {return}
-    number :: proc(s:string) -> (i64,bool) {
-        for c in s {if c<'0' || c>'9' {return 0,false}}
-        consumed:int
-        value,ok:=strconv.parse_i64(s,10,&consumed)
-        return value,ok && consumed==len(s)
-    }
-    if dash==0 {
-        suffix,valid:=number(rest[1:])
-        return max(0,size-max(0,suffix)),size,valid && suffix>0
-    }
-    start,ok=number(rest[:dash])
-    if !ok || start<0 || start>=size {return 0,0,false}
-    if dash==len(rest)-1 {return start,size,true}
-    last,valid:=number(rest[dash+1:])
-    return start,min(last,size-1)+1,valid && last>=start
-}
-
-@(private)
-download_run :: proc(d:^Download_Job) {
-    defer kai.thread_end()
-    j:=&d.job
-    defer net.close(j.socket)
-    extra:=fmt.tprintf("Accept-Ranges: bytes\r\nX-Content-Digest: %s\r\n",hub.id_text(d.key.digest))
-    if d.partial {
-        extra=fmt.tprintf("%sContent-Range: bytes %d-%d/%d\r\n",extra,d.start,d.end-1,d.size)
-    }
-    if !http_header(j,d.partial?206:200,"application/octet-stream",d.end-d.start,extra) {return}
-    buf:[online.RELEASE_CHUNK]u8
-    for offset:=d.start;offset<d.end; {
-        bytes:=buf[:min(i64(len(buf)),d.end-offset)]
-        if sync.atomic_load(&j.sv.stopping) || object_get(j.sv,d.key,offset,bytes)!=.None ||
-           !hub.http_send(j.socket,bytes) {return}
-        offset+=i64(len(bytes))
-        free_all(context.temp_allocator)
-    }
-}
-
-@(private)
-http_download :: proc(j:^Http_Job,game:online.Game_Id,suffix,byte_range:string) -> int {
-    rest:=suffix
-    releases,_:=strings.split_iterator(&rest,"/")
-    release,_:=strings.split_iterator(&rest,"/")
-    artifacts,_:=strings.split_iterator(&rest,"/")
-    id:online.Release_Id
-    if releases!="releases" || artifacts!="artifacts" ||
-       !kai.hex_parse(release,id[:]) || id=={} {return 404}
-    x,e:=public_release(j.sv.backing,game,id)
-    if e!=.None {return 404}
-    targets:=online.RELEASE_TARGETS
-    for a in x.artifacts[:x.artifact_count] {
-        if rest!=targets[a.target] {continue}
-        key:=Object_Key{x.publisher,a.digest}
-        size:=i64(a.size)
-        start,end,valid:=http_range(byte_range,size)
-        if !valid {
-            http_header(j,416,"application/octet-stream",0,
-                        fmt.tprintf("Accept-Ranges: bytes\r\nContent-Range: bytes */%d\r\n",size))
-            return 0
-        }
-        actual,err:=object_head(j.sv,key)
-        if err!=.None || actual!=size {return 404}
-        h:=&j.sv.play_http
-        sync.mutex_lock(&h.lock)
-        defer sync.mutex_unlock(&h.lock)
-        bucket:=hub.rate_ip(j.ip)
-        same:=0
-        slot:^Download_Job
-        for &d in h.downloads {
-            if d.worker==nil || thread.is_done(d.worker) {slot=&d}
-            else if d.job.ip==bucket {same+=1}
-        }
-        if slot==nil || same>=DOWNLOADS_PER_IP {return 503}
-        hub.connection_join(&slot.worker)
-        slot^={job={sv=j.sv,socket=j.socket,ip=bucket},key=key,start=start,end=end,size=size,
-               partial=byte_range!=""}
-        slot.worker=thread.create_and_start_with_poly_data(slot,download_run,hub.server_context(j.sv))
-        if slot.worker==nil {return 503}
-        j.handed_off=true
-        return 0
-    }
-    return 404
 }
 
 @(private)

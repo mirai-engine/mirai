@@ -112,9 +112,9 @@ rig_chunks :: proc(t:^testing.T,s:^store.Store,revision:kai.Revision,loc:=#calle
 }
 
 // What server_verify counts and says of the server's folder under folder.
-verify_text :: proc(folder:string,x:=Extension{}) -> (problems:int,text:string) {
+verify_text :: proc(folder:string,x:=Extension{},cfg:=S3_Config{}) -> (problems:int,text:string) {
     b:=strings.builder_make(context.temp_allocator)
-    problems=server_verify(rig_root(folder),strings.to_writer(&b),x=x)
+    problems=server_verify(rig_root(folder),strings.to_writer(&b),cfg,x)
     return problems,strings.to_string(b)
 }
 

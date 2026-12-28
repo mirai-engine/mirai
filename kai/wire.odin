@@ -58,7 +58,7 @@ Msg :: enum u8 {
     Put,           // repo, then a Chunks body: no answer until Put_End
     Put_End,       // repo -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
     Get,           // repo, count u16 x address -> Chunks in order, Lack for those not there
-    Packed,        // repo, count u16 x address -> packs u16, chunks u16, packs x URL, chunks x Packed_Chunk: where the server's bucket has some of them
+    Packed,        // repo, count u16 x address -> count u16 x (URL, offset u32, bytes u32, count u16 x Packed_Part): reads of the server's bucket that have some of them, in the order asked or not
     Head_Set,      // repo, target, count u16 x target, and after a zero target count u16 x target -> missing u32, held: when missing is 0 this device has a head at the first target. Of the others end those the first target reaches a later version of whole, and of all its heads those that a branch or another of them reaches; the rest stay. A zero first target ends the others as they are and adds one at each of the last list, which they or another of its heads reached
     Branch_Move, // repo, expect, next, force u8, name -> missing u32, held: moved when missing is 0 and held is next; Fail(Diverged) when next does not come from expect, or when a zero next would remove a branch main does not reach and force is not set; Fail(Locked) when a lock keeps a path it changes from its mover
     Branch_Protect, // repo, protected u8, name -> Ok: an admin's; a protected branch is not removed, as main takes it in either
@@ -178,21 +178,16 @@ Event_Kind :: enum u8 {None,Refs,Team,Note,Meet,Sessions,Session_Meet,Presence,A
 
 SOURCES_MAX :: 4 // members one download is introduced to
 
-// One chunk of a pack a Packed answer names: raw, at offset of the pack.
-Packed_Chunk :: struct #packed {
-    index:u16le, // of the addresses asked
-    pack:u16le,  // of the packs of the answer
-    offset,size:u32le,
+// A chunk that a read of the bucket holds: which of the addresses asked it is, and
+// its frame there, as a store keeps it.
+Packed_Part :: struct #packed {
+    index:u16le,
+    at,stored,raw:u32le,
+    codec:u8,
 }
-
-// A part of a file that a read of a bucket holds: where in the file, where in
-// what is read, its size, and the BLAKE3 of its bytes.
-Located_Part :: struct #packed {
-    offset:u64le,
-    at,size:u32le,
-    address:store.Hash,
-}
-LOCATED_READ :: 16<<20 // bytes of one read, unless one part is larger
+PACKED_READ :: 16<<20    // bytes of one read, unless one frame is larger
+PACKED_LEAST :: 128<<10  // a shorter one comes sooner from the server
+PACKED_ANSWER :: 512<<10 // bytes of an answer past which it says no more
 
 // A member that serves another: its device, and the node of the link it is met at (conn_meet).
 Source :: struct #packed {key:Key,node:transport.Key}
@@ -205,6 +200,10 @@ Meeting :: struct #packed {using source:Source,repo:Repo_Id,revision:Revision}
 // A server keeps a store for each repository of a team and one for the team's
 // cache: where a Missing, a Put or a Get names a repository, zero is the cache.
 CACHE :: Repo_Id{}
+
+// The store of what an account publishes: its devices alone send there, and what
+// a program adds to its server (hub.Extension) says who reads it. It names no repository.
+RELEASES :: Repo_Id{0..<16=0xff}
 
 // A server as a machine names it: host:port, then '#' and its key in hex.
 // ok false when the key is not there or not one.

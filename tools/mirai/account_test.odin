@@ -118,13 +118,14 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     testing.expect_value(t,remote.team_create(&a,team,"studio","Studio"),
                          kai.Error.None)
     testing.expect_value(t,remote.repo_create(&a,{owner=authority.team_owner(team),id={0=1},name="game"}),kai.Error.None)
-    bytes:=transmute([]u8)string("game")
-    digest:=store.address_of_bytes(bytes)
+    kept,ke:=store.open(fmt.tprintf("%s/publisher",sv.root))
+    if !testing.expect_value(t,ke,store.Error.None) {return}
+    defer store.close(&kept)
     manifest:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=alice_id,created_at=1,
-        engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    manifest.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
+        engine_version={0='1'},net_version=1,visibility=.Public}
+    online.release_sample(t,&kept,&manifest,{{"a","game"}})
     testing.expect_value(t,online.release_manifest_sign(&manifest,&a.identity),kai.Error.None)
-    if !testing.expect_value(t,online.release_publish(&a,&manifest,{bytes}),kai.Error.None) {return}
+    if !testing.expect_value(t,online.release_publish(&a,&kept,&manifest),kai.Error.None) {return}
     play_client:=new(wire.Play_Client)
     defer free(play_client)
     if !testing.expect(t,wire.play_open(play_client,transport.address_ip4(127,0,0,1,v.play.port),

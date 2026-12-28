@@ -11,7 +11,7 @@ import "mirai:std/base"
 
 SERVE_USAGE :: kai.PROGRAM+" serve [--root <folder>] [--key <file>] [--host <address>] [--port N] "+
                "[--public host:port] [--http address:port] [--http-public url] [--open] [--max-teams N] "+
-               "[--s3-endpoint URL --s3-bucket NAME [--s3-region REGION] [--s3-prefix PATH] [--s3-repos]] "+
+               "[--s3-endpoint URL --s3-bucket NAME [--s3-region REGION] [--s3-prefix PATH]] "+
                "[--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] "+
                "[--disk-reserve <bytes>] [--relay-rate <bytes/s>] "+
                "[--reclaim] | "+kai.PROGRAM+" serve --verify [--root <folder>]"
@@ -25,8 +25,8 @@ SERVE_USAGE :: kai.PROGRAM+" serve [--root <folder>] [--key <file>] [--host <add
 // --open. With --verify it starts no server: it checks what one left under
 // the root (server_verify), a line for each problem, and ends with 1 when
 // there is any. It takes --root and the same storage options as the server.
-// With --s3-repos what repositories publish is in the bucket too, and large
-// downloads read it from there (pack_mirror.odin).
+// With a bucket what repositories and releases hold is kept there, and large
+// downloads read it from there (pool.odin).
 // With --reclaim its sweeps take the bytes of what
 // nothing names off the disk at once, but what an earlier process wrote
 // within store.GRACE, and it sweeps as it starts: what whoever runs it asks
@@ -48,10 +48,6 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
     for k:=0;k<len(args);k+=1 {
         if args[k]=="--open" {
             options.open,served=true,true
-            continue
-        }
-        if args[k]=="--s3-repos" {
-            options.s3_repos,served=true,true
             continue
         }
         if args[k]=="--verify" {

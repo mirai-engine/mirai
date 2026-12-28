@@ -57,10 +57,10 @@ coder_free :: proc(s:^Store,c:^Coder) {
 
 // Encodes a chunk when that shrinks it. Nodes stay as they are.
 @(private)
-frame_encode :: proc(c:^Coder,bytes:[]u8) -> (codec:u8,stored:[]u8) {
+frame_encode :: proc(c:^Coder,bytes:[]u8,profile:=data.Profile.Fast) -> (codec:u8,stored:[]u8) {
     if len(bytes)<2 {return CODEC_NONE,bytes}
     if _,e:=node_parse(bytes);e==.None {return CODEC_NONE,bytes}
-    size,error:=data.encode(&c.encoder,.Fast,bytes,c.scratch)
+    size,error:=data.encode(&c.encoder,profile,bytes,c.scratch)
     if error!=.None || size<=0 || size>=len(bytes) {return CODEC_NONE,bytes}
     return CODEC_MDC3,c.scratch[:size]
 }

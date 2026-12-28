@@ -1,6 +1,7 @@
 package store
 
 import "core:os"
+import "core:slice"
 import "core:sync"
 import "core:time"
 
@@ -152,4 +153,32 @@ lender_of :: proc(s:^Store) -> Lender {
             return chunk_read_frame((^Store)(data),address,buffer)
         },
     }
+}
+
+// Every chunk s keeps itself, in the order they were written, in allocator.
+chunks_list :: proc(s:^Store,allocator:=context.allocator) -> (chunks:[]Hash,error:Error) {
+    if s==nil || s.state==nil {return nil,.Invalid_Argument}
+    At :: struct {pack:int,offset:u64,address:Hash}
+    sync.mutex_lock(&s.state.lock)
+    defer sync.mutex_unlock(&s.state.lock)
+    refresh_locked(s) or_return
+    found,me:=make([dynamic]At,0,len(s.state.generation.locations)+s.state.table.count,s.state.allocator)
+    if me!=nil {return nil,.Out_Of_Memory}
+    defer delete(found)
+    add :: proc(s:^Store,found:^[dynamic]At,pack:int,l:Location,address:Hash) -> bool {
+        if l.codec==CODEC_LENT || location_dead(s,pack,l) {return true}
+        _,e:=append(found,At{pack,l.offset,address})
+        return e==nil
+    }
+    g:=&s.state.generation
+    for l,i in g.locations {if !add(s,&found,g.map_pack[l.pack],l,g.addresses[i]) {return nil,.Out_Of_Memory}}
+    for k,i in s.state.table.keys {
+        l:=s.state.table.values[i]
+        if k!={} && !add(s,&found,int(l.pack),l,k) {return nil,.Out_Of_Memory}
+    }
+    slice.sort_by(found[:],proc(a,b:At) -> bool {return a.pack!=b.pack?a.pack<b.pack:a.offset<b.offset})
+    out,e:=make([]Hash,len(found),allocator)
+    if e!=nil {return nil,.Out_Of_Memory}
+    for x,i in found {out[i]=x.address}
+    return out,.None
 }

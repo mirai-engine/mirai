@@ -194,7 +194,7 @@ request_repo :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader,user:kai.Princ
     b:=sv.backing
     repo:=kai.read_value(r,kai.Repo_Id)
     if r.short {return false}
-    if repo=={} {return settle(se,id,.Invalid_Argument)}
+    if repo==kai.CACHE || repo==kai.RELEASES {return settle(se,id,.Invalid_Argument)}
     doc:authority.Repo
     e:authority.Error
     if kind==.Repo_Create {

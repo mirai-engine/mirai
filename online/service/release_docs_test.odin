@@ -1,6 +1,5 @@
 package service
 
-import "core:mem"
 import "core:testing"
 import "mirai:kai"
 import "mirai:kai/authority"
@@ -18,28 +17,26 @@ release_conditional_history :: proc(t:^testing.T) {
     doc:=docs_at(&s,release_name(GAME))
     m:=online.Release_Manifest{game_id=GAME,release_id=FIRST,publisher=user,created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},digest={0=1},revision={0=2},tree={0=3},size=10}
+    m.artifacts[0]={entry={0='a'},revision={0=2},tree={0=3},size=10}
     testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
-    proof:=[]online.Release_Digest{m.artifacts[0].digest}
-    testing.expect_value(t,release_publish(b,owner.key,&m,nil),authority.Error.Missing)
-    testing.expect_value(t,release_publish(b,stranger.key,&m,proof),authority.Error.Unauthorized)
-    testing.expect_value(t,release_publish(b,owner.key,&m,proof),authority.Error.None)
+    testing.expect_value(t,release_publish(b,stranger.key,&m),authority.Error.Unauthorized)
+    testing.expect_value(t,release_publish(b,owner.key,&m),authority.Error.None)
     first:=m
     m.release_id={0=3}
     testing.expect_value(t,online.release_manifest_sign(&m,&stranger),kai.Error.None)
-    testing.expect_value(t,release_publish(b,stranger.key,&m,proof),authority.Error.Unauthorized)
+    testing.expect_value(t,release_publish(b,stranger.key,&m),authority.Error.Unauthorized)
     testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
     s.conflict=release_name(GAME)
-    testing.expect_value(t,release_publish(b,owner.key,&m,proof),authority.Error.None)
+    testing.expect_value(t,release_publish(b,owner.key,&m),authority.Error.None)
     version:=doc.v
-    testing.expect_value(t,release_publish(b,owner.key,&first,proof),authority.Error.None)
+    testing.expect_value(t,release_publish(b,owner.key,&first),authority.Error.None)
     testing.expect_value(t,doc.v,version)
     testing.expect_value(t,release_pin(b,GAME,owner.key,FIRST,50),authority.Error.None)
     held,e:=release_get(b,GAME,owner.key,FIRST)
     testing.expect(t,e==.None && held.pinned_until==100)
     testing.expect_value(t,release_rollback(b,GAME,stranger.key,FIRST),authority.Error.Unauthorized)
     testing.expect_value(t,release_rollback(b,GAME,owner.key,FIRST),authority.Error.None)
-    testing.expect_value(t,release_publish(b,owner.key,&m,proof),authority.Error.None)
+    testing.expect_value(t,release_publish(b,owner.key,&m),authority.Error.None)
     d,de:=release_read(b,GAME)
     testing.expect(t,de==.None && d.head==FIRST && d.previous_head==m.release_id &&
                      len(d.releases)==2 && d.publisher==user)
@@ -71,10 +68,10 @@ release_conditional_history :: proc(t:^testing.T) {
     another:=m
     another.release_id={0=9}
     testing.expect_value(t,online.release_manifest_sign(&another,&laptop),kai.Error.None)
-    testing.expect_value(t,release_publish(b,laptop.key,&another,proof),authority.Error.Too_Large)
+    testing.expect_value(t,release_publish(b,laptop.key,&another),authority.Error.Too_Large)
     m.created_at=2
     testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
-    testing.expect_value(t,release_publish(b,owner.key,&m,proof),authority.Error.Exists)
+    testing.expect_value(t,release_publish(b,owner.key,&m),authority.Error.Exists)
     testing.expect_value(t,release_set_tester(b,GAME,owner.key,stranger.key,true),authority.Error.None)
     _,te:=release_get(b,GAME,stranger.key)
     testing.expect_value(t,te,authority.Error.None)
@@ -90,27 +87,6 @@ release_conditional_history :: proc(t:^testing.T) {
         _,short:=release_of_bytes(doc.data[:at])
         testing.expect_value(t,short,authority.Error.Corrupt)
     }
-    // An obsolete public head reserves its channel but cannot appear in Explore or be restored.
-    d,de=release_read(b,GAME)
-    if !testing.expect_value(t,de,authority.Error.None) {return}
-    old:=&d.releases[release_index(&d,d.head)]
-    d.visibility,old.visibility=.Public,.Public
-    old.version=1
-    old.artifacts[0].revision=old.artifacts[0].digest
-    old.signature=kai.sign(&owner,mem.ptr_to_bytes(&old.manifest)[:offset_of(online.Release_Manifest,signature)])
-    old.manifest_hash=online.release_manifest_hash(&old.manifest)
-    encoded,encoded_error=release_encode(&d)
-    if !testing.expect_value(t,encoded_error,authority.Error.None) {return}
-    doc.data=encoded.data[:]
-    _,obsolete:=public_release(b,GAME)
-    testing.expect_value(t,obsolete,authority.Error.Missing)
-    m.release_id={0=11}
-    m.visibility=.Public
-    testing.expect_value(t,online.release_manifest_sign(&m,&owner),kai.Error.None)
-    testing.expect_value(t,release_publish(b,owner.key,&m,proof),authority.Error.None)
-    current,live:=public_release(b,GAME)
-    testing.expect(t,live==.None && current.release_id==m.release_id)
-    testing.expect_value(t,release_rollback(b,GAME,owner.key,old.release_id),authority.Error.Invalid_Argument)
 }
 
 @(test)

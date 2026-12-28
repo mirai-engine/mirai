@@ -257,7 +257,7 @@ release_local_game :: proc(t:^testing.T) {
                        head.artifact_count==(c.drop?1:3))
         for &item in head.artifacts[:head.artifact_count] {
             if item.target==build.release_target() {
-                testing.expect(t,item.digest!=before.artifacts[item.target].digest)
+                testing.expect(t,item.tree!=before.artifacts[item.target].tree)
             } else {testing.expect(t,!c.drop && item==before.artifacts[item.target])}
         }
     }
@@ -317,13 +317,13 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
     if !testing.expect(t,kai.hex_parse(base.text_get(manifest.game_id[:]),game[:])) {return}
     targets:=[3]online.Release_Target{.Linux_X86_64,.Darwin_Arm64,.Windows_X86_64}
     expected:[online.Release_Target]online.Release_Artifact
-    bytes:=make([]u8,2*online.RELEASE_CHUNK+1,a)
+    bytes:=make([]u8,256<<10,a)
     for name,i in ([]string{"desktop","laptop","studio"}) {
         machine:=project.path(root,name,allocator=a)
         s,se:=store.open(machine)
         if !testing.expect_value(t,se,store.Error.None) {return}
+        defer store.close(&s)
         identity,ie:=kai.machine_identity(&s)
-        store.close(&s)
         if !testing.expect_value(t,ie,kai.Error.None) {return}
         device:remote.Session
         l:=i==0?&desktop:&device
@@ -343,61 +343,41 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         if !testing.expect(t,os.write_entire_file(bin,bytes,os.perm(0o755))==nil) {return}
         testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner,""),
                                                    target,true))
-        if i==1 {
-            // Resume an interrupted upload at a non-chunk boundary on a new connection.
-            path:=project.path(root,"partial.mrel",allocator=a)
-            service,key,_:=build.release_play_endpoint(server)
-            play:=fmt.tprintf("%s\n\n%s#%s\n",state.game_id,service,release_hex(key[:]))
-            info,pe:=build.release_pack_dir(ship,path,allocator=a,play=play,windows=windows)
-            if !testing.expect(t,pe==.None) {return}
-            f,fe:=os.open(path)
-            if !testing.expect(t,fe==nil) {return}
-            defer os.close(f)
-            buffer:[1031]u8
-            prefix:=buffer[:min(len(buffer),int(info.archive_bytes)-1)]
-            n,re:=os.read_full(f,prefix)
-            if !testing.expect(t,re==nil && n==len(prefix)) {return}
-            at,sealed,ue:=online.release_upload_begin(l,store.Hash(info.digest),
-                                                      i64(info.archive_bytes))
-            if !testing.expect(t,ue==.None && !sealed && at==0) {return}
-            if !testing.expect(t,online.release_upload_chunk(l,at,prefix)==.None) {return}
-        }
         scratch:=project.path(owner,".mirai",allocator=a)
         if i==0 {
             alone:=state
-            why:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&alone,target)
+            why:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&alone,target,&s)
             testing.expectf(t,strings.contains(why,"mirai kai login"),"a device with no account hears how to get one: %s",why)
             // It hears it before the build, which here has no tool to run.
             alone=state
             labels:=online.RELEASE_TARGETS
             building:=Release_Options{target=labels[target]}
-            why=release_publish_game("",owner,scratch,game,identity,building,&alone,target)
+            why=release_publish_game("",owner,scratch,game,identity,building,&alone,target,&s)
             testing.expectf(t,strings.contains(why,"mirai kai login"),"no build comes first: %s",why)
             made,e:=remote.user_register(l,"pilot","Pilot",name)
             if !testing.expect_value(t,e,kai.Error.None) {return}
             publisher=made.user
             // The build of a publication that failed is there for the next, and goes with it.
-            kept:=project.path(scratch,"release_build",allocator=a)
+            kept:=project.path(scratch,"release_build.json",allocator=a)
             service_name,key,_:=build.release_play_endpoint(server)
             again:=state
             again.play=fmt.tprintf("%s\n\n%s#%s\n",state.game_id,service_name,release_hex(key[:]))
             inputs:=build.release_sources(owner,"")
-            folders,archives:[online.Release_Target]string
-            packages:[online.Release_Target]Release_Package
+            folders:[online.Release_Target]string
+            packages:Release_Packages
             folders[target]=ship
-            testing.expect(t,os.make_directory_all(kept)==nil)
-            testing.expect_value(t,release_pack(folders,kept,&again,inputs,&archives,&packages),"")
-            testing.expect(t,release_packages_write(kept,release_build_stamp(inputs,again.play,false,{target}),{target},&packages))
+            testing.expect_value(t,release_pack(&s,folders,&again,inputs,&packages),"")
+            testing.expect(t,release_packages_write(kept,release_build_stamp(inputs,again.play,false,{target}),&packages))
             for quota in ([]i64{1,service.RELEASE_ACCOUNT_QUOTA}) {
                 v.config.release_account_quota=quota
                 again=state
-                why=release_publish_game("",owner,scratch,game,identity,building,&again,target)
+                why=release_publish_game("",owner,scratch,game,identity,building,&again,target,&s)
                 testing.expectf(t,quota==1?strings.contains(why,"No room") && strings.contains(why,building.target):why=="",
                                 "quota %d: %s",quota,why)
                 testing.expect_value(t,os.exists(kept),quota==1)
             }
         }
-        error:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&state,target)
+        error:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&state,target,&s)
         if !testing.expectf(t,error=="","%s: %s",name,error) {return}
         if !testing.expect(t,os.remove(bin)==nil) {return}
         m,e:=online.release_get(&desktop,game)
@@ -408,10 +388,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         for &item in m.artifacts[:m.artifact_count] {
             if item.target==target {expected[target]=item}
             testing.expect(t,item==expected[item.target])
-            path:=project.path(root,"download.mrel",allocator=a)
-            testing.expect_value(t,online.release_download_to_file(&desktop,&m,item.target,
-                                  path,online.RELEASE_BYTES_MAX),kai.Error.None)
-            testing.expect(t,os.remove(path)==nil)
+            testing.expect_value(t,online.release_get_chunks(&desktop,&s,&m,item.target,nil),kai.Error.None)
         }
         if expected[build.release_target()]!={} {
             installed:=project.path(root,"installed",allocator=a)

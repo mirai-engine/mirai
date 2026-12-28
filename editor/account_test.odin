@@ -154,13 +154,14 @@ account_test_host :: proc(t:^testing.T,sv:^hub.Server,v:^service.Service,publish
                           owner:vcs.Identity,id:u8) -> (token:string) {
     account,e:=remote.user_read(publisher)
     if !testing.expect_value(t,e,vcs.Error.None) {return}
-    bytes:=transmute([]u8)string("game")
-    digest:=store.address_of_bytes(bytes)
+    kept,ke:=store.open(fmt.tprintf("%s/publisher",sv.root))
+    if !testing.expect_value(t,ke,store.Error.None) {return}
+    defer store.close(&kept)
     m:=online.Release_Manifest{game_id={0=id},release_id={0=2},publisher=account.user.id,created_at=1,
-        engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
+        engine_version={0='1'},net_version=1,visibility=.Public}
+    online.release_sample(t,&kept,&m,{{"a","game"}})
     testing.expect_value(t,online.release_manifest_sign(&m,&publisher.identity),vcs.Error.None)
-    if !testing.expect_value(t,online.release_publish(publisher,&m,{bytes}),vcs.Error.None) {return}
+    if !testing.expect_value(t,online.release_publish(publisher,&kept,&m),vcs.Error.None) {return}
     c:=new(wire.Play_Client)
     defer free(c)
     if !testing.expect(t,wire.play_open(c,transport.address_ip4(127,0,0,1,v.play.port),

@@ -371,13 +371,13 @@ span_item :: proc(s:^store.Store,r:^Span,root:Walk_Item,collect:bool) {
 // Appends the chunks of the object at address that skip does not hold, each
 // node after what it names, so whoever receives them in order never holds a
 // node without what is under it. Missing when a node of it is not here.
-// scratch: store.CHUNK_MAX bytes.
-object_chunks :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,skip:^map[store.Hash]struct{},out:^[dynamic]store.Hash) -> Error {
-    return node_chunks(s,address,scratch,skip,out,0)
+// scratch: store.CHUNK_MAX bytes. nodes, when given, takes the nodes instead.
+object_chunks :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,skip:^map[store.Hash]struct{},out:^[dynamic]store.Hash,nodes:^[dynamic]store.Hash=nil) -> Error {
+    return node_chunks(s,address,scratch,skip,out,nodes!=nil?nodes:out,0)
 }
 
 @(private)
-node_chunks :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,skip:^map[store.Hash]struct{},out:^[dynamic]store.Hash,depth:int) -> Error {
+node_chunks :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,skip:^map[store.Hash]struct{},out,nodes:^[dynamic]store.Hash,depth:int) -> Error {
     if depth>store.NODE_LEVEL_MAX {return .Corrupt}
     if skip!=nil {
         if address in skip {return .None}
@@ -392,7 +392,7 @@ node_chunks :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,skip:^map[sto
     defer delete(entries,context.temp_allocator)
     for entry in entries {
         if n.level>0 {
-            node_chunks(s,entry.address,scratch,skip,out,depth+1) or_return
+            node_chunks(s,entry.address,scratch,skip,out,nodes,depth+1) or_return
             continue
         }
         if skip!=nil {
@@ -401,7 +401,38 @@ node_chunks :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,skip:^map[sto
         }
         append(out,entry.address)
     }
-    append(out,address)
+    append(nodes,address)
+    return .None
+}
+
+// The pieces of the object at address in their order, each with its bytes, appended to out.
+object_leaves :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,out:^[dynamic]store.Entry,depth:=0) -> Error {
+    if depth>store.NODE_LEVEL_MAX {return .Corrupt}
+    bytes,e:=store.chunk_read(s,address,scratch)
+    if e!=.None {return store_error(e)}
+    n,parse_error:=store.node_parse(bytes)
+    if parse_error!=.None {return .Corrupt}
+    entries,me:=slice.clone(n.entries,context.temp_allocator)
+    if me!=nil {return .Out_Of_Memory}
+    level:=n.level
+    for x in entries {
+        if level==0 {append(out,x)} else {object_leaves(s,x.address,scratch,out,depth+1) or_return}
+    }
+    return .None
+}
+
+// Appends the chunks of the tree at root and of its files that skip does not hold,
+// each node after what it names. r keeps what was walked, so of several trees each
+// folder is read once. Missing when a folder, or a node of a file, is not in s; a
+// chunk of a file is named whether it is or not. names, when given, takes instead
+// what says the names, the sizes and the pieces of the files.
+tree_chunks :: proc(s:^store.Store,r:^Span,root:store.Hash,skip:^map[store.Hash]struct{},out:^[dynamic]store.Hash,names:^[dynamic]store.Hash=nil) -> Error {
+    missing,folders,files:=len(r.missing),len(r.folders),len(r.files)
+    span_tree(s,r,root,true)
+    if len(r.missing)>missing {return .Missing}
+    scratch:=scratch_make()
+    for a in r.files[files:] {object_chunks(s,a,scratch,skip,out,names) or_return}
+    #reverse for a in r.folders[folders:] {object_chunks(s,a,scratch,skip,names!=nil?names:out) or_return}
     return .None
 }
 

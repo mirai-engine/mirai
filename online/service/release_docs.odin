@@ -14,6 +14,7 @@ DOC_RELEASE :: authority.Doc_Kind(4)
 DOC_MATCH :: authority.Doc_Kind(5)
 DOC_RELEASE_REMOVED :: authority.Doc_Kind(6)
 DOC_VERSION :: 1
+DOC_RELEASE_VERSION :: 2
 
 RELEASE_PREFIX :: "releases/"
 
@@ -96,7 +97,7 @@ release_remove :: proc(b:authority.Backing,game:online.Game_Id,by:kai.Principal_
 @(private)
 release_encode :: proc(d:^Release_Channel) -> (writer:kai.Writer,error:authority.Error) {
     if len(d.authorized_keys)>RELEASE_KEYS_MAX {return {},.Too_Large}
-    w:=authority.doc_begin(DOC_RELEASE,DOC_VERSION,context.temp_allocator)
+    w:=authority.doc_begin(DOC_RELEASE,DOC_RELEASE_VERSION,context.temp_allocator)
     kai.write_value(&w,d.game_id)
     kai.write_value(&w,d.publisher)
     for keys in ([2][]kai.Key{d.authorized_keys,d.testers}) {
@@ -119,7 +120,7 @@ release_index :: proc(d:^Release_Channel,id:online.Release_Id) -> int {
 }
 
 release_of_bytes :: proc(bytes:[]u8) -> (d:Release_Channel,error:authority.Error) {
-    body:=authority.doc_open(bytes,DOC_RELEASE,DOC_VERSION) or_return
+    body:=authority.doc_open(bytes,DOC_RELEASE,DOC_RELEASE_VERSION) or_return
     if len(body)<32 {return {},.Corrupt}
     r:=kai.Reader{data=body}
     d.game_id=kai.read_value(&r,online.Game_Id)
@@ -149,7 +150,7 @@ release_of_bytes :: proc(bytes:[]u8) -> (d:Release_Channel,error:authority.Error
         if x.game_id!=d.game_id || x.publisher!=d.publisher || x.pinned_until<0 ||
            !slice.contains(d.authorized_keys,x.signing_key) || release_index(&d,x.release_id)>=0 ||
            x.manifest_hash!=online.release_manifest_hash(&x.manifest) ||
-           online.release_history_verify(&x.manifest)!=.None {return {},.Corrupt}
+           online.release_manifest_verify(&x.manifest)!=.None {return {},.Corrupt}
         d.releases=entries[:i+1]
     }
     if kai.read_value(&r,[32]u8)!=release_checksum(bytes[:len(bytes)-32]) ||
@@ -285,7 +286,6 @@ release_edit :: proc(b:authority.Backing,game:online.Game_Id,key:kai.Key,edit:Re
             i:=release_index(&d,edit.id)
             if i<0 {return .Missing}
             x:=&d.releases[i]
-            if x.version!=online.RELEASE_VERSION {return .Invalid_Argument}
             if edit.action==.Pin {
                 if edit.until<=0 {return .Invalid_Argument}
                 if edit.until<=i64(x.pinned_until) {return .None}
@@ -352,12 +352,9 @@ release_make_room :: proc(d:^Release_Channel,now:i64) -> authority.Error {
     return .Too_Large
 }
 
-// verified: the packages of m that the server holds.
-release_publish :: proc(b:authority.Backing,key:kai.Key,m:^online.Release_Manifest,
-                        verified:[]online.Release_Digest,now:i64=0) -> authority.Error {
+// Whoever calls it saw that the server has the files of m.
+release_publish :: proc(b:authority.Backing,key:kai.Key,m:^online.Release_Manifest,now:i64=0) -> authority.Error {
     if online.release_manifest_verify(m)!=.None {return .Invalid_Argument}
-    if len(verified)!=int(m.artifact_count) {return .Missing}
-    for digest,i in verified {if digest!=m.artifacts[i].digest {return .Missing}}
     return release_edit(b,m.game_id,key,{action=.Publish,manifest=m,now=now})
 }
 

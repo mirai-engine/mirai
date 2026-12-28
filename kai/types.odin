@@ -174,20 +174,25 @@ store_error :: proc "contextless" (e:store.Error) -> Error {
 // that names it makes it durable.
 object_put :: proc(s:^store.Store,kind:Object_Kind,bytes:[]u8,extra:[]u8={}) -> (address:store.Hash,error:Error) {
     if len(bytes)>RECORD_MAX {return {},.Too_Large}
+    meta:[size_of(Meta)+64]u8
+    if len(extra)>64 {return {},.Invalid_Argument}
+    head:=object_meta(kind)
+    copy(meta[:],head[:])
+    copy(meta[size_of(Meta):],extra)
+    if s==nil {
+        w:store.Object_Writer
+        if e:=address_writer_init(&w);e!=.None {return {},store_error(e)}
+        defer store.object_writer_destroy(&w)
+        if e:=store.object_write(&w,bytes);e!=.None {return {},store_error(e)}
+        a,_,e:=store.object_finish(&w,meta[:size_of(Meta)+len(extra)])
+        return a,store_error(e)
+    }
     p,begin:=store.put_begin(s)
     if begin!=.None {return {},store_error(begin)}
     if e:=store.put_write(&p,bytes);e!=.None {
         store.put_abandon(&p)
         return {},store_error(e)
     }
-    meta:[size_of(Meta)+64]u8
-    if len(extra)>64 {
-        store.put_abandon(&p)
-        return {},.Invalid_Argument
-    }
-    head:=object_meta(kind)
-    copy(meta[:],head[:])
-    copy(meta[size_of(Meta):],extra)
     a,_,e:=store.put_finish(&p,meta[:size_of(Meta)+len(extra)])
     return a,store_error(e)
 }

@@ -96,7 +96,7 @@ pulls need no server; backups, pushes, new pulls and team changes do. Optional p
   `--visibility public` lists the game in Explore; pass `--dev` or `--release` to choose build mode
   (defaults to release for public, dev for private). The account and its room
   ([quota](references/server.md#the-server)) are checked before the build. If publishing fails
-  afterwards, `.mirai/release_build` keeps the packages and the next try with the same inputs sends
+  afterwards, `.mirai/release_build.json` keeps the packages and the next try with the same inputs sends
   them.
 - **Targets.** Every artifact of a manifest signs the same revision of project, engine and build
   mode. A comma-separated `--target` updates some platforms and keeps the others from the current

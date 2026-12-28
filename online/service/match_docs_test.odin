@@ -21,10 +21,9 @@ match_lease_transitions :: proc(t:^testing.T) {
         manifest:=online.Release_Manifest{game_id=online.Game_Id(l.game_id),
             release_id=online.Release_Id(l.release_id),publisher=user,
             engine_version={0='1'},created_at=1,net_version=1,visibility=.Public,artifact_count=1}
-        manifest.artifacts[0]={entry={0='a'},size=1,digest={0=1},revision={0=2},tree={0=3}}
+        manifest.artifacts[0]={entry={0='a'},size=1,revision={0=2},tree={0=3}}
         online.release_manifest_sign(&manifest,&host)
-        proof:=[]online.Release_Digest{manifest.artifacts[0].digest}
-        testing.expect_value(t,release_publish(b,host.key,&manifest,proof),authority.Error.None)
+        testing.expect_value(t,release_publish(b,host.key,&manifest),authority.Error.None)
         online.match_lease_sign(.Announce,&l,&host)
         m,e:=match_update(b,.Announce,&l,10,token)
         if !testing.expect_value(t,e,authority.Error.None) {return}

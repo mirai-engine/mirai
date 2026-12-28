@@ -8,7 +8,6 @@ import "core:fmt"
 import "core:net"
 import "core:strconv"
 import "core:sync"
-import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/hub"
@@ -22,7 +21,7 @@ Options :: struct {
     play_port:int, // UDP; 0: disabled, -1: one the system chooses
     trusted_proxy:kai.Ip,
     release_account_quota:i64, // bytes one account publishes; 0: RELEASE_ACCOUNT_QUOTA
-    release_quota:i64, // sealed and staging bytes together; 0: RELEASE_QUOTA
+    release_quota:i64, // bytes all accounts do, each counted whole; 0: RELEASE_QUOTA
 }
 
 RELEASE_ACCOUNT_QUOTA :: 500<<20
@@ -36,12 +35,7 @@ Service :: struct {
     matches:Match_Service,
     play_http:Play_Http,
     play:Play_Network,
-    commit_lock:sync.Mutex, // what accounts publish against their quota; taken before release_lock
-    release_lock:sync.Mutex, // staging files and release_used
-    sealing:map[Object_Key]bool,
-    staged:map[kai.Principal_Id]Stage_Usage,
-    release_used:i64, // -1 until measured
-    reclaimed:time.Tick, // when a full server last freed what nothing names
+    release_lock:sync.Mutex, // of what releases name, from the check that it is there to their documents, and of a sweep of it
 }
 
 USAGE :: "[--play-port N] [--http-addr <host:port>] [--web-root <dir>] "+
@@ -94,11 +88,12 @@ service_open :: proc(data:rawptr,sv:^hub.Server) -> (why:string) {
     if c.release_account_quota<0 || c.release_quota<0 {return "invalid release byte limit"}
     if c.release_account_quota==0 {c.release_account_quota=RELEASE_ACCOUNT_QUOTA}
     if c.release_quota==0 {c.release_quota=RELEASE_QUOTA}
-    v.server,v.release_used=sv,-1
+    v.server=sv
+    // A package for each system besides those published.
+    sv.options.release_room=(1+len(online.Release_Target))*c.release_account_quota
+    sv.options.release_quota=c.release_quota
     if why=accounts_open(&v.accounts,sv.root);why!="" {return}
     sv.options.accounts=true // the launcher of each user watches its account
-    v.sealing=make(map[Object_Key]bool,sv.allocator)
-    v.staged=make(map[kai.Principal_Id]Stage_Usage,sv.allocator)
     live,e:=make([]Match_Live,1024,sv.allocator)
     if e!=nil {return "memory ran out"}
     v.matches.live=live
@@ -131,20 +126,17 @@ service_end :: proc(data:rawptr,sv:^hub.Server) {
 service_close :: proc(data:rawptr,sv:^hub.Server) {
     v:=(^Service)(data)
     accounts_close(&v.accounts)
-    delete(v.sealing)
-    delete(v.staged)
     delete(v.matches.live,sv.allocator)
     v^={config=v.config}
 }
 
-// What a connection uploads and reads of releases, made as it first asks for one.
+// What a connection reads of releases, made as it first asks for one.
 @(private)
 Release_Caller :: struct {
     using caller:^hub.Caller,
     service:^Service,
-    release:Release_Upload,
     release_access:Release_Access,
-    over:bool, // the last Full is of the account's quota, not the server's
+    release_folder:Release_Folder, // it read last
 }
 
 @(private)
@@ -165,6 +157,7 @@ service_request :: proc(data:rawptr,se:^hub.Caller,kind:kai.Msg,id:u32,r:^kai.Re
 @(private)
 service_leave :: proc(data:rawptr,se:^hub.Caller) {
     watch_leave((^Service)(data),se)
+    if x:=(^Release_Caller)(se.extension);x!=nil {release_folder_destroy(&x.release_folder)}
     free(se.extension,(^Service)(data).allocator)
     se.extension=nil
 }
