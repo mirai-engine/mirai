@@ -459,7 +459,7 @@ what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its
                 defer work_wait(&w.data)
                 resident:Terrain_Resident;defer terrain_resident_free(&resident)
                 // Room for every chunk of the largest case, and its bodies.
-                w.settings={bodies=64,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=256}
+                w.settings={bodies=64,shapes=256,contacts=64,joints=1,characters=1,hulls=1,volumes=64,heightfields=256}
                 cover_owner(&w,id)
                 bodies:[2]core.Entity
                 for b in 0..<path.bodies {bodies[b]=cover_body(&w,path.at(0,path.ticks,b)*{side/2,1,side/2})}
@@ -609,7 +609,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
         defer terrain_test_world_free(&w)
         defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
-        w.settings={bodies=64,shapes=1024,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=1024}
+        w.settings={bodies=64,shapes=1024,contacts=64,joints=1,characters=1,hulls=1,volumes=64,heightfields=1024}
         for id,k in ids {cover_owner(&w,id,place(k))}
         bodies:[BODIES]core.Entity
         for &body,b in bodies {body=cover_body(&w,at(0,b))}
@@ -836,7 +836,7 @@ a_paged_terrain_keeps_its_draws_across_a_wrapped_prediction_ring :: proc(t:^test
     view.position,view.size={-56,2,-56},{1280,720}
     w.streaming.items[0],w.streaming.count={view.position,view.position,0},1
     w.simulation.items[0],w.simulation.count={at,at,0},1
-    w.settings={bodies=256,shapes=256,heightfields=256,meshes=256}
+    w.settings={bodies=256,shapes=256,heightfields=256,volumes=256}
     settings:=Terrain_Settings{resident_distance=16}
     ref:=test_world_ref(&w.w)
     history:core.Prediction_History
@@ -1061,7 +1061,7 @@ a_world_is_readied_with_the_ground_near_its_simulation_whatever_the_passes :: pr
             w:Terrain_Test_World
             if !terrain_test_world_init(t,&w) {return}
             defer terrain_test_world_free(&w)
-            w.settings={bodies=16,shapes=2048,contacts=16,joints=1,characters=1,hulls=1,meshes=1024,heightfields=1024}
+            w.settings={bodies=16,shapes=2048,contacts=16,joints=1,characters=1,hulls=1,volumes=1024,heightfields=1024}
             run:=Prepare_Run{w=&w,settings={resident_distance=c.resident,collision_distance=40},busy=busy}
             info:=test_world_info(&w.w)
             steps:=[1]core.Step_Info{{name="terrain",library="terrain",prepare=true,call=proc(data,shared,editor,app:rawptr) {
@@ -1106,7 +1106,7 @@ a_world_is_readied_with_the_ground_near_its_simulation_whatever_the_passes :: pr
                 covers[r]=base.hash_mix(covers[r],u64(ground.node)<<1|u64(ground.exact))
             }
             hit,ok:=phys.raycast({&w.state},AT+{0,100,0},{0,-1,0},200,ignore=c.character?w.characters.entities[0]:core.NONE)
-            testing.expectf(t,ok==somebody && (!ok || piece_depth(&w,hit)==0),"%s: %v under it",name,hit)
+            testing.expectf(t,ok==somebody && (!ok || piece_depth(&w,hit)==(k==0?0:2)),"%s: %v under it",name,hit)
             for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"%s: %s",name,core.problem_text(&problem))}
         }
         testing.expectf(t,covers[0]==covers[1],"%s: more passes collide with something else",name)

@@ -92,7 +92,7 @@ the_ground_in_play_does_not_follow_what_collides :: proc(t:^testing.T) {
     w:Terrain_Test_World
     if !terrain_test_world_init(t,&w) {return}
     defer terrain_test_world_free(&w)
-    w.settings={bodies=64,shapes=512,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=1}
+    w.settings={bodies=64,shapes=512,contacts=64,joints=1,characters=1,hulls=1,volumes=256,heightfields=1}
     resident:Terrain_Resident
     defer terrain_resident_free(&resident)
     reach_owner(&w,id)
@@ -118,75 +118,45 @@ the_ground_in_play_does_not_follow_what_collides :: proc(t:^testing.T) {
     testing.expect(t,!held(&w),"a World that streams keeps every page")
 }
 
-// Volumes with more to collide with than the physics has slots collide around the simulation sources; those that
-// fit, and those told a distance or none, as they are told.
+// Volumes with more to collide with than the physics has slots collide where the simulation is first: what is
+// under it always finds one while there are as many as it touches.
 @(test)
 volumes_past_the_slots_of_the_physics_collide_around_the_simulation :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{373,374}
-    reach_source(t,root,id,.Volume,{129,33,129})
+    reach_source(t,root,id,.Volume,{257,33,129})
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=512})) {return}
     defer host.assets_destroy(&assets)
     app:=host.App{assets=&assets,allocator=context.allocator}
-    // starves: the ground under what walks finds no slot, as chunks far behind it hold them.
-    Case :: struct {name:string,meshes:i32,given:f32,sources:int,limited,starves:bool}
-    for c in ([]Case{
-        {"with room",256,0,1,false,false},{"without room",32,0,1,true,false},{"nothing to collide around",32,0,0,false,false},
-        {"without room, everywhere",32,-1,1,false,true},{"without room, a distance",32,24,1,false,false},
-    }) {
+    // Eight tiles with surface, and what walks touches two of them at most.
+    Case :: struct {name:string,volumes:i32,given:f32,count:int,starves:bool}
+    for c in ([]Case{{"with room",16,0,8,false},{"without room",3,0,3,false},{"without room, a distance",3,24,3,false},{"without room under it",1,0,1,true}}) {
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        w.settings={bodies=64,shapes=512,contacts=64,joints=1,characters=1,hulls=1,meshes=c.meshes,heightfields=1}
+        w.settings={bodies=64,shapes=512,contacts=64,joints=1,characters=1,hulls=1,volumes=c.volumes,heightfields=1}
         resident:Terrain_Resident
         defer terrain_resident_free(&resident)
         owner:=reach_owner(&w,id)
-        settings:=Terrain_Settings{collision_distance=c.given}
         tick:=u64(0)
-        w.simulation.count=c.sources
-        for x in -56..=56 {
+        w.simulation.count=1
+        most:=0
+        for x in -120..=120 {
             // It stands a while where it starts: the slots there are fill up.
-            for _ in 0..<(x==-56?64*GROUND_TURN:2) {
-                at:=[3]f32{f32(x),0,8}
+            for _ in 0..<(x==-120?16*GROUND_TURN:2) {
+                at:=[3]f32{f32(x),0,32}
                 w.simulation.items[0]={position=at,ahead=at}
-                terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60,tick=tick},{},settings)
+                terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60,tick=tick},{},{collision_distance=c.given})
                 tick+=1
+                if c.starves {continue}
+                _,under:=phys.raycast(core.ref(&w.state),{at.x+0.3,20,32.2},{0,-1,0},60)
+                testing.expectf(t,under,"%s: no ground under it at %d",c.name,x)
             }
+            most=max(most,core.count(&w.grounds))
         }
-        testing.expectf(t,(resident.volumes_reach>0)==c.limited,"%s: %v m",c.name,resident.volumes_reach)
+        testing.expectf(t,most==c.count,"%s: %d colliders",c.name,most)
         starved:=core.problem_find(&w.problems,owner,"terrain.collider_budget")!=nil
         testing.expectf(t,starved==c.starves,"%s: starved %v, %d colliders",c.name,starved,core.count(&w.grounds))
-        if c.sources==0 || c.starves {continue}
-        _,under:=phys.raycast(core.ref(&w.state),{56,20,8},{0,-1,0},60)
-        testing.expectf(t,under,"%s: no ground under it",c.name)
     }
-}
-
-// The finest detail of displaced chunks takes their cells to what their textures tell apart, within what a chunk
-// may hold; the one of the settings stays.
-@(test)
-displaced_chunks_split_to_what_their_cells_need :: proc(t:^testing.T) {
-    for c in ([]struct{given:u32,cell:f32,chunk:u32,detail:u8}{
-        {0,1,32,3},{0,0.5,32,2},{0,0.25,32,1},{0,0.05,32,1},{0,2,32,3},{0,2,16,4},{0,1,64,2},{0,1,256,1},{2,1,32,2},{4,0.25,256,4},{9,1,32,4},
-    }) {testing.expectf(t,displacement_detail_of(c.given,c.cell,c.chunk)==c.detail,"%v: %d",c,displacement_detail_of(c.given,c.cell,c.chunk))}
-}
-
-// A source that names no cells takes chunks of those of its neighbors, or larger ones where it would have too
-// many; what it names stays.
-@(test)
-a_source_takes_the_chunks_its_samples_allow :: proc(t:^testing.T) {
-    for c in ([]struct{samples:[3]int,cells:int}{
-        {{5,1,5},CHUNK_CELLS_AUTO},{{1025,1,1025},CHUNK_CELLS_AUTO},{{SAMPLES_MAX,1,SAMPLES_MAX},CHUNK_CELLS_AUTO},
-        {{2049,513,2049},CHUNK_CELLS_AUTO},{{4097,1025,4097},64},{{4097,4097,4097},64},{{8193,4097,8193},128},
-    }) {
-        cells:=chunk_cells_of(c.samples)
-        testing.expectf(t,cells==c.cells,"%v: %d",c.samples,cells)
-        testing.expect(t,source_valid({kind=c.samples.y==1?.Heightfield:.Volume,samples={u32(c.samples.x),u32(c.samples.y),u32(c.samples.z)},cell=1,chunk_cells=u32(cells),layer_count=1,layers={0=LAYER_DEFAULT}}))
-    }
-    source:Source
-    defer source_destroy(&source)
-    testing.expect(t,source_make(&source,.Heightfield,{65,1,65},1,0) && source.chunk_cells==CHUNK_CELLS_AUTO)
-    testing.expect(t,source_make(&source,.Heightfield,{65,1,65},1,8) && source.chunk_cells==8)
-    testing.expect(t,!source_make(&source,.Heightfield,{65,1,65},1,2))
 }

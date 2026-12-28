@@ -73,9 +73,9 @@ tables and is the only package that imports it. The game and the other plugins, 
 ## Workflow
 
 1. Find the stage: `world_step` in `sim/solver.odin` runs them in order and each has its file
-   (`contact.odin` pairs, `narrow.odin`, `collide.odin`, `gjk.odin` and `mesh.odin` geometry,
-   `contact_solver.odin` and `joint_lanes.odin` constraints, `island.odin` sleep, `ccd.odin`
-   bullets, `fluid*.odin`, `character.odin`, `breakable*.odin`, `snapshot.odin`).
+   (`contact.odin` pairs, `narrow.odin`, `collide.odin`, `gjk.odin`, `mesh.odin` and `sdf.odin`
+   geometry, `contact_solver.odin` and `joint_lanes.odin` constraints, `island.odin` sleep,
+   `ccd.odin` bullets, `fluid*.odin`, `character.odin`, `breakable*.odin`, `snapshot.odin`).
 2. Decide whether new data is **state** (it affects a later step: it goes in the snapshot, see
    [snapshot](references/physics.md#snapshot-and-determinism)) or **scratch**, made again every
    step.

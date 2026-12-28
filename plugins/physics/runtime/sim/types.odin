@@ -13,6 +13,7 @@ Tire_Joint_Handle :: distinct base.Handle
 Hull_Handle :: distinct base.Handle
 Mesh_Handle :: distinct base.Handle
 Heightfield_Handle :: distinct base.Handle
+Volume_Handle :: distinct base.Handle
 
 SPECULATIVE_DISTANCE :: 4*LINEAR_SLOP
 MATCH_DISTANCE :: 2*LINEAR_SLOP // a contact point this close to one of the last step is the same point
@@ -29,7 +30,7 @@ Parallel_For :: #type proc(count,grain:int,data:rawptr,body:proc(data:rawptr,fir
 World_Desc :: struct {
     allocator:mem.Allocator,
     body_capacity,shape_capacity,contact_capacity,joint_capacity,tire_joint_capacity:int,
-    hull_capacity,mesh_capacity,heightfield_capacity:int,
+    hull_capacity,mesh_capacity,heightfield_capacity,volume_capacity:int,
     character_capacity:int,
     fluid_capacity:int,
     breakable_capacity,piece_capacity,bond_capacity:int, // their pools are made with the first breakable
@@ -55,7 +56,7 @@ world_desc_default :: proc() -> World_Desc {
     return {
         allocator=context.allocator,
         body_capacity=4096,shape_capacity=32768,contact_capacity=16384,joint_capacity=1024,tire_joint_capacity=256,
-        hull_capacity=256,mesh_capacity=1024,heightfield_capacity=1024,event_capacity=1024,
+        hull_capacity=256,mesh_capacity=1024,heightfield_capacity=1024,volume_capacity=1024,event_capacity=1024,
         character_capacity=256,fluid_capacity=64,static_change_capacity=1024,
         breakable_capacity=64,piece_capacity=2048,bond_capacity=8192,
         gravity={0,-9.81,0},substeps=4,worker_count=1,
@@ -142,7 +143,7 @@ Island :: struct {
 }
 #assert(size_of(Island)==16)
 
-Shape_Type :: enum u32 {Sphere,Capsule,Box,Hull,Cylinder,Mesh,Heightfield}
+Shape_Type :: enum u32 {Sphere,Capsule,Box,Hull,Cylinder,Mesh,Heightfield,Volume}
 
 Sphere :: struct {radius:f32}
 // Along the local Y axis: two hemispheres whose centers are half_height away from the center.
@@ -150,7 +151,7 @@ Capsule :: struct {radius,half_height:f32}
 Box :: struct {half_extents:Vec3}
 // Along the local Y axis, with flat caps half_height away from the center.
 Cylinder :: struct {radius,half_height:f32}
-Geometry :: union {Sphere,Capsule,Box,Cylinder,Hull_Handle,Mesh_Handle,Heightfield_Handle}
+Geometry :: union {Sphere,Capsule,Box,Cylinder,Hull_Handle,Mesh_Handle,Heightfield_Handle,Volume_Handle}
 
 // A shape belongs to `layers` and answers every layer: it blocks those in `block`, only overlaps those in
 // `overlap` and ignores the rest. A pair takes the weaker answer of its two shapes: Ignore, then Overlap,
@@ -209,7 +210,7 @@ Shape_Desc :: struct {
     hits:bool,          // its contacts raise hit events
     tag:u32,            // the caller's own number for the shape, zero for none
     // m: rounds the edges of a box or a cylinder without changing its size, below its smallest half extent.
-    // A hull is rounded when it is made (hull_create); spheres, capsules, meshes and heightfields ignore it.
+    // A hull is rounded when it is made (hull_create); spheres, capsules, meshes, heightfields and volumes ignore it.
     convex_radius:f32,
     drag:f32, // Cd in a fluid; zero takes the measured value of its form (CD_SPHERE...)
     // Of a hull, along its own axes, each above 0: shapes of many scales share one hull. Zero: 1. The
@@ -233,7 +234,7 @@ Shape :: struct {
     friction,restitution,density:f32,
     next,prev:i32,
     proxy:i32,
-    resource:u32, // slot of the hull, mesh or heightfield
+    resource:u32, // slot of the hull, mesh, heightfield or volume
     tag:u32,
     generation:u32,
     rolling_resistance:f32,

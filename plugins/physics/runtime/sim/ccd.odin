@@ -312,7 +312,7 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
                                          xf_point(local_start,middle),&local,keep,core,
                                          xf_point(local_start,sweep.local_center),xf_point(local_end,sweep.local_center),
                                          .Bullet in body.flags?0:max(0.5*body.min_extent,SPECULATIVE_DISTANCE),radius}
-                        triangles_visit(w,other,local_box,{},&visit,toi_triangle)
+                        triangles_visit(w,other,local_box,{},true,&visit,toi_triangle)
                     }
                     if local<limit {
                         best=from+local*span

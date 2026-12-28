@@ -8,18 +8,20 @@ package terrain
 @(require) import "core:time"
 @(require) import "mirai:core"
 @(require) import "mirai:std/base"
+@(require) import phys "plugins:physics/runtime"
 
 // What Volumes with caves cost to collide with and to stitch, on one thread,
 // each with a digest of what it made: the same before and after a change that
 // only makes it faster. Optional: -define:TERRAIN_BENCH=true.
 
-// The bytes of what a chunk collides with, onto a digest.
+// The bytes of what tile i collides with, onto a digest; another node adds none.
 @(private="file")
-bench_digest :: proc(mesh:^Chunk_Mesh,digest:u64) -> (h:u64) {
-    h=base.hash64(slice.to_bytes(mesh.geometry.positions[:]),digest)
-    h=base.hash64(slice.to_bytes(mesh.geometry.normals[:]),h)
-    h=base.hash64(slice.to_bytes(mesh.geometry.indices[:]),h)
-    return base.hash64(mesh.disabled_edges[:],h)
+bench_tile :: proc(t:^testing.T,s:^Source,q:^Quad,i:int,mesh:^Chunk_Mesh,join:Chunk_Join,digest:u64) -> u64 {
+    depth:=ground_depth(s,q)
+    if i<q.first[depth] || i>=q.first[depth+1] {return digest}
+    solid:phys.Collider_Volume;defer phys.collider_volume_free(&solid)
+    testing.expect(t,volume_ground_build(s,q,i,&mesh.samples,join,&solid))
+    return base.hash64(slice.to_bytes(solid.blocks),digest)
 }
 
 @(private="file")
@@ -28,40 +30,35 @@ bench_cave :: proc(p:[3]f32,pitch:f32) -> f32 {
     return clamp(3*(math.sin(x)*math.cos(y)+math.sin(y)*math.cos(z)+math.sin(z)*math.cos(x))+0.4,-4,4)
 }
 
-// The colliders of a dense cave: every chunk, and of that what the edges
-// across its faces cost.
+// What a dense cave collides with: every tile, in blocks its surface crosses.
 @(test)
 bench_volume_cave_collision :: proc(t:^testing.T) {
     when !TERRAIN_BENCH {return} else {
         testing.set_fail_timeout(t,900*time.Second)
         ROUNDS :: 7
         s:Source;defer source_destroy(&s)
-        if !testing.expect(t,source_make(&s,.Volume,{97,97,97},1,16)) {return}
-        for z in 0..<97 {for y in 0..<97 {for x in 0..<97 {source_set(&s,{x,y,z},bench_cave({f32(x),f32(y),f32(z)},0.45))}}}
+        if !testing.expect(t,source_make(&s,.Volume,{129,129,129},1,16)) {return}
+        for z in 0..<129 {for y in 0..<129 {for x in 0..<129 {source_set(&s,{x,y,z},bench_cave({f32(x),f32(y),f32(z)},0.45))}}}
         q:=quad_of(&s)
-        mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
-        whole,bare:[ROUNDS]f64
-        triangles,masked:=0,0
-        digest:u64
+        depth:=ground_depth(&s,&q)
+        samples:=make([dynamic]f32);defer delete(samples)
+        whole:[ROUNDS]f64
+        blocks:=0
         for round in 0..<ROUNDS {
-            digest,triangles,masked=0,0,0
-            for i in 0..<q.first[1] {
+            blocks=0
+            for i in q.first[depth]..<q.first[depth+1] {
+                solid:phys.Collider_Volume
                 start:=time.tick_now()
-                testing.expect(t,volume_ground_build(&s,&q,i,&mesh))
+                testing.expect(t,volume_ground_build(&s,&q,i,&samples,{},&solid))
                 whole[round]+=time.duration_milliseconds(time.tick_since(start))
-                digest=bench_digest(&mesh,digest)
-                triangles+=len(mesh.geometry.indices)/3
-                for mask in mesh.disabled_edges {masked+=int(mask&1)+int(mask>>1&1)+int(mask>>2&1)}
-                chunk_mesh_clear(&mesh)
-                low,high,_:=chunk_region(&s,chunk_coord(&s,i))
-                start=time.tick_now()
-                testing.expect(t,chunk_volume_surface(&s,low,high,&mesh,false,{}))
-                bare[round]+=time.duration_milliseconds(time.tick_since(start))
+                blocks+=len(solid.blocks)
+                phys.collider_volume_free(&solid)
                 free_all(context.temp_allocator)
             }
         }
-        slice.sort(whole[:]);slice.sort(bare[:])
-        fmt.printfln("BENCH cave collision: %d chunks, %d triangles, %d edges off | build %.2f ms, without edges %.2f ms, edges %.2f ms | digest %x",q.first[1],triangles,masked,whole[ROUNDS/2],bare[ROUNDS/2],whole[ROUNDS/2]-bare[ROUNDS/2],digest)
+        slice.sort(whole[:])
+        tiles:=q.first[depth+1]-q.first[depth]
+        fmt.printfln("BENCH cave: %d tiles, %d blocks | %.2f ms a tile",tiles,blocks,whole[ROUNDS/2]/f64(tiles))
     }
 }
 
@@ -120,7 +117,7 @@ bench_digs_beside_a_volume :: proc(t:^testing.T) {
                     if now[0]!=keys[i][0] {
                         solid+=1
                         start=time.tick_now()
-                        testing.expect(t,volume_ground_build(&w.data.entries[0].source,&q,i,&mesh,{edges=owner_edges(&resident,&w.data,&resident.owners[0])}))
+                        bench_tile(t,&w.data.entries[0].source,&q,i,&mesh,{edges=owner_edges(&resident,&w.data,&resident.owners[0])},0)
                         rebuilt+=time.tick_since(start)
                         free_all(context.temp_allocator)
                     }
@@ -131,8 +128,7 @@ bench_digs_beside_a_volume :: proc(t:^testing.T) {
         }
         digest:u64
         for i in 0..<total {
-            testing.expect(t,volume_ground_build(&w.data.entries[0].source,&q,i,&mesh,{edges=owner_edges(&resident,&w.data,&resident.owners[0])}))
-            digest=bench_digest(&mesh,digest)
+            digest=bench_tile(t,&w.data.entries[0].source,&q,i,&mesh,{edges=owner_edges(&resident,&w.data,&resident.owners[0])},digest)
             free_all(context.temp_allocator)
         }
         fmt.printfln("BENCH digs beside: digest %x",digest)

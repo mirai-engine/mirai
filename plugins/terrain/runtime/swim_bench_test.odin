@@ -42,7 +42,7 @@ bench_volume_swim :: proc(t:^testing.T) {
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        w.settings={bodies=4096,shapes=4096,contacts=4096,joints=1,characters=1,hulls=1,meshes=4096,heightfields=64}
+        w.settings={bodies=4096,shapes=4096,contacts=4096,joints=1,characters=1,hulls=1,volumes=4096,heightfields=64}
         fixed:Terrain_Resident;defer terrain_resident_free(&fixed)
         v:Terrain_Visual;defer terrain_visual_free(&v)
         settings:=Terrain_Settings{resident_distance=130,collision_distance=80,samples=33554432,chunks=16384}

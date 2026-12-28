@@ -222,8 +222,8 @@ test_bullet :: proc(w:^World,position,velocity:Vec3,bullet:bool,geometry:Geometr
 }
 
 @(test)
-small_fast_bodies_do_not_cross_meshes_heightfields_or_thin_walls :: proc(t:^testing.T) {
-    Target :: enum {Mesh,Wall,Heightfield}
+small_fast_bodies_do_not_cross_meshes_heightfields_volumes_or_thin_walls :: proc(t:^testing.T) {
+    Target :: enum {Mesh,Wall,Heightfield,Volume}
     geometries:=[3]proc(size:f32)->Geometry{
         proc(size:f32)->Geometry {return Sphere{size}},
         proc(size:f32)->Geometry {return Box{{size,size,size}}},
@@ -244,6 +244,9 @@ small_fast_bodies_do_not_cross_meshes_heightfields_or_thin_walls :: proc(t:^test
             case .Heightfield:
                 field,_:=test_heights(&w,31,31,{2,1,2},proc(column,row:int)->f32 {return 0})
                 test_static_shape(&w,field,{-30,0,-30})
+            case .Volume:
+                volume,_:=test_volume(&w,{60,8,60},proc(p:Vec3)->f32 {return p.y-3.6})
+                test_static_shape(&w,volume,{-30,-3.6,-30})
             case .Wall:
                 test_static_shape(&w,Box{{0.01,30,30}},{-0.01,0,0})
             }

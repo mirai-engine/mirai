@@ -5,8 +5,8 @@ import "base:runtime"
 import "mirai:core"
 import "mirai:std/base"
 
-// An empty Volume node decides whether the next budget turn opens a
-// branch. Keep it alongside the occupied nodes. Snapshots share immutable
+// An empty tile of a Volume needs no job. Keep it alongside the occupied
+// nodes. Snapshots share immutable
 // collider geometry. Only the resident touches the host's asset registry.
 Ground_Record :: struct {
     owner:core.Entity,
@@ -93,7 +93,6 @@ coverage_restore :: proc(g:^Terrain_Ground,resident:^Terrain_Resident) {
         if !slots_hold(&source.grounds,r.node) {continue}
         ground:=slot_at(&source.grounds,r.node)
         if ground.mesh!={} {continue}
-        source.collides=true
         ground.entity,ground.revision,ground.join,ground.empty,ground.exact=r.entity,r.revision,r.join,r.empty,r.exact
         if m:=r.geometry;m!=nil && resident.geometry[m.id]==m {
             m.retired=false

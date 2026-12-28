@@ -474,9 +474,9 @@ triangle_feature_active :: proc "contextless" (a,b,c,point:Vec3,flags:u8) -> boo
 
 // A convex shape B against one triangle in the frame of the mesh. Contacts with the back of the triangle
 // and with inner edges that cannot be hit are dropped: those would catch bodies sliding over a flat surface.
-// `body` is the Convex of a box, hull or cylinder.
+// `body` is the Convex of a box, hull or cylinder. volume: of one, which gives the flags of its edges when they are asked for.
 @(private)
-triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,body:^Convex,xf:Transform,a,b,c:Vec3,flags:u8,index,surface:u32,speculative:f32,bounds:Aabb) #no_bounds_check {
+triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,body:^Convex,xf:Transform,a,b,c:Vec3,flags:u8,index,surface:u32,speculative:f32,bounds:Aabb,volume:^Sdf_Triangle=nil) #no_bounds_check {
     normal:=normalize(cross(b-a,c-a))
     if normal=={} {return}
     if (shape.type==.Box || shape.type==.Hull) && triangle_far(collector,a,b,c,normal,speculative+shape.radius) {return}
@@ -550,7 +550,7 @@ triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,bod
         // where the contact meets the triangle, half the separation under the point: from the point,
         // the two edges of a corner are not equally near, and only the nearest one would count.
         point:=m.points[0].point-m.normal*(0.5*m.points[0].separation)
-        if !triangle_feature_active(a,b,c,point,flags) {
+        if !triangle_feature_active(a,b,c,point,volume!=nil?sdf_edges(volume):flags) {
             for &p in m.points[:m.count] {
                 on_body:=p.point+m.normal*(0.5*p.separation)
                 separation:=dot(on_body-a,normal)

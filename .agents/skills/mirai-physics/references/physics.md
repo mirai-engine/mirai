@@ -41,6 +41,14 @@ makes it an acceleration.
 - **Rounding** (`convex_radius`) shrinks the core inward: size, mass and debug draw do not change.
 - **Meshes** collide only from the front, bullets included. Flat and concave inner edges are turned
   off so nothing catches on them.
+- **Volumes** (`Sdf_Grid`, `sdf.odin`) hold the distances of a static surface, not its triangles:
+  blocks of 16³ samples (`i16` over 4 cells each way, an eight thousandth of a cell) only where the
+  surface passes, with a bit by 4³ cells it crosses. `sdf_visit` makes the triangles of the cells a
+  box or its sweep meets, each split in six tetrahedra as `geom.isosurface` does. Every contact,
+  ray, cast, bullet and `shapes_triangles` goes through it.
+- A volume says which edges can be hit by turning around each one through the tetrahedra, by its
+  samples alone. The sample it holds past its sides makes grids side by side meet as one surface.
+- What digs into a volume makes another: a grid never changes, so a snapshot shares it.
 - Shared geometry is freed with its last user.
 
 ### Filters
@@ -120,7 +128,7 @@ Volumes of water with a closed formula, part of the snapshot and drawn by
   state: a query of any time gives the same whatever was asked before. The design is in
   [oceanography](../../../../docs/oceanography/oceanography.md).
 - **Buoyancy** is of the exact submerged volume under a plane tangent to the wave. Shapes without
-  density, meshes and heightfields displace nothing. A floater that is not in balance does not
+  density, static surfaces displace nothing. A floater that is not in balance does not
   sleep.
 
 ## Joints
@@ -184,4 +192,5 @@ them at the drawn pose for captures between ticks. Rounded shapes draw sharp and
 
 - Soft contacts yield under tall uneven loads.
 - Cylinder edges round a little and cost more in piles.
-- Meshes and heightfields do not collide with each other. No cloth, deformables or simulated fluids.
+- Meshes, heightfields and volumes do not collide with each other. No cloth, deformables or
+  simulated fluids.

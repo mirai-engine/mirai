@@ -42,6 +42,7 @@ World_State :: struct {
 @(private) Hull_Slot :: struct {hull:Hull,generation:u32,refs:i32,revision:u32} // revision: rebuilds under its handle
 @(private) Mesh_Slot :: struct {mesh:Mesh,generation:u32,refs:i32}
 @(private) Heightfield_Slot :: struct {field:Heightfield,generation:u32,refs:i32}
+@(private) Volume_Slot :: struct {grid:Sdf_Grid,generation:u32,refs:i32}
 
 // The pools of the state by the stamps of their chunks: a pool of joints is its joints and their axes, one
 // of pieces its pieces with the hull and the origin of each slot.
@@ -83,6 +84,7 @@ World :: struct {
     hull_high:i32, // one past the last hull slot ever used: a copy reads and a kept world holds no more
     meshes:[]Mesh_Slot,
     heightfields:[]Heightfield_Slot,
+    volumes:[]Volume_Slot,
     piece_hulls:[]Hull_Handle,    // hull each piece slot owns; it outlives its piece until the slot is used again
     piece_origins:[]Piece_Origin, // where the piece of each slot came from; rewritten with its hull
     piece_hull_high:i32,          // one past the last piece slot that was given a hull
@@ -191,6 +193,7 @@ world_make :: proc(w:^World,desc:World_Desc,kept:bool) -> bool {
     w.hulls=alloc(Hull_Slot,d.hull_capacity,a,&ok)
     w.meshes=alloc(Mesh_Slot,d.mesh_capacity,a,&ok)
     w.heightfields=alloc(Heightfield_Slot,d.heightfield_capacity,a,&ok)
+    w.volumes=alloc(Volume_Slot,d.volume_capacity,a,&ok)
     if !kept {
         w.manifolds=alloc(Manifold,d.contact_capacity,a,&ok)
         w.extra_manifolds=alloc([EXTRA_MANIFOLDS]Manifold,d.contact_capacity/4,a,&ok)
@@ -232,9 +235,12 @@ world_destroy :: proc(w:^World) {
     for &slot in w.heightfields {
         if slot.generation&1!=0 {heightfield_free(&slot.field,a)}
     }
+    for &slot in w.volumes {
+        if slot.generation&1!=0 {sdf_release(&slot.grid,a)}
+    }
     delete(w.bodies,a);delete(w.shapes,a);delete(w.contacts,a);delete(w.joints,a);delete(w.blocks,a)
     delete(w.joint_axes,a);delete(w.tire_joints,a);delete(w.islands,a)
-    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);ripples_free(w);fluid_spectra_free(w)
+    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.volumes,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);ripples_free(w);fluid_spectra_free(w)
     delete(w.events.hit,a)
     delete(w.manifolds,a);delete(w.extra_manifolds,a)
     delete(w.events.contact_begin,a);delete(w.events.contact_end,a)

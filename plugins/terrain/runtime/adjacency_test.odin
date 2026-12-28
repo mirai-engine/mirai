@@ -615,9 +615,11 @@ beside_digest :: proc(t:^testing.T,data:^Terrain_Data,resident:^Terrain_Resident
     h=base.hash64(slice.to_bytes(mesh.geometry.positions[:]),1)
     h=base.hash64(slice.to_bytes(mesh.geometry.normals[:]),h)
     h=base.hash64(slice.to_bytes(mesh.geometry.uvs[:]),base.hash64(slice.to_bytes(mesh.uv1s[:]),h))
-    testing.expect(t,volume_ground_build(s,q,i,mesh,join))
-    h=base.hash64(slice.to_bytes(mesh.geometry.indices[:]),base.hash64(slice.to_bytes(mesh.geometry.positions[:]),h))
-    return base.hash64(mesh.disabled_edges[:],h)
+    depth:=ground_depth(s,q)
+    if i<q.first[depth] || i>=q.first[depth+1] {return}
+    solid:phys.Collider_Volume;defer phys.collider_volume_free(&solid)
+    testing.expect(t,volume_ground_build(s,q,i,&mesh.samples,join,&solid))
+    return base.hash64(slice.to_bytes(solid.blocks),base.hash64(slice.to_bytes(solid.directory),h))
 }
 
 // An edit of a terrain builds again every piece of the one beside it that it
@@ -727,68 +729,49 @@ an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
     }
 }
 
-// The edges a chunk cannot be hit at are those of the triangles that go on
-// flat or inwards across its faces, looked for edge by edge in the cells
-// there; and building one again allocates nothing for it.
+// A tile of a Volume holds, within its sides and a sample past them, the samples of its source, those of
+// the Volume beside it where that one goes on, and air where both end: so two tiles, of one Volume or of
+// two, collide as one surface across the side they share.
 @(test)
-the_edges_across_the_faces_of_a_cave_are_told_apart_once :: proc(t:^testing.T) {
+a_tile_holds_the_samples_of_what_is_beside_it :: proc(t:^testing.T) {
+    SIZE :: [3]int{97,41,57}
     boxes:=[2]Source{};defer {for &s in boxes {source_destroy(&s)}}
     for &s,k in boxes {
-        if !testing.expect(t,source_make(&s,.Volume,{25,25,25},1,BOX_CELLS)) {return}
-        for z in 0..<25 {for y in 0..<25 {for x in 0..<25 {
-            p:=[3]int{x+k*24,y,z}
-            // Flat floors too, whose edges lie on the lines of the samples.
-            source_set(&s,{x,y,z},z<12?cave_field(p):clamp(f32((p.y+4)%8)-3,-4,4))
+        if !testing.expect(t,source_make(&s,.Volume,SIZE,1,BOX_CELLS)) {return}
+        for z in 0..<SIZE.z {for y in 0..<SIZE.y {for x in 0..<SIZE.x {
+            source_set(&s,{x,y,z},clamp(cave_field({x+k*(SIZE.x-1),y,z}),-4,4))
         }}}
     }
     s:=&boxes[0]
-    join:=Chunk_Join{edges={1={s=&boxes[1],offset={24,0,0},owns=true,open={0}}}}
+    join:=Chunk_Join{edges={1={s=&boxes[1],offset={SIZE.x-1,0,0},owns=true,open={0}}}}
     q:=quad_of(s)
-    tracked:mem.Tracking_Allocator;mem.tracking_allocator_init(&tracked,context.allocator);defer mem.tracking_allocator_destroy(&tracked)
-    mesh,plain:Chunk_Mesh
-    chunk_mesh_init(&mesh,mem.tracking_allocator(&tracked));defer chunk_mesh_destroy(&mesh)
-    chunk_mesh_init(&plain);defer chunk_mesh_destroy(&plain)
-    off,on:=0,0
-    for pass in 0..<2 {
-        made:=tracked.total_allocation_count
-        for i in 0..<q.first[1] {
-            testing.expect(t,volume_ground_build(s,&q,i,&mesh,join))
-            if pass==1 {continue}
-            low,high,_:=chunk_region(s,chunk_coord(s,i))
-            chunk_mesh_clear(&plain)
-            grid:geom.Scalar_Grid
-            shift,surface,ok:=chunk_volume_window(s,low,high,&plain.samples,&grid,join)
-            if !testing.expect(t,ok) || !surface {continue}
-            testing.expect(t,geom.isosurface(grid,low+shift,high+shift,&plain.halo)==.None && geom.mesh_weld(geom.mesh_buffer_view(&plain.halo),0,&plain.geometry))
-            m:=&plain.geometry
-            masks:=make([]u8,len(m.indices)/3,context.temp_allocator)
-            for side in 0..<SIDES {
-                axis:=side_axis(side)
-                cut:=side&1==0?low[axis]:high[axis]
-                if (cut==0 || cut==24) && join.edges[side].s==nil {continue}
-                from,to:=low,high
-                from[axis]=cut-(side&1==0?1:0);to[axis]=from[axis]+1
-                testing.expect(t,geom.isosurface(grid,from+shift,to+shift,&plain.halo)==.None)
-                across:=make(map[[2]geom.Vec3]geom.Vec3,context.temp_allocator)
-                h:=&plain.halo
-                for corner in 0..<len(h.indices) {
-                    first:=corner/3*3
-                    across[{h.positions[h.indices[corner]],h.positions[h.indices[first+(corner+1)%3]]}]=h.positions[h.indices[first+(corner+2)%3]]
+    depth:=ground_depth(s,&q)
+    testing.expect(t,BOX_CELLS<<uint(depth)==VOLUME_NODE_CELLS)
+    samples:=make([dynamic]f32,context.temp_allocator)
+    looked,past,tiles:=0,0,0
+    for i in q.first[depth]..<q.first[depth+1] {
+        g:phys.Collider_Volume;defer phys.collider_volume_free(&g)
+        if !testing.expect(t,volume_ground_build(s,&q,i,&samples,join,&g)) || len(g.blocks)==0 {continue}
+        tiles+=1
+        low,high:=quad_region3(s,&q,i)
+        testing.expect_value(t,g.cells,high-low)
+        for at,place in g.directory {
+            if at<0 {continue}
+            from:=low-1+[3]int{place%g.counts.x,place/g.counts.x%g.counts.y,place/(g.counts.x*g.counts.y)}*16
+            for value,k in g.blocks[at].values {
+                p:=from+{k%16,k/16%16,k/256}
+                if p.x>high.x+1 || p.y>high.y+1 || p.z>high.z+1 {continue}
+                expected:=f32(1)
+                if p.x>=SIZE.x && (p.y<=0 || p.z<=0 || p.y>=SIZE.y-1 || p.z>=SIZE.z-1) {continue}
+                ends:=p.x<=0 || p.y<=0 || p.z<=0 || p.y>=SIZE.y-1 || p.z>=SIZE.z-1
+                if !ends {
+                    expected=p.x<SIZE.x-1?grid_value(&s.field,p):grid_value(&boxes[1].field,p-{SIZE.x-1,0,0})
+                    past+=int(p.x>=SIZE.x-1)
                 }
-                for corner in 0..<len(m.indices) {
-                    first:=corner/3*3
-                    a,b:=m.positions[m.indices[corner]],m.positions[m.indices[first+(corner+1)%3]]
-                    if a[axis]!=f32(cut) || b[axis]!=f32(cut) {continue}
-                    corners:=[3]geom.Vec3{m.positions[m.indices[first]],m.positions[m.indices[first+1]],m.positions[m.indices[first+2]]}
-                    normal:=linalg.normalize0(linalg.cross(corners[1]-corners[0],corners[2]-corners[0]))
-                    opposite,found:=across[{b,a}]
-                    if found && !phys.collision_edge_active(normal,a,b,opposite) {masks[first/3]|=u8(1)<<uint(corner%3);off+=1} else {on+=1}
-                }
+                looked+=1
+                if !testing.expectf(t,ends?value>=0:abs(f32(value)/8191.75-expected)<2e-3,"tile %d, sample %v: %v, not %v",i,p,f32(value)/8191.75,expected) {return}
             }
-            testing.expectf(t,slice.equal(mesh.disabled_edges[:],masks) && slice.equal(mesh.geometry.indices[:],m.indices[:]),"chunk %d: the edges off are those told apart one by one",i)
-            free_all(context.temp_allocator)
         }
-        if pass==1 {testing.expect_value(t,tracked.total_allocation_count,made)}
     }
-    testing.expectf(t,off>200 && on>50,"%d edges off, %d on",off,on)
+    testing.expectf(t,tiles>=2 && looked>50000 && past>500,"%d tiles, %d samples, %d past the side",tiles,looked,past)
 }

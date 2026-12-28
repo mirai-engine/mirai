@@ -30,8 +30,10 @@ Rows own **existence** (`Rigid_Body`, `Collider`, `Character`, `Joint`); the sol
 - It is static unless it, or what it hangs from, has a `Rigid_Body`. There is no physical material
   asset.
 - **`Auto`** uses the colliders stored with the mesh, else its triangles when static, or a convex
-  decomposition when it moves. `Heightfield` is only static. `External` gets its shape from a
-  plugin. A drawn mesh can collide as another with `Collider_Field`.
+  decomposition when it moves. `Heightfield` and `Volume` are only static. `External` gets its shape
+  from a plugin. Who owns a ground gives a `Volume` its distances ahead of the tick, from any thread
+  (`collider_volume_build`, then `collider_volume_give` names them for a `Collider_Field`). A drawn
+  mesh can collide as another with `Collider_Field`.
 - Scale is taken in absolute value and mirrors the geometry; shear and mirrored heightfields are
   problems.
 - A `group` entity turns off the collisions among its members.

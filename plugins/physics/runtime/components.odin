@@ -46,6 +46,7 @@ Collider_Kind :: enum u8 {
     Heightfield, // the compact height grid of a generated Mesh_Renderer; no mass
     External, // another plugin makes its shapes from this surface and collision (shapes, for a brush): physics makes none
     Auto, // of what the Mesh_Renderer shows: the colliders its mesh stores from its source; without them, its triangles while its body stays still and convex pieces of it while it moves
+    Volume, // the distances whoever owns the ground gave of a generated mesh (collider_volume_give); no mass
 }
 
 COLLIDER_HULL_VERTICES :: 32
@@ -78,13 +79,14 @@ Collider :: struct {
     dominance:i8,                       // a dynamic body pushes one of less dominance as if it had infinite mass, and is not pushed back
 }
 
-// What a Heightfield or a Mesh collider takes its shape from where its
-// entity shows no mesh of it: a generated mesh that is only heights
-// (host.assets_heightfield_generate) or only triangles
-// (host.assets_collision_generate), named at run time by whoever owns the
+// What a Heightfield, a Mesh or a Volume collider takes its shape from
+// where its entity shows no mesh of it: a generated mesh that is only heights
+// (host.assets_heightfield_generate), only triangles
+// (host.assets_collision_generate) or only a name for the distances the
+// physics was given of it (collider_volume_give), named at run time by whoever owns the
 // ground, as the terrain does for what collides apart from what it draws.
 // Writing it alone makes the shape again, in that tick.
-@(component,life="runtime",description="The heights or triangles a Heightfield or Mesh collider takes when its entity draws no mesh of them. Written by the terrain at run time.")
+@(component,life="runtime",description="The heights, triangles or distances a Heightfield, Mesh or Volume collider takes when its entity draws no mesh of them. Written by the terrain at run time.")
 Collider_Field :: struct {
     mesh:base.Asset_Id `mirai:"transient,readonly"`,
 }

@@ -980,7 +980,7 @@ animation_cook :: proc(work:^Cook_Work,source,target:string,types:^asset.Types,w
 @(private="file")
 Cooked_Shown :: struct {mesh:base.Asset_Id}
 @(private="file")
-Cooked_Collider :: struct {kind:enum u8 {Box,Sphere,Capsule,Cylinder,Hull,Mesh,Heightfield,External,Auto}}
+Cooked_Collider :: struct {kind:enum u8 {Box,Sphere,Capsule,Cylinder,Hull,Mesh,Heightfield,External,Auto,Volume}}
 @(private="file")
 Cooked_Body :: struct {type:enum u32 {Static,Kinematic,Dynamic}}
 // The Animation of the animation plugin as a cook reads it: the .anim or .character it plays and

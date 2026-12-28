@@ -196,8 +196,8 @@ slivers_and_repeats_of_a_mesh_are_dropped_and_its_real_edges_stay :: proc(t:^tes
 }
 
 @(private)
-test_static_shape :: proc(w:^World,geometry:Geometry,position:Vec3={}) -> Body_Handle {
-    body:=body_create(w,{type=.Static,position=position})
+test_static_shape :: proc(w:^World,geometry:Geometry,position:Vec3={},rotation:=QUAT_IDENTITY) -> Body_Handle {
+    body:=body_create(w,{type=.Static,position=position,rotation=rotation})
     desc:=SHAPE_DESC_DEFAULT
     desc.geometry=geometry
     shape_create(w,body,desc)

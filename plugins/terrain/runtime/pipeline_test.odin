@@ -17,7 +17,7 @@ import mm "mirai:std/math"
 // One call of terrain_update in a phase, and the physics that follows it.
 @(private="file")
 pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=false,tick:=u64(0)) {
-    if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
+    if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,volumes=256,heightfields=256}}
     if view.size.x>0 && view.size.y>0 {source_place(w,view.position)}
     test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing,dt=playing?1.0/60:0,tick=tick},{phase=phase},view,meshes=&w.collision_meshes)
     test_world_settle(&w.w)
@@ -340,7 +340,7 @@ chunks_without_a_slot_for_their_collider_still_show_their_ground_and_the_nearest
     w:Terrain_Test_World
     if !terrain_test_world_init(t,&w) {return}
     defer terrain_test_world_free(&w)
-    w.settings={bodies=64,shapes=64,contacts=64,joints=1,characters=1,hulls=1,meshes=8,heightfields=6}
+    w.settings={bodies=64,shapes=64,contacts=64,joints=1,characters=1,hulls=1,volumes=8,heightfields=6}
     resident:Terrain_Resident;defer terrain_resident_free(&resident)
     owner:=pipeline_owner(&w,id)
     view:=core.VIEW_DEFAULT
@@ -521,7 +521,6 @@ a_volume_lets_go_of_the_blocks_far_from_its_viewers_and_reading_them_again_keeps
         // At most the 4 by 2 by 4 chunks within reach of it, of 128.
         testing.expectf(t,resident_chunks>0 && resident_chunks<=32,"only the chunks near the viewer are resident: %d",resident_chunks)
         testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE_VALUES/4,"only the blocks they read are in memory")
-        testing.expect(t,w.data.stats.pages_read>0,"what collides reads its blocks in jobs")
         hit,ok:=phys.raycast({&w.state},near+{0,20,0},{0,-1,0})
         testing.expectf(t,ok && abs(hit.point.y)<1e-3,"the top of the box: %v",hit.point)
         hit,ok=phys.raycast({&w.state},{50,20,50},{0,-1,0})
@@ -805,13 +804,13 @@ jobs_that_can_wait_find_room_while_half_of_the_slots_are_free :: proc(t:^testing
     testing.expect(t,work_slot(&data,false,true)!=nil)
 }
 
-// A body that moves over a streamed Volume stands on its chunks in the call
-// that finds it there, whatever shows: that call builds what collides within
-// GROUND_REACH of it and waits for those jobs alone. No piece that shows is
+// A body that moves over a streamed Volume stands on its samples in the call
+// that finds it there, whatever shows: that call builds the tiles it may
+// touch and waits for those jobs alone. No piece that shows is
 // built in it, and what collides under the body is the same entity once the
 // pieces that show there come.
 @(test)
-a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows_there :: proc(t:^testing.T) {
+a_body_moving_over_a_streamed_volume_stands_on_it_at_once_whatever_shows_there :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{321,322}
     pipeline_source(t,root,.Volume,{129,33,129},16,id)
@@ -826,7 +825,7 @@ a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows
         defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         pipeline_owner(&w,id)
-        settings:=Terrain_Settings{resident_distance=30}
+        settings:=Terrain_Settings{resident_distance=30,collision_distance=16}
         near,far:=[3]f32{-50,0,-50},[3]f32{50,0,50}
         source_place(&w,near)
         visual:Terrain_Visual;defer terrain_visual_free(&visual)
@@ -835,7 +834,7 @@ a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows
             test_visual(&visual,&w,&app,settings)
         }
         hit,ok:=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
-        if !testing.expectf(t,ok && piece_depth(&w,hit)>0,"far from the body a node collides (%d threads)",threads) {return}
+        if !testing.expectf(t,!ok,"far from the body nothing collides (%d threads)",threads) {return}
         built:=visual.resident.stats.built
         // The body goes where only a node shows: no piece there is urgent, and no job that shows is waited for.
         source_place(&w,far)
@@ -844,13 +843,13 @@ a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows
         for chunk in test_rows(&resident.sources[0].chunks) {testing.expect(t,!chunk.urgent,"no piece is built in the call that wants it")}
         testing.expect_value(t,visual.resident.stats.built,built)
         hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
-        testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y)<1e-3,"the chunk under the body collides in the call that finds it there (%d threads): %v",threads,hit.point)
+        testing.expectf(t,ok && piece_depth(&w,hit)==2 && abs(hit.point.y)<1e-3,"the tile under the body collides in the call that finds it there (%d threads): %v",threads,hit.point)
         under:=hit.entity
         // What the jobs build shows in the calls after, and changes nothing under the body.
         for _ in 0..<32 {work_wait(&visual.data);test_visual(&visual,&w,&app,settings)}
         testing.expect(t,visual.resident.stats.built>built && resident.stats.built==0,"the pieces near the body come from jobs")
         hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
-        testing.expectf(t,ok && hit.entity==under && abs(hit.point.y)<1e-3,"the same chunk collides under the body once what shows there is built (%d threads): %v",threads,hit.point)
+        testing.expectf(t,ok && hit.entity==under && abs(hit.point.y)<1e-3,"the same tile collides under the body once what shows there is built (%d threads): %v",threads,hit.point)
         testing.expect_value(t,w.problems.count,0)
     }
 }
@@ -1200,11 +1199,11 @@ completed_volume_builds_leave_slots_for_the_ground_under_bodies :: proc(t:^testi
         pipeline_tick(&w,&resident,&app,playing=false,tick=u64(tick))
         held:=0
         for slot in w.data.work {
-            if slot.kind==.Solid {held+=1;testing.expect(t,!jobs.pending(&slot.counter))}
+            if slot.kind==.Ground {held+=1;testing.expect(t,!jobs.pending(&slot.counter))}
         }
         peak=max(peak,held)
     }
-    testing.expectf(t,peak>0 && peak<=VOLUME_AHEAD_JOBS,"completed builds took %d of %d ground slots",peak,GROUND_SLOTS)
+    testing.expectf(t,core.count(&w.grounds)>0 && peak<=VOLUME_AHEAD_JOBS,"completed builds took %d of %d ground slots",peak,GROUND_SLOTS)
     testing.expect_value(t,w.problems.count,0)
 }
 
@@ -1324,7 +1323,7 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
 // build, the levels are not chosen again for each piece that comes,
 // the directory of a piece that waits for a slot is looked at once, a Volume the
 // simulation does not reach collides without being looked at, and of one it
-// does only the chunks that may collide are. Once all is built a call
+// does only the tiles that may collide soon are. Once all is built a call
 // allocates nothing.
 @(test)
 a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: proc(t:^testing.T) {
@@ -1342,7 +1341,7 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
     defer terrain_test_world_free(&w)
     fixed:Terrain_Resident;defer terrain_resident_free(&fixed)
     v:Terrain_Visual;defer terrain_visual_free(&v)
-    settings:=Terrain_Settings{resident_distance=30,collision_distance=20}
+    settings:=Terrain_Settings{resident_distance=30,collision_distance=40}
     view:=core.VIEW_DEFAULT
     view.position,view.size={0,20,0},{1280,720}
     source_place(&w,view.position)
@@ -1378,7 +1377,6 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
     for &source in fixed.sources {
         world,_:=core.get(&w.worlds,source.owner)
         far:=world.position.x!=0
-        testing.expect_value(t,source.collides,!far)
         looked:=0
         for ground in test_rows(&source.grounds) {looked+=int(ground.seen!=0)}
         testing.expectf(t,(looked==0)==far,"%d nodes of the Volume at %v looked at",looked,source.owner)
@@ -1386,11 +1384,12 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
     // What collides next is built ahead, and then nothing is asked for.
     for _ in 0..<256 {
         work_wait(&w.data)
-        kept:=len(fixed.built)
         terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
-        if !work_busy(&w.data) && len(fixed.built)==kept {break}
+        going:=false
+        for slot in w.data.work {going||=work_pending(slot)}
+        if !going && grounds_settled(&w,&fixed) {break}
     }
-    testing.expect(t,len(fixed.built)>0 && !work_busy(&w.data),"what comes within the collision distance next waits built")
+    testing.expect(t,tiles_ahead(&w.data)>0 && grounds_settled(&w,&fixed),"what comes within the collision distance next waits built")
     pass,calls:=v.resident.lod_pass,counter.requests
     for _ in 0..<4 {
         test_visual(&v,&w,&app,settings,view)
@@ -1398,15 +1397,14 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
     }
     testing.expect_value(t,v.resident.lod_pass,pass)
     testing.expect_value(t,counter.requests,calls)
-    for fixed.looks {terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)}
     looked:=0
     for &source in fixed.sources {
         s:=&data_find(&w.data,source.id).source
-        for ground,i in test_rows(&source.grounds)[:source.quad.first[1]] {
+        for ground,i in test_rows(&source.grounds) {
             if ground.seen!=fixed.pass {continue}
             looked+=1
             low,high:=node_box(s,&source.quad,s.coarse.ranges,i)
-            for axis in 0..<3 {testing.expectf(t,max(low[axis]-view.position[axis],view.position[axis]-high[axis])<=settings.collision_distance*LOD_HYSTERESIS,"chunk %d, %v to %v, cannot collide",i,low,high)}
+            for axis in 0..<3 {testing.expectf(t,max(low[axis]-view.position[axis],view.position[axis]-high[axis])<=(VOLUME_REACH+VOLUME_LEAD)*VOLUME_NODE_CELLS*LOD_HYSTERESIS,"tile %d, %v to %v, cannot collide",i,low,high)}
         }
     }
     testing.expect(t,looked>0)

@@ -106,7 +106,7 @@ capacities_outgrown :: proc "contextless" (made:sim.World_Desc,wanted:Physics_Se
     return made.body_capacity<int(wanted.bodies) || made.shape_capacity<int(wanted.shapes) || made.contact_capacity<int(wanted.contacts) ||
         made.joint_capacity<int(wanted.joints) || made.character_capacity<int(wanted.characters) || made.fluid_capacity<int(wanted.fluids) ||
         made.breakable_capacity<int(wanted.breakables) || made.piece_capacity<int(wanted.pieces) || made.bond_capacity<int(wanted.bonds) ||
-        made.hull_capacity<int(wanted.hulls) || made.mesh_capacity<int(wanted.meshes) || made.heightfield_capacity<int(wanted.heightfields)
+        made.hull_capacity<int(wanted.hulls) || made.mesh_capacity<int(wanted.meshes) || made.heightfield_capacity<int(wanted.heightfields) || made.volume_capacity<int(wanted.volumes)
 }
 
 @(step="fixed",prepare,loops="game editor",stage="simulate",after="places_drop",stale="World_Transform")
@@ -1184,7 +1184,7 @@ collider_static :: proc(s:^Sync,e:core.Entity) -> (static:render.Mesh_Renderer,h
 
 @(private)
 uses_mesh :: proc "contextless" (kind:Collider_Kind) -> bool {
-    return kind==.Hull || kind==.Mesh || kind==.Heightfield || kind==.Auto
+    return kind==.Hull || kind==.Mesh || kind==.Heightfield || kind==.Auto || kind==.Volume
 }
 
 // What a Hull, Mesh or Heightfield collider shows. A mesh without a file is an immutable generated id, also
@@ -1415,7 +1415,7 @@ collider_desc :: proc "contextless" (collider:Collider,scale:[3]f32,filter:sim.F
     desc:=sim.SHAPE_DESC_DEFAULT
     size:=linalg.abs(scale)
     switch collider.kind {
-    case .Hull,.Mesh,.Heightfield,.External,.Auto:
+    case .Hull,.Mesh,.Heightfield,.External,.Auto,.Volume:
     case .Box:     desc.geometry=sim.Box{collider.size*size}
     case .Sphere:  desc.geometry=sim.Sphere{collider.size.x*max(size.x,size.y,size.z)}
     case .Capsule: desc.geometry=sim.Capsule{collider.size.x*max(size.x,size.z),collider.size.y*size.y}
@@ -1446,7 +1446,7 @@ collider_shapes_make :: proc(s:^Sync,l:^Link,e:core.Entity,body:sim.Body_Handle,
         pieces,failure=collider_pieces_make(s,l,e,scale,collider.convex_radius,collider.kind==.Auto)
         if pieces {desc.geometry=hull_or_mesh(l.hull,l.mesh)}
     }
-    if failure==.None && !pieces && (hulls || collider.kind==.Mesh || collider.kind==.Heightfield) {
+    if failure==.None && !pieces && (hulls || collider.kind==.Mesh || collider.kind==.Heightfield || collider.kind==.Volume) {
         origin:[3]f32
         desc.geometry,origin,failure=collider_geometry(s,l,hulls?.Hull:collider.kind,e,scale,hulls?collider.convex_radius:desc.convex_radius)
         desc.transform.p+=origin

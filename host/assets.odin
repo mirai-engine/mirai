@@ -84,7 +84,7 @@ Assets_Mesh :: struct {
     morphs:u32,     // morph targets its file holds
     failed:bool,    // the stand-in of an asset that did not load
     generated:bool, // made by assets_mesh_generate: it has no file
-    collision_only:bool, // made by assets_collision_generate: triangles that collide, which nothing draws
+    collision_only:bool, // made by assets_collision_generate: a name of a shape kept elsewhere, which nothing draws
     label:[ASSETS_LABEL_BYTES]u8, // of a generated one: what it is, as its maker said
     kind:render.Draw_Kind, // of a generated one: what its instances are, for the counts of the frames
     arriving:bool,  // what draws it asked for it and a job reads it (Assets.arrivals): no handle yet
@@ -1089,36 +1089,17 @@ assets_heightfield_generate :: proc(a:^Assets,field:Assets_Heightfield,label:=""
     return assets_generated_register(a,entry),true
 }
 
-// A generated mesh that is only what a Mesh collider takes: triangles, with
-// the edges of each that cannot be hit (disabled_edges, per triangle, or
-// none), so nothing draws it and the renderer never hears of it. Its maker
-// chose when it collides: the physics builds its tree in the tick that asks
-// for it, or takes the one its maker built (assets_mesh_collision_only).
-// Like assets_mesh_generate it has an id of its own and lives until
+// A generated mesh that is only a name and a box: whoever makes it keeps the
+// shape it stands for, as the physics does the distances of a volume, so
+// nothing draws it and the renderer never hears of it. Like
+// assets_mesh_generate it has an id of its own and lives until
 // assets_mesh_release. A transaction: between frames.
-assets_collision_generate :: proc(a:^Assets,mesh:geom.Mesh,disabled_edges:[]u8=nil,label:="") -> (id:base.Asset_Id,ok:bool) {
-    count:=len(mesh.positions)
-    if count<3 || len(mesh.indices)<3 || len(mesh.indices)%3!=0 || len(mesh.normals)!=0 && len(mesh.normals)!=count {return}
-    for index in mesh.indices {if int(index)>=count {return}}
-    for position in mesh.positions {for value in position {if value-value!=0 {return}}}
-    if len(disabled_edges)!=0 && len(disabled_edges)!=len(mesh.indices)/3 {return}
-    for mask in disabled_edges {if mask&~u8(7)!=0 {return}}
+assets_collision_generate :: proc(a:^Assets,minimum,maximum:geom.Vec3,label:="") -> (id:base.Asset_Id,ok:bool) {
+    for axis in 0..<3 {if !(minimum[axis]<=maximum[axis]) || maximum[axis]-maximum[axis]!=0 || minimum[axis]-minimum[axis]!=0 {return}}
     if !assets_generated_room(a) {return}
-    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,generated=true,collision_only=true}
+    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,generated=true,collision_only=true,bounds_min=minimum,bounds_max=maximum}
     base.text_set(entry.label[:],label)
-    if !assets_collision_hold(&entry,{positions=mesh.positions,indices=mesh.indices,normals=mesh.normals},nil,disabled_edges,a.allocator) {
-        assets_generated_free(&entry,a.allocator)
-        return
-    }
-    entry.bounds_min,entry.bounds_max=geom.mesh_bounds(mesh.positions)
     return assets_generated_register(a,entry),true
-}
-
-// Whether a mesh is one assets_collision_generate made.
-assets_mesh_collision_only :: proc(a:^Assets,id:base.Asset_Id) -> bool {
-    if a==nil {return false}
-    ref,known:=a.index[id]
-    return known && ref.kind==.Mesh && a.meshes[ref.index].collision_only
 }
 
 // Gives a generated mesh new geometry, keeping its id: what shows it shows
@@ -1358,7 +1339,7 @@ assets_mesh_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     if !known || ref.kind!=.Mesh || !a.meshes[ref.index].generated {return false}
     entry:=&a.meshes[ref.index]
     if a.renderer!=nil && entry.handle!=ASSETS_MESH_NONE {render.mesh_remove(a.renderer,entry.handle)}
-    draw_only:=len(entry.collision.indices)==0 && len(entry.heightfield.heights)==0 && len(entry.hull_points)==0
+    draw_only:=!entry.collision_only && len(entry.collision.indices)==0 && len(entry.heightfield.heights)==0 && len(entry.hull_points)==0
     assets_generated_free(entry,a.allocator)
     entry^={handle=ASSETS_MESH_NONE}
     delete_key(&a.index,id)

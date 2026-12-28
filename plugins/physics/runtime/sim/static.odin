@@ -84,13 +84,13 @@ world_rebuild_static :: proc(w:^World) -> bool {
 // Writes into the caller buffers, without allocating, the world triangles of the shapes of static bodies
 // whose boxes overlap `box` and that block `filter`: what a query with it would be blocked by, never a
 // sensor (a shape that blocks no layer) nor a shape it only overlaps. Three indices per triangle into
-// `vertices`, counter-clockwise seen from outside, or from the side a mesh or heightfield collides from;
+// `vertices`, counter-clockwise seen from outside, or from the side a mesh, heightfield or volume collides from;
 // `shapes`, when not empty, takes the shape of each triangle.
 // - Boxes and hulls: their faces, fanned; with their size, without the rounding of a convex radius.
 // - Spheres, capsules and cylinders: tessellated by TRIANGLE_SEGMENTS and TRIANGLE_BANDS.
 // - Meshes: the triangles whose boxes overlap `box`. Heightfields: the cells whose boxes overlap it, without
-//   holes, split along the diagonal of the model.
-// The shapes come whole, the triangles of a mesh and the cells of a heightfield one by one. complete is
+//   holes, split along the diagonal of the model. Volumes: as meshes, in the order of their cells.
+// The shapes come whole, the triangles of a mesh or a volume and the cells of a heightfield one by one. complete is
 // false when the next did not fit: what was written stays. It only reads the world.
 shapes_triangles :: proc(w:^World,box:Aabb,vertices:[]Vec3,indices:[]u32,filter:=QUERY_FILTER_DEFAULT,shapes:[]Shape_Handle=nil) -> (vertex_count,index_count:int,complete:bool) {
     out:=Triangle_Out{vertices=vertices,indices=indices,shapes=shapes}
@@ -168,6 +168,8 @@ shape_triangles :: proc(w:^World,out:^Triangle_Out,shape:^Shape,box:Aabb) -> boo
         return mesh_triangles(out,&w.meshes[shape.resource].mesh,xf,box)
     case .Heightfield:
         return heightfield_triangles(out,&w.heightfields[shape.resource].field,xf,box)
+    case .Volume:
+        return volume_triangles(out,&w.volumes[shape.resource].grid,xf,box)
     }
     return true
 }

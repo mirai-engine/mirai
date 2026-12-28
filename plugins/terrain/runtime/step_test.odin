@@ -456,12 +456,12 @@ terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app
 }
 
 // Whether what the terrains collide with is all it will be where nothing
-// moves: no job reads or builds ground, the last call found no move left for
-// a Volume, and of a Heightfield that holds its samples every chunk that
+// moves: no job reads the ground of a chunk, the last call wanted no tile of
+// a Volume but ahead, and of a Heightfield that holds its samples every chunk that
 // collides has them all.
 grounds_settled :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident) -> bool {
-    for slot in w.data.work {if slot.kind==.Ground || slot.kind==.Solid {return false}}
-    if len(resident.moves)>0 {return false}
+    for slot in w.data.work {if slot.kind==.Ground && !slot.private {return false}}
+    for want in resident.wants {if want.near<3 {return false}}
     for &source in resident.sources {
         entry:=data_find(&w.data,source.id)
         owner:=resident_owner_find(resident,source.owner,source.id)
@@ -475,9 +475,15 @@ grounds_settled :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident) -> boo
     return true
 }
 
+// The tiles of Volumes built ahead of the call that takes them.
+tiles_ahead :: proc(data:^Terrain_Data) -> (count:int) {
+    for slot in data.work {count+=int(slot.kind==.Ground && slot.private && !work_pending(slot))}
+    return
+}
+
 // The depth of the piece of a terrain a hit is on: 0 a chunk, above that a node; -1 none.
 piece_depth :: proc(w:^Terrain_Test_World,hit:phys.Hit) -> int {
-    // The node its collider covers (collision.odin, volume_collision.odin).
+    // The node its collider covers (collision.odin).
     if ground,is_ground:=core.get(&w.grounds,hit.entity);is_ground {
         terrain,_:=core.get(&w.terrains,ground.owner)
         entry:=data_find(&w.data,terrain.source)
@@ -490,7 +496,7 @@ piece_depth :: proc(w:^Terrain_Test_World,hit:phys.Hit) -> int {
 }
 
 terrain_test_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,time:core.Time={},view:=core.View{},settings:=Terrain_Settings{},locals:=core.Ref(camera.Camera_Views){}) {
-    if w.settings=={} {w.settings={bodies=64,shapes=64,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=64}}
+    if w.settings=={} {w.settings={bodies=64,shapes=64,contacts=64,joints=1,characters=1,hulls=1,volumes=64,heightfields=64}}
     test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,time=time,view=view,locals=locals,meshes=&w.collision_meshes)
     test_world_settle(&w.w)
     terrain_test_physics(w,app,time)
@@ -634,7 +640,7 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
         if !testing.expect(t,len(play.sources)==1 && play.sources[0].chunks.count==len(edited)) {return}
         for chunk,i in test_rows(&play.sources[0].chunks) {testing.expect(t,chunk.mesh==edited[i],"Play shows the mesh the edited World built")}
         hit,ok:=phys.raycast({&played.state},{point.x+0.25,40,point.z+0.25},{0,-1,0})
-        testing.expect(t,ok && piece_depth(played,hit)==0,"what the edited World collides with, Play collides with")
+        testing.expect(t,ok && piece_depth(played,hit)==(kind==.Volume?2:0),"what the edited World collides with, Play collides with")
         // A dig in Play: pieces of its own, the edited World as it was.
         brush:=kind==.Heightfield?Brush{kind=.Raise,center=point,radius=1,amount=1}:Brush{kind=.Carve,center=point,radius=2,amount=1}
         dig(&played.terrain_requests,brush,owner)
@@ -770,7 +776,8 @@ volume_runtime_keeps_empty_chunk_identity_and_updates_collision_when_material_ap
     core.add(&w.terrains,owner,Terrain{source=id,solid=true})
     test_world_settle(&w.w);terrain_test_update(&w,&resident,&app)
     testing.expect_value(t,len(w.chunks.values),8)
-    testing.expect_value(t,len(w.colliders.values),4)
+    // One tile of its eight chunks.
+    testing.expect_value(t,len(w.colliders.values),1)
     // Its eight chunks, and the root over them.
     identities:[9]core.Entity
     for &e,i in identities {e=slot_at(&resident.owners[0].nodes,i).entity}
@@ -778,7 +785,7 @@ volume_runtime_keeps_empty_chunk_identity_and_updates_collision_when_material_ap
     terrain_test_update(&w,&resident,&app)
     hit,ok:=phys.raycast({&w.state},{0,8,0},{0,-1,0})
     testing.expect(t,ok && abs(hit.point.y-4.5)<1e-3)
-    testing.expect(t,len(w.colliders.values)>4)
+    testing.expect_value(t,len(w.colliders.values),1)
     for e,i in identities {testing.expect_value(t,slot_at(&resident.owners[0].nodes,i).entity,e)}
     testing.expect_value(t,len(w.digs.items),0)
     dig(&w.terrain_requests,{kind=.Carve,center={0,0,0},radius=30,amount=1},owner)

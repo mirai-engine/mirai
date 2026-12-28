@@ -17,7 +17,7 @@ import mm "mirai:std/math"
 // streaming source at viewer when it is given.
 @(private="file")
 quad_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{}) {
-    if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
+    if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,volumes=256,heightfields=256}}
     test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,view=view,meshes=&w.collision_meshes)
     test_world_settle(&w.w)
     terrain_test_physics(w,app)
@@ -718,7 +718,7 @@ a_view_waits_for_its_terrain_only_when_it_opens_or_jumps :: proc(t:^testing.T) {
         defer terrain_test_world_free(&w)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         visual:Terrain_Visual;defer terrain_visual_free(&visual)
-        w.settings={bodies=256,shapes=1024,meshes=1024,heightfields=1024}
+        w.settings={bodies=256,shapes=1024,volumes=1024,heightfields=1024}
         settings:=Terrain_Settings{resident_distance=c.resident}
         view:=core.VIEW_DEFAULT
         view.size={1280,720}
@@ -799,7 +799,7 @@ a_source_that_changes_or_goes_leaves_the_jobs_of_the_others_alone :: proc(t:^tes
         defer terrain_test_world_free(&w)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         visual:Terrain_Visual;defer terrain_visual_free(&visual)
-        w.settings={bodies=256,shapes=1024,meshes=1024,heightfields=1024}
+        w.settings={bodies=256,shapes=1024,volumes=1024,heightfields=1024}
         // What is near each: enough to have both read, and to see them end.
         settings:=Terrain_Settings{resident_distance=60}
         for x,i in ([2]f32{-300,300}) {w.streaming.items[i]={{x,3,0},{x,3,0},0}}

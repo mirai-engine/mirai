@@ -104,7 +104,7 @@ owned_body_of :: proc(state:^Physics_State,body:Body_Handle) -> (found:Owned_Bod
 owned_shape_create :: proc(state:^Physics_State,collision:^Collision_Settings,body:Body_Handle,shape:Owned_Shape) -> Shape_Handle {
     if owned_find(state,body)==nil {return {}}
     #partial switch shape.collider.kind {
-    case .Mesh,.Heightfield,.External,.Auto: return {}
+    case .Mesh,.Heightfield,.External,.Auto,.Volume: return {}
     }
     desc:=collider_desc(shape.collider,{1,1,1},collision_filter(collision,shape.collider),core.NONE)
     if shape.collider.kind==.Hull {desc.geometry,desc.scale=shape.hull,shape.scale}
@@ -260,6 +260,7 @@ settings_capacities :: proc(settings:Physics_Settings,asked:=Physics_Settings{})
     if s.hulls<=0 {s.hulls=i32(desc.hull_capacity)+s.pieces} // each piece owns one, beside those of the colliders
     if s.meshes<=0 {s.meshes=i32(desc.mesh_capacity)}
     if s.heightfields<=0 {s.heightfields=i32(desc.heightfield_capacity)}
+    if s.volumes<=0 {s.volumes=i32(desc.volume_capacity)}
     if s.events<=0 {s.events=i32(desc.event_capacity)}
     if s.substeps<=0 {s.substeps=i32(desc.substeps)}
     return s

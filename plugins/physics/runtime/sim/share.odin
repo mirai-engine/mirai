@@ -3,7 +3,7 @@ package mirai_physics
 import "base:intrinsics"
 import "core:mem"
 
-// Who holds what a hull, a mesh or a heightfield keeps behind its pointers, once another does besides the
+// Who holds what a hull, a mesh, a heightfield or a volume keeps behind its pointers, once another does besides the
 // one that made it: a world copied from another, a world given a mesh built outside it. None of them
 // writes it, and the last to let go frees it. Atomic, because two worlds can let go in two threads; the
 // first hold of a geometry is taken where no other thread reaches it. It comes, as the geometry, from

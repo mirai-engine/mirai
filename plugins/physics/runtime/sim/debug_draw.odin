@@ -40,8 +40,8 @@ Debug_Draw :: struct {
 
 // Writes what `flags` asks for into `out`, for the shapes and bodies whose boxes meet `region` (a zero box
 // is the whole world), without allocating:
-// - Shapes: the edges of boxes, hulls and meshes, three circles of a sphere, the outline of a capsule or a
-//   cylinder and the grid of a heightfield; meshes and heightfields only where they meet the region. Rounded
+// - Shapes: the edges of boxes, hulls, meshes and volumes, three circles of a sphere, the outline of a capsule
+//   or a cylinder and the grid of a heightfield; static surfaces only where they meet the region. Rounded
 //   shapes show their size, without the rounding.
 // - Bounds: the fat box of each shape. Contacts: the points of touching manifolds.
 // - Joints: a line from each body to the anchor. Centers: a cross at each center of mass.
@@ -319,5 +319,15 @@ debug_shape :: proc(w:^World,out:^Debug_Draw,shape:^Shape,body:^Body,kind:Debug_
                 }
             }
         }
+    case .Volume:
+        Visit :: struct {out:^Debug_Draw,xf:Transform,kind:type_of(kind)}
+        v:=Visit{out,xf,kind}
+        grid:=&w.volumes[shape.resource].grid
+        reach:=f32(1)
+        sdf_visit(grid,everywhere?grid.aabb:box_in_frame(xf,region),{},&reach,&v,proc(data:rawptr,t:^Sdf_Triangle) -> bool {
+            v:=(^Visit)(data)
+            for p,i in t.points {debug_line(v.out,xf_point(v.xf,p),xf_point(v.xf,t.points[(i+1)%3]),v.kind)}
+            return true
+        })
     }
 }

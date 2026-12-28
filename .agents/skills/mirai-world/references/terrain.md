@@ -26,19 +26,24 @@ saved.
 
 - What is drawn never collides. Collision is chosen each tick only from the state of the world
   (simulation sources, bodies, settings) and the locally adopted content generation.
-  With `collision_distance` and no simulation source, only what is under the bodies collides. At 0,
-  Volumes with more surface than the physics has mesh slots collide around the simulation sources
-  (`volumes_reach`); below 0, everywhere.
+  With `collision_distance` and no simulation source, only what is under the bodies collides. What
+  has no slot in `Physics_Settings` (`heightfields`, `volumes`) is the farthest from the simulation.
   Pending ground has no collider. Prediction can fall until it loads or the server corrects it.
 - A game submits visual pieces as frame instances from `Terrain_Visual`. The editor keeps
   `Terrain_Chunk` children for picking. A dedicated server builds collision alone.
 - Keep compressed blocks with the adopted source. Page residency changes no simulation
   revision. Empty collision nodes are part of coverage even without collider entities.
-- Near what moves it is exact in the same tick, and far away coarse until its turn. What does not
-  fit is `terrain.collider_budget` or `terrain.ground_budget`.
+- Near what moves a Heightfield is exact in the same tick, and far away coarse until its turn. What
+  does not fit is `terrain.collider_budget` or `terrain.ground_budget`.
+- A Volume collides by tiles of 64 cells (`ground_depth`), always every sample: one entity each,
+  with a `Volume` collider of the distances its pieces read (`chunk_volume_window`), so tiles,
+  Volumes side by side and a joined Heightfield meet. A tick waits only for the tiles a body or a
+  source may touch (`VOLUME_TOUCH`), those an edit changed and the opening of the world. The rest
+  comes in turns, a few at a time (`VOLUME_TAKES`), and collides with nothing until then. A dig
+  gives its tiles other distances, and the navigation looks again at those tiles alone.
 - Different levels of detail share their borders, so there are no cracks.
-- In a section that is `Loaded` and off, its terrain already collides: a Volume fills one node per
-  turn, and the ground under its bodies turns exact before they are on. The tick that activates it
+- In a section that is `Loaded` and off, its terrain already collides: a Volume fills in turns,
+  and the ground under its bodies turns exact before they are on. The tick that activates it
   waits only for what they stand on. Keep the terrain at the root of its scene: what hangs from an
   entity that is off is off too.
 
@@ -143,11 +148,9 @@ Counters and jobs:
 - Those copies overlap, so the pages decoded last are kept by the hash of their block (`Page_Memo`)
   and go to every job and edit that reads them again. It saves decoding and nothing else: which
   pages a world holds never depends on it, or a rollback would find another ground.
-- Every move of a Volume to come is built ahead (`volume_ahead`): those that wait for their turn and
-  what comes next within `collision_distance` of a source or within reach of any body
-  (`VOLUME_LEAD`). Results wait in `Terrain_Resident.built`. A tick waits only for what a body or a
-  source reaches, what an edit changed and the opening of the world. The rest goes in turns, also
-  what a terrain that loads beside changes along the side.
+- What a Volume collides with next is built ahead (`volumes_update`): the tiles that wait for their
+  turn, and those that come within reach of a source or of any body (`VOLUME_LEAD`). Results wait in
+  the slots of their jobs.
 - In Play the levels are chosen again once a view or a source moved a share of a chunk
   (`LOD_MOVE_CHUNK`), and at once on a `View.cut`.
 

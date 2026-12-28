@@ -550,18 +550,13 @@ ground_reads :: #force_inline proc "contextless" (resident:^Terrain_Resident,gro
     return ground!=nil && ground.seen==resident.covered && .Reads in ground.marks
 }
 
-// The pages of a whole Volume that what it collides with is about to read,
-// and those of its resident chunks, which the ground is asked of. The
-// simulation has no visual slots.
+// The pages of the resident chunks of a whole Volume, which its ground is asked
+// of. The simulation has no visual slots.
 @(private)
-volume_pages_mark :: proc(resident:^Terrain_Resident,source:^Resident_Source,s:^Source,keep_chunks:bool) {
+volume_pages_mark :: proc(resident:^Terrain_Resident,source:^Resident_Source,s:^Source) {
     q:=&source.quad
-    if owner:=resident_owner_find(resident,source.owner,source.id);keep_chunks && owner!=nil {
+    if owner:=resident_owner_find(resident,source.owner,source.id);owner!=nil {
         for at in owner.visit {if i:=int(at);i<q.first[1] && slot_at(&source.chunks,i).resident {region_pages_mark(s,piece_pages_region(s,q,i))}}
-    }
-    cursor:=0
-    for ground,i in slot_next(&source.grounds,&cursor) {
-        if ground_reads(resident,ground) {region_pages_mark(s,piece_pages_region(s,q,i))}
     }
 }
 
@@ -670,8 +665,8 @@ reclaim_next :: proc "contextless" (data:^Terrain_Data,resident:^Terrain_Residen
 // Reclaim only the shortfall. A built mesh and a collider own their results.
 // Only live readers still need the pages. Prefer idle sources, then wait for
 // those reads if necessary, never for publication or cluster levels. A visual
-// request (no keep) leaves its own source, those whose pages are coming and
-// what a Volume is about to collide with as they are.
+// request (no keep) leaves its own source and those whose pages are coming as
+// they are.
 @(private)
 pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,shortfall:int,keep:[]Ground_Region=nil) -> bool {
     need:=shortfall
@@ -686,9 +681,7 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
             if wait {work_wait(data,other.id)}
             // The neighbor of a Heightfield may read a provisional border while the page is absent.
             // Reclaim interiors first. Only those need no mesh notification on return.
-            if s.kind==.Volume {
-                if len(keep)==0 {for &source in resident.sources {if source.id==other.id {volume_pages_mark(resident,&source,s,false)}}}
-            } else if pass==0 {
+            if s.kind==.Heightfield && pass==0 {
                 high:=[3]int{int(s.samples.x)-1,0,int(s.samples.z)-1}
                 for axis in ([2]int{0,2}) {
                     edge:=high

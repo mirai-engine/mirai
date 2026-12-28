@@ -20,7 +20,7 @@ import "mirai:std/jobs"
 Physics_Settings :: struct {
     bodies:i32 `mirai:"section=Capacity,advanced"`,
     shapes,contacts,joints,characters:i32 `mirai:"advanced"`,
-    hulls,meshes,heightfields:i32 `mirai:"advanced"`,
+    hulls,meshes,heightfields,volumes:i32 `mirai:"advanced"`,
     fluids:i32 `mirai:"advanced"`, // Fluid
     breakables,pieces,bonds:i32 `mirai:"advanced"`, // of what breaks: a Destructible is a breakable of pieces held by bonds
 
@@ -38,7 +38,7 @@ Physics_Demand :: struct {breakables,pieces,bonds:i32}
 // entities to what was made for them. Copied state by state, with the
 // geometry its bodies need, which a copy holds with the world it came from
 // and never copies (sim.Geometry_Share): the hulls, the meshes with their
-// trees and the heightfields live until the last world that names them lets
+// trees, the heightfields and the volumes live until the last world that names them lets
 // go, so a copy kept still has those its world dropped since.
 @(storage,shared)
 Physics_State :: struct {
@@ -130,6 +130,7 @@ Link :: struct {
     pieces:Piece_Run, // the pieces after the first, in Physics_State.pieces
     mesh:sim.Mesh_Handle,
     heightfield:sim.Heightfield_Handle,
+    volume:sim.Volume_Handle,
     character:sim.Character_Handle,
     owner:core.Entity, // compound: the ancestor whose body carries the shape; NONE on the static body of the world
     own:bool, // a Collider without a Rigid_Body that a move, a manipulation or a joint took off the static body of the world
@@ -451,6 +452,9 @@ geometry_budget :: proc(physics:core.Ref(Physics_State),kind:Collider_Kind) -> (
     case .Heightfield:
         capacity=len(physics.world.heightfields)
         for slot in physics.world.heightfields {if slot.generation&1!=0 {used+=1}}
+    case .Volume:
+        capacity=len(physics.world.volumes)
+        for slot in physics.world.volumes {if slot.generation&1!=0 {used+=1}}
     case .Box,.Sphere,.Capsule,.Cylinder,.External:
     }
     return
@@ -847,6 +851,15 @@ geometry_copy :: proc(dst_state,src_state:^Physics_State) -> bool {
         if d.generation&1!=0 {sim.heightfield_free(&d.field,dst.allocator)}
         d.generation,d.field=s.generation,next
     }
+    for i in 0..<min(len(src.volumes),len(dst.volumes)) {
+        s,d:=&src.volumes[i],&dst.volumes[i]
+        live:=s.generation&1!=0
+        if d.generation==s.generation && (!live || s.grid.share!=nil && same(&d.grid,&s.grid)) {continue}
+        next:sim.Sdf_Grid
+        if live {next=sim.sdf_hold(&s.grid) or_return}
+        if d.generation&1!=0 {sim.sdf_release(&d.grid,dst.allocator)}
+        d.generation,d.grid=s.generation,next
+    }
     return true
 }
 
@@ -880,7 +893,7 @@ state_make :: proc(state:^Physics_State,settings:^Physics_Settings,job_system:^j
     desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=int(made.bodies),int(made.shapes),int(made.contacts),int(made.joints)
     desc.character_capacity,desc.fluid_capacity=int(made.characters),int(made.fluids)
     desc.breakable_capacity,desc.piece_capacity,desc.bond_capacity=int(made.breakables),int(made.pieces),int(made.bonds)
-    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity=int(made.hulls),int(made.meshes),int(made.heightfields)
+    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.volume_capacity=int(made.hulls),int(made.meshes),int(made.heightfields),int(made.volumes)
     desc.event_capacity,desc.substeps=int(made.events),int(made.substeps)
     desc.worker_count=jobs_workers(job_system)
     desc.parallel_for=physics_parallel_for

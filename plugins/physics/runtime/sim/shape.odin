@@ -27,6 +27,13 @@ heightfield_slot :: proc "contextless" (w:^World,h:Heightfield_Handle) -> (^Heig
     if index>=u32(len(w.heightfields)) || generation&1==0 || w.heightfields[index].generation!=generation {return nil,0}
     return &w.heightfields[index],index
 }
+@(private)
+volume_slot :: proc "contextless" (w:^World,h:Volume_Handle) -> (^Volume_Slot,u32) {
+    index:=base.handle_index(base.Handle(h))
+    generation:=base.handle_generation(base.Handle(h))
+    if index>=u32(len(w.volumes)) || generation&1==0 || w.volumes[index].generation!=generation {return nil,0}
+    return &w.volumes[index],index
+}
 
 // Registers a convex hull that shapes can share, its edges rounded by convex_radius (m) without moving its
 // faces; the radius must be below the distance from its center of mass to its nearest face. Allocates: do it
@@ -117,6 +124,7 @@ shape_refs_add :: proc "contextless" (w:^World,shape:^Shape,delta:i32) {
     case .Hull: w.hulls[shape.resource].refs+=delta
     case .Mesh: w.meshes[shape.resource].refs+=delta
     case .Heightfield: w.heightfields[shape.resource].refs+=delta
+    case .Volume: w.volumes[shape.resource].refs+=delta
     }
 }
 
@@ -166,6 +174,10 @@ shape_create :: proc(w:^World,body_handle:Body_Handle,desc:Shape_Desc,update_mas
         slot,index:=heightfield_slot(w,g)
         if slot==nil {return {}}
         type=.Heightfield;resource=index
+    case Volume_Handle:
+        slot,index:=volume_slot(w,g)
+        if slot==nil {return {}}
+        type=.Volume;resource=index
     case:
         return {}
     }
@@ -269,7 +281,7 @@ shape_destroy_index :: proc(w:^World,index:i32,update_mass,static_log:bool) {
     }
 }
 
-// Volume and center of a shape in its own frame, from its geometry alone: zero for meshes and heightfields.
+// Volume and center of a shape in its own frame, from its geometry alone: zero for the surfaces of static geometry.
 @(private)
 shape_volume :: proc "contextless" (w:^World,shape:^Shape) -> (volume:f32,center:Vec3) {
     switch shape.type {
@@ -288,7 +300,7 @@ shape_volume :: proc "contextless" (w:^World,shape:^Shape) -> (volume:f32,center
         scale:=shape.size
         hull:=&w.hulls[shape.resource].hull
         volume,center=hull.volume*scale.x*scale.y*scale.z,hull.center*scale
-    case .Mesh,.Heightfield:
+    case .Mesh,.Heightfield,.Volume:
     }
     return
 }
@@ -327,7 +339,7 @@ shape_mass :: proc "contextless" (w:^World,shape:^Shape) -> (m:Shape_Mass) {
         hull:=shape_hull_of(w,shape,false,&scaled)
         local_inertia=hull.inertia
         m.inner_radius=hull.inner_radius
-    case .Mesh,.Heightfield:
+    case .Mesh,.Heightfield,.Volume:
         return
     }
     m.mass=shape.density*volume
@@ -344,6 +356,7 @@ resource_aabb :: #force_inline proc "contextless" (w:^World,shape:^Shape) -> Aab
         return {box.min*shape.size,box.max*shape.size}
     case .Mesh: return w.meshes[shape.resource].mesh.aabb
     case .Heightfield: return w.heightfields[shape.resource].field.aabb
+    case .Volume: return w.volumes[shape.resource].grid.aabb
     }
     return {}
 }
@@ -357,7 +370,7 @@ shape_extent :: proc "contextless" (w:^World,shape:^Shape,from:Vec3) -> f32 {
     case .Capsule: return offset+shape.size.x+shape.size.y
     case .Box: return offset+length(shape.size)
     case .Cylinder: return offset+length(Vec3{shape.size.x,shape.size.y,0})
-    case .Hull,.Mesh,.Heightfield:
+    case .Hull,.Mesh,.Heightfield,.Volume:
         // The bounds of the resource are in the frame of the shape, which need not hold its center.
         box:=resource_aabb(w,shape)
         local:=xf_inv_point(shape.local,from)
@@ -386,7 +399,7 @@ shape_aabb :: proc "contextless" (w:^World,shape:^Shape,body:Transform) -> Aabb 
         axis:=q_rotate(xf.q,{0,1,0})
         d:=vabs(axis)*shape.size.y+disc_extent(axis)*shape.size.x
         return {xf.p-d,xf.p+d}
-    case .Hull,.Mesh,.Heightfield:
+    case .Hull,.Mesh,.Heightfield,.Volume:
         box:=resource_aabb(w,shape)
         m:=q_matrix(xf.q)
         e:=0.5*(box.max-box.min)

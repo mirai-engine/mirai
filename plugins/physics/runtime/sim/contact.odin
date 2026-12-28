@@ -462,6 +462,8 @@ shapes_collide :: proc(w:^World,a,b:^Shape,xf:Transform,speculative:f32,out:^[1+
         return mesh_collide(w,&w.meshes[a.resource].mesh,b,xf,speculative,out),0
     case .Heightfield:
         return heightfield_collide(w,&w.heightfields[a.resource].field,b,xf,speculative,out),0
+    case .Volume:
+        return volume_collide(w,&w.volumes[a.resource].grid,b,xf,speculative,out),0
     }
     return m.count>0?1:0,gap
 }

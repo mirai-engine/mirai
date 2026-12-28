@@ -262,6 +262,7 @@ shape_ray :: proc(w:^World,shape:^Shape,o,d:Vec3,max_fraction:f32) -> (t:f32,nor
         index:u32
         t,normal,hit,index=ray_heightfield(field,o,d,max_fraction)
         if hit {surface=heightfield_surface(field,index)}
+    case .Volume: t,normal,hit=ray_volume(&w.volumes[shape.resource].grid,o,d,max_fraction)
     }
     return
 }
@@ -356,7 +357,7 @@ body_ray_cast :: proc(w:^World,h:Body_Handle,at:Transform,origin,translation:Vec
     return
 }
 
-// A convex query shape as a proxy; false for meshes, heightfields and invalid geometry. A hull keeps its
+// A convex query shape as a proxy; false for static surfaces and invalid geometry. A hull keeps its
 // convex radius.
 @(private)
 query_proxy :: proc "contextless" (w:^World,geometry:Geometry,storage:^[8]Vec3) -> (Proxy,bool) {
@@ -401,10 +402,10 @@ proxy_aabb :: proc "contextless" (proxy:Proxy,xf:Transform) -> Aabb {
 
 @(private) Triangle_Visit :: #type proc(data:rawptr,a,b,c:Vec3,surface:Surface,flags:u8) -> bool
 
-// Calls `visit` for the triangles of a mesh or heightfield whose boxes touch `box` swept by `translation`,
-// all in the frame of the shape, until it returns false.
+// Calls `visit` for the triangles of a mesh, heightfield or volume whose boxes touch `box` swept by `translation`,
+// all in the frame of the shape, until it returns false. edges: whether visit reads the flags of a volume, which cost.
 @(private)
-triangles_visit :: proc(w:^World,shape:^Shape,box:Aabb,translation:Vec3,data:rawptr,visit:Triangle_Visit) {
+triangles_visit :: proc(w:^World,shape:^Shape,box:Aabb,translation:Vec3,edges:bool,data:rawptr,visit:Triangle_Visit) {
     if shape.type==.Mesh {
         mesh:=&w.meshes[shape.resource].mesh
         swept:=spatial.aabb_translate_extend(box,translation)
@@ -440,6 +441,14 @@ triangles_visit :: proc(w:^World,shape:^Shape,box:Aabb,translation:Vec3,data:raw
                 }
             }
         }
+    } else if shape.type==.Volume {
+        Visit :: struct {data:rawptr,visit:Triangle_Visit,edges:bool}
+        each:=Visit{data,visit,edges}
+        reach:=f32(1)
+        sdf_visit(&w.volumes[shape.resource].grid,box,translation,&reach,&each,proc(data:rawptr,t:^Sdf_Triangle) -> bool {
+            each:=(^Visit)(data)
+            return each.visit(each.data,t.points[0],t.points[1],t.points[2],{},each.edges?sdf_edges(t):0)
+        })
     }
 }
 
@@ -465,7 +474,7 @@ shape_cast_local :: proc(w:^World,shape:^Shape,proxy:Proxy,xf:Transform,translat
         return gjk_cast(shape_proxy(w,shape,&storage,&scaled),proxy,xf,translation,max_fraction),{}
     }
     visit:=Cast_Visit{proxy=proxy,xf=xf,translation=translation}
-    triangles_visit(w,shape,proxy_aabb(proxy,xf),translation,&visit,cast_triangle)
+    triangles_visit(w,shape,proxy_aabb(proxy,xf),translation,false,&visit,cast_triangle)
     if visit.best.hit && visit.best.fraction>max_fraction {visit.best.hit=false}
     return visit.best,visit.surface
 }
@@ -568,7 +577,7 @@ shape_distance_local :: proc(w:^World,shape:^Shape,proxy:Proxy,xf:Transform,limi
         return out,out.distance<=limit
     }
     visit:=Distance_Visit{proxy=proxy,xf=xf,limit=limit}
-    triangles_visit(w,shape,math.aabb_expand(proxy_aabb(proxy,xf),limit),{},&visit,distance_triangle)
+    triangles_visit(w,shape,math.aabb_expand(proxy_aabb(proxy,xf),limit),{},false,&visit,distance_triangle)
     return visit.best,visit.found
 }
 

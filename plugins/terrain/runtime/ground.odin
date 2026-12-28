@@ -351,25 +351,24 @@ ground_unloaded :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terra
     core.push(unloaded,box)
 }
 
-// The runs along x of the chunks of an owner whose collision is not loaded.
+// The runs along x of the chunks of an owner, or of the tiles of a Volume, whose collision is not loaded.
 @(private)
 unloaded_runs :: proc(out:^[dynamic]mm.Aabb,s:^Source,shown:^Resident_Source,owner:^Resident_Owner,placed:mm.Transform) {
-    n:=chunk_counts(s)
-    origin:=source_origin(s)
+    q:=&owner.quad
+    depth:=s.kind==.Volume?ground_depth(s,q):0
+    n:=q.counts[depth]
     m:=mm.transform_matrix(placed)
-    loaded :: proc(shown:^Resident_Source,owner:^Resident_Owner,i:int) -> bool {
-        // It collides by itself or within a node above it, whatever shows there.
-        return i<shown.grounds.count && ground_covers(shown,&owner.quad,i)
-    }
-    for z in 0..<n.z {
-        for y in 0..<n.y {
+    for z in 0..<n.y {
+        for y in 0..<q.tall[depth] {
             for x:=0;x<n.x; {
-                if loaded(shown,owner,chunk_index(s,{i32(x),i32(y),i32(z)})) {x+=1;continue}
-                first:=x
-                for x<n.x && !loaded(shown,owner,chunk_index(s,{i32(x),i32(y),i32(z)})) {x+=1}
+                // It collides by itself or within a node above it, whatever shows there.
+                if ground_covers(shown,q,quad_index3(q,depth,{x,y,z})) {x+=1;continue}
+                first,_:=quad_region3(s,q,quad_index3(q,depth,{x,y,z}))
+                last:[3]int
+                for ;x<n.x && !ground_covers(shown,q,quad_index3(q,depth,{x,y,z}));x+=1 {_,last=quad_region3(s,q,quad_index3(q,depth,{x,y,z}))}
+                low,high:=source_box(s,first,last)
                 // A heightfield chunk reaches every height its ground may take.
-                low,_:=chunk_box(s,origin,chunk_index(s,{i32(first),i32(y),i32(z)}),{-1e4,1e4})
-                _,high:=chunk_box(s,origin,chunk_index(s,{i32(x-1),i32(y),i32(z)}),{-1e4,1e4})
+                if s.kind==.Heightfield {low.y,high.y=-1e4,1e4}
                 box:=mm.aabb_transform({low,high},m)
                 if linalg.is_nan(box.min.x) {continue}
                 append(out,box)

@@ -679,6 +679,9 @@ grid_part :: proc(dst,src:^Grid($T),low,high:[3]int,allocator:runtime.Allocator)
     defer if !ok {grid_destroy(&next,allocator)}
     next.paged,next.filled=src.paged,src.filled
     from,to:=grid_pages(src,low,high)
+    slabs:=to/SLAB-from/SLAB+1
+    count:=slabs.x*slabs.y*slabs.z
+    if reserve(&next.slabs,count)!=nil || reserve(&next.pages,count*SLAB_PAGES)!=nil || src.paged && reserve(&next.blocks,count*SLAB_PAGES)!=nil {return false}
     for z in from.z/SLAB..=to.z/SLAB {for y in from.y/SLAB..=to.y/SLAB {for x in from.x/SLAB..=to.x/SLAB {
         q:=[3]int{x,y,z}*SLAB
         first,fill:=grid_find(src,q)

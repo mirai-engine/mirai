@@ -84,41 +84,22 @@ collision_only_heights_own_their_samples_and_reuse_a_released_mesh_slot :: proc(
 }
 
 @(test)
-collision_only_triangles_own_their_copy_and_never_reach_a_renderer :: proc(t:^testing.T) {
+collision_only_names_have_a_box_and_never_reach_a_renderer :: proc(t:^testing.T) {
     assets:Assets
     if !testing.expect(t,assets_init(&assets,{root="assets",capacity=2})) {return}
     defer assets_destroy(&assets)
-    positions:=[4]geom.Vec3{{0,0,0},{1,0,0},{0,0,1},{1,0,1}}
-    indices:=[6]u32{0,2,1,1,2,3}
-    disabled:=[2]u8{4,1}
-    id,ok:=assets_collision_generate(&assets,{positions=positions[:],indices=indices[:]},disabled[:],"ground")
+    id,ok:=assets_collision_generate(&assets,{-1,0,0},{1,0,3},"ground")
     if !testing.expect(t,ok) {return}
-    positions[3],disabled[0]={9,9,9},0
     m:=&assets.meshes[assets.index[id].index]
-    testing.expect(t,m.handle==ASSETS_MESH_NONE && assets_mesh_generated(&assets,id) && assets_mesh_collision_only(&assets,id))
-    testing.expect_value(t,m.bounds_max,geom.Vec3{1,0,1})
-    testing.expect_value(t,assets_mesh_disabled_edges(&assets,id)[0],u8(4))
-    buffer:geom.Mesh_Buffer
-    geom.mesh_buffer_init(&buffer)
-    defer geom.mesh_buffer_destroy(&buffer)
-    stored,colliding:=assets_collision(&assets,id,.None,.Mesh,&buffer)
-    testing.expect(t,stored && colliding && len(buffer.indices)==6 && buffer.positions[3]==geom.Vec3{1,0,1})
-    drawn,made:=assets_mesh_generate(&assets,{positions=positions[:],indices=indices[:]},options={collision=true})
-    testing.expect(t,made && !assets_mesh_collision_only(&assets,drawn),"a mesh that shows is no collision of its own")
-    testing.expect(t,assets_mesh_release(&assets,id) && !assets_mesh_collision_only(&assets,id))
-    hostile:=[?]struct{positions:[]geom.Vec3,indices:[]u32,disabled:[]u8}{
-        {positions[:2],indices[:3],nil},
-        {positions[:],indices[:5],nil},
-        {positions[:],{0,1,4},nil},
-        {positions[:],indices[:],{1}},
-        {positions[:],indices[:],{8,0}},
-        {{{0,0,0},{1,0,0},{transmute(f32)u32(0x7f800000),0,0}},indices[:3],nil},
-    }
-    for bad,at in hostile {
-        _,accepted:=assets_collision_generate(&assets,{positions=bad.positions,indices=bad.indices},bad.disabled)
-        testing.expectf(t,!accepted,"case %d is refused",at)
+    testing.expect(t,m.handle==ASSETS_MESH_NONE && assets_mesh_generated(&assets,id) && assets_mesh_label(&assets,id)=="ground")
+    testing.expect_value(t,m.bounds_max,geom.Vec3{1,0,3})
+    nan,infinity:=transmute(f32)u32(0x7fc00000),transmute(f32)u32(0x7f800000)
+    for bad in ([4][2]geom.Vec3{{{1,0,0},{0,1,1}},{{nan,0,0},{1,1,1}},{{0,0,0},{1,infinity,1}},{{-infinity,0,0},{1,1,1}}}) {
+        _,accepted:=assets_collision_generate(&assets,bad[0],bad[1])
+        testing.expectf(t,!accepted,"%v is refused",bad)
     }
     testing.expect_value(t,assets.stats.generated,1)
+    testing.expect(t,assets_mesh_release(&assets,id) && !assets_mesh_generated(&assets,id))
 }
 
 @(test)

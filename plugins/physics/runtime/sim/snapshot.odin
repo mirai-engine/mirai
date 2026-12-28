@@ -291,6 +291,7 @@ shape_geometry_known :: proc "contextless" (w:^World,shape:^Shape) -> bool {
     case .Hull: return int(shape.resource)<len(w.hulls) && w.hulls[shape.resource].generation&1!=0
     case .Mesh: return int(shape.resource)<len(w.meshes) && w.meshes[shape.resource].generation&1!=0
     case .Heightfield: return int(shape.resource)<len(w.heightfields) && w.heightfields[shape.resource].generation&1!=0
+    case .Volume: return int(shape.resource)<len(w.volumes) && w.volumes[shape.resource].generation&1!=0
     }
     return true
 }

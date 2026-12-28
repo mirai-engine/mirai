@@ -41,8 +41,8 @@ split_before :: proc(a,b:Split) -> bool {
 // when a view or the transform of a terrain moves, or the sources or the
 // chunks change; while pieces wait to be built, again once a frame
 // (once_more: the first call of a frame). What the terrains collide with is
-// chosen apart, from the simulation alone (collision.odin,
-// volume_collision.odin): nothing here reads it.
+// chosen apart, from the simulation alone (collision.odin): nothing here reads
+// it.
 @(private)
 resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Table(core.World_Transform,.Read),views:Lod_Views,sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),settings:Terrain_Settings,terrains:^core.Table(Terrain,$A),c:^Chunk_Tables,problems:^core.Problems,once_more:=true,focus:=Terrain_Focus{}) {
     views:=views
@@ -469,7 +469,7 @@ owner_walk :: proc(owner:^Resident_Owner,place:^Lod_Place,focus:Terrain_Focus,pa
 // takes the pieces it wants near a viewer. The rest arrives from
 // jobs over the frames. No body and no simulation source
 // makes a piece urgent: what they stand on collides apart from what shows
-// (volume_collision.odin). It lets go of what it neither wants nor shows.
+// (collision.odin). It lets go of what it neither wants nor shows.
 // It looks at the nodes the last evaluation of levels looked at.
 @(private)
 resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {

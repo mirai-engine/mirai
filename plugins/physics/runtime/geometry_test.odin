@@ -206,7 +206,7 @@ a_collider_of_a_mesh_file_waits_for_its_job_and_keeps_its_shape_when_other_asset
     fields:[2]core.Entity
     corners:=[4]geom.Vec3{{-1,0,-1},{1,0,-1},{-1,0,1},{1,0,1}}
     for &e,at in fields {
-        only,only_ok:=host.assets_collision_generate(&g.assets,{positions=corners[:],indices=order[:]})
+        only,only_ok:=host.assets_mesh_generate(&g.assets,{positions=corners[:],indices=order[:]},options={collision=true})
         if !testing.expect(t,only_ok) {return}
         e=core.create(&g.entities)
         core.add(&g.transforms,e,core.Transform{position={30+f32(at)*10,0,0},rotation=1,scale={2,1,2}})
@@ -1466,4 +1466,126 @@ a_regenerated_ribbon_recovers_its_collision_tree_after_pruning :: proc(t:^testin
         host.assets_mesh_release(&g.assets,id)
         collider_meshes_prune(&g.meshes,&g.app)
     }
+}
+
+// Distances of a flat ground at a height, with a pit about its middle when dug, 16 cells of a metre a side.
+@(private="file")
+volume_test_give :: proc(t:^testing.T,g:^Geometry_Test,height:f32,dug:=false) -> base.Asset_Id {
+    N :: 19
+    values:=make([]f32,N*N*N,context.temp_allocator)
+    for &value,k in values {
+        p:=[3]f32{f32(k%N),f32(k/N%N),f32(k/(N*N))}-1
+        value=p.y-height
+        if dug {value=max(value,3-linalg.length(p-{8,height,8}))}
+        value=clamp(value,-4,4)
+    }
+    built:Collider_Volume
+    testing.expect(t,collider_volume_build(&built,{cells=16,first=-1,extent=N,values=values,unit=1,cell=1}))
+    id,ok:=collider_volume_give(&g.meshes,&g.assets,&built,"ground")
+    testing.expect(t,ok && built.blocks==nil && g.assets.meshes[g.assets.index[id].index].bounds_max.y>=height-1)
+    return id
+}
+
+// A Volume collider takes the distances its Collider_Field names, at the scale of its entity, mirrored too.
+// The same ones under another name leave its shape and what rests on it as they are. A dig gives it others:
+// what stood there falls in, only its box is told to have changed, and a copy of the World of before still
+// has the ground it had, the same blocks, and steps again to the same state.
+@(test)
+a_volume_collider_takes_its_distances_and_a_copy_keeps_those_it_had :: proc(t:^testing.T) {
+    g:=new(Geometry_Test);defer free(g)
+    if !geometry_test_init(t,g) {return}
+    g.settings.volumes=4
+    defer geometry_test_destroy(g)
+    tiles:[2]core.Entity
+    for &e,k in tiles {
+        e=core.create(&g.entities)
+        core.add(&g.transforms,e,core.Transform{position={f32(k)*16-8,0,-8},rotation=1,scale=1})
+        core.add(&g.collider_fields,e,Collider_Field{mesh=volume_test_give(t,g,3.5)})
+        collider:=COLLIDER_DEFAULT
+        collider.kind=.Volume
+        core.add(&g.colliders,e,collider)
+    }
+    box:=core.create(&g.entities)
+    core.add(&g.transforms,box,core.Transform{position={0,4,0},rotation=1,scale=1})
+    core.add(&g.rigids,box,RIGID_BODY_DYNAMIC)
+    core.add(&g.colliders,box,collider_box({0.5,0.5,0.5}))
+    height :: proc(g:^Geometry_Test,box:core.Entity) -> f32 {at,_:=core.get(&g.transforms,box);return at.position.y}
+    tick :: proc(g:^Geometry_Test,count:int) {for _ in 0..<count {physics_test_settle(&g.f);physics_test_step(&g.f)}}
+    tick(g,40)
+    testing.expectf(t,abs(height(g,box)-4)<0.02,"it rests at %v",height(g,box))
+    for x in ([2]f32{0.2,16.2}) {
+        hit,ok:=raycast({&g.state},{x,10,0.3},{0,-1,0},ignore=box)
+        testing.expect(t,ok && hit.collider==tiles[x>8?1:0] && abs(hit.point.y-3.5)<1e-3 && hit.normal.y>0.999 && hit.material=={})
+    }
+    used,capacity:=geometry_budget({&g.state},.Volume)
+    testing.expect(t,used==2 && capacity==4)
+    // The same distances again: nothing is made.
+    made:=g.state.stats.shapes_created
+    first,_:=core.get(&g.collider_fields,tiles[0])
+    core.edit(&g.collider_fields,tiles[0]).mesh=volume_test_give(t,g,3.5)
+    testing.expect(t,host.assets_mesh_release(&g.assets,first.mesh))
+    tick(g,1)
+    testing.expect(t,g.state.stats.shapes_created==made && first.mesh not_in g.meshes.volumes && len(g.meshes.volumes)==2)
+    kept,again:Physics_State
+    defer physics_state_free(&kept);defer physics_state_free(&again)
+    if !testing.expect(t,physics_state_copy_kept(&kept,&g.state)) {return}
+    l:=link_find(&g.state,tiles[0])
+    blocks:=raw_data(sim.volume_geometry(&g.state.world,l.volume).blocks)
+    before:=l.volume
+    hash:=state_hash({&g.state})
+    cursor,_,_:=static_changes({&g.state},{g.state.epoch,max(u64)},nil)
+    // A dig under the box.
+    second,_:=core.get(&g.collider_fields,tiles[0])
+    core.edit(&g.collider_fields,tiles[0]).mesh=volume_test_give(t,g,3.5,dug=true)
+    host.assets_mesh_release(&g.assets,second.mesh)
+    tick(g,1)
+    boxes:[8]mm.Aabb
+    _,changed,overflow:=static_changes({&g.state},cursor,boxes[:])
+    testing.expect(t,changed>0 && !overflow)
+    for change in boxes[:changed] {testing.expectf(t,change.max.x<=8 && change.min.x>=-8,"%v changed past the tile",change)}
+    l=link_find(&g.state,tiles[0])
+    testing.expect(t,l.volume!=before && raw_data(sim.volume_geometry(&g.state.world,l.volume).blocks)!=blocks)
+    tick(g,60)
+    testing.expectf(t,height(g,box)<2,"it falls in the pit: %v",height(g,box))
+    // The World of before, twice.
+    for state in ([2]^Physics_State{&again,&g.state}) {
+        if !testing.expect(t,physics_state_copy(state,&kept)) {return}
+        testing.expect_value(t,state_hash({state}),hash)
+        held:=sim.volume_geometry(&state.world,link_find(state,tiles[0]).volume)
+        testing.expect(t,held!=nil && raw_data(held.blocks)==blocks && held.share.holders>=2,"the blocks it had, and no copy of them")
+        hit,ok:=raycast({state},{0.2,10,0.3},{0,-1,0},ignore=box)
+        testing.expect(t,ok && abs(hit.point.y-3.5)<1e-3)
+    }
+    for _ in 0..<30 {sim.world_step(&again.world,1.0/60);sim.world_step(&g.state.world,1.0/60)}
+    testing.expect_value(t,state_hash({&again}),state_hash({&g.state}))
+}
+
+// A mirrored or stretched entity collides with its distances at its scale, facing out, and one that names
+// none says so.
+@(test)
+a_volume_collider_follows_the_scale_of_its_entity_and_reports_missing_distances :: proc(t:^testing.T) {
+    g:=new(Geometry_Test);defer free(g)
+    if !geometry_test_init(t,g) {return}
+    defer geometry_test_destroy(g)
+    ground:=volume_test_give(t,g,3.5)
+    for scale,k in ([2][3]f32{{-2,1,2},{1,2,1}}) {
+        e:=core.create(&g.entities)
+        core.add(&g.transforms,e,core.Transform{position={f32(k)*20,0,0},rotation=1,scale=scale})
+        core.add(&g.collider_fields,e,Collider_Field{mesh=ground})
+        collider:=COLLIDER_DEFAULT
+        collider.kind=.Volume
+        core.add(&g.colliders,e,collider)
+    }
+    lost:=core.create(&g.entities)
+    core.add(&g.transforms,lost,core.TRANSFORM_IDENTITY)
+    core.add(&g.collider_fields,lost,Collider_Field{mesh={1,2}})
+    collider:=COLLIDER_DEFAULT
+    collider.kind=.Volume
+    core.add(&g.colliders,lost,collider)
+    geometry_test_step(g)
+    hit,ok:=raycast({&g.state},{-10,10,10},{0,-1,0})
+    testing.expect(t,ok && abs(hit.point.y-3.5)<1e-3 && hit.normal.y>0.999)
+    hit,ok=raycast({&g.state},{25,10,5},{0,-1,0})
+    testing.expect(t,ok && abs(hit.point.y-7)<1e-3 && hit.normal.y>0.999)
+    testing.expect(t,core.problem_find(&g.problems,lost,"physics.collider_volume")!=nil && g.problems.count==1)
 }

@@ -35,14 +35,13 @@ Terrain_Chunk :: struct {
 
 // What a terrain collides with, apart from what it shows: a node of a
 // Heightfield, with the heights a Collider_Field of the physics names
-// (collision.odin), or of a Volume, with the triangles it names
-// (volume_collision.odin).
+// or of a Volume, with the distances it names (collision.odin).
 @(component,life="runtime")
 Terrain_Collider :: struct {
     owner:core.Entity `mirai:"transient"`,
-    node:u32 `mirai:"transient"`,     // of the quadtree of its terrain: a chunk, or a node above them
-    revision:u32 `mirai:"transient"`, // the change of its node its heights or triangles were read at
-    exact:bool `mirai:"transient"`,   // a Heightfield: every sample of a chunk; else the coarse grid over its region
+    node:u32 `mirai:"transient"`,     // of the tree of its terrain: a chunk, or a node above them; of a Volume, a tile (ground_depth)
+    revision:u32 `mirai:"transient"`, // the change of its node its samples were read at
+    exact:bool `mirai:"transient"`,   // every sample; else the coarse grid over the region of a Heightfield
 }
 
 @(storage,life="setting")
@@ -51,7 +50,7 @@ Terrain_Settings :: struct {
     chunks:u32 `mirai:"advanced"`, // pieces the terrains show, chunks and nodes of their quadtrees: past it, the farthest show coarser nodes
     samples:u32 `mirai:"advanced"`,
     requests:u32 `mirai:"advanced"`, // edits, layer changes and saves a tick can ask for, and digs it reports; past it they are dropped and reported
-    collision_distance:f32 `mirai:"unit=m"`, // a terrain collides only within it of a simulation source (scene.Simulation_Sources) and under its bodies; whatever it is, only what Physics_Settings has room for collides; 0: everywhere, or of Volumes with more to collide with than that room, what fits around the simulation sources (volumes_reach); below 0: everywhere
+    collision_distance:f32 `mirai:"unit=m"`, // a terrain collides only within it of a simulation source (scene.Simulation_Sources) and under its bodies; whatever it is, only what Physics_Settings has room for collides; 0 or below: everywhere
     resident_distance:f32 `mirai:"unit=m"`,  // chunks farther from every streaming source (scene.Streaming_Sources) let go of their mesh and pages, and nodes of the quadtree show in their place; a terrain collides with its chunks around its simulation sources and its bodies, and with nodes over the rest; 0: every chunk stays while the pages of every source fit in samples, else those that fit around a source (resident_reach); below 0: every chunk stays
     displacement_distance:f32 `mirai:"unit=m"`, // Heightfield chunks at level 0 within it of the view raise the heights of the textures of their layers (Terrain_Layer.displacement); 0: none
     displacement_detail:u32 `mirai:"max=4,advanced"`, // times a cell of a displaced chunk splits in two along each side; 0: until it is DISPLACEMENT_CELL wide (displacement_detail_of)
@@ -289,7 +288,6 @@ Terrain_Resident :: struct {
     lod_seen:core.Seen,    // the transforms
     marks:u64,        // advances when what the levels or the unloaded ground are chosen from changes: a page another terrain reads, a source, an owner, a chunk that empties, fills or goes (levels_follow)
     lod_distances:[2]f32, // collision and resident of Terrain_Settings then, the resident one as settings_reach gives it
-    volumes_reach:f32,    // of this call: how far from a simulation source Volumes collide when the settings leave it to them; 0: everywhere
     focus:Terrain_Focus,  // then
     room:Collider_Room,
     cut:bool,               // what the owners show is to be chosen again: the cuts or what is built changed
@@ -301,12 +299,8 @@ Terrain_Resident :: struct {
     around:spatial.Dynamic_Tree, // the boxes of those that may meet another, by owner
     lod_pass:u32,           // the evaluations of levels so far: the one that last looked at a node (Owner_Node.visit)
     stack:[dynamic]u32,     // the nodes an owner's walk is still to look at
-    moves:[dynamic]Volume_Move, // what takes the Volumes to what the simulation wants of them, in the call that chose it (volume_cover)
-    rest:[dynamic]Volume_Move, // those of them not of this call, by what comes first
-    targets:[dynamic]u32,   // the nodes one of them builds
-    built:[dynamic]Volume_Built, // what was built ahead for the moves to come (volume_keep)
-    opening:bool,           // no terrain collides yet in the World: this call waits for all that will (volume_cover)
-    looks,left:bool,        // this call looks at what to build ahead; the last look found no job for all of it (volume_looks)
+    tiles:[dynamic]Split,   // the tiles of the Volumes that collide in this call, without those known to hold no surface (volume_cover)
+    wants:[dynamic]Split,   // those that are not what their samples are now, or will collide soon: near is when, now, in turns or ahead
     resting:[dynamic][3]f32, // where those of the sections that are loaded and off wait to be on
     bodies:[dynamic][3]f32, // where the bodies that move and the characters are, in the world, at the last call
     border:Piece_Border,    // of a node, while its pages are looked for
@@ -393,20 +387,16 @@ Resident_Chunk :: struct {
     empty:bool,             // it held no surface then (piece_empty)
     waits:u64,              // coming_stamp while jobs read every page it lacks, until one of them ends (pages_wake); pages_stamp when the budget had no room for them, or budget_stamp when they would never fit: looked at again once it changes (terrain_schedule)
 }
-// What a node collides with, whatever piece shows there: of a Heightfield
-// its entity and the heights it takes (collision.odin); of a Volume its
-// entity and its triangles, or the triangles built for a move that waits
-// (volume_collision.odin).
+// What a node collides with, whatever piece shows there: its entity and the
+// heights or the distances it takes (collision.odin).
 Ground_Piece :: struct {
     entity:core.Entity, // none: it does not collide
-    mesh:base.Asset_Id, // its heights alone (host.assets_heightfield_generate), or its triangles alone (host.assets_collision_generate)
+    mesh:base.Asset_Id, // its heights alone (host.assets_heightfield_generate), or the name of its distances (phys.collider_volume_give)
     revision:u32,       // data_edits of its node when they were read
     join:u64,           // wanted then
     wanted:u64,         // a key of what it reads past its samples (ground_key, volume_ground_key), in the last call that looked at it
-    exact:bool,         // a Heightfield: every sample of a chunk; else the coarse grid over its region
-    empty:bool,         // a Volume: its region held no triangle at revision and join
-    built:u32,          // a Volume: its place in Terrain_Resident.built, plus one; 0: none
-    failed:u32,         // a Volume: the call (Terrain_Resident.pass) in which its job could not build it
+    exact:bool,         // every sample; else the coarse grid over the region of a Heightfield
+    empty:bool,         // a Volume: its region held no surface at revision and join
     seen:u32,           // the last call (Terrain_Resident.pass) that looked at it: marks are of that call
     marks:bit_set[Cover_Mark;u8],
 }
@@ -428,7 +418,6 @@ Resident_Source :: struct {
     quad:Quad,
     chunks:Slots(Resident_Chunk) `mirai:"generated"`, // by node: the chunks, then the nodes of the quadtree
     grounds:Slots(Ground_Piece) `mirai:"generated"`,  // by node: what it collides with there
-    collides:bool,           // a Volume: grounds may hold an entity or triangles (volumes_sweep)
     deep:[]bool,             // by chunk: it shows well within the reach of a viewer
     changed:[dynamic]u32,    // nodes published or let go since the owner last showed them
     pending:[dynamic]u32,    // nodes whose mesh may show something else than what is wanted
@@ -587,7 +576,7 @@ terrain_data_reset :: proc(data:^Terrain_Data) {
 terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
     if dst==src {return true}
     for slot in dst.work {
-        if slot.kind==.None || slot.kind==.Solid && slot.private {continue}
+        if slot.kind==.None || slot.kind==.Ground && slot.private {continue}
         work_await(dst,dst.jobs,&slot.counter)
         work_release(dst,slot)
     }
@@ -990,10 +979,9 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
 // link and its shares.
 @(private)
 resident_pieces_free :: proc(resident:^Terrain_Resident) {
-    if resident.assets!=nil {for built in resident.built {resident_mesh_release(resident,built.mesh)}}
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
-    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.order);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.rest);delete(resident.targets);delete(resident.built);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
+    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.order);delete(resident.places);delete(resident.stack);delete(resident.tiles);delete(resident.wants);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
     piece_border_destroy(&resident.border)
     spatial.dynamic_tree_destroy(&resident.around)
 }

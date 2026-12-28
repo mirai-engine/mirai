@@ -24,7 +24,7 @@ mesh_geometry_equal :: proc(a,b:sim.Mesh) -> bool {
     return sliced_equal(a.vertices,b.vertices) && sliced_equal(a.triangles,b.triangles) && sliced_equal(a.flags,b.flags)
 }
 
-// Whether the shape of a Mesh or Heightfield collider is what it would make now, where it would put it.
+// Whether the shape of a Mesh, Heightfield or Volume collider is what it would make now, where it would put it.
 @(private)
 collider_geometry_unchanged :: proc(s:^Sync,l:^Link,e:core.Entity,collider:Collider,scale:[3]f32,relative:=mm.TRANSFORM_IDENTITY) -> bool {
     static,_:=collider_static(s,e)
@@ -41,6 +41,10 @@ collider_geometry_unchanged :: proc(s:^Sync,l:^Link,e:core.Entity,collider:Colli
         if actual==nil || !found || actual.columns!=field.columns || actual.rows!=field.rows || actual.cell!=field.cell*scale || !sliced_equal(actual.heights,field.heights) || !sliced_equal(actual.disabled_borders,field.disabled_borders) || !sliced_equal(actual.holes,field.holes) {return false}
         if !sliced_equal(actual.surfaces,heightfield_surfaces(field)) || !sliced_equal(actual.cell_surfaces,field.surfaces) {return false}
         origin+=field.origin*scale
+    case .Volume:
+        actual:=sim.volume_geometry(w,l.volume)
+        grid,found:=s.meshes.volumes[static.mesh]
+        if actual==nil || !found || actual.cells!=grid.cells || actual.cell!=grid.cell*scale || !sliced_equal(actual.directory,grid.directory) || !sliced_equal(actual.blocks,grid.blocks) {return false}
     case:
         return false
     }
@@ -96,6 +100,7 @@ collider_round_fits :: proc "contextless" (collider:Collider,scale:[3]f32) -> bo
 Collider_Meshes :: struct {
     entries:map[Collider_Mesh_Key]^Collider_Mesh,
     files:map[Mesh_File_Key]^Mesh_File,
+    volumes:map[base.Asset_Id]Collider_Volume, // the distances of Volume colliders (collider_volume_give)
     built:u64,
     structure:u64,
 }
@@ -161,6 +166,12 @@ collider_meshes_prune :: proc(meshes:^Collider_Meshes,app:^host.App) {
         collider_mesh_free(meshes.entries[key])
         delete_key(&meshes.entries,key)
     }
+    clear(&gone)
+    for mesh in meshes.volumes {if !host.assets_mesh_generated(assets,mesh) {append(&gone,Collider_Mesh_Key{mesh=mesh})}}
+    for key in gone {
+        collider_volume_free(&meshes.volumes[key.mesh])
+        delete_key(&meshes.volumes,key.mesh)
+    }
 }
 
 // Frees the meshes, once the jobs under way end. The generated world has no destructor for a storage, so
@@ -168,8 +179,10 @@ collider_meshes_prune :: proc(meshes:^Collider_Meshes,app:^host.App) {
 collider_meshes_free :: proc(meshes:^Collider_Meshes) {
     for _,entry in meshes.entries {collider_mesh_free(entry)}
     for _,file in meshes.files {mesh_file_free(file)}
+    for _,&volume in meshes.volumes {collider_volume_free(&volume)}
     delete(meshes.entries)
     delete(meshes.files)
+    delete(meshes.volumes)
     meshes^={}
 }
 
@@ -500,6 +513,32 @@ collider_tree_give :: proc(meshes:^Collider_Meshes,assets:^host.Assets,mesh:base
     return true
 }
 
+// The distances a Volume collider is, as the physics keeps them and whoever makes them ahead of the tick that
+// names them holds them: the ground of a terrain.
+Collider_Volume :: sim.Sdf_Grid
+Collider_Volume_Desc :: sim.Sdf_Desc
+
+// Builds one on any thread, in memory of the heap. False for a description that is not valid or without
+// memory; with no blocks where the surface crosses no cell: nothing collides there.
+collider_volume_build :: proc(built:^Collider_Volume,desc:Collider_Volume_Desc) -> bool {
+    return sim.sdf_build(built,desc,runtime.heap_allocator())
+}
+
+// Lets go of one that no collider took.
+collider_volume_free :: proc(built:^Collider_Volume) {sim.sdf_release(built,runtime.heap_allocator())}
+
+// Gives the distances to the physics under an id of their own, a generated mesh that nothing draws: a Volume
+// collider whose Collider_Field names it takes them at its scale, and copies none. They never change: what
+// digs into them gives others. The meshes own them from here on, until the mesh is released. False, with
+// built as it was, without blocks or memory.
+collider_volume_give :: proc(meshes:^Collider_Meshes,assets:^host.Assets,built:^Collider_Volume,label:="") -> (id:base.Asset_Id,ok:bool) {
+    if meshes==nil || len(built.blocks)==0 || reserve(&meshes.volumes,len(meshes.volumes)+1)!=nil {return}
+    id=host.assets_collision_generate(assets,built.aabb.min,built.aabb.max,label) or_return
+    meshes.volumes[id]=built^
+    built^={}
+    return id,true
+}
+
 // What a slot of geometry of the simulation was made from. Colliders made from the same (kind, mesh or
 // shape, scale (hull_signs of it for a hull) and rounding, of the same file) share the slot: the simulation counts the shapes that use
 // it and frees it with the last one. Plain data in Physics_State, copied with the simulation.
@@ -534,12 +573,12 @@ geometry_source_of :: proc(assets:^host.Assets,kind:Collider_Kind,static:render.
     return source,true
 }
 
-// A live slot made from the same source: hulls, then meshes (a flat hull is one), then heightfields, in the
+// A live slot made from the same source: hulls, then meshes (a flat hull is one), heightfields and volumes, in the
 // order of Physics_State.geometry.
 @(private)
 geometry_shared :: proc(state:^Physics_State,source:Geometry_Source) -> (geometry:sim.Geometry,ok:bool) {
     w:=&state.world
-    hulls,meshes:=len(w.hulls),len(w.meshes)
+    hulls,meshes,fields:=len(w.hulls),len(w.meshes),len(w.heightfields)
     for &known,at in state.sources {
         if known.generation==0 || !geometry_source_same(known,source) {continue}
         switch {
@@ -549,9 +588,12 @@ geometry_shared :: proc(state:^Physics_State,source:Geometry_Source) -> (geometr
         case at<hulls+meshes:
             if w.meshes[at-hulls].generation!=known.generation {continue}
             return sim.Mesh_Handle(base.handle_make(u32(at-hulls),known.generation)),true
-        case:
+        case at<hulls+meshes+fields:
             if w.heightfields[at-hulls-meshes].generation!=known.generation {continue}
             return sim.Heightfield_Handle(base.handle_make(u32(at-hulls-meshes),known.generation)),true
+        case:
+            if w.volumes[at-hulls-meshes-fields].generation!=known.generation {continue}
+            return sim.Volume_Handle(base.handle_make(u32(at-hulls-meshes-fields),known.generation)),true
         }
     }
     return
@@ -561,7 +603,7 @@ geometry_shared :: proc(state:^Physics_State,source:Geometry_Source) -> (geometr
 @(private)
 geometry_remember :: proc(state:^Physics_State,geometry:sim.Geometry,source:Geometry_Source) {
     w:=&state.world
-    total:=len(w.hulls)+len(w.meshes)+len(w.heightfields)
+    total:=len(w.hulls)+len(w.meshes)+len(w.heightfields)+len(w.volumes)
     if len(state.sources)!=total && (resize(&state.sources,total)!=nil || resize(&state.source_stamps,base.chunks_of(total))!=nil) {return}
     at:=-1
     handle:base.Handle
@@ -569,6 +611,7 @@ geometry_remember :: proc(state:^Physics_State,geometry:sim.Geometry,source:Geom
     case sim.Hull_Handle:        handle=base.Handle(g);at=int(base.handle_index(handle))
     case sim.Mesh_Handle:        handle=base.Handle(g);at=len(w.hulls)+int(base.handle_index(handle))
     case sim.Heightfield_Handle: handle=base.Handle(g);at=len(w.hulls)+len(w.meshes)+int(base.handle_index(handle))
+    case sim.Volume_Handle:      handle=base.Handle(g);at=len(w.hulls)+len(w.meshes)+len(w.heightfields)+int(base.handle_index(handle))
     }
     if handle=={} || at<0 || at>=total {return}
     known:=source
@@ -584,7 +627,7 @@ hull_signs :: proc "contextless" (scale:[3]f32) -> [3]f32 {
     return {scale.x<0?-1:1,scale.y<0?-1:1,scale.z<0?-1:1}
 }
 
-// Collision geometry of the Mesh_Renderer copied into the simulation: a mesh or heightfield at the scale,
+// Collision geometry of the Mesh_Renderer copied into the simulation: a mesh, heightfield or volume at the scale,
 // a hull as hull_geometry makes it. A collider made from what another one already has takes its slot.
 @(private)
 collider_geometry :: proc(s:^Sync,l:^Link,kind:Collider_Kind,e:core.Entity,scale:[3]f32,round:f32) -> (geometry:sim.Geometry,origin:[3]f32,failure:Shape_Failure) {
@@ -611,6 +654,7 @@ collider_geometry :: proc(s:^Sync,l:^Link,kind:Collider_Kind,e:core.Entity,scale
             #partial switch g in shared {
             case sim.Mesh_Handle:        l.mesh=g
             case sim.Heightfield_Handle: l.heightfield=g
+            case sim.Volume_Handle:      l.volume=g
             }
             return shared,origin,.None
         }
@@ -753,7 +797,7 @@ pieces_of :: proc "contextless" (state:^Physics_State,l:^Link) -> []Piece {
     return state.pieces[first:][:count]
 }
 
-// Makes the geometry of a Mesh or Heightfield collider in a slot of its own.
+// Makes the geometry of a Mesh, Heightfield or Volume collider in a slot of its own.
 @(private)
 collider_geometry_make :: proc(s:^Sync,l:^Link,kind:Collider_Kind,static:render.Mesh_Renderer,scale:[3]f32) -> (geometry:sim.Geometry,failure:Shape_Failure) {
     w:=&s.state.world
@@ -763,6 +807,13 @@ collider_geometry_make :: proc(s:^Sync,l:^Link,kind:Collider_Kind,static:render.
         l.heightfield,made=sim.heightfield_create(w,{field.heights,field.columns,field.rows,field.cell*scale,field.disabled_borders,field.holes,heightfield_surfaces(field),field.surfaces})
         if !made {return {},.Geometry_Budget}
         return l.heightfield,.None
+    }
+    if kind==.Volume {
+        grid,found:=&s.meshes.volumes[static.mesh]
+        if !found {return {},.No_Volume}
+        l.volume,made=sim.volume_create_held(w,grid,scale)
+        if !made {return {},.Geometry_Budget}
+        return l.volume,.None
     }
     if built,_:=mesh_cached(s,static.mesh,static.shape,scale);built!=nil {
         l.mesh,made=sim.mesh_create_held(w,built)
@@ -831,13 +882,14 @@ geometry_release :: proc(s:^Sync,l:^Link) {
     if l.hull!={} {sim.hull_destroy(w,l.hull)}
     if l.mesh!={} {sim.mesh_destroy(w,l.mesh)}
     if l.heightfield!={} {sim.heightfield_destroy(w,l.heightfield)}
+    if l.volume!={} {sim.volume_destroy(w,l.volume)}
     for &piece in pieces_of(s.state,l) {
         if piece.hull!={} {sim.hull_destroy(w,piece.hull)}
         if piece.mesh!={} {sim.mesh_destroy(w,piece.mesh)}
         piece={}
     }
     l.hull,l.mesh={},{}
-    l.heightfield={}
+    l.heightfield,l.volume={},{}
     l.pieces={}
 }
 

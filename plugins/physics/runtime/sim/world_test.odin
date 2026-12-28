@@ -9,7 +9,7 @@ import "mirai:std/spatial"
 test_world :: proc(w:^World,bodies:=256,contacts:=2048) -> bool {
     desc:=world_desc_default()
     desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=bodies,bodies,contacts,64
-    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=8,4,2,256
+    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.volume_capacity,desc.event_capacity=8,4,2,2,256
     return world_init(w,desc)
 }
 

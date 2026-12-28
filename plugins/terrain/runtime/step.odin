@@ -40,7 +40,7 @@ Chunk_Tables :: struct {
 Collider_Room :: struct {
     pass:u32,       // of the call they were counted in
     counted:bool,
-    slots:[2]int,   // of heightfields and meshes (collider_room_slot), left; before they are counted, what the call gave back
+    slots:[2]int,   // of heightfields and volumes (collider_room_slot), left; before they are counted, what the call gave back
     shapes:int,
 }
 
@@ -143,12 +143,12 @@ shown_touched :: proc "contextless" (terrains:^core.Table(Terrain),c:^Chunk_Tabl
     return core.touched(terrains,&shown[0]) | core.touched(c.looks,&shown[1])
 }
 
-// Which slots of Physics_Settings a collider takes: 0 for heightfields, 1 for meshes, -1 for neither.
+// Which slots of Physics_Settings a collider takes: 0 for heightfields, 1 for volumes, -1 for neither.
 @(private)
 collider_room_slot :: #force_inline proc "contextless" (kind:phys.Collider_Kind) -> int {
     #partial switch kind {
     case .Heightfield: return 0
-    case .Mesh: return 1
+    case .Volume: return 1
     }
     return -1
 }
@@ -159,7 +159,7 @@ room_take :: proc(resident:^Terrain_Resident,c:^Chunk_Tables,physics:phys.Physic
     if room.pass!=resident.pass {room^={pass=resident.pass}}
     if !room.counted {
         made:=phys.settings_capacities(physics)
-        room.slots+={int(made.heightfields),int(made.meshes)}
+        room.slots+={int(made.heightfields),int(made.volumes)}
         for collider in c.colliders.values[:core.count(c.colliders)] {
             if slot:=collider_room_slot(collider.kind);slot>=0 {room.slots[slot]-=1}
         }
@@ -193,7 +193,7 @@ room_give :: proc(resident:^Terrain_Resident,kind:phys.Collider_Kind,count:=1) {
 @(private)
 starved_report :: proc(problems:^core.Problems,e:core.Entity,a:^host.Assets,id:base.Asset_Id,coord:[3]i32,kind:phys.Collider_Kind,physics:phys.Physics_Settings) {
     name:[base.ASSET_ID_TEXT]u8
-    names:=[2]string{"heightfields","meshes"}
+    names:=[2]string{"heightfields","volumes"}
     field:=names[max(collider_room_slot(kind),0)]
     core.report(problems,e,"terrain.collider_budget","node (%d, %d, %d) of terrain source %s collides with nothing: it needs a slot of Physics_Settings.%s or .shapes and none is left; raise them, or set Terrain_Settings.collision_distance",coord.x,coord.y,coord.z,host.assets_name(a,id,&name),field)
 }
@@ -524,7 +524,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         case .None:
         case .Build: work_timing_count(slot.patient && !slot.reads?&data.counts.levels:&data.counts.builds,slot.timing)
         case .Page:  work_timing_count(&data.counts.pages,slot.timing)
-        case .Ground,.Solid: work_timing_count(&data.counts.grounds,slot.timing)
+        case .Ground: work_timing_count(&data.counts.grounds,slot.timing)
         }
     }
     entry:=data_find(data,slot.id)
@@ -532,7 +532,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
     switch slot.kind {
     case .None:
     // Let go: the fixed call that still wants it asks for it again (grounds_update).
-    case .Ground,.Solid:
+    case .Ground:
     case .Build:
         source:=slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
         chunk:=source!=nil && slot.index<source.chunks.count?slot_at(&source.chunks,slot.index):nil
@@ -1083,10 +1083,10 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
             shown=true
             q:=&source.quad
             if s.kind==.Volume && region[0]=={} && region[1]==s.field.size-1 {
-                volume_pages_mark(resident,&source,s,true)
+                volume_pages_mark(resident,&source,s)
                 continue
             }
-            // The ground is asked of the resident chunks, and a node of a Volume holds blocks only for a move.
+            // The ground is asked of the resident chunks. What a Volume collides with reads pages of its own.
             for depth in 0..=(s.kind==.Volume?q.depth:0) {
                 from,to:=pieces_reading(s,q,depth,region[0],region[1])
                 for z in from.z..=to.z {for y in from.y..=to.y {for x in from.x..=to.x {

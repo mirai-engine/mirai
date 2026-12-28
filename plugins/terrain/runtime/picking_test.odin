@@ -26,7 +26,7 @@ chunks_without_a_collider_keep_their_triangles_on_the_cpu_only_while_the_world_d
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
         // One slot for a heightfield: one chunk collides, the others do not.
-        w.settings=phys.Physics_Settings{bodies=8,shapes=8,contacts=8,joints=1,characters=1,hulls=1,meshes=1,heightfields=1}
+        w.settings=phys.Physics_Settings{bodies=8,shapes=8,contacts=8,joints=1,characters=1,hulls=1,volumes=1,heightfields=1}
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         owner:=core.create(&w.entities)
         core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)

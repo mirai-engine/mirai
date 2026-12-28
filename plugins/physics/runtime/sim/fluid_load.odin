@@ -36,7 +36,7 @@ shape_drag_default :: proc "contextless" (type:Shape_Type) -> f32 {
     case .Box: return CD_BOX
     case .Cylinder: return CD_CYLINDER
     case .Hull: return CD_HULL
-    case .Mesh,.Heightfield:
+    case .Mesh,.Heightfield,.Volume:
     }
     return 0
 }
@@ -464,7 +464,7 @@ shape_load :: proc(w:^World,shape:^Shape,xf:Transform,terms:[]Fluid_Term,flow:Ve
                     polyhedron_prism(&clip.buffers[0],r*PRISM_SCALE,half,xf)
                     part=polyhedron_load(clip,&term,crossing,d)
                 }
-            case .Mesh,.Heightfield:
+            case .Mesh,.Heightfield,.Volume:
             }
             // A curved form shows the flow the share of its area that it has of its volume.
             if shape.type!=.Box && shape.type!=.Hull {part.drag=shown*min(part.volume/full,1)}
@@ -517,7 +517,7 @@ shape_shown :: proc "contextless" (w:^World,shape:^Shape,xf:Transform,d:Vec3) ->
             _=f
         }
         return 0.25*total
-    case .Mesh,.Heightfield:
+    case .Mesh,.Heightfield,.Volume:
     }
     return 0
 }

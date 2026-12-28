@@ -8,6 +8,7 @@ import "mirai:asset"
 import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
+import phys "plugins:physics/runtime"
 import "mirai:std/geom"
 
 @(test)
@@ -129,31 +130,10 @@ chunk_collision_masks_remove_flat_seams_and_preserve_convex_crests_and_source_bo
     testing.expect(t,chunk_ground_build(&height,{0,0,0},&mesh))
     testing.expect_value(t,mesh.disabled_borders[4],u8(0))
     testing.expect_value(t,mesh.disabled_borders[7],u8(1))
-    volume:Source;testing.expect(t,source_make(&volume,.Volume,{9,9,9},1,4));defer source_destroy(&volume)
-    for crease in ([2]bool{false,true}) {
-        for z in 0..<9 {for y in 0..<9 {for x in 0..<9 {
-            p:=source_point(&volume,{x,y,z})
-            source_set(&volume,{x,y,z},p.y+(crease?abs(p.x):0))
-        }}}
-        q:=quad_of(&volume)
-        testing.expect(t,volume_ground_build(&volume,&q,0,&mesh))
-        chunk_in_terrain(&mesh)
-        seams:=0
-        for triangle:=0;triangle<len(mesh.geometry.indices);triangle+=3 {
-            for edge in 0..<3 {
-                a:=mesh.geometry.positions[mesh.geometry.indices[triangle+edge]]
-                b:=mesh.geometry.positions[mesh.geometry.indices[triangle+(edge+1)%3]]
-                disabled:=mesh.disabled_edges[triangle/3] & u8(1<<uint(edge))!=0
-                if a.x==0 && b.x==0 {testing.expect_value(t,disabled,!crease);seams+=1}
-                if a.x== -4 && b.x== -4 {testing.expect(t,!disabled)}
-            }
-        }
-        testing.expect(t,seams>0)
-    }
 }
 
 @(test)
-chunk_visual_build_preserves_geometry_and_reuses_collision_buffers_for_all_sources :: proc(t:^testing.T) {
+chunk_visual_build_preserves_geometry_and_reuses_the_buffers_of_what_collides :: proc(t:^testing.T) {
     height,volume:Source
     defer source_destroy(&height);defer source_destroy(&volume)
     if !testing.expect(t,source_make(&height,.Heightfield,{9,1,9},1,4)) {return}
@@ -165,21 +145,22 @@ chunk_visual_build_preserves_geometry_and_reuses_collision_buffers_for_all_sourc
         if !testing.expect(t,chunk_build(source,{0,0,0},&expected)) {return}
         testing.expect(t,len(expected.geometry.indices)>0)
         // Neither shows with what it collides with, read apart into the same buffers.
-        testing.expect_value(t,len(expected.disabled_edges)+len(expected.heights)+len(expected.disabled_borders),0)
+        testing.expect_value(t,len(expected.heights)+len(expected.disabled_borders),0)
+        // What a Volume collides with takes of them the window of its samples alone.
         q:=quad_of(source)
-        ground_build :: proc(s:^Source,q:^Quad,mesh:^Chunk_Mesh) -> bool {
-            return s.kind==.Volume?volume_ground_build(s,q,0,mesh):chunk_ground_build(s,{0,0,0},mesh)
-        }
         ground:Chunk_Mesh;chunk_mesh_init(&ground);defer chunk_mesh_destroy(&ground)
-        if !testing.expect(t,ground_build(source,&q,&ground)) {return}
-        testing.expect_value(t,len(ground.disabled_edges)>0,source.kind==.Volume)
-        testing.expect_value(t,len(ground.heights)>0,source.kind==.Heightfield)
+        if source.kind==.Heightfield && !testing.expect(t,chunk_ground_build(source,{0,0,0},&ground) && len(ground.heights)>0) {return}
         for collision in ([5]bool{false,true,false,true,false}) {
+            if collision && source.kind==.Volume {
+                solid:phys.Collider_Volume
+                testing.expect(t,volume_ground_build(source,&q,q.first[ground_depth(source,&q)],&reused.samples,{},&solid) && len(solid.blocks)>0)
+                phys.collider_volume_free(&solid)
+                continue
+            }
             if collision {
-                if !testing.expect(t,ground_build(source,&q,&reused)) {return}
+                if !testing.expect(t,chunk_ground_build(source,{0,0,0},&reused)) {return}
                 testing.expect(t,slice.equal(reused.geometry.positions[:],ground.geometry.positions[:]))
                 testing.expect(t,slice.equal(reused.geometry.indices[:],ground.geometry.indices[:]))
-                testing.expect(t,slice.equal(reused.disabled_edges[:],ground.disabled_edges[:]))
                 testing.expect(t,slice.equal(reused.disabled_borders[:],ground.disabled_borders[:]))
                 testing.expect(t,slice.equal(reused.heights[:],ground.heights[:]))
                 testing.expect_value(t,reused.columns,ground.columns);testing.expect_value(t,reused.rows,ground.rows)
@@ -197,7 +178,7 @@ chunk_visual_build_preserves_geometry_and_reuses_collision_buffers_for_all_sourc
             if testing.expect_value(t,len(reused.uv1s),len(expected.uv1s)) {
                 for uv,i in expected.uv1s {testing.expect_value(t,reused.uv1s[i],uv)}
             }
-            testing.expect_value(t,len(reused.disabled_edges),0);testing.expect_value(t,len(reused.disabled_borders),0)
+            testing.expect_value(t,len(reused.disabled_borders),0)
             testing.expect_value(t,len(reused.heights),0)
             testing.expect_value(t,reused.columns,0);testing.expect_value(t,reused.rows,0)
             testing.expect_value(t,reused.origin,expected.origin);testing.expect_value(t,reused.cell,[3]f32{})

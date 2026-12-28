@@ -59,7 +59,7 @@ prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
     core.add(&w.worlds,owner,core.World_Transform{transform={rotation=1,scale=1}})
     w.streaming.items[0],w.streaming.count={{0,2,0},{0,2,0},0},1
     w.simulation.items[0],w.simulation.count=w.streaming.items[0],1
-    w.settings={bodies=64,shapes=64,heightfields=64,meshes=64}
+    w.settings={bodies=64,shapes=64,heightfields=64,volumes=64}
     test_world_settle(&w.w)
     ref:=test_world_ref(&w.w)
     history:core.Prediction_History

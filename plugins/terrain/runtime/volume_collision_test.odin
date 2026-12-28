@@ -115,7 +115,7 @@ volume_scene_run :: proc(t:^testing.T,root:string,id:base.Asset_Id,run:Volume_Ru
     defer work_wait(&kept.data)
     defer work_wait(&w.data)
     defer work_gate_open(&gate)
-    w.settings={bodies=256,shapes=256,contacts=256,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}
+    w.settings={bodies=256,shapes=256,contacts=256,joints=1,characters=1,hulls=1,volumes=256,heightfields=256}
     owner:=core.create(&w.entities)
     core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)
     core.add(&w.terrains,owner,Terrain{source=id,solid=true})
@@ -227,7 +227,7 @@ volume_scene_run :: proc(t:^testing.T,root:string,id:base.Asset_Id,run:Volume_Ru
 // back to a tick and plays it again: the bodies, the rays and the nodes
 // that collide are those of the first run in every tick. From
 // the first one every ray over it meets ground, and the body that runs over
-// it stands on a chunk in every tick.
+// it stands on a tile in every tick.
 @(test)
 a_volume_collides_the_same_whatever_shows_it_and_whenever_its_jobs_end :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
@@ -254,9 +254,9 @@ a_volume_collides_the_same_whatever_shows_it_and_whenever_its_jobs_end :: proc(t
         if reference {
             open,coarse:=0,0
             for y in first[0].rays {if y!=y {open+=1}}
-            for tick in first {if tick.under_depth!=0 {coarse+=1}}
+            for tick in first {if tick.under_depth!=2 {coarse+=1}}
             testing.expectf(t,open==0,"%s: %d rays meet no ground in the first tick",run.name,open)
-            testing.expectf(t,coarse==0,"%s: the runner stands on no chunk in %d ticks",run.name,coarse)
+            testing.expectf(t,coarse==0,"%s: the runner stands on no tile in %d ticks",run.name,coarse)
             continue
         }
         state,cover,entity,ray_tick:=-1,-1,-1,-1
@@ -309,7 +309,7 @@ a_volume_of_a_section_that_is_off_is_ready_to_collide_once_it_is_on :: proc(t:^t
             if !terrain_test_world_init(t,&w) {return}
             defer terrain_test_world_free(&w)
             resident:Terrain_Resident;defer terrain_resident_free(&resident)
-            w.settings={bodies=256,shapes=256,contacts=256,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}
+            w.settings={bodies=256,shapes=256,contacts=256,joints=1,characters=1,hulls=1,volumes=256,heightfields=256}
             section,terrain:=core.create(&w.entities),core.create(&w.entities)
             core.add(&w.transforms,section,core.TRANSFORM_IDENTITY)
             core.add(&w.references,section,scene.Scene_Reference{scene={1,2},loaded={1,2},held=held>0})
@@ -330,7 +330,7 @@ a_volume_of_a_section_that_is_off_is_ready_to_collide_once_it_is_on :: proc(t:^t
                 if tick==1 {testing.expect(t,core.count(&w.rigids)==0 && len(resident.resting)==1 && resident.resting[0]=={40,2,40},"the crate is off")}
                 if tick<GROUND_TURN {
                     testing.expect(t,core.count(&w.grounds)==0 && resident.stats.fixed.waited==0,"off, it takes its turn")
-                    if threads>0 {testing.expect(t,work_busy(&w.data) || len(resident.built)>0,"and is built ahead of it")}
+                    if threads>0 {testing.expect(t,work_busy(&w.data),"and is built ahead of it")}
                 }
                 work_wait(&w.data)
             }
@@ -343,7 +343,7 @@ a_volume_of_a_section_that_is_off_is_ready_to_collide_once_it_is_on :: proc(t:^t
             terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(held)+1,dt=1.0/60},settings=settings)
             if held==160 {testing.expect_value(t,[2]u64{resident.stats.fixed.waited,resident.stats.fixed.exact},[2]u64{waited,exact})}
             hit,ok:=phys.raycast({&w.state},{40,1.4,40},{0,-1,0},100,crate)
-            testing.expect(t,ok && piece_depth(&w,hit)==0,"the crate stands on a chunk in its first tick")
+            testing.expect(t,ok && piece_depth(&w,hit)==2,"the crate stands on a tile in its first tick")
             if held==6 {for tick in held+2..=160 {terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(tick),dt=1.0/60},settings=settings)}}
             for j in 0..<VOLUME_RAYS {for i in 0..<VOLUME_RAYS {
                 at:=[3]f32{-56+14*f32(i)+0.37,30,-56+14*f32(j)+0.61}
@@ -380,7 +380,7 @@ what_comes_within_the_collision_distance_was_built_ahead_and_no_tick_waits :: pr
         defer terrain_test_world_free(&w)
         defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
-        w.settings={bodies=16,shapes=512,contacts=16,joints=1,characters=1,hulls=1,meshes=512,heightfields=16}
+        w.settings={bodies=16,shapes=512,contacts=16,joints=1,characters=1,hulls=1,volumes=512,heightfields=16}
         for x in ([2]f32{0,128}) {
             e:=core.create(&w.entities)
             place:=core.TRANSFORM_IDENTITY
@@ -401,16 +401,16 @@ what_comes_within_the_collision_distance_was_built_ahead_and_no_tick_waits :: pr
             // The workers keep up with the ticks.
             for slot in w.data.work {if slot.kind!=.None {work_await(&w.data,w.data.jobs,&slot.counter)}}
             if tick==30 {opened=resident.stats.fixed.waited}
-            ahead=max(ahead,len(resident.built))
+            ahead=max(ahead,tiles_ahead(&w.data))
             s:=&seen[run][tick]
-            for ground in w.grounds.values[:core.count(&w.grounds)] {s.cover+=base.hash_mix(u64(ground.node),u64(ground.owner))}
+            for ground in w.grounds.values[:core.count(&w.grounds)] {s.cover+=base.hash_u64(u64(ground.node)<<40~u64(ground.owner))}
             for &ray,k in s.rays {
                 hit,ok:=phys.raycast({&w.state},{at.x-18+6*f32(k)+0.37,30,at.z+0.61},{0,-1,0},100)
                 ray=ok?hit.point.y:1000
             }
             testing.expectf(t,seen[0][tick]==s^,"%d threads, tick %d: %v, without them %v",threads,tick,s^,seen[0][tick])
         }
-        if threads>0 {testing.expectf(t,resident.stats.fixed.waited==opened && ahead>8,"%d ticks waited for a job, %d nodes were built ahead",resident.stats.fixed.waited-opened,ahead)}
+        if threads>0 {testing.expectf(t,resident.stats.fixed.waited==opened && ahead>0,"%d ticks waited for a job, %d tiles were built ahead",resident.stats.fixed.waited-opened,ahead)}
         testing.expect(t,seen[run][0].cover!=seen[run][TICKS-1].cover && seen[run][TICKS-1].cover!=0)
         for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
     }
@@ -439,7 +439,7 @@ no_tick_waits_for_the_ground_while_bodies_move_and_a_terrain_loads_beside :: pro
         defer terrain_test_world_free(&w)
         defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
-        w.settings={bodies=16,shapes=1024,contacts=64,joints=1,characters=1,hulls=1,meshes=1024,heightfields=16}
+        w.settings={bodies=16,shapes=1024,contacts=64,joints=1,characters=1,hulls=1,volumes=1024,heightfields=16}
         volume :: proc(w:^Terrain_Test_World,id:base.Asset_Id,x:f32) {
             e:=core.create(&w.entities)
             place:=core.TRANSFORM_IDENTITY
@@ -470,11 +470,12 @@ no_tick_waits_for_the_ground_while_bodies_move_and_a_terrain_loads_beside :: pro
             terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(tick),dt=1.0/60},settings=settings)
             // The workers keep up with the ticks.
             for slot in w.data.work {if slot.kind!=.None {work_await(&w.data,w.data.jobs,&slot.counter)}}
+            testing.expect(t,tiles_ahead(&w.data)<=VOLUME_AHEAD_JOBS)
             if tick<=30 {opened=resident.stats.fixed.waited}
             if threads>0 {testing.expectf(t,resident.stats.fixed.waited==opened,"tick %d waited for %d jobs",tick,resident.stats.fixed.waited-opened)}
             s:=&seen[run][tick]
             s^=phys.state_hash({&w.state})
-            for ground in w.grounds.values[:core.count(&w.grounds)] {s^+=base.hash_mix(u64(ground.node),u64(ground.owner))}
+            for ground in w.grounds.values[:core.count(&w.grounds)] {s^+=base.hash_u64(u64(ground.node)<<40~u64(ground.owner))}
             for p in ([3][3]f32{at,core.edit(&w.worlds,beasts[0]).transform.position,core.edit(&w.worlds,beasts[1]).transform.position}) {
                 _,ok:=phys.raycast({&w.state},{p.x,3,p.z},{0,-1,0},100)
                 testing.expectf(t,ok,"%d threads, tick %d: no ground at %v",threads,tick,p)
@@ -483,6 +484,52 @@ no_tick_waits_for_the_ground_while_bodies_move_and_a_terrain_loads_beside :: pro
         }
         for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
     }
+}
+
+// What the simulation is about to touch collides in the call that finds it there; what is only within
+// reach waits for its turn, also for a diver over open water in a World where nothing collides yet: that
+// its tiles hold nothing is known since it opened. A dig is in its call wherever it is.
+@(test)
+a_tile_within_reach_waits_for_its_turn_and_one_about_to_be_touched_does_not :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{349,350}
+    {
+        // Ground under -80 m, of tiles of 64.
+        source:Source;testing.expect(t,source_make(&source,.Volume,{65,257,65},1,32));defer source_destroy(&source)
+        for z in 0..<65 {for y in 0..<257 {for x in 0..<65 {source_set(&source,{x,y,z},clamp(f32(y)-48,-4,4))}}}
+        source.revision=1
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        testing.expect_value(t,source_save(&source,fmt.tprintf("%s/source.terrain",root),id,&types),asset.Error.None)
+    }
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=64}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    owner:=core.create(&w.entities)
+    core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)
+    core.add(&w.worlds,owner,core.World_Transform{transform={rotation=1,scale=1}})
+    core.add(&w.terrains,owner,Terrain{source=id,solid=true})
+    test_world_settle(&w.w)
+    // The tile of the ground is from -128 to -64 m.
+    Step :: struct {name:string,tick:u64,y:f32,colliders:int}
+    for step in ([]Step{
+        {"it opens over open water",1,100,0},{"the ground comes within reach",2,-40,0},{"it is not its turn",3,-40,0},
+        {"its turn",4,-40,1},{"it goes",5,100,0},{"a jump to it",6,-60,1},
+    }) {
+        at:=[3]f32{0,step.y,0}
+        w.simulation.items[0],w.simulation.count={at,at,0},1
+        terrain_test_tick(&w,&resident,&app,{playing=true,tick=step.tick,dt=1.0/60},settings={collision_distance=32})
+        testing.expectf(t,core.count(&w.grounds)==step.colliders,"%s: %d colliders",step.name,core.count(&w.grounds))
+    }
+    field:=w.collider_fields.values[0].mesh
+    dig(&w.terrain_requests,{kind=.Carve,center={0,-80,0},radius=6,amount=1},owner)
+    w.simulation.items[0]={{0,-40,0},{0,-40,0},0}
+    terrain_test_tick(&w,&resident,&app,{playing=true,tick=7,dt=1.0/60},settings={collision_distance=32})
+    hit,ok:=phys.raycast({&w.state},{0.3,0,0.2},{0,-1,0},200)
+    testing.expectf(t,ok && abs(hit.point.y+86)<0.3 && w.collider_fields.values[0].mesh!=field,"the dig: %v",hit)
+    testing.expect_value(t,w.problems.count,0)
 }
 
 // A copy of a source for a region reads there what the source reads, held

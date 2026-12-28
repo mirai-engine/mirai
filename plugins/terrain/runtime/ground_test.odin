@@ -271,11 +271,12 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     defer test_world_destroy(&w)
     hill:Source
     testing.expect(t,source_make(&hill,.Heightfield,{65,1,65},1,16))
+    quad:=quad_of(&hill)
     e:=ground_entry(&w,{3,3},hill,{})
     resident:Terrain_Resident
     defer terrain_resident_free(&resident)
-    append(&resident.sources,Resident_Source{id={3,3},owner=e})
-    append(&resident.owners,Resident_Owner{entity=e,source={3,3},solid=true})
+    append(&resident.sources,Resident_Source{id={3,3},owner=e,quad=quad})
+    append(&resident.owners,Resident_Owner{entity=e,source={3,3},quad=quad,solid=true})
     source:=&resident.sources[0]
     testing.expect(t,slots_init(&source.chunks,16,context.allocator) && slots_hold(&source.chunks,0))
     testing.expect(t,slots_init(&source.grounds,16,context.allocator) && slots_hold(&source.grounds,0))

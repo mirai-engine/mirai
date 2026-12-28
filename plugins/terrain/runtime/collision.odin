@@ -9,18 +9,17 @@ import "mirai:host"
 import "mirai:std/jobs"
 import phys "plugins:physics/runtime"
 import "mirai:std/base"
+import "mirai:std/geom"
 import mm "mirai:std/math"
 
 // What a terrain collides with is apart from what it shows, and chosen from
-// the World alone. Here a Heightfield; a Volume in volume_collision.odin,
-// from the same marks, slots and rows. What a Heightfield collides with is
-// chosen from where its simulation sources and its bodies are, the
+// the World alone: from where its simulation sources and its bodies are, the
 // rows that collide already and the tick. No view, no streaming source, no
 // frame and no job decides it, so a world collides the same whoever looks at
 // it and at whatever frame rate.
 //
-// The nodes that collide cover the terrain once (grounds_cover): every chunk
-// of a terrain that does not stream; of one that does, the chunks within the
+// The nodes that collide cover a Heightfield once (grounds_cover): every chunk
+// of one that does not stream; of one that does, the chunks within the
 // reach of a simulation source (scene.resident, from the row it has) or
 // within GROUND_REACH of a body, and over the rest the nodes of its quadtree
 // that hold none of them. With Terrain_Settings.collision_distance, of those
@@ -42,28 +41,51 @@ import mm "mirai:std/math"
 // those jobs (ground_pages). Out of Play nothing simulates: what the editor
 // streams around stands for the simulation sources, the first of the rest
 // is taken once it was read, and no call waits for it. Terrain_Collider says
-// which heights each entity took: a World that is copied or goes back in time
+// which samples each entity took: a World that is copied or goes back in time
 // collides with the same again (grounds_recover), whatever its resident shows.
+//
+// A Volume collides by tiles of one size (ground_depth), each an entity of its
+// own with a Volume collider and the distances of its samples, which the
+// physics never sees change: a dig gives the tile others. One without surface
+// has no entity. The tiles wanted are every one, or with
+// Terrain_Settings.collision_distance those within it of a simulation source
+// and within VOLUME_REACH of a body. A tile is taken in the call that wants it,
+// which waits for its job, where a body or a simulation source is about to
+// touch it (VOLUME_TOUCH), where an edit changed it, and in the call that finds
+// a World where nothing collides yet. The rest come in turns, a few at a time,
+// what is missing before what a terrain that came or went beside it changed,
+// the nearest first. Their jobs run ahead, those of what comes next to any
+// source or body too (VOLUME_LEAD): they read copies of their own and keep what
+// they built until its call, so that when they end decides nothing.
 
 // Fixed ticks between two chunks that take every sample in their turn: time
 // for the jobs that read the next, so that its tick does not wait for them.
 GROUND_TURN :: 4
 // Chunks whose reading runs ahead of their turn.
 GROUND_AHEAD :: 2
+// Of a Volume, in widths of a tile from a body or a simulation source: where it
+// may touch in this tick, what it collides with, and past that what is built ahead.
+VOLUME_TOUCH :: f32(0.25)
+VOLUME_REACH :: f32(0.5)
+VOLUME_LEAD :: f32(0.5)
+// Tiles a turn takes at most, and those built ahead at a time: the other slots
+// kept for the ground stay for what a call waits for.
+VOLUME_TAKES :: 4
+VOLUME_AHEAD_JOBS :: GROUND_SLOTS/2
+#assert(VOLUME_AHEAD_JOBS+1+GROUND_AHEAD < GROUND_SLOTS) // A due job of either kind can start.
 
 // What a call found of a node (Ground_Piece.marks), while its seen is that call.
 Cover_Mark :: enum u8 {
-    Near,   // a chunk within GROUND_REACH of a body or a simulation source: every sample in this call
+    Near,   // a chunk within GROUND_REACH of a body or a simulation source, or a tile of a Volume within VOLUME_TOUCH: every sample in this call
     Chunk,  // a chunk a simulation source or a body keeps as a chunk
-    Within, // a chunk within Terrain_Settings.collision_distance of a simulation source
+    Within, // a chunk within Terrain_Settings.collision_distance of a simulation source, or a tile that collides
     Open,   // a node with one of those under it: its children collide in its place
     Member, // it collides
-    Reads,  // a chunk whose samples are read ahead of its turn, or a node of a Volume a move builds: its pages stay (pages_leave)
-    Under,  // a node of a Volume with one that collides under it
-    Merge,  // a node of a Volume that takes the place of those that collide under it, in its turn
+    Reads,  // a chunk whose samples are read ahead of its turn: its pages stay (pages_leave)
+    Ahead,  // a tile of a Volume that will collide soon
 }
 
-// What marks the chunks about it (grounds_cover, volume_cover).
+// What marks the chunks about it (grounds_cover).
 @(private)
 Ground_Point :: enum u8 {
     Body,    // stands there: what it stands on is exact in this call
@@ -94,9 +116,15 @@ ground_turn :: #force_inline proc "contextless" (time:core.Time) -> bool {return
 grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,meshes:^phys.Collider_Meshes,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
     resident.covered=pass
-    resident.volumes_reach=volumes_reach(resident,data,terrains,worlds,len(sources),settings,physics)
-    resident.opening=core.count(c.grounds)==0
-    resident.looks=volume_looks(data,resident,time.playing)
+    // No terrain collides yet in the World, and none is known to hold nothing where it would.
+    opening:=core.count(c.grounds)==0
+    for &source in resident.sources {
+        cursor:=0
+        for opening {
+            ground,_:=slot_next(&source.grounds,&cursor) or_break
+            opening=!ground.empty
+        }
+    }
     // What this call writes is its own.
     defer {
         core.touched(c.grounds,&resident.grounds_seen[0])
@@ -104,7 +132,8 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     }
     members:=&resident.splits
     clear(members)
-    clear(&resident.moves)
+    clear(&resident.tiles)
+    clear(&resident.wants)
     // The terrains in the order of their rows, which a World that is copied keeps.
     for row in 0..<core.count(terrains) {
         e:=core.entity_at(terrains,row)
@@ -118,7 +147,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         if source==nil || source.grounds.count!=owner.nodes.count {continue}
         switch entry.source.kind {
         case .Heightfield: grounds_cover(resident,owner,u32(o),i32(row),entry,source,worlds,sources,settings,pass)
-        case .Volume:      volume_cover(resident,data,owner,u32(o),entry,source,worlds,sources,settings,pass)
+        case .Volume:      volume_cover(c,resident,data,owner,u32(o),i32(row),entry,source,worlds,sources,settings,opening && !owner.held,pass)
         }
         if source.grounds.failed {
             source.grounds.failed=false
@@ -138,7 +167,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
             break
         }
     }
-    grounds_room(c,data,resident,worlds,sources,settings,physics,problems)
+    grounds_room(c,data,resident,members[:],.Heightfield,worlds,sources,settings,physics,problems)
     // Of the chunks that wait for every sample, the nearest to the simulation.
     ahead:[1+GROUND_AHEAD]Split
     waiting:=0
@@ -166,7 +195,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     // in the turn; what no chunk waits for as it was read is let go once its job ended.
     reading:=0
     for slot in data.work {
-        if slot.kind!=.Ground || slot.epoch!=data.epoch {continue}
+        if slot.kind!=.Ground || slot.private || slot.epoch!=data.epoch {continue}
         wanted:=false
         if entry:=data_find(data,slot.id);entry!=nil {
             source:=resident_source_find(resident,slot.id,slot.owner)
@@ -180,7 +209,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         if wanted {
             slot.asked=pass
         } else if work_pending(slot) {
-            // A stale read still occupies a slot shared with Volume jobs.
+            // A stale read still occupies a slot shared with the tiles of Volumes.
             reading+=1
         } else {ground_let_go(data,resident,slot)}
     }
@@ -192,10 +221,10 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         if i>=at.owner.quad.first[1] || !ground_member(ground,pass) || !(.Near in ground.marks || ground.exact) {continue}
         if ground.exact && ground.mesh!={} && ground.revision==data_edits(at.entry,i) && ground.join==ground.wanted {continue}
         slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
-        if slot==nil {slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,true,true,phase,physics,problems,terrains)}
+        if slot==nil {slot=ground_start(c,data,resident,meshes,at.owner,at.entry,at.source,i,true,true,phase,physics,problems,terrains)}
         if slot!=nil {slot.due,slot.asked=pass,pass}
     }
-    grounds_take(c,data,resident,physics,problems,terrains)
+    grounds_take(c,data,resident,meshes,physics,problems,terrains)
     // Of the rest the nearest: in Play in the tick of its turn, read or not; out of it, where nothing
     // simulates, once it was read. It and those after it are read ahead, as many at a time as the
     // turn looks ahead: the other jobs stay for what the simulation stands on.
@@ -207,14 +236,14 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         now:=k==0 && (time.playing?ground_turn(time):slot!=nil && !work_pending(slot))
         if time.playing && !now {continue}
         if slot==nil && (now || reading<len(ahead)) {
-            slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,now,false,phase,physics,problems,terrains)
+            slot=ground_start(c,data,resident,meshes,at.owner,at.entry,at.source,i,now,false,phase,physics,problems,terrains)
             if slot!=nil && !now {reading+=1}
         }
         if slot==nil {continue}
         slot.asked=pass
         if now {slot.due=pass}
     }
-    grounds_take(c,data,resident,physics,problems,terrains)
+    grounds_take(c,data,resident,meshes,physics,problems,terrains)
     // Release the pages only the colliders needed before the visual cut asks for its own.
     for &entry in data.entries {pages_leave(data,resident,&entry)}
     // The coarse grid where nothing collides yet, or what did changed and took no sample in this call:
@@ -247,7 +276,7 @@ ground_at :: proc(at:^Ground_At,data:^Terrain_Data,resident:^Terrain_Resident,wo
     at.owner=&resident.owners[owner]
     at.entry=data_find(data,at.owner.source)
     at.source=resident_source_find(resident,at.owner.source,at.owner.entity)
-    at.place=ground_place(&at.entry.source,worlds,at.owner.entity,sources,settings,resident.volumes_reach)
+    at.place=ground_place(&at.entry.source,worlds,at.owner.entity,sources,settings)
 }
 
 // A terrain as the simulation is about it: its sources and where they go, in
@@ -259,12 +288,12 @@ Ground_Place :: struct {
     scale:f32,   // m of the world in one of its source
     width:f32,   // of a chunk, in its source
     stream:bool, // it keeps as chunks only what its sources reach
-    distance:f32, // Terrain_Settings.collision_distance in its source, or of a Volume without one, volumes_reach; 0: none
+    distance:f32, // Terrain_Settings.collision_distance in its source; 0: none
     ok:bool,
 }
 
 @(private)
-ground_place :: proc(s:^Source,worlds:^core.Table(core.World_Transform,.Read),owner:core.Entity,sources:[]scene.Source,settings:Terrain_Settings,volumes:f32) -> (place:Ground_Place) {
+ground_place :: proc(s:^Source,worlds:^core.Table(core.World_Transform,.Read),owner:core.Entity,sources:[]scene.Source,settings:Terrain_Settings) -> (place:Ground_Place) {
     placed:=mm.MAT4_IDENTITY
     if world,known:=core.get(worlds,owner);known {placed=mm.transform_matrix(world.transform)}
     place.scale=max(linalg.length(placed[0].xyz),linalg.length(placed[1].xyz),linalg.length(placed[2].xyz))
@@ -274,7 +303,7 @@ ground_place :: proc(s:^Source,worlds:^core.Table(core.World_Transform,.Read),ow
     place.stream=settings.resident_distance>0
     // Without a resident distance no reach is read: every source is kept for its place.
     place.near=scene.sources_near_of(sources,placed,place.stream?settings.resident_distance:1)
-    place.distance=max(settings.collision_distance,s.kind==.Volume?volumes:0)/place.scale
+    place.distance=max(settings.collision_distance,0)/place.scale
     place.ok=true
     return
 }
@@ -309,7 +338,7 @@ ground_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident
 @(private)
 grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,rank:i32,entry:^Data_Source,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,pass:u32) {
     s,q:=&entry.source,&owner.quad
-    place:=ground_place(s,worlds,owner.entity,sources,settings,resident.volumes_reach)
+    place:=ground_place(s,worlds,owner.entity,sources,settings)
     if !place.ok {return}
     chunks:=q.first[1]
     grounds:=&source.grounds
@@ -389,14 +418,13 @@ grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,ran
     slice.sort_by(members[first:],proc(a,b:Split) -> bool {return a.node<b.node})
 }
 
-// The slots of Physics_Settings the nodes that collide take: when what is
+// The slots of Physics_Settings the nodes that collide take, those of a kind: when what is
 // left for them is less than they need, the ground the simulation stands on
 // first, then the chunks nearest to a simulation source, then the nodes above
 // them; those without a slot collide with nothing, and their terrain says so
 // when the simulation stands there.
 @(private)
-grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,physics:phys.Physics_Settings,problems:^core.Problems) {
-    members:=resident.splits[:]
+grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,members:[]Split,kind:phys.Collider_Kind,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,physics:phys.Physics_Settings,problems:^core.Problems) {
     at:=Ground_At{}
     need:=0
     for member in members {
@@ -404,7 +432,7 @@ grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         if slot_at(&at.source.grounds,member.node).entity==core.NONE {need+=1}
     }
     // Another collider of the World may have taken what one of them held.
-    free:=room_left(resident,c,physics,.Heightfield)
+    free:=room_left(resident,c,physics,kind)
     if need<=free {return}
     for &member in members {
         ground_at(&at,data,resident,worlds,sources,settings,member.owner)
@@ -425,7 +453,7 @@ grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         ground_remove(c,resident,at.source,i)
         if .Near not_in ground.marks {continue}
         resident.stats.starved+=1
-        starved_report(problems,at.owner.entity,resident.assets,at.entry.id,quad_place(&at.entry.source,&at.owner.quad,i),.Heightfield,physics)
+        starved_report(problems,at.owner.entity,resident.assets,at.entry.id,quad_place(&at.entry.source,&at.owner.quad,i),kind,physics)
     }
     // Back in the order they take their heights in.
     for &member in members {member.near,member.far=0,0}
@@ -457,7 +485,7 @@ ground_let_go :: proc(data:^Terrain_Data,resident:^Terrain_Resident,slot:^Work_S
 // takes a slot only if one is free. near: the simulation stands on it. nil
 // without its pages or a slot.
 @(private)
-ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,now,near:bool,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
+ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,meshes:^phys.Collider_Meshes,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,now,near:bool,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
     s:=&entry.source
     slot:=ground_slot(data)
     if slot==nil && !now {return nil}
@@ -489,12 +517,12 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         if !ground_pages(c,data,resident,region.entry,region.low,region.high,now,near,phase,physics,problems,terrains,regions[:k+1]) {return nil}
     }
     if slot==nil {
-        grounds_take(c,data,resident,physics,problems,terrains)
+        grounds_take(c,data,resident,meshes,physics,problems,terrains)
         slot=ground_slot(data)
     }
     if slot==nil {
         for other in data.work {
-            if other.kind!=.Ground || other.asked==resident.pass {continue}
+            if other.kind!=.Ground || other.private || other.asked==resident.pass {continue}
             ground_let_go(data,resident,other)
             slot=other
             break
@@ -554,13 +582,13 @@ ground_pages :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
 }
 
 // Takes the ground this call asked for, waiting for the jobs that read it:
-// every sample of its chunk goes to its collider, in the order of the rows
-// of the terrains and of their chunks, whatever slots the jobs took.
+// every sample of its chunk or tile goes to its collider, in the order of the
+// rows of the terrains and of their nodes, whatever slots the jobs took. How
+// many slots it freed.
 @(private)
-grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
+grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,meshes:^phys.Collider_Meshes,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> (count:int) {
     pass:=resident.pass
     due:[GROUND_SLOTS]^Work_Slot
-    count:=0
     for slot in data.work {
         if slot.kind!=.Ground || slot.epoch==data.epoch && slot.due!=pass {continue}
         due[count]=slot
@@ -585,13 +613,18 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         if source==nil || owner==nil || slot.index>=source.grounds.count || slot.index>=owner.nodes.count {continue}
         ground:=slot_at(&source.grounds,slot.index)
         if !slot.ok || ground==nil || !ground_member(ground,pass) || data_edits(entry,slot.index)!=slot.version || ground.wanted!=slot.key.join {
-            if slot.ok {resident.stats.stale+=1}
+            if slot.ok {resident.stats.stale+=1} else if slot.private {page_unread(problems,slot.owner,resident.assets,entry.id)}
+            continue
+        }
+        if slot.private {
+            volume_take(c,data,resident,meshes,owner,entry,source,slot,physics,problems)
             continue
         }
         if ground_set(c,data,resident,owner,entry,source,slot.index,chunk_ground_field(&slot.mesh),slot.mesh.origin,true,physics,problems) && data.phase!=nil {data.phase.exact+=1}
         // The pages it was read from may go.
         source_let_go(entry)
     }
+    return
 }
 
 // The coarse grid over the region of node i as what it collides with, read
@@ -632,49 +665,53 @@ ground_coarse :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
     if ground_set(c,data,resident,owner,entry,source,i,field,origin,false,physics,problems) && data.phase!=nil {data.phase.coarse+=1}
 }
 
-// Gives node i the heights it collides with from here on, in an asset of
-// their own, and its entity the first time: a child of its terrain at
-// origin, with the collider Physics_Settings has a slot for. False without
-// room in the assets or without that slot: nothing collides there, and the
-// terrain says so.
+// Gives node i of a Heightfield the heights it collides with from here on, in
+// an asset of their own (ground_stand). False without room in the assets or
+// for its collider: nothing collides there, and the terrain says so.
 @(private)
 ground_set :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,field:host.Assets_Heightfield,origin:[3]f32,exact:bool,physics:phys.Physics_Settings,problems:^core.Problems) -> bool {
-    ground:=slot_at(&source.grounds,i)
-    e:=ground.entity
-    if !ground_entity_matches(c,e,owner.entity,i) {
-        if !room_take(resident,c,physics,.Heightfield,1) {
-            resident.stats.starved+=1
-            starved_report(problems,owner.entity,resident.assets,entry.id,quad_place(&entry.source,&owner.quad,i),.Heightfield,physics)
-            ground_remove(c,resident,source,i)
-            return false
-        }
-        e=core.NONE
-    }
     mesh,made:=host.assets_heightfield_generate(resident.assets,field,"terrain ground")
     if !made {
-        if e==core.NONE {room_give(resident,.Heightfield)}
         source_memory(problems,owner.entity,resident.assets,entry.id)
         ground_remove(c,resident,source,i)
         return false
     }
-    resident_mesh_release(resident,ground.mesh)
-    if e==core.NONE {
+    return ground_stand(c,data,resident,owner,entry,source,i,.Heightfield,mesh,origin,exact,physics,problems)
+}
+
+// Node i collides from here on with what mesh names, and its entity is made the
+// first time: a child of its terrain at origin, with the collider
+// Physics_Settings has a slot for. False without that slot: nothing collides
+// there, and the terrain says so.
+@(private)
+ground_stand :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,kind:phys.Collider_Kind,mesh:base.Asset_Id,origin:[3]f32,exact:bool,physics:phys.Physics_Settings,problems:^core.Problems) -> bool {
+    ground:=slot_at(&source.grounds,i)
+    e:=ground.entity
+    if !ground_entity_matches(c,e,owner.entity,i) {
+        if !room_take(resident,c,physics,kind,1) {
+            resident.stats.starved+=1
+            starved_report(problems,owner.entity,resident.assets,entry.id,quad_place(&entry.source,&owner.quad,i),kind,physics)
+            resident_mesh_release(resident,mesh)
+            ground_remove(c,resident,source,i)
+            return false
+        }
         place:=core.TRANSFORM_IDENTITY
         place.position=origin
         e=core.commands_create(c.commands)
         core.commands_add(c.commands,e,place)
         core.commands_add(c.commands,e,core.Parent{entity=owner.entity})
         collider:=phys.COLLIDER_DEFAULT
-        collider.kind=.Heightfield
+        collider.kind=kind
         core.add(c.colliders,e,collider)
         if data.phase!=nil {data.phase.colliders+=1}
         resident.marks+=1
     }
+    resident_mesh_release(resident,ground.mesh)
     core.add(c.grounds,e,Terrain_Collider{owner.entity,u32(i),data_edits(entry,i),exact})
-    // The physics makes its shape again from the heights it names now.
+    // The physics makes its shape again from what it names now.
     core.add(c.fields,e,phys.Collider_Field{mesh=mesh})
     resident.cover_changed=true
-    ground.entity,ground.mesh,ground.exact=e,mesh,exact
+    ground.entity,ground.mesh,ground.exact,ground.empty=e,mesh,exact,false
     ground.revision,ground.join=data_edits(entry,i),ground.wanted
     return true
 }
@@ -734,7 +771,6 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
             continue
         }
         resident_mesh_release(resident,ground.mesh)
-        source.collides=true
         resident.marks+=1
         ground^={entity=e,exact=value.exact,revision=value.revision,wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
     }
@@ -757,4 +793,217 @@ ground_covers :: proc "contextless" (source:^Resident_Source,q:^Quad,i:int) -> b
         if ground:=slot_at(&source.grounds,at);ground!=nil && (ground.entity!=core.NONE || ground.empty) {return true}
     }
     return false
+}
+
+// The depth of the nodes a Volume collides with: tiles of VOLUME_NODE_CELLS
+// cells a side, or its chunks where those are as large.
+@(private)
+ground_depth :: proc "contextless" (s:^Source,q:^Quad) -> (depth:int) {
+    for depth<q.depth && int(s.chunk_cells)<<uint(depth+1)<=VOLUME_NODE_CELLS {depth+=1}
+    return
+}
+
+// A key of what tile i of a Volume reads past its samples: the ground it
+// joins, in the band of its sides, or the Volumes beside it, by their edits.
+@(private)
+volume_ground_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,s:^Source,source:^Resident_Source,i:int) -> u64 {
+    low,high:=quad_region3(s,&owner.quad,i)
+    if source.join.ground=={} {return edge_key(resident,data,owner,s,low,high,true)}
+    REACH :: JOIN_BAND+VOLUME_HALO
+    banded:=low.x<REACH || low.z<REACH || high.x>int(s.samples.x)-1-REACH || high.z>int(s.samples.z)-1-REACH
+    return banded?source.join.hash:0
+}
+
+// The samples a build of tile i of a Volume reads of it.
+@(private)
+volume_ground_region :: proc "contextless" (s:^Source,q:^Quad,i:int) -> (region:[2][3]int) {
+    low,high:=quad_region3(s,q,i)
+    for axis in 0..<3 {region[0][axis],region[1][axis]=max(low[axis]-VOLUME_HALO,0),min(high[axis]+VOLUME_HALO,int(s.samples[axis])-1)}
+    return
+}
+
+// Chooses the tiles of a Volume that collide in this call, marked Member and
+// added to Terrain_Resident.tiles, and adds to wants those that are not what
+// their samples are now, or will collide soon: around each simulation source
+// and each body only those it reaches are looked at. opening: this call takes
+// every one. rank: the row of its terrain.
+@(private)
+volume_cover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,o:u32,rank:i32,entry:^Data_Source,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,opening:bool,pass:u32) {
+    s,q,grounds:=&entry.source,&owner.quad,&source.grounds
+    place:=ground_place(s,worlds,owner.entity,sources,settings)
+    if !place.ok {return}
+    depth:=ground_depth(s,q)
+    width:=place.width*f32(int(1)<<uint(depth))
+    // The tiles within reach of a point of the space of the source; one that collides keeps to it a little farther.
+    mark :: proc(s:^Source,q:^Quad,grounds:^Slots(Ground_Piece),depth:int,width:f32,p:[3]f32,reach:f32,mark:Cover_Mark,pass:u32) {
+        far:=mark==.Within?reach*LOD_HYSTERESIS:reach
+        origin,n:=source_origin(s),[3]int{q.counts[depth].x,q.tall[depth],q.counts[depth].y}
+        first,last:[3]int
+        for axis in 0..<3 {
+            a,b:=(p[axis]-origin[axis]-far)/width,(p[axis]-origin[axis]+far)/width
+            // Not a number, or out of the terrain: no tile.
+            if !(a<f32(n[axis]) && b>=0) {return}
+            first[axis],last[axis]=int(max(a,0)),int(min(b,f32(n[axis]-1)))
+        }
+        for z in first.z..=last.z {for y in first.y..=last.y {for x in first.x..=last.x {
+            i:=quad_index3(q,depth,{x,y,z})
+            low,high:=node_box(s,q,nil,i)
+            d:=scene.box_distance(low,high,p)
+            if d>far || !slots_hold(grounds,i) {continue}
+            ground:=slot_at(grounds,i)
+            if d<=reach || ground.entity!=core.NONE {ground_marks(ground,pass)^+={mark}}
+        }}}
+    }
+    local :: #force_inline proc "contextless" (place:^Ground_Place,p:[3]f32) -> [3]f32 {return (place.inverse*[4]f32{p.x,p.y,p.z,1}).xyz}
+    if !(place.distance>0) {
+        for i in q.first[depth]..<q.first[depth+1] {if slots_hold(grounds,i) {ground_marks(slot_at(grounds,i),pass)^+={.Within}}}
+    }
+    for bodies,k in ([2][][3]f32{resident.bodies[:],resident.resting[:]}) {
+        for body in bodies {
+            p:=local(&place,body)
+            if k==0 {mark(s,q,grounds,depth,width,p,VOLUME_TOUCH*width,.Near,pass)}
+            mark(s,q,grounds,depth,width,p,VOLUME_REACH*width,.Within,pass)
+            mark(s,q,grounds,depth,width,p,(VOLUME_REACH+VOLUME_LEAD)*width,.Ahead,pass)
+        }
+    }
+    for from in sources[:min(len(sources),scene.SOURCES_MAX)] {
+        reach:=max(place.distance,VOLUME_REACH*width)
+        mark(s,q,grounds,depth,width,local(&place,from.position),VOLUME_TOUCH*width,.Near,pass)
+        for at in ([2][3]f32{from.position,from.ahead}) {mark(s,q,grounds,depth,width,local(&place,at),reach,.Within,pass)}
+        mark(s,q,grounds,depth,width,local(&place,2*from.ahead-from.position),reach+VOLUME_LEAD*width,.Ahead,pass)
+    }
+    cursor:=0
+    for ground,i in slot_next(grounds,&cursor) {
+        if ground.seen!=pass || i<q.first[depth] || i>=q.first[depth+1] {continue}
+        member:=ground.marks&{.Near,.Within}!={}
+        if member {ground.marks+={.Member}}
+        edits:=data_edits(entry,i)
+        wanted:=volume_ground_key(resident,data,owner,s,source,i)
+        known:=ground.empty || ground.mesh!={}
+        if known && ground.revision==edits && ground.join==wanted {
+            if member && !ground.empty {append(&resident.tiles,Split{depth=rank,owner=o,node=u32(i)})}
+            continue
+        }
+        // What the World holds without what it was made of (grounds_recover), and what an edit changed.
+        now:=ground.entity!=core.NONE && ground.mesh=={} || known && ground.revision!=edits
+        ground.wanted=wanted
+        region:=volume_ground_region(s,q,i)
+        // No block of its own there: no surface, and nothing to build.
+        if wanted==0 && volume_region_sign(s,region[0],region[1],source.join.ground=={})!=0 {
+            volume_set_empty(c,resident,source,i,edits)
+            continue
+        }
+        if member {append(&resident.tiles,Split{depth=rank,owner=o,node=u32(i)})}
+        low,high:=node_box(s,q,nil,i)
+        far:=ground_distance(&place,low,high)
+        for bodies in ([2][][3]f32{resident.bodies[:],resident.resting[:]}) {for body in bodies {far=min(far,scene.box_distance(low,high,local(&place,body)))}}
+        // In this call, in its turn as it is missing or not, or only built ahead.
+        near:=f32(3)
+        if member {near=now || !known && (opening || .Near in ground.marks)?0:!known?1:2}
+        append(&resident.wants,Split{near,far*place.scale,rank,o,u32(i)})
+    }
+}
+
+// Tile i holds no surface as its samples are now: nothing collides there.
+@(private)
+volume_set_empty :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,source:^Resident_Source,i:int,edits:u32) {
+    ground_remove(c,resident,source,i)
+    ground:=slot_at(&source.grounds,i)
+    ground.empty,ground.revision,ground.join=true,edits,ground.wanted
+    resident.marks+=1
+    resident.cover_changed=true
+}
+
+// The job that builds a tile a call wants as its samples are now: the one that
+// does, or with room a new one. due: this call takes it. nil without a slot or
+// memory.
+@(private)
+volume_start :: proc(data:^Terrain_Data,resident:^Terrain_Resident,at:^Ground_At,i:int,due,room:bool,phase:core.Phase) -> (slot:^Work_Slot,started:bool) {
+    ground:=slot_at(&at.source.grounds,i)
+    edits:=data_edits(at.entry,i)
+    for other in data.work {
+        if other.kind==.Ground && other.private && other.epoch==data.epoch && other.owner==at.owner.entity && other.id==at.source.id && other.index==i && other.version==edits && other.key.join==ground.wanted {slot=other;break}
+    }
+    if slot==nil {
+        if room {slot=ground_slot(data)}
+        if slot==nil {return}
+        edges:[SIDES]Edge_Read
+        if ground.wanted!=0 {edges=owner_edges(resident,data,at.owner)}
+        if !work_volume(data,slot,at.entry,at.owner.entity,i,ground.wanted,phase,&at.source.join,edges,volume_ground_region(&at.entry.source,&at.owner.quad,i),due) {return nil,false}
+        started=true
+    }
+    slot.asked=resident.pass
+    if due {slot.due=resident.pass}
+    return
+}
+
+// Takes the tiles of the Volumes this call wants (volume_cover): in Play those
+// of now and, in the tick of their turn, the first of the rest, waiting for
+// their jobs; out of it those whose jobs ended. The next are built ahead.
+@(private)
+volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,meshes:^phys.Collider_Meshes,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
+    pass:=resident.pass
+    grounds_room(c,data,resident,resident.tiles[:],.Volume,worlds,sources,settings,physics,problems)
+    wants:=resident.wants[:]
+    slice.sort_by(wants,split_before)
+    at:=Ground_At{}
+    due:=0
+    if time.playing {
+        takes:=ground_turn(time)?VOLUME_TAKES:0
+        for due<len(wants) && (wants[due].near==0 || wants[due].near<3 && takes>0) {
+            if wants[due].near>0 {takes-=1}
+            due+=1
+        }
+    }
+    ahead :: #force_inline proc "contextless" (slot:^Work_Slot,pass:u32) -> bool {return slot.kind==.Ground && slot.private && slot.due!=pass}
+    for k:=0;k<due; {
+        want:=wants[k]
+        ground_at(&at,data,resident,worlds,sources,settings,want.owner)
+        // One that lost its slot of Physics_Settings waits for another.
+        if !ground_member(slot_at(&at.source.grounds,want.node),pass) {k+=1;continue}
+        if slot,_:=volume_start(data,resident,&at,int(want.node),true,true,phase);slot!=nil {k+=1;continue}
+        if grounds_take(c,data,resident,meshes,physics,problems,terrains)>0 {continue}
+        // Every slot builds ahead: one of them gives way.
+        freed:=false
+        for slot in data.work {if ahead(slot,pass) {ground_let_go(data,resident,slot);freed=true;break}}
+        if !freed {source_memory(problems,at.owner.entity,resident.assets,at.entry.id);k+=1}
+    }
+    // Without workers a job runs where it is asked for: in Play, in the call that takes it.
+    if !time.playing || data.jobs!=nil {
+        held:=0
+        for slot in data.work {held+=int(ahead(slot,pass))}
+        for want in wants[due:] {
+            ground_at(&at,data,resident,worlds,sources,settings,want.owner)
+            slot,started:=volume_start(data,resident,&at,int(want.node),false,held<VOLUME_AHEAD_JOBS,phase)
+            held+=int(started)
+            if slot!=nil && !time.playing && want.near<3 && !work_pending(slot) {slot.due=pass}
+        }
+    }
+    grounds_take(c,data,resident,meshes,physics,problems,terrains)
+    // What no call wants any more, as it was read.
+    for slot in data.work {if ahead(slot,pass) && slot.asked!=pass && !work_pending(slot) {ground_let_go(data,resident,slot)}}
+}
+
+// The distances a job built go to the physics, and its tile collides with them.
+@(private)
+volume_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,meshes:^phys.Collider_Meshes,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,slot:^Work_Slot,physics:phys.Physics_Settings,problems:^core.Problems) {
+    i:=slot.index
+    if len(slot.volume.blocks)==0 {volume_set_empty(c,resident,source,i,slot.version);return}
+    mesh,made:=phys.collider_volume_give(meshes,resident.assets,&slot.volume,"terrain ground")
+    if !made {source_memory(problems,owner.entity,resident.assets,entry.id);return}
+    origin:=chunk_origin(&entry.source,quad_place(&entry.source,&owner.quad,i))
+    if ground_stand(c,data,resident,owner,entry,source,i,.Volume,mesh,origin,true,physics,problems) && data.phase!=nil {data.phase.exact+=1}
+}
+
+// What tile i of a Volume collides with, in its own space (chunk_origin): the
+// samples of its region as every piece reads them (chunk_volume_window), so it
+// meets the tiles, the Volumes and the ground beside it. No blocks where its
+// region holds no surface.
+@(private)
+volume_ground_build :: proc(s:^Source,q:^Quad,i:int,samples:^[dynamic]f32,join:Chunk_Join,out:^phys.Collider_Volume) -> bool {
+    low,high:=quad_region3(s,q,i)
+    grid:geom.Scalar_Grid
+    shift,surface,ok:=chunk_volume_window(s,low,high,samples,&grid,join)
+    if !ok || !surface {return ok}
+    return phys.collider_volume_build(out,{cells=high-low,first=grid.first-shift-low,extent=grid.extent,values=grid.values,unit=s.cell,cell=s.cell})
 }
