@@ -73,6 +73,17 @@ account :: proc(t:^testing.T,path,server,handle:string,name:="",device:="",loc:=
     testing.expect_value(t,client.resume(&m,server),vcs.Error.None,loc=loc)
 }
 
+// A commit made while the server is away stands, and says that its backup waits.
+@(private)
+commit_away :: proc(t:^testing.T,sv:^hub.Server,path,root,text:string,loc:=#caller_location) -> bool {
+    folder,port:=strings.clone(sv.root,context.temp_allocator),sv.port
+    hub.server_stop(sv)
+    said:=command(t,path,{"commit","-m",text,"--project",root},loc)
+    testing.expect(t,strings.contains(said,"Not backed up yet: "),said,loc=loc)
+    why,ok:=hub.server_start(sv,{root=folder,host="127.0.0.1",port=port,open=true})
+    return testing.expect(t,ok,why,loc=loc)
+}
+
 @(test)
 dispatch_personal_workflow :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-cli")
@@ -80,7 +91,7 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     sv:hub.Server
     why,ok:=hub.server_start(&sv,{root=fmt.tprintf("%s/hub",folder),host="127.0.0.1",port=-1,open=true})
     if !testing.expect(t,ok,why) {return}
-    defer hub.server_stop(&sv)
+    defer if sv.root!="" {hub.server_stop(&sv)}
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
     a,b,c:=fmt.tprintf("%s/mac/store",folder),fmt.tprintf("%s/pc/store",folder),fmt.tprintf("%s/guest/store",folder)
     root,other:=fmt.tprintf("%s/game",folder),fmt.tprintf("%s/copy",folder)
@@ -138,7 +149,7 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     command(t,a,{"branch","task","--close","--project",root})
     testing.expect(t,!os.exists(cow),cow)
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("offline change"))==nil)
-    command(t,a,{"commit","--offline","-m","offline","--project",root})
+    if !commit_away(t,&sv,a,root,"offline") {return}
     event:=command(t,a,{"watch","--once","--json","--project",root})
     testing.expect(t,strings.contains(event,"backed_up"),event)
     testing.expect(t,strings.contains(command(t,a,{"log","--backups","--project",root}),"offline"))
@@ -185,7 +196,7 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     command(t,a,{"team","member","studio","@gus","--remove"})
     command(t,a,{"access","transfer","personal","--project",root})
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("another edit"))==nil)
-    command(t,a,{"commit","--offline","-m","another edit","--project",root})
+    if !commit_away(t,&sv,a,root,"another edit") {return}
     plain:=command(t,a,{"watch","--once","--project",root})
     testing.expect(t,strings.has_prefix(plain,"backed up ") && len(plain)>len("backed up "),plain)
     command(t,b,{"whoami","Ana Perez","notebook"})
@@ -248,7 +259,7 @@ proposal_commands :: proc(t:^testing.T) {
     testing.expect(t,p.number==1 && p.status==.Open && p.body=="Choose one" && len(p.solutions)==0)
     for text,i in ([2]string{"one","two"}) {
         testing.expect(t,os.write_entire_file(fmt.tprintf("%s/title.txt",copy),transmute([]u8)text)==nil)
-        command(t,b,{"commit","--offline","-m",text,"--project",copy})
+        command(t,b,{"commit","-m",text,"--project",copy})
         p=act(t,b,copy,{"submit","1","-m",text})
         if !testing.expect(t,len(p.solutions)==i+1 && p.solutions[i].title==text && len(p.solutions[i].head)==64) {return}
     }

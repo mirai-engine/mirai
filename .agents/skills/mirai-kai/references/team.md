@@ -151,9 +151,9 @@ segments. Device heads and own locks are omitted. Admins read it with
 
 - **Commit** closes `@` (or splits the named paths) locally, without the server.
 - **Backup.** A commit is uploaded by itself as a device head without moving `main`.
-  `mirai kai commit` and `drop` wait 2 s for the connection (`--offline` skips
-  it); the editor backs up from its watch thread ([editor
-  team](../../mirai-editor/references/kai.md#team)).
+  `mirai kai commit` and `drop` wait 2 s for the connection, and with no server the commit goes up
+  with the next one or a push; the editor backs up from its watch thread
+  ([editor team](../../mirai-editor/references/kai.md#team)).
 - **Push** checks conflicts, unpushed git plugin pins, role, secret names and ancestry BEFORE
   touching the operation log. A refusal leaves `@` as it was. On success `@` closes in one
   operation, and a move of `main` drops this device's locks on the published paths; another branch

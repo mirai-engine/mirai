@@ -227,8 +227,8 @@ The CLI supports personal projects, optional teams, private overlays and proposa
 - `watch [--once]` prints what moves in the project's [team](sync.md#watch-and-notes), or only the
   first change.
 - Use `--json` for structured output where indicated. `watch --json` prints one line per event.
-- `commit` closes `@` (or the given files) and backs it up as a device head; `--offline` skips
-  the backup. `--amend` adds your changes to the last commit instead, and `-m` describes it again;
+- `commit` closes `@` (or the given files) and backs it up as a device head when the server
+  answers. `--amend` adds your changes to the last commit instead, and `-m` describes it again;
   `--amend <commit> -m <text>` only describes an older one (`describe` of `kai.commit`).
 - `branch` lists branches, starts one, opens one in [another folder](#workspaces) and removes one
   ([branches](#branches)).

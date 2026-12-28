@@ -230,12 +230,12 @@ mirai_kai_refuses_what_names_nothing_and_lists_before_it_resolves :: proc(t:^tes
         {"",{"revert","@-"},1},
         {"ours, again\n",{"commit","-m","again"},0},
         {"",{"revert","@-"},0},
-        {"",{"drop","@-","--offline"},0},
+        {"",{"drop","@-"},0},
         {"",{"drop","@"},1},
         {"",{"undo"},0},
         {"",{"commit","--amend"},1},
         {"",{"commit","--amend","@-"},2},
-        {"",{"commit","--amend","@-","-m","said better","--offline"},0},
+        {"",{"commit","--amend","@-","-m","said better"},0},
         {"",{"only","a.txt"},0},
         {"",{"only","--all"},0},
         {"",{"branch"},0},
@@ -254,7 +254,7 @@ mirai_kai_refuses_what_names_nothing_and_lists_before_it_resolves :: proc(t:^tes
         {"",{"log","--ops","--json"},0},
         {"",{"diff","@-","--json"},0},
         {"",{"branch","--json"},0},
-        {"",{"commit","-m","as json","--offline","--json"},0},
+        {"",{"commit","-m","as json","--json"},0},
     }
     for step,i in steps {
         if step.text!="" {testing.expect(t,os.write_entire_file(file,transmute([]u8)step.text)==nil)}

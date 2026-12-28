@@ -592,15 +592,15 @@ committed :: proc(p:^client.Project,t:^remote.Machine,a:^Args,revision:vcs.Revis
 }
 
 // Sends the commits the server does not keep yet, those of branches
-// left behind too, one line each. What was done stands whatever it answers;
-// --offline does not ask. waits: why one stays here, "" when none does.
+// left behind too, one line each. What was done stands whatever it answers.
+// waits: why one stays here, "" when none does.
 @(private)
 backup :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> (reports:[]client.Sent_Report,waits:string) {
     w:=&p.workspace
     out:=said_to(a)
     list:=make([dynamic]client.Sent_Report,context.temp_allocator)
     sent:vcs.Revision
-    for (.Offline not_in a.flags) {
+    for {
         l,pending:=client.backup_pending(w.repo.s,t,w.root) or_break
         if pending==sent {break}
         sent=pending

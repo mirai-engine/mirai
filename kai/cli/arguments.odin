@@ -23,10 +23,10 @@ USAGE ::
     "kai private [list | add <pattern> | remove <pattern>] [--project P] [--json] | " +
     "kai diff [commit] [path...] [--stat] | " +
     "kai log [path] [-n N] [--ops | --pushed | --backups] [--json] | " +
-    "kai commit [-m text] [path...] [--offline] | " +
-    "kai commit --amend [-m text] [--offline] | " +
-    "kai commit --amend <commit> -m text [--offline] | " +
-    "kai commit --split <commit> <path...> [-m text] [--offline] | " +
+    "kai commit [-m text] [path...] | " +
+    "kai commit --amend [-m text] | " +
+    "kai commit --amend <commit> -m text | " +
+    "kai commit --split <commit> <path...> [-m text] | " +
     "kai branch [<name> [--cow | --in <folder> | --close | --remove | --protect | --unprotect]] | " +
     "kai branch <name> --remote --remove [--force] | " +
     "kai branch <name> --remote --protect|--unprotect | " +
@@ -34,7 +34,7 @@ USAGE ::
     "kai merge <branch|commit> | " +
     "kai restore <commit> [path...] | " +
     "kai revert <commit> | " +
-    "kai drop <commit> [--offline] | " +
+    "kai drop <commit> | " +
     "kai undo [N] [--to operation] | " +
     "kai redo [N] | " +
     "kai resolve [file] [--ours|--theirs|--pick field...|--mark] | " +
@@ -82,10 +82,10 @@ USAGE_ADMIN ::
     "kai serve [options] [--store S]"
 
 @(private)
-Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Offline,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Public,Wip,Backups,Remote,Web,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
+Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Public,Wip,Backups,Remote,Web,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
 
 @(private)
-FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
+FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
 
 // What the commands take, besides --store and their positionals.
 @(private)
@@ -109,7 +109,7 @@ OPTIONS :: [?][2]string{
     {"proposal","--project --json --open --merged --closed --all -m --body --target --submit --solution --file --line --approve --request-changes --comment"},
     {"private","--project --json"},
     {"init","--project --reset"},{"status","--project --ignored --json"},{"diff","--project --stat --json"},{"log","--project -n --ops --pushed --backups --json"},
-    {"commit","--project -m --amend --split --offline --json"},{"switch","--project"},{"merge","--project"},{"revert","--project"},{"drop","--project --offline"},{"restore","--project"},
+    {"commit","--project -m --amend --split --json"},{"switch","--project"},{"merge","--project"},{"revert","--project"},{"drop","--project"},{"restore","--project"},
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
     {"branch","--project --cow --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
     {"clean","--project --cache-max --remote --json"},{"push","--project -m --team --wip --public --retry --json"},{"clone","--only --token"},{"pull","--project --wip --json"},{"lock","--project --release --force"},
