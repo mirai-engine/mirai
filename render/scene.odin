@@ -548,6 +548,7 @@ Scene_State :: struct {
 	tlas_scratch_refs:    [dynamic]u32,             // the reference of each of them
 	hw_instances:         [dynamic]rhi.Tlas_Instance, // of the native TLAS, one by instance; their BLAS when it is built (tlas_instances_record)
 	instances_dirty:      bool,
+	alone:                [dynamic]u32, // instances to keep out of the batches that stand in for others, since engine/render last looked (scene_instance_alone)
 	touched:              [dynamic]u64, // a bit by instance that goes to the GPU alone: changed since the last upload, or drawn in motion by it
 	touched_count:        int,
 	hidden_count:         int,          // instances of the set that are hidden, those absent too
@@ -726,6 +727,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.tlas_scratch_refs = make([dynamic]u32, a)
 	batches_init(r)
 	s.touched = make([dynamic]u64, a)
+	s.alone = make([dynamic]u32, a)
 	s.hw_instances = make([dynamic]rhi.Tlas_Instance, a)
 	s.tlas_members = make([dynamic]Tlas_Member, a)
 	s.lights = make([dynamic]Gpu_Light, a)
@@ -1192,7 +1194,7 @@ instances_classify :: proc(s: ^Scene_State) {
 	overlay_count_update(s)
 }
 
-@(private = "file")
+@(private)
 instance_classify :: proc(s: ^Scene_State, i: u32) {
 	inst := &s.instances[i]
 	if instance_absent(inst^) || int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {return}
@@ -2675,6 +2677,7 @@ scene_set_instance_wet :: proc(r:^Renderer,descriptor:u32,wet:f32) -> bool {
     index:=descriptor
     inst:=&s.instances[index]
     if value:=clamp(wet,0,1);inst.wet!=value {
+        if inst.wet==0 {scene_instance_alone(r,descriptor)}
         inst.wet=value
         instance_touch(s, u32(index))
     }
@@ -3822,6 +3825,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.tlas_scratch)
 	delete(s.tlas_scratch_refs)
 	delete(s.touched)
+	delete(s.alone)
 	delete(s.hw_instances)
 	delete(s.tlas_members)
 	delete(s.lights)

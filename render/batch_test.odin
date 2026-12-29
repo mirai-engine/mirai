@@ -1277,3 +1277,29 @@ tlas_batches_rewrite_only_the_span_of_changed_placements :: proc(t: ^testing.T) 
 	clear(&s.tlas_members)
 	check(t, r, device, 0, {jobs = 3, first = 1, total = 7}, false)
 }
+
+// 5 more bits bring the rotation of an instance of a batch near what a matrix
+// holds, and those that keep none unpack as before.
+@(test)
+a_batch_instance_keeps_its_rotation :: proc(t: ^testing.T) {
+	worst, coarse: f32
+	for i in 0 ..< 512 {
+		angle := f32(i) * 0.0123
+		axis := linalg.normalize(Vec3{math.sin(f32(i) * 1.7), math.cos(f32(i) * 2.3), math.sin(f32(i) * 0.9 + 1)})
+		q := mm.quat_axis_angle(axis, angle)
+		b := batch_instance({}, q, 1)
+		apart :: proc(q: mm.Quat, b: Batch_Instance) -> f32 {
+			kept, _ := batch_instance_unpack(b)
+			return 2 * math.acos(min(abs(kept.x * q.x + kept.y * q.y + kept.z * q.z + kept.w * q.w), 1))
+		}
+		// acos of a dot of f32 near one tells no angle under a thousandth.
+		off: f32
+		want, got := mm.quat_to_mat3(q), batch_instance_rows(b)
+		for row in 0 ..< 3 {for col in 0 ..< 3 {off = max(off, abs(want[row, col] - got[row][col]))}}
+		worst = max(worst, off)
+		b.scale[3] = 0
+		coarse = max(coarse, apart(q, b))
+	}
+	testing.expectf(t, worst < 2e-4, "a corner a metre away is %v m off", worst)
+	testing.expectf(t, coarse > 1e-3 && coarse < 6e-3, "without them it is %v radians off", coarse)
+}

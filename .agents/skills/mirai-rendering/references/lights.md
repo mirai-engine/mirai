@@ -162,15 +162,14 @@ frame from camera + sun + this frame's depth (zero temporal state):
   the eye. A level nobody reads draws nothing. When the boxes cover all squares of all active
   levels, skip the depth and air dispatches. They can only add squares.
 - **Independent cull & raster (`shadow_maps.comp`, `shadow_clusters.comp`):** Culls by level
-  volume, caster size > `shadow_caster_texels` (1 texel, 1.5-2 in coarse levels), view-frustum shadow projection
-  (`shadow_unseen_by_view`), inner finer-level coverage (`sun_level_inner`) and the receiver
-  mask (`shadow_received`) — never by the camera depth pyramid as an occluder (off-camera casters
-  still cast shadows). `raster_vertices` also drops a placed triangle if all its candidate
-  texels lie inside the finer levels with filter room to spare (`shadow_inside_inner`).
-  Overflow drops casters for 1 frame
-  and grows lists. Closed meshes (`MESH_FLAG_CLOSED`) without a mask draw only faces toward the
-  sun (the first face a light line meets, so the depth is unchanged); open or tested ones draw
-  both.
+  volume, caster size > `shadow_caster_texels` (1 texel, 1.5-2 in coarse levels), view-frustum
+  shadow projection (`shadow_unseen_by_view`), inner finer-level coverage (`sun_level_inner`) and
+  the receiver mask (`shadow_received`) — never by the camera depth pyramid as an occluder
+  (off-camera casters still cast shadows). `raster_vertices` also drops a placed triangle if all its
+  candidate texels lie inside the finer levels with filter room to spare (`shadow_inside_inner`).
+  Overflow drops casters for 1 frame and grows lists. Closed meshes (`MESH_FLAG_CLOSED`) without a
+  mask draw only faces toward the sun (the first face a light line meets, so the depth is
+  unchanged); open or tested ones draw both.
 - **Reading (`sun_level_seen`).** Use 4 to 12 spiral taps rotated by screen pattern over a world
   disc (`sun_radius * SHADOW_SUN_SOFT`, clamped `SHADOW_SOFT_MIN..MAX` texels, normal + slope
   offset, no blocker search). Read `Shadow_Stats` through `engine.status` with `detail:true`

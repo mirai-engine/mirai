@@ -96,6 +96,14 @@ instances (read via `scene_instance` past `instance_count`, anchored to snapped 
   `Batch_Flags`: `Casts_Shadow`, `Ray_Visible`, `Rays_Only` (requires a ray flag), `Moving`. HW
   builds native TLAS instances at rest via `tlas_batches.comp`.
 
+- **Stand-ins (`render/stand_in.odin`, `stand_ins_find` of `engine/render`):** `render_sync` draws
+  `Mesh_Renderer`s that stay as they are for 60 frames with a batch where 8 or more share mesh,
+  materials, tint, layers and shadows in a 48 m cell. Their rows stay, hidden, at their index. Any
+  change (move, values, visibility, highlight, pose, material, wetness, painted colors) gives an
+  entity its own row in that frame; neither swap marks light or history as changed. An extension
+  that tells pixels by row or object calls `instance_alone`. A transform the packing would put over
+  1 mm (or 1/4000 of its size) off stays out, as do glass, blends, poses and vertex programs.
+
 ## Meshes and textures one at a time
 
 `mesh_add_geometry` registers encoded geometry, slot words, and ray cuts. `mesh_remove` frees

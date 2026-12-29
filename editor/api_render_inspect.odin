@@ -126,6 +126,8 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
         api_render_inspect_materials(s,call,w,result,shown,given,mesh,-1)
         return
     }
+    // The cull reports on its own row: no batch draws it from the next frame on.
+    erender.instance_alone(renderer,instance)
     gpu.renderer_probe_set(renderer,instance)
     defer gpu.renderer_probe_set(renderer,-1)
     if !api_render_inspect_draw(s,call,r,game) {return}

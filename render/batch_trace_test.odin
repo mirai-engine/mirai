@@ -293,14 +293,24 @@ a_batch_with_a_basis_is_drawn_where_its_transform_says :: proc(t: ^testing.T) {
 		exact := trace_frame(t, r, camera)
 		defer delete(exact.pixels)
 		desc.basis = {}
-		_, error = batch_set(r, handle, r.world_key, desc, {batch_instance(centre, rotation, scale)})
+		// Packed, with the 10 bits of each component of its rotation alone and with those that complete them.
+		whole := batch_instance(centre, rotation, scale)
+		short := whole
+		short.scale[3] = 0
+		_, error = batch_set(r, handle, r.world_key, desc, {short})
 		testing.expect_value(t, error, "")
 		packed := trace_frame(t, r, camera)
 		defer delete(packed.pixels)
+		_, error = batch_set(r, handle, r.world_key, desc, {whole})
+		testing.expect_value(t, error, "")
+		fine := trace_frame(t, r, camera)
+		defer delete(fine.pixels)
 		testing.expect(t, batch_remove(r, handle))
-		if len(instanced.pixels) == 0 || len(exact.pixels) != len(instanced.pixels) || len(packed.pixels) != len(instanced.pixels) {continue}
+		if len(instanced.pixels) == 0 || len(exact.pixels) != len(instanced.pixels) || len(packed.pixels) != len(instanced.pixels) || len(fine.pixels) != len(instanced.pixels) {continue}
 		rms, worst := rms_of(exact, instanced)
 		apart, _ := rms_of(packed, instanced)
+		near, _ := rms_of(fine, instanced)
+		testing.expectf(t, near < 1, "%v: packed with all its bits, by %.2f", provider, near)
 		testing.expectf(t, rms < 1 && apart > 4 * max(rms, 0.5), "%v: with its basis the batch differs from the instance by %.2f (rms of 0-255, at most %v); packed, by %.2f", provider, rms, worst, apart)
 	}
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))

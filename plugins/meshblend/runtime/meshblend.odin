@@ -190,6 +190,7 @@ values_give :: proc(
         entity:=core.Entity(object)
         value,under:=entity_value(blends,parents,ids,entity)
         if !under {continue}
+        if i<count {render.instance_alone(renderer,i)} // the image names it by its own object
         at:=core.entity_index(entity)
         if at>=cap(state.values) && reserve(&state.values,max(at+1,2*cap(state.values),64))!=nil {return false}
         if at>=len(state.values) && resize(&state.values,at+1)!=nil {return false}

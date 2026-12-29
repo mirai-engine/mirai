@@ -58,6 +58,7 @@ scene_set_instance_colors :: proc(r:^Renderer,descriptor:u32,colors:Colors_Handl
     if run.count!=0 && run.count!=s.meshes[inst.meta.x&INSTANCE_MESH_MASK].vertex_count {return false}
     if inst.colors==run.first && inst.color_count==run.count {return true}
     inst.colors,inst.color_count=run.first,run.count
+    if run.count!=0 {scene_instance_alone(r,index)}
     instance_changed_near(s,inst)
     instance_touch(s,u32(index))
     return true

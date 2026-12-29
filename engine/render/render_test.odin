@@ -334,7 +334,9 @@ hiding_and_showing_update_what_hangs_from_it_without_a_new_scene :: proc(t:^test
         delete(pixels)
         testing.expect_value(t,drawn_count(app.renderer),2)
         hidden_count:=[6]int{0,2,0,1,2,0}
-        testing.expectf(t,app.renderer.scene.hidden_count==hidden_count[pass],"pass %d hides %d instances",pass,app.renderer.scene.hidden_count)
+        // The rows no instance has yet count as hidden too.
+        hides:=app.renderer.scene.hidden_count-app.renderer.scene.absent_count
+        testing.expectf(t,hides==hidden_count[pass],"pass %d hides %d instances",pass,hides)
         testing.expectf(t,pass==1 || pass==4?red==0:red>100,"pass %d draws %d red pixels",pass,red)
     }
     testing.expect_value(t,rhi.device_validation_errors(app.device),0)

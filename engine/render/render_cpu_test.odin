@@ -125,6 +125,8 @@ sync_reuses_room_for_visual_instances_and_places_each_change_once :: proc(t:^tes
     for &e,i in cubes {e=sync_cube(f,f32(i))}
     testing.expect_value(t,sync_frame(f),len(cubes))
     testing.expect_value(t,len(f.sync.moved),0)
+    // The batches that stand in for the cubes are made before what is measured.
+    for _ in 0..<2*STAND_IN_ROUNDS {sync_frame(f)}
     extra:=gpu.Instance_Desc{mesh=f.assets.shapes[.Cube].handle,transform=1,tint=1}
     for count in 1..=16 {
         for i in 0..<count {
