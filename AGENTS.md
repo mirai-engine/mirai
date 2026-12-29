@@ -75,15 +75,17 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   workaround (and [Odin workarounds](docs/ODIN_WORKAROUNDS.md) entry); confirm before publishing.
   Record derived OSS code/data in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and under
   **Derived code** in the final report.
-- **Ports & game projects.** Extract ground-truth values from source before tuning by eye, and
-  adapt gameplay to Mirai's native systems rather than copying source-engine legacy patterns.
-  Verify against `mirai docs` or the owning engine skill/source before claiming a Mirai feature is
-  missing, writing boilerplate/workarounds, or logging an engine limit (cite exact `file:line`).
-  Raise real engine defects and authoring friction instead of adding game-side workarounds.
-  Separate large engine refactors from game ports. Read and update the project root `AGENTS.md`.
-  Never hand a playable build to the user on CPU tests alone: run a live check (`mirai play
-  audit`/`play.audit` + captures at `Medium`, or `playtester`/`play.explore`) and gate visual
-  passes with a fresh adversarial reviewer
+- **Ports & game projects.** Follow [mirai-porting](.agents/skills/mirai-porting/SKILL.md) (and
+  [mirai-asset-stylization](.agents/skills/mirai-asset-stylization/SKILL.md) for grounded stylized
+  asset conversion): extract ground-truth values from source before tuning by eye, adapt gameplay
+  to Mirai's native systems rather than copying source-engine legacy patterns, and approximate
+  baked or missing source data honestly. Verify against `mirai docs` or the owning engine
+  skill/source before claiming a Mirai feature is missing, writing boilerplate/workarounds, or
+  logging an engine limit (cite exact `file:line`). Raise real engine defects and authoring
+  friction instead of adding game-side workarounds. Separate large engine refactors from game
+  ports. Read and update the project root `AGENTS.md`. Never hand a playable build to the user on
+  CPU tests alone: run a live check (`mirai play audit`/`play.audit` + captures at `Medium`, or
+  `playtester`/`play.explore`) and gate visual passes with a fresh adversarial reviewer
   ([mirai-visual-qa](.agents/skills/mirai-visual-qa/SKILL.md)).
 - **Less code, faster.** One piece of data, one place, one writer; compute on change, not per
   frame/pixel; optional features live in plugins. Judge simplifications by net surface simplicity
