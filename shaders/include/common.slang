@@ -156,7 +156,7 @@ struct Frame_Data {
     float4 volume_center;    // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
     float4 detail_eye;       // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of render.Frame_Detail
     float4 detail_footprint; // xy as footprint, zw mean extinction (1/m) and its reach (m)
-    float4 cut;              // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z and w the radii in metres of ambient wind and timed vertex programs respectively, 0 disables each
+    float4 cut;              // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance is not rasterized (Settings.instance_min_pixels); 0 draws every one. z and w the radii in metres of ambient wind and timed vertex programs respectively, 0 disables each
     uint4 batches;           // the batches drawn (scene.slang): x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
     uint4 moved;             // what casts shadows and changed since the frame before (occluder_changed of trace.slang): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits, w scattering changes
     float4 moved_boxes[OCCLUDER_CHANGES_MAX * 2]; // low (w: the instance, as bits; OCCLUDERS_MANY: several), then high, relative to the origin

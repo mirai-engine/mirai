@@ -158,7 +158,7 @@ frame from camera + sun + this frame's depth (zero temporal state):
   the eye. A level nobody reads draws nothing. When the boxes cover all squares of all active
   levels, skip the depth and air dispatches. They can only add squares.
 - **Independent cull & raster (`shadow_maps.comp`, `shadow_clusters.comp`):** Culls by level
-  volume, caster size > `SHADOW_CASTER_TEXELS`, view-frustum shadow projection
+  volume, caster size > `shadow_caster_texels` (1 texel, 1.5-2 in coarse levels), view-frustum shadow projection
   (`shadow_unseen_by_view`), inner finer-level coverage (`sun_level_inner`) and the receiver
   mask (`shadow_received`) — never by the camera depth pyramid as an occluder (off-camera casters
   still cast shadows). `raster_vertices` also drops a placed triangle if all its candidate

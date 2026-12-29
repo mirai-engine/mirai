@@ -315,6 +315,8 @@ GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra
 // Of error on the screen before a mesh takes a simpler level. Under a pixel
 // most triangles cover the centre of none, so the finest stops at one.
 GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
+// Pixels across under which an instance is not drawn (gpu.Settings.instance_min_pixels).
+GRAPHICS_INSTANCE_PIXELS :: [Detail]f32{.Low=2,.Medium=1.5,.High=1,.Ultra=1}
 // The cells of the fog along a view by its setting: each step has smaller
 // cells, more slices or more memory. Within its megabytes a cell keeps its
 // pixels at any render resolution, so the count falls with it; past them, as
@@ -394,6 +396,8 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.direct_half_resolution=quality.light_half_resolution
     s.texture_max_size=sizes[quality.textures]
     s.lod_error_pixels=pixels[quality.detail]
+    least_pixels:=GRAPHICS_INSTANCE_PIXELS
+    s.instance_min_pixels=least_pixels[quality.detail]
     s.deformation_distance,s.wind=winds[quality.detail],quality.wind
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory

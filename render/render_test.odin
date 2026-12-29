@@ -738,6 +738,41 @@ render_the_levels_of_the_sun_are_whole_in_the_frame_the_view_or_the_sun_changes 
 @(private = "file")
 SHADOW_MOVING_FACTOR :: f32(1.05)
 
+// A caster of little over a texel of a coarse level leaves nothing the filter
+// of the level shows: the level does not draw it, and draws one twice as wide.
+@(test)
+render_the_coarse_levels_of_the_sun_leave_out_casters_of_a_texel :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled, settings.taa = false, false
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	// The level that reaches 256 m around the eye: 1.3 and 2.6 of its texels across.
+	LEVEL :: 6
+	texel := 2 * SHADOW_SUN_FIRST * f32(1 << LEVEL) / f32(abi.SHADOW_SUN_SIDE)
+	drawn: [2][2]u32
+	for width, i in ([2]f32{1.3, 2.6}) {
+		instances: [65]Instance_Desc
+		instances[0] = {object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {400, 0.2, 400}), tint = {0.8, 0.8, 0.8}}
+		for k in 1 ..< len(instances) {
+			instances[k] = {object_id = u64(k + 1), mesh = f.cube, transform = trs({f32((k - 1) % 16) * 3 - 24, 0.8, f32((k - 1) / 16) * 3 - 190}, {width * texel, 1.6, width * texel}), tint = {0.5, 0.5, 0.5}}
+		}
+		testing.expect(t, scene_given(r, instances[:], nil, {direction = {0, 1, 0}, color = 1, illuminance = 3, enabled = true}, {}))
+		camera := Camera{position = {0, 12, 0}, forward = {0, -0.06, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
+		for least, j in ([2]f32{0, 1}) {
+			settings.instance_min_pixels = least
+			testing.expect(t, renderer_apply_settings(r, settings))
+			for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+			_, rows := shadow_stats(t, r)
+			drawn[i][j] = shadow_casters(rows[LEVEL])
+		}
+	}
+	testing.expectf(t, drawn[0][0] > 32 && drawn[0][1] <= 1, "casters of 1.3 texels: %v", drawn[0])
+	testing.expectf(t, drawn[1][0] > 32 && drawn[1][1] == drawn[1][0], "casters of 2.6 texels: %v", drawn[1])
+	expect_clean(t, f.device)
+}
+
 // The frame a view walks or turns into draws as much of the levels of the sun
 // as a frame of the same view standing still, within SHADOW_MOVING_FACTOR: no
 // frame draws what another left for it, and none leaves any.

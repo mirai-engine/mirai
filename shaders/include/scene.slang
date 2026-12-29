@@ -577,8 +577,7 @@ float box_faded(float3 low, float3 high, float fade, float cull) {
     return saturate((length(eye - clamp(eye, low, high)) - start) / max(cull - start, 1e-4));
 }
 
-// How much of an instance of a batch with that box its size on the screen
-// fades out: 1 where the diagonal of its box spans frame.cut.y pixels or
+// How much of an instance with that box its size on the screen fades out: 1 where the diagonal of its box spans frame.cut.y pixels or
 // fewer, 0 from twice that, between them the pattern of the fade.
 float box_small_faded(float3 low, float3 high) {
     float least = frame.cut.y;
@@ -590,7 +589,7 @@ float box_small_faded(float3 low, float3 high) {
 }
 
 // How much of an instance of a batch with that box the raster fades out: 1 at
-// its cull distance, or as small on the screen as Settings.batch_min_pixels,
+// its cull distance, or as small on the screen as Settings.instance_min_pixels,
 // where it is no longer drawn. Rays meet it all the same.
 float batch_faded(Instance row, float3 low, float3 high) {
     return max(box_faded(low, high, batch_fade(row), batch_cull(row)), box_small_faded(low, high));

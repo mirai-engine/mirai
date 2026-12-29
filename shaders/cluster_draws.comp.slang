@@ -35,10 +35,8 @@ groupshared uint shown_lanes[2];
 // Whether the view draws a decal of an instance: shown, in its layers, not
 // faded out, in its frustum and not all behind its clip plane.
 bool decal_drawn(uint index, Instance inst) {
-    bool faded = max(view_body_fade(inst.meta.w), material_values_fade(inst.material_values)) >= 1.0
-        || instance_batched(index) && batch_faded(batch_row(batch_of(index)), inst.bounds_min.xyz, inst.bounds_max.xyz) >= 1.0;
     float3 clipped = lerp(inst.bounds_min.xyz, inst.bounds_max.xyz, step(float3(0.0), frame.clip_plane.xyz));
-    return (inst.meta.w & INSTANCE_FLAG_HIDDEN) == 0u && !faded
+    return (inst.meta.w & INSTANCE_FLAG_HIDDEN) == 0u && instance_fade(index, inst) < 1.0
         && view_draws_layers(inst.meta.w >> INSTANCE_LAYERS_SHIFT, inst.meta.w)
         && frustum_visible(inst.bounds_min.xyz, inst.bounds_max.xyz)
         && dot(frame.clip_plane.xyz, clipped) + frame.clip_plane.w >= 0.0;

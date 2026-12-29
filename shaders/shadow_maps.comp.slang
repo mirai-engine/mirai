@@ -46,7 +46,7 @@ void cull_batch(uint thread) {
     float sway = shadow_map_grown(m, row);
     float3 low = row.bounds_min.xyz - sway, high = row.bounds_max.xyz + sway;
     // None of its instances is wide enough for a texel of the map.
-    if (batch_widest(row) < SHADOW_CASTER_TEXELS * shadow_map_texel(m)) return;
+    if (batch_widest(row) < shadow_caster_texels(m) * shadow_map_texel(m)) return;
     if (!shadow_map_draws(draw, m, low, high) || shadow_culled(low, high, batch_cull(row))) return;
     uint count = (batch_count(row) + BATCH_GROUP - 1u) / BATCH_GROUP, at;
     InterlockedAdd(shadow_state[CULL_SHADOW_GROUPS], count, at);

@@ -1102,7 +1102,7 @@ media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) {
 
 @(private)
 frame_cut :: proc "contextless" (settings: ^Settings) -> Vec4 {
-	return {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0,
+	return {settings.lod_error_pixels, settings.instance_min_pixels if settings.lod_error_pixels > 0 else 0,
 	        wind_distance(settings), settings.deformation_distance}
 }
 

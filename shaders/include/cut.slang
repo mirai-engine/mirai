@@ -16,12 +16,13 @@ float instance_scale(Instance inst) {
 
 // How much of an instance the raster fades out of the view, which it leaves
 // out by pixels (fade_pixel_left): the body of the player of the view, one
-// whose values fade it (its rows that are not blended), or an instance of a
-// batch near its cull distance.
+// whose values fade it (its rows that are not blended), an instance of a
+// batch near its cull distance, or one of a few pixels. A viewmodel keeps its
+// size: its box is where the scene has it, not where its view draws it.
 float instance_fade(uint index, Instance inst) {
     float fade = max(view_body_fade(inst.meta.w), material_values_fade(inst.material_values));
-    if (instance_batched(index)) fade = max(fade, batch_faded(batch_row(batch_of(index)), inst.bounds_min.xyz, inst.bounds_max.xyz));
-    return fade;
+    if (instance_batched(index)) return max(fade, batch_faded(batch_row(batch_of(index)), inst.bounds_min.xyz, inst.bounds_max.xyz));
+    return (inst.meta.x & INSTANCE_VIEWMODEL) != 0u ? fade : max(fade, box_small_faded(inst.bounds_min.xyz, inst.bounds_max.xyz));
 }
 
 // Where the detail of a cut is chosen from: the eye and the nearest it looks

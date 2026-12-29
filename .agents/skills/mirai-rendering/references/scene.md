@@ -91,7 +91,8 @@ instances (read via `scene_instance` past `instance_count`, anchored to snapped 
   `previous` words read via `scene_instance<true>`; `Casts_Shadow` casts sun-map raster shadows
   bounded by `max_scale` without enrolling in RT/TLAS/CPU BVH; no ray flags; nested views draw
   what main view wrote).
-- **Cull & rays:** Batch AABB -> instance AABB -> cluster cut + dither fade + `batch_min_pixels`.
+- **Cull & rays:** Batch AABB -> instance AABB -> cluster cut + dither fade + `instance_min_pixels`
+  (every instance but viewmodels; 2 px Low, 1.5 Medium, 1 above).
   `Batch_Flags`: `Casts_Shadow`, `Ray_Visible`, `Rays_Only` (requires a ray flag), `Moving`. HW
   builds native TLAS instances at rest via `tlas_batches.comp`.
 

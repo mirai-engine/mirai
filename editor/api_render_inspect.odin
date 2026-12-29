@@ -25,6 +25,7 @@ Api_Render_Culled :: enum u8 {
     None,
     Disabled,     // it is turned off
     Hidden,       // Hidden on it or above it, or out of the layers of the camera, behind its clip plane or faded out
+    Small,        // too few pixels across to draw, by the detail of the graphics settings
     No_Mesh,      // no mesh or shape to draw
     Frustum,      // its box is outside what the camera sees
     Occluded,     // its box is behind what is drawn in front of it
@@ -143,6 +144,7 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     switch found.cull {
     case .None:     result.culled_reason=.None
     case .Hidden:   result.culled_reason=.Hidden
+    case .Small:    result.culled_reason=.Small
     case .Frustum:  result.culled_reason=.Frustum
     case .Occluded: result.culled_reason=.Occluded
     case .Untested: result.culled_reason=.Not_In_Scene
