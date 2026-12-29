@@ -738,6 +738,41 @@ render_the_levels_of_the_sun_are_whole_in_the_frame_the_view_or_the_sun_changes 
 @(private = "file")
 SHADOW_MOVING_FACTOR :: f32(1.05)
 
+// The pool of light of a lamp under a pixel across is left out of the view,
+// and one a few pixels across keeps all of its light.
+@(test)
+render_a_pool_of_light_under_a_pixel_is_left_out :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled, settings.taa = false, false
+	if !cube_fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 400, exposure = UNIT_EXPOSURE}
+	// Metres of a pixel on a wall 100 m away: the lamp is in front of the middle of one.
+	width := 2 * 100 * math.tan(f32(math.PI) / 6) / 64
+	for range in ([2]f32{0.3 * width, 3 * width}) {
+		shown: [2]f32
+		for least, i in ([2]f32{0, 1}) {
+			settings.instance_min_pixels = least
+			testing.expect(t, renderer_apply_settings(r, settings))
+			wall := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -100.5}, {200, 200, 1}), tint = 1}
+			lamp := Light_Desc{position = {0.5 * width, 0.5 * width, -100 + 0.2 * range}, color = 1, intensity = 0.02 * range * range, range = range, shadowless = true}
+			scene_given(r, {wall}, {lamp}, {}, {})
+			for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+			rhi.device_wait_idle(f.device)
+			pixels, w, _, ok := golden_capture(r)
+			testing.expect(t, ok, r.error)
+			if !ok {return}
+			defer delete(pixels)
+			shown[i] = pixel(pixels, w, project(r, camera, {0.5 * width, 0.5 * width, -100}))[1]
+		}
+		if range < width {testing.expectf(t, shown[0] > 60 && shown[1] < 5, "a pool under a pixel: %v", shown)
+		} else {testing.expectf(t, shown[0] > 60 && shown[1] == shown[0], "a pool of six pixels: %v", shown)}
+	}
+	expect_clean(t, f.device)
+}
+
 // A caster of little over a texel of a coarse level leaves nothing the filter
 // of the level shows: the level does not draw it, and draws one twice as wide.
 @(test)

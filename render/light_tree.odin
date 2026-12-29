@@ -23,7 +23,7 @@ import mm "mirai:std/math"
 // lighting.slang hold a node to.
 Gpu_Light_Node :: struct {
 	center_radius: Vec4, // xyz the center of its lights, weighed by how bright each is; w the radius of the sphere around it that holds them
-	power_reach:   Vec4, // rgb the sum of their colors times their intensities; w how far from the center the farthest of them reaches
+	power_reach:   Vec4, // rgb the sum of their colors times their intensities; w how far from the center the farthest of them reaches (light_reach)
 	cone:          Vec4, // xyz the axis of the directions they face; w the half-angle around it that holds the directions they shine whole, radians; PI: any
 	// In steps of LIGHT_WIDTH_STEP: [0] the half-angle past the cone over which
 	// their light fades out, the widest of theirs: a spot the edge of its own
@@ -79,7 +79,7 @@ light_tree_reserve :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: ^[dynamic]Ligh
 // no traversal from node 0 meets; while all of them cast none, the tree of
 // those that do is LIGHT_NODE_NONE. False without memory for it: the three
 // stay as they were.
-light_tree_build :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: ^[dynamic]Light_Key, leaves: ^[dynamic]u32, lights: []Gpu_Light, shadowless: []bool = nil, unshadowed := false) -> (cost: f64, ok: bool) {
+light_tree_build :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: ^[dynamic]Light_Key, leaves: ^[dynamic]u32, lights: []Gpu_Light, shadowless: []bool = nil, unshadowed := false, cut: f32 = 0) -> (cost: f64, ok: bool) {
 	if !light_tree_reserve(nodes, keys, leaves, len(lights)) {return 0, false}
 	clear(nodes)
 	clear(keys)
@@ -98,10 +98,10 @@ light_tree_build :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: ^[dynamic]Light_
 		for shadowed < len(keys) && !keys[shadowed].shadowless {shadowed += 1}
 		// Reserved too: they find the room of their nodes.
 		if shadowed > 0 {
-			if _, built := light_tree_node(nodes, keys[:shadowed], leaves[:], lights, 0); !built {return 0, false}
+			if _, built := light_tree_node(nodes, keys[:shadowed], leaves[:], lights, 0, cut); !built {return 0, false}
 		} else if _, err := append(nodes, LIGHT_NODE_NONE); err != nil {return 0, false}
 		if shadowed < len(keys) {
-			if _, built := light_tree_node(nodes, keys[shadowed:], leaves[:], lights, 0); !built {return 0, false}
+			if _, built := light_tree_node(nodes, keys[shadowed:], leaves[:], lights, 0, cut); !built {return 0, false}
 		}
 	}
 	return light_tree_cost(nodes[:]), true
@@ -152,18 +152,18 @@ light_tree_shadowless :: proc "contextless" (nodes: []Gpu_Light_Node) -> u32 {
 }
 
 @(private = "file")
-light_tree_node :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: []Light_Key, leaves: []u32, lights: []Gpu_Light, depth: int) -> (at: u32, ok: bool) {
+light_tree_node :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: []Light_Key, leaves: []u32, lights: []Gpu_Light, depth: int, cut: f32) -> (at: u32, ok: bool) {
 	at = u32(len(nodes))
 	if len(keys) == 1 {
 		light := keys[0].light
 		leaves[light] = at
-		_, err := append(nodes, light_tree_leaf(lights[light], light))
+		_, err := append(nodes, light_tree_leaf(lights[light], light, cut))
 		return at, err == nil
 	}
 	split := light_tree_split(keys, lights, depth)
 	if _, err := append(nodes, Gpu_Light_Node{}); err != nil {return at, false}
-	light_tree_node(nodes, keys[:split], leaves, lights, depth + 1) or_return
-	second := light_tree_node(nodes, keys[split:], leaves, lights, depth + 1) or_return
+	light_tree_node(nodes, keys[:split], leaves, lights, depth + 1, cut) or_return
+	second := light_tree_node(nodes, keys[split:], leaves, lights, depth + 1, cut) or_return
 	nodes[at] = light_tree_group(nodes[at + 1], nodes[second], second)
 	return at, true
 }
@@ -299,13 +299,13 @@ light_orientation :: proc(l: Gpu_Light) -> (cone: Vec4, widths: [2]u16) {
 }
 
 @(private = "file")
-light_tree_leaf :: proc(l: Gpu_Light, light: u32) -> Gpu_Light_Node {
+light_tree_leaf :: proc(l: Gpu_Light, light: u32, cut: f32) -> Gpu_Light_Node {
 	extent, spread := light_shape(l)
 	shares := light_shares_of(l)
 	cone, widths := light_orientation(l)
 	return {
 		center_radius = {l.position_range.x, l.position_range.y, l.position_range.z, extent},
-		power_reach = {l.color_intensity.x * l.color_intensity.w, l.color_intensity.y * l.color_intensity.w, l.color_intensity.z * l.color_intensity.w, l.position_range.w},
+		power_reach = {l.color_intensity.x * l.color_intensity.w, l.color_intensity.y * l.color_intensity.w, l.color_intensity.z * l.color_intensity.w, light_reach(l, cut)},
 		cone = cone,
 		widths = widths,
 		range_low = l.position_range.w,
@@ -366,7 +366,7 @@ light_tree_weight :: proc(n: Gpu_Light_Node) -> f32 {
 // Gives the leaf of one light what the light is now and every group above it
 // what its children give, keeping the shape of the tree, and adds the nodes it
 // changed to dirty. Returns how much it changed what the tree costs.
-light_tree_refit :: proc(nodes: []Gpu_Light_Node, lights: []Gpu_Light, leaf: u32, dirty: ^[dynamic]Pool_Range) -> f64 {
+light_tree_refit :: proc(nodes: []Gpu_Light_Node, lights: []Gpu_Light, leaf: u32, dirty: ^[dynamic]Pool_Range, cut: f32 = 0) -> f64 {
 	// The first child of a group and the nodes under it come before its second child.
 	path: [LIGHT_TREE_DEPTH]u32
 	depth := 0
@@ -377,7 +377,7 @@ light_tree_refit :: proc(nodes: []Gpu_Light_Node, lights: []Gpu_Light, leaf: u32
 		at = nodes[at].child if leaf >= nodes[at].child else at + 1
 	}
 	light := nodes[leaf].child
-	nodes[leaf] = light_tree_leaf(lights[light], light)
+	nodes[leaf] = light_tree_leaf(lights[light], light, cut)
 	if dirty != nil {range_add(dirty, {leaf, 1})}
 	change: f64
 	#reverse for group in path[:depth] {
@@ -392,12 +392,12 @@ light_tree_refit :: proc(nodes: []Gpu_Light_Node, lights: []Gpu_Light, leaf: u32
 
 // Refits every node to the lights, as light_tree_refit does one light, and
 // returns what the tree costs.
-light_tree_refit_all :: proc(nodes: []Gpu_Light_Node, lights: []Gpu_Light) -> f64 {
+light_tree_refit_all :: proc(nodes: []Gpu_Light_Node, lights: []Gpu_Light, cut: f32 = 0) -> f64 {
 	// Children come after their group.
 	for at := len(nodes) - 1; at >= 0; at -= 1 {
 		node := &nodes[at]
 		if node.flags & GPU_LIGHT_NODE_LEAF != 0 {
-			node^ = light_tree_leaf(lights[node.child], node.child)
+			node^ = light_tree_leaf(lights[node.child], node.child, cut)
 		} else if light_node_holds(node^) {
 			node^ = light_tree_group(nodes[at + 1], nodes[node.child], node.child)
 		}
@@ -447,7 +447,27 @@ light_shape :: proc "contextless" (l: Gpu_Light) -> (extent, spread: f32) {
 	return l.size.x + l.size.y, math.sqrt(l.size.x * l.size.x + l.size.y * l.size.y / 3)
 }
 
-// How far a light reaches, in steps of four times: below 1 m, below 4 m, and
+// What a light must give a surface that faces it to reach it, lux: under
+// LIGHT_CUTOFF (lighting.slang) of a view exposed two stops past the darkest
+// the automatic exposure goes. It is of the light, not of a view, which share
+// the tree and the grid with the probes and the media.
+LIGHT_REACH_LUX :: f32(2.5e-4)
+
+// The same in the units of the lights of a scene of that scale (gpu_light).
+light_reach_cut :: proc "contextless" (scale: f32) -> f32 {return LIGHT_REACH_LUX / math.PI * scale}
+
+// How far a light is worth looking for, metres: its range, or where it gives
+// less than `cut` when that is nearer (0: its range). Its falloff keeps its
+// range. One that shows an image may be brighter than its color says.
+light_reach :: proc "contextless" (l: Gpu_Light, cut: f32) -> f32 {
+	range := l.position_range.w
+	if !(cut > 0) || transmute(u32)l.size.w != 0 {return range}
+	extent, _ := light_shape(l)
+	color := max(l.color_intensity.x, l.color_intensity.y, l.color_intensity.z)
+	return min(range, extent + math.sqrt(color * l.color_intensity.w / cut))
+}
+
+// How far the range of a light goes, in steps of four times: below 1 m, below 4 m, and
 // so on, from 4 km on the last. The tree never groups lights of two of them,
 // so a group never stands for a light where it does not reach, or loses one
 // that reaches far among others that do not.

@@ -301,13 +301,23 @@ float3 light_radiance(Light light, Shading s, out float3 direction, out float di
     return diffuse + specular;
 }
 
+// Metres the pool of light of a lamp spans at least where the point is, for a
+// view to show it: those of Settings.instance_min_pixels there. A stage that
+// lights no pixel of a view leaves 0, so that what probes and media gather
+// depends on no camera.
+static float light_pool_least = 0.0;
+// How much of a lamp of that range shows: none under light_pool_least across, all from twice that.
+float light_pool_shown(float range) {
+    return light_pool_least > 0.0 ? saturate(2.0 * range / light_pool_least - 1.0) : 1.0;
+}
+
 // light_radiance in the share of each lobe: what the diffuse responses send
 // and what the specular ones do.
 void light_lobes(Light light, Shading s, out float3 diffuse, out float3 specular, out float3 direction, out float distance) {
     float bias_sqr = s.medium ? media_distance_bias_sqr : 0.0;
     float soft_fade = s.medium ? media_soft_fade : 0.0;
     float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s), bias_sqr, soft_fade);
-    light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
+    light_lobes_of(light, s, irradiance * light_pool_shown(light.position_range.w), direction, distance, diffuse, specular);
 }
 // The same from what light_contribution gave the point: the irradiance, the
 // direction and the distance. Undamped: a point of a medium takes the phase of

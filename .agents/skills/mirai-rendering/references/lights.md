@@ -59,6 +59,10 @@
   ceiling leaks).
 - **Shadowless tree (`light_tree_shadowless`):** Appended after shadowed tree (empty shadowed root
   = `LIGHT_NODE_NONE`); evaluated without rays via tile [lists](#lists-of-a-cell) or directly.
+- **Reach (`light_reach`):** Nodes and grid cells take a light as far as it gives
+  `LIGHT_REACH_LUX` (2.5e-4 lx), at most its range, so a dim light of huge range costs what it
+  lights. The falloff keeps the range. Lights with an image keep their range. Views drop pools of
+  light under `instance_min_pixels` across (`light_pool_shown`); probes and media do not.
 - **Updates:** Same count/classes refit incrementally (`scene_light_update`, `light_tree_refit`,
   full rebuild past `LIGHT_REFITS_MAX` or `LIGHT_TREE_REFIT_SLACK`); structural changes bump
   `light_revision`.

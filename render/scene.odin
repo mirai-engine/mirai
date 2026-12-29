@@ -3219,7 +3219,7 @@ light_refit :: proc(s: ^Scene_State, index: u32) {
 	if s.light_refits > LIGHT_REFITS_MAX {s.lights_dirty = true;return}
 	if !s.lights_dirty {range_add(&s.light_ranges, {index, 1})}
 	if leaf := s.light_leaves[index]; leaf != LIGHT_TREE_NONE {
-		s.light_tree_cost += light_tree_refit(s.light_tree[:], s.lights[:], leaf, nil if s.lights_dirty else &s.light_node_ranges)
+		s.light_tree_cost += light_tree_refit(s.light_tree[:], s.lights[:], leaf, nil if s.lights_dirty else &s.light_node_ranges, light_reach_cut(s.lights_scale))
 	}
 	if len(s.light_ranges) > LIGHT_RANGES_MAX || len(s.light_node_ranges) > LIGHT_RANGES_MAX {s.lights_dirty = true}
 }
@@ -3266,7 +3266,7 @@ scene_lights_settle :: proc(r: ^Renderer) -> bool {
 		r.gi_warm_spread = max(r.gi_warm_spread, ddgi_warm_frames(&r.ddgi, GI_BLACKOUT_UPDATES))
 	}
 	s.flux_seen = flux
-	if s.light_refits > LIGHT_REFITS_MAX && !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:])}
+	if s.light_refits > LIGHT_REFITS_MAX && !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:], light_reach_cut(s.lights_scale))}
 	s.light_refits = 0
 	if s.lights_stale || s.light_tree_cost > s.light_tree_built * LIGHT_TREE_REFIT_SLACK {
 		if !light_tree_rebuild(s, !r.settings.local_shadows) {set_error(r, "light tree of %d lights: out of memory", len(s.lights));return false}
@@ -3293,7 +3293,7 @@ lights_reserve :: proc(s: ^Scene_State, count: int) -> bool {
 // unshadowed. False without memory: it stays as it was.
 @(private = "file")
 light_tree_rebuild :: proc(s: ^Scene_State, unshadowed: bool) -> bool {
-	built := light_tree_build(&s.light_tree, &s.light_keys, &s.light_leaves, s.lights[:], s.light_shadowless[:], unshadowed) or_return
+	built := light_tree_build(&s.light_tree, &s.light_keys, &s.light_leaves, s.lights[:], s.light_shadowless[:], unshadowed, light_reach_cut(s.lights_scale)) or_return
 	s.light_tree_built, s.light_tree_cost = built, built
 	return true
 }
@@ -3314,7 +3314,7 @@ scene_light_scale :: proc(r: ^Renderer, sun: Sun_Desc, environment: Environment)
 		for &l in s.lights {l.color_intensity.w *= ratio}
 		s.light_flux *= ratio
 		s.flux_seen *= ratio
-		if !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:])}
+		if !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:], light_reach_cut(scale))}
 		s.lights_dirty = true
 	}
 	if s.light_scale > 0 && scale != s.light_scale {r.light_rescale = (r.light_rescale if r.light_rescale > 0 else 1) * scale / s.light_scale}
