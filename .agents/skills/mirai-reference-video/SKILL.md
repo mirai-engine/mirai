@@ -19,6 +19,10 @@ description: Find exact timestamps in YouTube longplays, X posts or local videos
 Run from the checkout with `uv`, `ffmpeg` and `ffprobe` on PATH. Replace `SOURCE` with a quoted URL
 or local path. For a post with several videos, use the same one-based `--item` throughout.
 
+For YouTube, put a supported JavaScript runtime (deno, node, bun or QuickJS) on PATH.
+For signed-in access, use either `--cookies FILE` (Netscape format) or
+`--cookies-from-browser SPEC` (for example, `firefox:work`). Keep cookies private.
+
 1. **Locate the shot.** Read the chapter times in seconds, then inspect the labeled tiles in
    `sheet.png`. Without chapters, start with a whole-video sheet if duration is known. Narrow the
    span and repeat until the pose, camera and lighting match. Use the tile's time in the JSON

@@ -10,11 +10,14 @@
 import argparse
 import json
 import math
+import optparse
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 
 from PIL import Image, ImageDraw, ImageFont
@@ -32,6 +35,25 @@ def run(command):
         sys.exit(f'{command[0]} failed (see diagnostics above)')
 
 
+def js_runtimes():
+    runtimes = {}
+    for name in ('deno', 'node', 'bun'):
+        if path := shutil.which(name):
+            runtimes[name] = {'path': path}
+    if path := shutil.which('qjs') or shutil.which('quickjs'):
+        runtimes['quickjs'] = {'path': path}
+    return runtimes
+
+
+def browser_spec(value):
+    import yt_dlp
+    try:
+        parsed = yt_dlp.parse_options(['--ignore-config', '--cookies-from-browser', value])
+    except optparse.OptParseError as error:
+        raise argparse.ArgumentTypeError(str(error).strip().splitlines()[-1]) from error
+    return parsed.ydl_opts['cookiesfrombrowser']
+
+
 def resolve(args):
     if not args.source.startswith(('http://', 'https://')) and Path(args.source).is_file():
         path = Path(args.source).resolve()
@@ -46,7 +68,10 @@ def resolve(args):
         return info
 
     import yt_dlp
-    options = {'quiet': True, 'playlist_items': str(args.item)}
+    options = {
+        'quiet': True, 'playlist_items': str(args.item), 'js_runtimes': js_runtimes(),
+        'cookiefile': args.cookies, 'cookiesfrombrowser': args.cookies_from_browser,
+    }
     if args.chapters:
         options['ignore_no_formats_error'] = True
     else:
@@ -74,9 +99,19 @@ def stream_input(stream):
                if k.lower() not in ('range', 'accept-encoding')}
     # Refuse sequential-only servers before FFmpeg can scan a longplay to reach a late seek.
     request = urllib.request.Request(url, headers={**headers, 'Range': 'bytes=0-0'})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        if response.status != 206:
-            sys.exit('server does not support byte ranges, refusing a sequential download')
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if response.status != 206:
+                sys.exit('server does not support byte ranges, refusing a sequential download')
+    except urllib.error.HTTPError as error:
+        error.close()
+        message = f'HTTP {error.code} probing video stream'
+        if error.code == 403 and not js_runtimes():
+            sys.exit(f'{message}: no JavaScript runtime on PATH. Install deno or node for YouTube.')
+        if error.code in (403, 429):
+            sys.exit(f'{message}: stream rejected or rate-limited. '
+                     'For YouTube, check sign-in or wait. Do not retry in a loop.')
+        sys.exit(f'{message}: {error.reason}')
     fields = ''.join(f'{k}: {v}\r\n' for k, v in headers.items())
     return ['-seekable', '1', '-headers', fields, '-i', url]
 
@@ -151,9 +186,13 @@ def output_folder(requested, default):
     return out
 
 
-def arguments():
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', help='video URL or local file')
+    cookies = parser.add_mutually_exclusive_group()
+    cookies.add_argument('--cookies', metavar='FILE', help='Netscape cookies file for yt-dlp')
+    cookies.add_argument('--cookies-from-browser', metavar='SPEC', type=browser_spec,
+                         help='yt-dlp browser cookie source, e.g. firefox:work')
     parser.add_argument('--item', type=int, default=1, help='video in a post, starting at 1')
     parser.add_argument('--start', type=float, default=0, help='first second (default 0)')
     parser.add_argument('--end', type=float, help='exclusive end in seconds (required for frames)')
@@ -167,7 +206,9 @@ def arguments():
     parser.add_argument('--width', type=int, default=480, help='tile width only (default 480)')
     parser.add_argument('--audio', action='store_true', help='also extract mono 48 kHz audio.wav')
     parser.add_argument('--out', type=Path, help='output folder under .mirai/tmp/video_frames/')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.cookies is not None and not Path(args.cookies).is_file():
+        parser.error('--cookies requires an existing file')
     if min(args.item, args.columns, args.width) < 1:
         parser.error('--item, --columns and --width must be positive')
     if args.audio and (args.sheet or args.chapters):
