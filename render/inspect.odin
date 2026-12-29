@@ -103,11 +103,19 @@ renderer_instance_material :: proc(r: ^Renderer, instance, slot: int) -> (row: u
 	return row, instance_material(s, inst.material_values, row), own.tint, true
 }
 
-// Whether a streamed texture does not hold yet the levels the frames sample of it.
-renderer_texture_pending :: proc(r: ^Renderer, handle: Texture_Handle) -> bool {
-	streams := r.textures.residency.streams[:]
+// What a streamed texture holds of its source (Texture_Stream).
+Texture_Inspect :: struct {
+	levels: int,  // of its source; 0: not streamed, it keeps the levels it was given
+	top:    int,  // the first level resident
+	target: int,  // the one it should start at
+	shown:  bool, // the frames sample it
+	pinned: bool, // the last frame demanded it (texture_demand)
+}
+
+renderer_texture_inspect :: proc(r: ^Renderer, handle: Texture_Handle) -> Texture_Inspect {
+	t := &r.textures.residency
 	index := int(handle) - 1
-	if index < 0 || index >= len(streams) || index >= r.textures.count {return false}
-	stream := &streams[index]
-	return stream.levels > 0 && stream.target != stream.top
+	if index < 0 || index >= min(len(t.streams), r.textures.count) || t.streams[index].levels == 0 {return {}}
+	stream := &t.streams[index]
+	return {int(stream.levels), int(stream.top), int(stream.target), stream.shown, texture_pinned(stream, t.pin_turn)}
 }

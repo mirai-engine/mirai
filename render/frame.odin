@@ -1051,6 +1051,7 @@ sky_map :: proc(r: ^Renderer, texture: Texture_Handle, atmosphere: bool) -> Vec4
 	if atmosphere && r.air.built {return {0, 1, 0, 0}}
 	index := int(texture) - 1
 	if index < 0 || index >= r.textures.count || r.textures.textures[index] == 0 {return {}}
+	if r.textures.residency.recording {texture_demand(r, texture)}
 	size := r.textures.sizes[index]
 	return {f32(texture_entry(index)), 0, math.floor(math.log2(f32(max(size[0], size[1], 1)))), 1}
 }

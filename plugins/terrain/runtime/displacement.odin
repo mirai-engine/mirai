@@ -328,7 +328,7 @@ terrain_displace :: proc(
             item.rest,item.copy,item.rest_min,item.rest_max,item.made=rest.handle,copy,low,high,0
         }
         finest:=displacement_detail_of(settings.displacement_detail,entry.source.cell,entry.source.chunk_cells)
-        params:=displace_params(assets,&entry.source,&item,finest,anchor,reach)
+        params:=displace_params(renderer,assets,&entry.source,&item,finest,anchor,reach)
         if params!=item.params || made!=item.made || item.settle {
             m:=item.placement.world
             stretch:=linalg.length(mm.Vec3{m[0,1],m[1,1],m[2,1]})
@@ -381,7 +381,7 @@ chunk_view_distance :: proc "contextless" (s:^Source,coord:[3]i32,world:matrix[4
 // textures follows the vertices of the finest detail, so chunks of other
 // details read the same heights where they meet.
 @(private)
-displace_params :: proc(a:^host.Assets,s:^Source,item:^Displaced,finest:u8,anchor:[3]f32,reach:f32) -> (p:Gpu_Displace) {
+displace_params :: proc(renderer:^render.Renderer,a:^host.Assets,s:^Source,item:^Displaced,finest:u8,anchor:[3]f32,reach:f32) -> (p:Gpu_Displace) {
     size:=f32(s.chunk_cells)*s.cell
     p.size,p.fade=size,s.cell
     p.spacing=s.cell/f32(int(1)<<finest)
@@ -397,7 +397,12 @@ displace_params :: proc(a:^host.Assets,s:^Source,item:^Displaced,finest:u8,ancho
         color:=max(u32)
         if material:=host.assets_material(a,layer.material);material!=nil && !material.failed {
             maps:=asset.material_maps(&material.info.maps)
-            if texture:=host.assets_texture(a,maps[.Base_Color].texture);texture!=nil && !texture.failed && texture.handle!=0 {color=render.texture_index(texture.handle)}
+            if texture:=host.assets_texture(a,maps[.Base_Color].texture);texture!=nil && !texture.failed && texture.handle!=0 {
+                color=render.texture_index(texture.handle)
+                // The level layer_height reads.
+                level:=math.log2(max(p.spacing*layer_scale(layer.tiling)*f32(max(texture.width,texture.height)),1))
+                render.texture_demand(renderer,texture.handle,u8(level))
+            }
         }
         p.layers[i]={color,layer_scale(layer.tiling),layer.height_blend,layer.displacement}
     }

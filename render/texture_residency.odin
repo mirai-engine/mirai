@@ -2,6 +2,7 @@ package mirai_render
 
 import "core:hash"
 import "core:math"
+import "core:slice"
 import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
@@ -12,7 +13,9 @@ import "mirai:rhi"
 // that shade surfaces (the visibility pass, the glass layers, the probe rays, the
 // material points of programs) and UI write, for each texture they sample, the finest
 // minimum (texture_feedback in scene.slang), which comes back to the CPU as
-// the page requests do. A raster sample reports the level its footprint and
+// the page requests do. What a pass samples without reporting it (the image of
+// the sky, the maps of a water) whoever binds it asks for by its level
+// (texture_demand), every frame it does. A raster sample reports the level its footprint and
 // bias read; a ray the level its cone at the hit reads; a program, every
 // level. A texture asks for a finer level as soon as a frame reads it and
 // lets one go only when TEXTURE_FEEDBACK_FRAMES frames read it
@@ -59,7 +62,7 @@ Texture_Stream :: struct {
 	window: f32,  // the finest level sampled in the frames of the window under way; max(f32): none
 	missed: u32,  // read opportunities since the last request
 	stamp:  u32,  // grows with each texture that takes its entry and each range of levels it gets
-	ui_turn: u64, // Texture_Residency.ui_turn of its last draw by UI, zero if none
+	pin_turn: u64, // Texture_Residency.pin_turn of its last texture_demand, zero if none
 }
 
 // A promotion needs the levels of the source in [level,held).
@@ -91,7 +94,7 @@ Texture_Residency :: struct {
 	whole:     bool, // and every program records it (textures_feedback_turn)
 	covered:   bool, // and it draws UI alone over a scene it does not sample (feedback_covered)
 	ui:        bool, // and it draws the UI of the screen or leaves it empty (feedback_screen_ui)
-	ui_turn:   u64,  // those of them that say what UI shows: a capture without the UI of the screen is none
+	pin_turn:  u64,  // those of them that say what UI shows: a capture without the UI of the screen is none
 	ui_read:   bool, // the window under way took the feedback of one of them
 	turn:      u64,  // frames that wrote feedback, the one being recorded among them
 	scenes:    u64,  // those of them that sampled the scene: whose turn among the programs it is
@@ -203,7 +206,7 @@ textures_feedback_frame :: proc(t: ^Texture_Residency, frame: Frame_Desc, covere
 	t.whole = frame.offscreen || frame.ui_only
 	t.covered = covered
 	t.ui = feedback_screen_ui(frame)
-	if t.ui || t.ui_turn == 0 {t.ui_turn += 1}
+	if t.ui || t.pin_turn == 0 {t.pin_turn += 1}
 	if covered {
 		// It gives no program its turn: the turns a change waits for come a frame later.
 		if t.changed >= t.turn {t.changed += 1}
@@ -295,14 +298,10 @@ textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := f
 	t.ui_read ||= ui
 	for code, index in codes[:min(len(codes), len(t.streams))] {
 		stream := &t.streams[index]
-		// A UI image left the last draw, even if another pass still samples it.
-		if t.reduced > 0 && t.ui && stream.ui_turn != 0 && stream.ui_turn + 1 == t.ui_turn {t.retarget = true}
+		// The last frame did not demand it, even if another pass still samples it.
+		if t.reduced > 0 && t.ui && stream.pin_turn != 0 && stream.pin_turn + 1 == t.pin_turn {t.retarget = true}
 		if stream.levels == 0 || code == TEXTURE_FEEDBACK_NONE {continue}
-		lod := f32(code) / TEXTURE_FEEDBACK_STEPS + TEXTURE_FEEDBACK_LOW + stream.width
-		stream.window = min(stream.window, lod)
-		if stream.shown && lod >= stream.lod {continue}
-		stream.shown, stream.lod = true, lod
-		t.retarget = true
+		texture_sampled(t, stream, f32(code) / TEXTURE_FEEDBACK_STEPS + TEXTURE_FEEDBACK_LOW + stream.width)
 	}
 	if covered {return}
 	t.frames += 1
@@ -311,13 +310,49 @@ textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := f
 	for &stream in t.streams {
 		if stream.levels == 0 {continue}
 		seen := stream.window < max(f32)
-		if !seen && !t.ui_read && stream.ui_turn != 0 && stream.ui_turn == t.ui_turn {continue}
+		if !seen && !t.ui_read && texture_pinned(&stream, t.pin_turn) {continue}
 		if seen != stream.shown || seen && stream.window != stream.lod {t.retarget = true}
 		stream.shown = seen
 		if seen {stream.lod = stream.window}
 		stream.window = max(f32)
 	}
 	t.ui_read = false
+}
+
+// A frame samples a level of the source of a texture: a finer one is taken at once.
+@(private = "file")
+texture_sampled :: proc "contextless" (t: ^Texture_Residency, stream: ^Texture_Stream, lod: f32) {
+	stream.window = min(stream.window, lod)
+	if stream.shown && lod >= stream.lod {return}
+	stream.shown, stream.lod = true, lod
+	t.retarget = true
+}
+
+// The level of a texture_demand whose shader reports the one it samples.
+TEXTURE_REPORTED :: max(u8)
+
+// The frame, or between frames the next one, binds a texture: until one does
+// not, it is the last to give its tail up. mip: the finest level of its source
+// it samples, for a pass that reports none; it goes unseen as any other does,
+// TEXTURE_FEEDBACK_FRAMES after the last demand.
+texture_demand :: proc(r: ^Renderer, handle: Texture_Handle, mip := u8(0)) {
+	t := &r.textures.residency
+	index := int(handle) - 1
+	if index < 0 || index >= len(t.streams) || t.streams[index].levels == 0 {return}
+	stream := &t.streams[index]
+	between := !t.recording || slice.contains(t.read_from[:], t.turn) // textures_feedback_end
+	turn := t.pin_turn + u64(between)
+	if stream.pin_turn == 0 || stream.pin_turn + 1 < turn {
+		t.changed = max(t.changed, t.turn)
+		if t.reduced > 0 && stream.shown {t.retarget = true}
+	}
+	stream.pin_turn = turn
+	if mip != TEXTURE_REPORTED {texture_sampled(t, stream, f32(mip))}
+}
+
+@(private)
+texture_pinned :: proc "contextless" (stream: ^Texture_Stream, turn: u64) -> bool {
+	return stream.pin_turn != 0 && stream.pin_turn >= turn
 }
 
 // Looks again, between frames, at the levels each streamed texture should
@@ -345,7 +380,7 @@ textures_update :: proc(r: ^Renderer) -> int {
 		if pool, limited := texture_pool_room(r); limited {
 			room = pool - min(fixed, pool)
 		}
-		t.reduced, t.pending = texture_targets(streams, max_size, room, t.ui_turn)
+		t.reduced, t.pending = texture_targets(streams, max_size, room, t.pin_turn)
 	}
 	if t.pending > 0 && r.device != nil {textures_shrink(r)}
 	return t.pending + int(textures_feedback_pending(r))
@@ -361,20 +396,20 @@ textures_feedback_pending :: proc "contextless" (r: ^Renderer) -> bool {
 
 // Apply the least common mip bias that fits, first to unseen textures, then
 // to sampled ones. Only when even normal tails overflow can a stream go past
-// its tail. In that case the images drawn by UI give up their tails last.
-texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64, ui_turn := u64(0)) -> (reduced, pending: int) {
-	Class :: enum {Unseen, Shown, Ui}
+// its tail. In that case what the frame demands gives up its tail last.
+texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64, pin_turn := max(u64)) -> (reduced, pending: int) {
+	Class :: enum {Unseen, Shown, Pinned}
 	Bias :: struct {
 		levels: [Class]f32,
 		emergency: bool,
-		ui_turn: u64,
+		pin_turn: u64,
 	}
 	target :: proc(stream: ^Texture_Stream, max_size: int, bias: Bias) -> u8 {
 		group := Class.Shown if stream.shown else Class.Unseen
-		if bias.emergency && stream.shown && bias.ui_turn != 0 && stream.ui_turn == bias.ui_turn {
+		if bias.emergency && stream.shown && texture_pinned(stream, bias.pin_turn) {
 			// Protect only the tail, even for a full-screen image.
 			_, tail := texture_level_range(stream, max_size)
-			return u8(min(tail + int(bias.levels[.Ui]), int(stream.levels) - 1))
+			return u8(min(tail + int(bias.levels[.Pinned]), int(stream.levels) - 1))
 		}
 		return texture_target(stream, max_size, bias.levels[group], bias.emergency)
 	}
@@ -384,10 +419,10 @@ texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64, ui_
 		}
 		return
 	}
-	bias := Bias{ui_turn = ui_turn}
+	bias := Bias{pin_turn = pin_turn}
 	if total(streams, max_size, bias) > room {
 		MAX_BIAS :: f32(rhi.MAX_TEXTURE_MIPS + 2)
-		tails := Bias{levels = {.Unseen = MAX_BIAS, .Shown = MAX_BIAS, .Ui = 0}}
+		tails := Bias{levels = {.Unseen = MAX_BIAS, .Shown = MAX_BIAS, .Pinned = 0}}
 		bias.emergency = total(streams, max_size, tails) > room
 		for group in Class {
 			bias.levels[group] = MAX_BIAS
@@ -450,7 +485,7 @@ texture_fits :: proc "contextless" (room: Texture_Room, growth, bytes: u64) -> b
 	return growth <= room.pool && (room.idle || bytes <= room.device)
 }
 
-// Read UI images first. Within each class prefer the farthest from target,
+// Read what the frame demands first. Within each class prefer the farthest from target,
 // crediting one level per TEXTURE_UPLOADS missed opportunities.
 // None while the textures take more than the pool, until the renderer
 // gave levels up (textures_shrink). busy: textures whose levels are being
@@ -461,10 +496,9 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 	room := texture_room(r)
 	if len(busy) > 0 {room.idle = false}
 	if room.pool == 0 {return 0}
-	priority :: proc "contextless" (stream: ^Texture_Stream, ui_turn: u64) -> u64 {
-		ui := ui_turn != 0 && stream.ui_turn == ui_turn
+	priority :: proc "contextless" (stream: ^Texture_Stream, pin_turn: u64) -> u64 {
 		score := u32(stream.top - stream.target) + stream.missed / TEXTURE_UPLOADS
-		return u64(ui) << 32 | u64(score)
+		return u64(texture_pinned(stream, pin_turn)) << 32 | u64(score)
 	}
 	count := 0
 	each: for &stream, index in t.streams[:r.textures.count] {
@@ -475,8 +509,8 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 		for held in busy {if held == handle {continue each}}
 		stream.missed = min(max(u32) - 1, stream.missed) + 1
 		at := count
-		score := priority(&stream, t.ui_turn)
-		for at > 0 && priority(&t.streams[out[at - 1].handle - 1], t.ui_turn) < score {at -= 1}
+		score := priority(&stream, t.pin_turn)
+		for at > 0 && priority(&t.streams[out[at - 1].handle - 1], t.pin_turn) < score {at -= 1}
 		if at >= len(out) {continue}
 		if count < len(out) {count += 1}
 		copy(out[at + 1:count], out[at:count - 1])

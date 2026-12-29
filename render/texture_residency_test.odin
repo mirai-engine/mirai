@@ -132,7 +132,7 @@ ui_images_lead_texture_requests_only_while_drawn_and_within_the_pool :: proc(t: 
 	r.textures.count, res.pending = 2, 2
 	r.textures.bytes = res.streams[0].chain[4] + res.streams[1].chain[1]
 	world, icon := texture_growth(&res.streams[0], 0), texture_growth(&res.streams[1], 0)
-	res.recording, res.turn, res.ui_turn = true, 1, 1
+	res.recording, res.turn, res.pin_turn = true, 1, 1
 	ui_feedback(r, {{material = UI_MATERIAL_IMAGE_BIT | texture_entry(1)}, {}, {}}, nil)
 	r.settings.texture_pool_megabytes = 32
 	for c in ([]struct {room: u64, limit: int, first: Texture_Handle, count: int}{
@@ -145,7 +145,7 @@ ui_images_lead_texture_requests_only_while_drawn_and_within_the_pool :: proc(t: 
 		count := texture_requests(r, out[:c.limit], nil)
 		testing.expectf(t, count == c.count && out[0].handle == c.first, "%v got %v", c, out[:count])
 	}
-	res.ui_turn += 1
+	res.pin_turn += 1
 	r.texture_view_bytes = 0
 	out: [1]Texture_Request
 	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
@@ -440,7 +440,7 @@ when_tails_overflow_the_current_ui_gives_up_its_tail_last :: proc(t: ^testing.T)
 	streams := []Texture_Stream{
 		square_stream(1024, 0, -1), square_stream(128, 0, 0), square_stream(128, 0, 0),
 	}
-	streams[1].ui_turn, streams[2].ui_turn = 2, 1
+	streams[1].pin_turn, streams[2].pin_turn = 2, 1
 	room := streams[1].chain[0] + 2 * streams[0].chain[5]
 	reduced, pending := texture_targets(streams, 4096, room, 2)
 	testing.expect_value(t, streams[1].target, 0)
@@ -448,6 +448,55 @@ when_tails_overflow_the_current_ui_gives_up_its_tail_last :: proc(t: ^testing.T)
 	testing.expect(t, reduced == 2 && pending == 2)
 	texture_targets(streams, 4096, 12, 2)
 	for stream in streams {testing.expect_value(t, stream.target, stream.levels - 1)}
+}
+
+// What a pass samples without reporting it (the image of the sky, a map of a water) stays whole while every
+// frame demands it, though the pool has no room for what no frame samples, and gives its levels up once none does.
+@(test)
+a_demanded_texture_comes_back_from_its_last_level_until_no_frame_demands_it :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	res := &r.textures.residency
+	defer delete(res.streams)
+	unseen := square_stream(1024, 0, 0, shown = false)
+	append(&res.streams, unseen, unseen)
+	stranded := &res.streams[0]
+	stranded.top = stranded.levels - 1
+	r.textures.count = len(res.streams)
+	room := stranded.chain[0] + stranded.chain[3] // whole, and the tail of the other
+	none := []u32{TEXTURE_FEEDBACK_NONE, TEXTURE_FEEDBACK_NONE}
+	frame :: proc(r: ^Renderer, none: []u32, demanded, between: bool) {
+		res := &r.textures.residency
+		if demanded && between {texture_demand(r, 1)}
+		textures_feedback_frame(res, {})
+		res.recording = true
+		if demanded && !between {texture_demand(r, 1)}
+		res.read_from[0] = res.turn
+		textures_feedback_take(res, none)
+	}
+	texture_targets(res.streams[:], 4096, room, res.pin_turn)
+	testing.expect(t, stranded.target == stranded.top, "nothing asks for the levels of one no frame samples")
+	// By a step before the frame or by a pass of it.
+	for between in ([]bool{true, false}) {
+		stranded.top = stranded.levels - 1
+		for _ in 0 ..< 2 * TEXTURE_FEEDBACK_FRAMES {
+			frame(r, none, true, between)
+			texture_targets(res.streams[:], 4096, room, res.pin_turn)
+			testing.expect_value(t, renderer_texture_inspect(r, 1), Texture_Inspect{11, 10, 0, true, true})
+		}
+		stranded.top = 0
+		testing.expect_value(t, res.streams[1].target, 3)
+		frame(r, none, false, between)
+		testing.expect_value(t, renderer_texture_inspect(r, 1), Texture_Inspect{11, 0, 0, true, false}) // unpinned at once
+		for _ in 0 ..< 2 * TEXTURE_FEEDBACK_FRAMES {frame(r, none, false, between)}
+		texture_targets(res.streams[:], 4096, room / 2, res.pin_turn)
+		testing.expect(t, !stranded.shown && stranded.target > 0)
+	}
+	// A level other than the first, and what the shader reports is left to it.
+	texture_demand(r, 1, 2)
+	testing.expect_value(t, stranded.lod, 2)
+	texture_demand(r, 2, TEXTURE_REPORTED)
+	testing.expect(t, !res.streams[1].shown && renderer_texture_inspect(r, 2).pinned)
 }
 
 // A streamed capture without the UI of the screen says nothing of what the window shows: however many come
@@ -496,7 +545,7 @@ a_capture_without_ui_keeps_the_priority_of_the_images_of_the_hud :: proc(t: ^tes
 			pending[i % 2] = {seen if shows else unseen, res.ui, false}
 		}
 		// Not even the tails fit: the room is that of the image and no more.
-		texture_targets(res.streams[:], 4096, image.chain[0] + 2 * world.chain[6], res.ui_turn)
+		texture_targets(res.streams[:], 4096, image.chain[0] + 2 * world.chain[6], res.pin_turn)
 		testing.expectf(t, (image.target == 0) == c.kept, "%s: the image of the HUD goes to level %d, the world to %d", c.name, image.target, world.target)
 		if c.kept {testing.expectf(t, image.shown, "%s: the image of the HUD is still shown", c.name)}
 	}

@@ -45,6 +45,7 @@ API_FILMSTRIP_CELLS :: 64
 API_DT_MAX :: f32(0.25)
 API_INPUT_EVENTS :: 256
 API_TIMINGS :: 48
+API_TEXTURE_STREAMS :: 64
 API_STATUS_COMPACT_TOP :: 5
 
 Api_Status_Params :: struct {
@@ -225,6 +226,16 @@ Api_Textures :: struct {
     pending:int `mirai:"label=Textures whose levels are not yet those the frames sample"`,
     reduced:int `mirai:"label=Textures held coarser than the frames sample to fit the pool"`,
     streamed:int `mirai:"label=Ranges of levels given to textures since the assets loaded"`,
+    streams:[]Api_Texture_Stream `mirai:"label=With detail, the streamed textures that wait for levels or that the last frame demanded, 64 at most"`,
+}
+
+Api_Texture_Stream :: struct {
+    path:string,
+    levels:int `mirai:"label=Of its source"`,
+    top:int `mirai:"label=The first level on the GPU, 0 the largest"`,
+    target:int `mirai:"label=The one the frames and the pool ask it to start at"`,
+    shown:bool `mirai:"label=The frames sample it"`,
+    pinned:bool `mirai:"label=The last frame demanded it, as the interface, the sky or the maps of a water do"`,
 }
 
 Api_Ray_Builds :: struct {
@@ -663,6 +674,14 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.cpu.render_prepare_ms,r.cpu.render_begin_ms=stats.cpu_prepare_ms,stats.cpu_begin_ms
         r.cpu.render_record_ms,r.cpu.render_end_ms=stats.cpu_record_ms,stats.cpu_end_ms
         if detail {
+            streams:=make([dynamic]Api_Texture_Stream,0,API_TEXTURE_STREAMS,call.allocator)
+            if app.assets!=nil {for id,ref in app.assets.index {
+                if ref.kind!=.Texture || len(streams)==API_TEXTURE_STREAMS {continue}
+                held:=gpu.renderer_texture_inspect(renderer,app.assets.textures[ref.index].handle)
+                if held.top==held.target && !held.pinned {continue}
+                append(&streams,Api_Texture_Stream{api.clone_text(call.allocator,asset_path(s,id)),held.levels,held.top,held.target,held.shown,held.pinned})
+            }}
+            r.textures.streams=streams[:]
             grid,placements:=gpu.renderer_light_grid(renderer)
             r.light_grid={grid.size,grid.cell,grid.words,placements}
             r.light_sets=int(stats.light_sets)

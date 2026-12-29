@@ -188,7 +188,8 @@ api_render_inspect_materials :: proc(s:^Session,call:^api.Call,result:^Api_Rende
         out={slot=slot,path=api.clone_text(call.allocator,asset_path(s,id)),program=api.clone_text(call.allocator,base.text_get(desc.program[:])),alpha_mode=desc.alpha_mode,base_color=desc.base_color,metallic=desc.metallic,roughness=desc.roughness}
         if !held {continue}
         textures: for texture in desc.textures {
-            if texture==0 || !gpu.renderer_texture_pending(renderer,texture) {continue}
+            stream:=gpu.renderer_texture_inspect(renderer,texture)
+            if stream.target==stream.top {continue}
             for seen in pending[:result.textures_pending] {if seen==texture {continue textures}}
             pending[result.textures_pending]=texture
             result.textures_pending+=1

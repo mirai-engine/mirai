@@ -881,6 +881,11 @@ texture_write :: proc(extras:^host.Frame_Extras,a:^host.Assets,id:base.Asset_Id,
 // The size of the first level of a texture; zero for one that is gone.
 texture_size :: proc(renderer:^Renderer,texture:Texture_Handle) -> [2]u32 {return renderer!=nil?gpu.texture_size(renderer,texture):{}}
 
+// Keeps the levels of a texture from mip on while a frame binds it for a shader
+// that reports no level it samples (texture_feedback of scene.slang): asked
+// every frame, before it or in a pass.
+texture_demand :: proc(renderer:^Renderer,texture:Texture_Handle,mip:=u8(0)) {if renderer!=nil {gpu.texture_demand(renderer,texture,mip)}}
+
 // Where shaders read a texture of the table (material_textures of scene.slang).
 texture_index :: proc "contextless" (texture:Texture_Handle) -> u32 {return u32(gpu.TEXTURE_RESERVED)+u32(texture)-1 if texture!=0 else max(u32)}
 

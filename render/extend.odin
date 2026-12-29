@@ -513,7 +513,9 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 		}
 		if o := b.optics; o.size.x > 0 && o.size.y > 0 {
 			for texture, k in ([2]Texture_Handle{o.loss, o.scatter}) {
-				if texture_size(r, texture).x > 0 {body.maps[k], m.band_texture.z = texture_index(r, texture), 1}
+				if texture_size(r, texture).x == 0 {continue}
+				body.maps[k], m.band_texture.z = texture_index(r, texture), 1
+				if r.textures.residency.recording {texture_demand(r, texture)}
 			}
 			body.map_place = {f32(f64(o.low.x) - f64(origin.x)), f32(f64(o.low.y) - f64(origin.z)), 1 / o.size.x, 1 / o.size.y}
 		}

@@ -1332,6 +1332,7 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         if !programs_find(sync,app.renderer,app.assets) {return false}
         pool.regroup=false
     }
+    for at in pool.order[:pool.order_count] {erender.texture_demand(app.renderer,pool.slots[at].desc.motion)}
     world_textures_make(sync,app.renderer)
     if pool.made && pool.stateful_count>0 {erender.frame_node(app.renderer,{stage=.Geometry,name="particles shift",record=particles_shift,user=sync})}
     uses:=[4]erender.Render_Use{{resource=.Opaque_Depth},{resource=.Shadow_Atlas},{resource=.Ray_Scene},{resource=.Normal}}

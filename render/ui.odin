@@ -167,44 +167,33 @@ ui_backdrop :: proc(r:^Renderer,cmd:^rhi.Command_List,s:Ui_Surface,input:rhi.Tex
     return source
 }
 
-// Only a newly drawn stream needs a readback. A turn stamp makes this
-// independent of draw order, repeated triangles and animated layer revisions.
-// The fragment shader determines visibility and the actual sampling footprint.
+// Demands the streamed images of a draw: independent of draw order, repeated
+// triangles and animated layer revisions. The fragment shader determines
+// visibility and the actual sampling footprint.
 @(private)
 ui_feedback :: proc(r:^Renderer,vertices:[]Ui_Vertex,shapes:[]Ui_Shape) {
-    t:=&r.textures.residency
-    if !t.recording {return}
-    image :: proc(t:^Texture_Residency,entry:u32) {
-        index:=int(entry)-TEXTURE_RESERVED
-        if index<0 || index>=len(t.streams) {return}
-        stream:=&t.streams[index]
-        if stream.levels==0 || stream.ui_turn==t.ui_turn {return}
-        if stream.ui_turn==0 || stream.ui_turn+1<t.ui_turn {
-            t.changed=max(t.changed,t.turn)
-            if t.reduced>0 && stream.shown {t.retarget=true}
-        }
-        stream.ui_turn=t.ui_turn
-    }
+    if !r.textures.residency.recording {return}
+    image :: proc(r:^Renderer,entry:u32) {texture_demand(r,Texture_Handle(entry-TEXTURE_RESERVED+1),TEXTURE_REPORTED)}
     for at:=0;at<len(vertices);at+=3 {
         material:=vertices[at].material
         if material&UI_MATERIAL_PREVIEW_BIT!=0 {continue}
         if material&UI_MATERIAL_IMAGE_BIT!=0 {
-            image(t,material&~UI_MATERIAL_IMAGE_BIT)
+            image(r,material&~UI_MATERIAL_IMAGE_BIT)
         } else if material&UI_MATERIAL_SHAPE_BIT!=0 {
             index:=int(material&~UI_MATERIAL_SHAPE_BIT)
             if index>=len(shapes) || !(shapes[index].params.y>2.5) {continue}
-            image(t,transmute(u32)shapes[index].params.x & (UI_MATERIAL_IMAGE_BIT-1))
+            image(r,transmute(u32)shapes[index].params.x & (UI_MATERIAL_IMAGE_BIT-1))
         } else if material&UI_MATERIAL_PROGRAM_BIT!=0 {
             index:=int(material&~UI_MATERIAL_PROGRAM_BIT)
             if index>=len(shapes) {continue}
             shape:=&shapes[index]
-            if plus_one:=transmute(u32)shape.stroke.y;plus_one!=0 {image(t,plus_one-1)}
+            if plus_one:=transmute(u32)shape.stroke.y;plus_one!=0 {image(r,plus_one-1)}
             id:=transmute(u32)shape.stroke.x
             if id==0 {continue}
             if program:=program_of_id(r,id);program!=nil && program.domain==.Ui {
                 for p in program.parameters {
                     if p.kind==.Texture && p.offset<size_of(shape.params) {
-                        image(t,transmute(u32)shape.params[p.offset/4])
+                        image(r,transmute(u32)shape.params[p.offset/4])
                     }
                 }
             }

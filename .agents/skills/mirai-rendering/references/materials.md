@@ -146,6 +146,11 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   Particles, sky, and UI material previews skip feedback. Only sources with multiple levels
   need feedback, including when just the last mip is resident. Readbacks stop at the last such
   handle. With none, the renderer skips recording, readback and waits for feedback.
+- **Demand (`texture_demand`):** whoever binds a texture for a shader that reports nothing (sky
+  images, water maps, displaced terrain, `flipbook_motion`) demands its level every frame. UI
+  images demand theirs too and leave the level to their feedback. When even tails overflow, what
+  the last frame demanded gives its tail up last. `engine.status` with `detail` lists
+  `textures.streams` (`top`, `target`, `levels`, `shown`, `pinned`).
 - **Hysteresis & streaming:** Promotions apply immediately; demotions wait
   `TEXTURE_FEEDBACK_FRAMES` at `TEXTURE_KEEP_LEVELS` (1.25x) coarser, bounded by
   `texture_max_size` and `TEXTURE_TAIL`. Under pool pressure, unseen textures evict first, then
