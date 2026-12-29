@@ -6,7 +6,7 @@ services](server.md#extensions), with endpoints of their own.
 
 ## The connection
 
-- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/31`
+- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/32`
   (`PROTOCOL`): a mismatch fails at once with `Error.Version` ("update Mirai").
 - A `Link` is one socket with its thread, and each `Conn` a stream of it. The connections between
   two machines share one handshake and one rate, none waits for another's losses, and they go on

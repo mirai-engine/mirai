@@ -3,9 +3,7 @@ package store
 import "base:intrinsics"
 import "base:runtime"
 import "core:crypto"
-import "core:fmt"
 import "core:os"
-import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -23,9 +21,8 @@ import "kai:std/base"
 // one mutex, and a ^Store may be handed to any thread.
 
 // The first line of the root's LAYOUT file; another one is refused.
-LAYOUT_VERSION :: "7"
-LAYOUT :: "mirai store " + LAYOUT_VERSION + "\n"
-@(private) LAYOUT_FOLDER :: "/v" + LAYOUT_VERSION
+LAYOUT_VERSION :: "1"
+LAYOUT :: "kai store " + LAYOUT_VERSION + "\n"
 ROOT_MAX :: 1024 // bytes of a root path
 NAME_MAX :: 128  // bytes of a ref namespace or name
 
@@ -127,11 +124,7 @@ open :: proc(root:string,allocator:=context.allocator) -> (s:Store,error:Error) 
     for c in transmute([]u8)trimmed {
         if c==0 {return {},.Invalid_Argument}
     }
-    clean,no_path:=filepath.clean(trimmed,context.temp_allocator)
-    if no_path!=nil {return {},.Out_Of_Memory}
-    local:=os.base(clean)=="store" && os.base(os.dir(clean))==".mirai"
-    if local {trimmed=clean}
-    layout_open(trimmed,local) or_return
+    layout_open(trimmed) or_return
     cloned,clone_error:=make([]u8,len(trimmed),allocator)
     if clone_error!=nil {return {},.Out_Of_Memory}
     copy(cloned,trimmed)
@@ -178,9 +171,7 @@ close :: proc(s:^Store) {
     s^={}
 }
 
-// The store of the machine, one for Mirai and the kai of its own, whose device
-// key stays there across pack layout changes: $KAI_HOME/store when it is set,
-// otherwise ~/.kai/store. "" when the system says no folder.
+// $KAI_HOME/store or ~/.kai/store, empty if no home is available.
 @(private)
 machine_folder :: proc() -> string {
     if set,_:=os.lookup_env(HOME_ENV,context.temp_allocator);set!="" {return folder_join(set,"/store")}
@@ -199,52 +190,15 @@ folder_join :: proc(folder,rest:string) -> string {
     return e==nil?path:""
 }
 
-// Only the automatic machine store may select a separate pack tree. Explicit
-// roots still go through open's strict layout check.
 default_root :: proc(allocator:=context.allocator) -> string {
-    return default_root_at(machine_folder(),allocator)
-}
-
-@(private)
-default_root_at :: proc(folder:string,allocator:=context.temp_allocator) -> string {
-    if folder=="" {return ""}
-    _,e:=layout_check(folder)
-    if e==.Unsupported_Layout {
-        path,err:=strings.concatenate({folder,LAYOUT_FOLDER},allocator)
-        return err==nil?path:""
-    }
-    path,err:=strings.clone(folder,allocator)
+    path,err:=strings.clone(machine_folder(),allocator)
     return err==nil?path:""
 }
 
-// Non-pack machine files belong to the shared folder only for its own versioned root.
-machine_root :: proc(s:^Store) -> string {
-    if strings.has_suffix(s.root,LAYOUT_FOLDER) {
-        parent:=strings.trim_suffix(s.root,LAYOUT_FOLDER)
-        if parent!="" && parent==machine_folder() {return parent}
-    }
-    return s.root
-}
-
-// Project-local caches can be rebuilt. Keep the old tree beside the new cache under
-// a unique name, and hold an initialization lock outside the tree while it moves.
 @(private)
-layout_open :: proc(root:string,local:bool) -> Error {
+layout_open :: proc(root:string) -> Error {
     buffer:[PATH_BYTES]u8
-    guard:^os.File
-    defer if guard!=nil {os.close(guard)}
-    if local {
-        parent:=os.dir(root)
-        folder_make(parent) or_return
-        path:=join(&buffer,parent,"store.open.lock") or_return
-        file,err:=file_open(path,{.Read,.Write,.Create})
-        if err!=nil {return os_error(err)}
-        guard=file
-        locked:=file_lock(guard,.Exclusive,true) or_return
-        if !locked {return .Io}
-    }
-    // The folder of the machine's store is its user's alone when it is made here.
-    if folder:=machine_folder();folder!="" && (root==folder || strings.trim_suffix(root,LAYOUT_FOLDER)==folder) {
+    if folder:=machine_folder();root==folder {
         home:=strings.trim_suffix(folder,"/store")
         if !os.exists(home) {
             folder_make(os.dir(home)) or_return
@@ -252,15 +206,7 @@ layout_open :: proc(root:string,local:bool) -> Error {
         }
     }
     folder_make(root) or_return
-    fresh,error:=layout_check(root)
-    if error==.Unsupported_Layout && local {
-        archived:string
-        archived=layout_archive(root) or_return
-        fmt.eprintfln("kai: resetting incompatible local store %s (previous store at %s)",root,archived)
-        folder_make(root) or_return
-        fresh,error=true,.None
-    }
-    if error!=.None {return error}
+    fresh:=layout_check(root) or_return
     for folder in ([?]string{"packs","index","leases","tmp"}) {
         folder_make(join(&buffer,root,folder) or_return) or_return
     }
@@ -269,21 +215,6 @@ layout_open :: proc(root:string,local:bool) -> Error {
         file_write(nil,root,path,{transmute([]u8)string(LAYOUT)}) or_return
     }
     return .None
-}
-
-@(private)
-layout_archive :: proc(root:string) -> (path:string,error:Error) {
-    info,stat:=os.lstat(root,context.temp_allocator)
-    if stat!=nil {return "",os_error(stat)}
-    if info.type!=.Directory {return "",.Unsupported_Layout}
-    folder,created:=os.make_directory_temp(os.dir(root),"store.incompatible-*",context.temp_allocator)
-    if created!=nil {return "",os_error(created)}
-    path=fmt.tprintf("%s/store",folder)
-    if moved:=os.rename(root,path);moved!=nil {
-        _=os.remove(folder)
-        return "",os_error(moved)
-    }
-    return path,.None
 }
 
 // A root holds LAYOUT; one that holds the lowercase layout file of the store

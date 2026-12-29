@@ -16,7 +16,7 @@ import "core:time"
 // index/<generation>.idx: Idx_Head, [packs]Idx_Pack, fanout [65536]u32 by the
 // first two bytes, sorted [chunks]Hash, [chunks]Location, [refs]Idx_Ref sorted
 // by namespace and name, names, and the xxh3 of all before it.
-@(private) IDX_MAGIC :: "MIRIDX03"
+@(private) IDX_MAGIC :: "KAIIDX01"
 @(private) FANOUT :: 65536
 
 @(private)

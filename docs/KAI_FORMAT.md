@@ -17,7 +17,7 @@ What Kai v1.0 writes, and what every later version owes to it. The
   old records stay as they are, and the reader is what grows.
 - **Reading is one way.** An older Kai refuses a record or a layout newer than itself. It never
   guesses, and never writes over what it does not read.
-- **Formats before v1.0 are not covered**: other versions of a kind and layouts other than 7 are
+- **Formats before v1.0 are not covered**: other versions of a kind and layouts other than 1 are
   refused.
 - `kai/format_v1_test.odin` and `store/format_v1_test.odin` hold v1.0 as literal bytes, with their
   addresses and a signature. When one fails, the change broke the contract: fix the change, not
@@ -37,28 +37,34 @@ What Kai v1.0 writes, and what every later version owes to it. The
 Today there is one version of each, so the readers compare for equality; the first change adds the
 choice.
 
-## Store layout 7
+## Store layout 1
 
 Integers are little endian and structures have no padding. The root's file `LAYOUT` holds
-`mirai store 7` and a line feed.
+`kai store 1` and a line feed. Kai refuses any other layout without moving the store.
+
+The default store is `$KAI_HOME/store` or `~/.kai/store`. The device seed lives beside the
+store in `$KAI_HOME/identity` or `~/.kai/identity`. A different store root keeps its own
+`identity` file inside that root.
 
 - **Address:** BLAKE3, 32 bytes, of the uncompressed bytes of a chunk. An object's is that of its
   root node.
 - **Cuts:** FastCDC 2020, normalized level 1, over chunks of 32 KiB at least, 64 KiB as the target
-  and 256 KiB at most. The gear table is splitmix64 from the seed `0x6d69726169`; the masks are
+  and 256 KiB at most. The gear table is splitmix64 from the seed `0x6b6169`; the masks are
   `0x924924a492490000` before the target and `0x9124489224890000` after it.
-- **Node** (24 bytes): `MNOD`, version 2, level, 2 zero bytes, entries `u32`, groups `u16`, meta
+- **Node** (24 bytes): `KNOD`, version 1, level, 2 zero bytes, entries `u32`, groups `u16`, meta
   bytes `u16`, total `u64`. Then its entries (address, size `u64`) and, in the root, its groups (32
   bytes each) and its meta.
-- **Pack:** `packs/<writer hex>-<number hex>.pack`. A head (`MIRPACK3`, writer, time made), frames,
+- **Pack:** `packs/<writer hex>-<number hex>.pack`. A head (`KAIPACK1`, writer, time made), frames,
   and once sealed a trailer and a footer.
 - **Frame:** a head of 48 bytes (kind, codec, log2 of the alignment, a zero, stored `u32`, raw
   `u32`, address, CRC-32 of the 44 bytes before it), then its data, aligned. Kinds: 1 chunk, 2 ref,
   3 touch, 4 tombstone, 5 commit. Codecs: 0 as it is, 7 MDC4. Only what a commit frame closes is
   read.
 - **Trailer:** the addresses in order, their locations (30 bytes each), 256 counts by first byte,
-  the other frames, and a footer of 48 bytes that ends in `MIRSEAL3`.
+  the other frames, and a footer of 48 bytes that ends in `KAISEAL1`.
 - **Index:** `index/` holds the generation a sweep last folded the sealed packs into.
+  Its header starts with `KAIIDX01`.
+- **Lease:** each file in `leases/` starts with `kai lease 1` and a line feed.
 
 No address covers how MDC4 packs a chunk, so its encoder may change. Its decoder reads every frame
 ever written.
@@ -261,7 +267,7 @@ meets a record of an unknown kind or version stops and reclaims nothing, since w
 names is unknown. A Told record tracks overlay
 synchronization, rules and conflicts. The tracked `.kaiprivate` patterns themselves are public.
 
-## Wire · kai/31
+## Wire · kai/32
 
 The [UDP transport](../transport/README.md) authenticates the device with an
 Ed25519 identity claim bound to its transport key and the exact protocol string.
@@ -374,7 +380,9 @@ Each session has an independent 32-byte secret, principal ID, creation time,
 expiry and approver. The approver records the source and the SHA-256 of the device
 key or credential ID, or the Google digest for a Google session. Verify the user and that credential
 on each authenticated request and SSE tick. Revoking the credential invalidates its
-sessions. Recovery invalidates every session for the user. Restart discards all ephemeral state.
+sessions. Recovery invalidates every session for the user. Sessions survive restarts.
+The session map and its atomic `web-sessions` snapshot (`KAIWEB02`) use SHA-256 of the
+32 raw cookie bytes as the key. The server discards older snapshots and ephemeral tokens.
 
 An HTTPS `--http-public` origin sets and accepts only `__Host-kai_session`
 and `__Host-kai_oauth`. Ignore unprefixed cookies even if no prefixed cookie

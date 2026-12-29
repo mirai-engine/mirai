@@ -8,12 +8,10 @@ import "core:time"
 import "kai:std/base"
 import "kai:store"
 
-// What a machine is to Kai, in its store: the device's Ed25519 seed in an
-// owner-only file at the root of the store, made the first time it is asked,
-// and under MACHINE_NAMESPACE refs that nothing sends anywhere: its profile
-// (the person's and the machine's names) and what kai/remote keeps there.
+// The device seed is owner-only. Local refs under MACHINE_NAMESPACE hold the
+// profile and the state kept by kai/remote.
 
-IDENTITY_FILE :: "kai-identity" // the seed of this device's signing key
+IDENTITY_FILE :: "identity" // the seed of this device's signing key
 MACHINE_NAMESPACE :: "kai-machine"
 PROFILE_NAME :: "profile"
 NOTE_TEXTS_MAX :: 16
@@ -32,9 +30,7 @@ default_server :: proc(allocator:=context.temp_allocator) -> string {
     return e==nil?copied:""
 }
 
-// The store of the machine, where a command names none with --store: the one
-// Mirai and the kai of its own share (store.default_root). "": the system says
-// no home folder.
+// The default store when no --store is given.
 store_root :: proc(allocator:=context.allocator) -> string {return store.default_root(allocator)}
 
 // A few short texts this machine keeps for itself under a MACHINE_NAMESPACE
@@ -68,8 +64,6 @@ note_get :: proc(s:^store.Store,name:string,out:^[dynamic]string) -> Error {
     return .None
 }
 
-// The identity of this machine: the seed kept in the root of the store, made
-// the first time.
 machine_identity :: proc(s:^store.Store) -> (identity:Identity,error:Error) {
     seed:[32]u8
     defer crypto.zero_explicit(&seed,32)
@@ -79,9 +73,23 @@ machine_identity :: proc(s:^store.Store) -> (identity:Identity,error:Error) {
     return identity,.None
 }
 
-// Device files stay at the machine root even when the pack layout changes.
+// The default store keeps device files beside the store.
+// Other roots keep their own secrets inside the store.
 machine_secret :: proc(s:^store.Store,name:string,out:[]u8) -> Error {
-    return secret_file(strings.concatenate({store.machine_root(s),"/",name},context.temp_allocator),out)
+    root:=s.root
+    normalized :: proc(path:string) -> string {
+        clean,_:=strings.replace_all(path,"\\","/",context.temp_allocator)
+        return strings.trim_right(clean,"/")
+    }
+    if def:=normalized(store.default_root(context.temp_allocator));def!="" && normalized(root)==def {
+        root=strings.trim_suffix(def,"/store")
+        if !os.exists(root) {
+            if e:=os.make_directory_all(root,{.Read_User,.Write_User,.Execute_User});e!=nil {return .Io}
+        }
+    }
+    path,e:=strings.concatenate({root,"/",name},context.temp_allocator)
+    if e!=nil {return .Out_Of_Memory}
+    return secret_file(path,out)
 }
 
 // The secret bytes of file, as many as out holds, random and owner-only the

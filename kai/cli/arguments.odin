@@ -56,7 +56,7 @@ USAGE_SETUP ::
     "kai clone [<owner>/]<repo> [folder] [--only path,...] [--token T] | " +
     "kai only <path...>|--all|--drop-unused | " +
     "kai signup --handle H [--name person] [--device machine] [--operator hex] [--server host:port#key] | " +
-    "kai login [--web [--json]] [--device machine] [--server host:port#key] | " +
+    "kai login [--no-browser] [--web [--json]] [--device machine] [--server host:port#key] | " +
     "kai approve <code> | " +
     "kai join <code|url> [--server host:port#key] [--handle H] [--name person] [--device machine] | " +
     "kai whoami [<name> <device>] | " +
@@ -82,10 +82,10 @@ USAGE_ADMIN ::
     "kai serve [options] [--store S]"
 
 @(private)
-Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Public,Wip,Backups,Remote,Web,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
+Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Public,Wip,Backups,Remote,Web,No_Browser,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
 
 @(private)
-FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
+FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.No_Browser="--no-browser",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
 
 // What the commands take, besides --store and their positionals.
 @(private)
@@ -114,7 +114,7 @@ OPTIONS :: [?][2]string{
     {"branch","--project --cow --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
     {"clean","--project --cache-max --remote --json"},{"push","--project -m --team --wip --public --retry --json"},{"clone","--only --token"},{"pull","--project --wip --json"},{"lock","--project --release --force"},
     {"signup","--server --operator --handle --name --device"},
-    {"login","--server --web --json --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},
+    {"login","--server --no-browser --web --json --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},
     {"access","--project --json"},{"members","--project --role --days --uses --label --json"},
     {"watch","--project --once --json"},{"artifacts","--project --platform --label --keep --keep-days --json"},
     {"team",""},{"team stats","--json"},{"team new",""},{"team list",""},{"team show",""},

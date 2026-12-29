@@ -116,6 +116,8 @@ Kai_Job :: struct {
     access:authority.Visibility,
     host:[KAI_HOST]u8,   // the server it moves with, as the views knew it when it started; "" unknown
     host_length:int,
+    server:[2*KAI_HOST]u8, // full host:port#key when the machine has one without a cached login
+    server_length:int,
     size:i64,            // bytes it is expected to move, as the team said; 0 unknown
     why:[2*KAI_TEXT]u8,  // its failure, which its thread writes before Ended
     why_length:int,
@@ -219,6 +221,7 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
 kai_job_source :: proc(s:^Session,j:^Kai_Job,params:Kai_Job_Params) {
     t:=s.kai.team
     j.host_length=copy(j.host[:],remote.server_host(t.machine.server))
+    j.server_length=copy(j.server[:],t.machine.server)
     if params.kind==.Clone {
         for r in t.view.repositories {
             if r.repo.id==params.repo {j.size=r.repo.size.? or_else 0;break}
@@ -293,6 +296,9 @@ kai_job_run :: proc(j:^Kai_Job) {
     machine:remote.Machine
     e:=remote.machine_open(&machine,j.s)
     if e==.None {
+        if machine.server=="" && j.server_length>0 {
+            machine.server=strings.clone(string(j.server[:j.server_length]),machine.allocator)
+        }
         e=kai_job_work(j,&machine)
         if e==.Unauthorized && machine.user_id=={} {j.reason=.Signed_Out}
         why:=machine.why!=""?ka.said(machine.why):ka.workspace_why(j.project!=nil?&j.project.workspace:nil,e)

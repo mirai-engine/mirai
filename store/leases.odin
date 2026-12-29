@@ -7,7 +7,7 @@ import "core:os"
 LEASE_MAX_HASHES :: 1<<20 // an editor with a large map open holds tens of thousands
 
 @(private)
-LEASE_MAGIC :: "mirai lease 4\n"
+LEASE_MAGIC :: "kai lease 1\n"
 
 // A lease keeps what it names, at every level, from a sweep while the process
 // that opened it runs: leases/<id> holds its addresses, and its holder keeps

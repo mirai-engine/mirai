@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#8b5cf6"><title>Kai — Control de versiones para juegos y equipos</title><meta name="description" content="Versioná código y arte en un mismo repositorio. Ramas CoW, file locks, archivos privados y proposals."><meta property="og:type" content="website"><meta property="og:site_name" content="Kai"><meta property="og:title" content="Kai — Control de versiones para juegos y equipos"><meta property="og:description" content="Versioná código y arte en un mismo repositorio. Ramas CoW, file locks, archivos privados y proposals."><meta property="og:url" content="https://kai.mirai.net.ar/"><meta property="og:image" content="https://mirai.net.ar/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Kai — Control de versiones para juegos y equipos"><meta name="twitter:description" content="Versioná código y arte en un mismo repositorio."><meta name="twitter:image" content="https://mirai.net.ar/og.png">
+<html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#8b5cf6"><title>Kai — Control de versiones para juegos y equipos</title><meta name="description" content="Versioná código y arte en un mismo repositorio. Ramas CoW, file locks, archivos privados y proposals."><meta property="og:type" content="website"><meta property="og:site_name" content="Kai"><meta property="og:title" content="Kai — Control de versiones para juegos y equipos"><meta property="og:description" content="Versioná código y arte en un mismo repositorio. Ramas CoW, file locks, archivos privados y proposals."><meta name="twitter:card" content="summary"><meta name="twitter:title" content="Kai — Control de versiones para juegos y equipos"><meta name="twitter:description" content="Versioná código y arte en un mismo repositorio.">
 <style>
 *{box-sizing:border-box}
 body{
@@ -35,9 +35,8 @@ code,.nowrap,time{white-space:nowrap}.chip,.num{display:inline-flex;align-items:
 h1,h2,h3,p,pre{margin:0}h1,h2,h3,b,strong{font-weight:600}h1{font-size:23px;line-height:1.32;letter-spacing:-.55px}h1 span{font-weight:400;color:var(--mut)}h2{font-size:16px;letter-spacing:-.25px}h3{font-size:14px;letter-spacing:-.1px}
 header{background:radial-gradient(ellipse at 15% 0,var(--aura),transparent 56%),var(--top);border-bottom:1px solid var(--border)}.wrap,main{width:min(1280px,calc(100% - 88px));margin:auto}main{padding:26px 0 50px}
 .global{min-height:64px;gap:12px;flex-wrap:nowrap}.mark{font-weight:730;font-size:21px;letter-spacing:-.8px;gap:7px}.mark svg{width:27px;color:var(--accent)}
-.mirai{font-size:13px;font-weight:550;color:var(--sub);white-space:nowrap}.mirai:hover{color:var(--accent);text-decoration:none}
 .account{padding:4px 11px 4px 5px;background:var(--paper);border:1px solid var(--border);border-radius:24px}.account:hover{border-color:var(--edge)}
-.global>.icon{padding:8px;color:var(--sub)}.divider{width:1px;height:20px;background:var(--border);margin:0 4px}.repo{font-size:14px;padding:5px 4px;gap:10px}.slash{color:var(--mut);font-weight:400}
+.global>.icon{padding:8px;color:var(--sub)}.repo{font-size:14px;padding:5px 4px;gap:10px}.slash{color:var(--mut);font-weight:400}
 .quick{justify-content:start;color:var(--mut);width:260px;padding:5px 9px;background:var(--field);border:1px solid var(--border);font-weight:400}.kbd{font-size:11px;margin-left:auto;border:1px solid var(--border);padding:0 5px;border-radius:4px}.global>.icon .i{width:18px;height:18px}
 .nav,.tabs{gap:24px}.nav button,.tabs button{border-radius:0;color:var(--sub);font-size:14px;padding:11px 3px 13px;position:relative;flex:none;background:none}.nav button.on,.tabs button.on,.nav button:hover,.tabs button:hover{color:var(--text)}.nav button.on:after,.tabs button.on:after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:2px;border-radius:2px;background:var(--accent)}.on>.i{color:var(--accent)}
 .pop{position:relative}.menu,dialog{background:var(--paper);color:var(--text);border:1px solid var(--border);border-radius:10px;box-shadow:0 12px 50px #0003;padding:6px;animation:enter .14s ease-out}.menu{position:absolute;top:calc(100% + 6px);left:0;z-index:5;min-width:168px}.menu>button{justify-content:start;width:100%;padding:8px 10px}.menu .on{background:var(--hover)}.menu>button .end{padding-left:10px}.menu.rightside{left:auto;right:0}.menu>.row{padding:5px;flex-wrap:nowrap}
@@ -69,9 +68,9 @@ textarea{display:block;width:100%;resize:vertical;min-height:74px;padding:10px 1
 @media(max-width:980px){
 .wrap,main{width:calc(100% - 40px)}main{padding-top:20px}.grid{grid-template-columns:1fr;gap:24px}.grid>aside{display:grid;grid-template-columns:1fr 1fr;gap:0 26px;border-top:1px solid var(--border)}aside>section:first-child{padding-top:18px}.grid>aside>section:nth-child(2){border:0}.grid>aside>section:last-child:nth-child(odd){grid-column:1/-1}.nav{gap:18px}.global{gap:8px}.quick{width:190px}.latest{padding:11px 13px}.latest .msg{flex-basis:260px}.prow{grid-template-columns:20px minmax(0,1fr);gap:9px 12px;padding:14px}.statusrow{display:flex;grid-column:2;gap:22px;flex-wrap:wrap}.heading h1{font-size:21px}.diffgrid{grid-template-columns:181px minmax(0,1fr);gap:12px}.access td,.access th,.locked td,.locked th{padding-inline:8px}.locked td{font-size:12px}.locked td>.row{gap:4px}.locked time{display:block}.locked .av{display:none}.locked td:first-child{max-width:185px}.access form{gap:8px}.access .bar{padding:12px}.access form .grow{min-width:105px}.access form input,.access form select,.access form .primary{padding-inline:7px}.access .invite td,.access .invite th{padding-inline:6px}.invite .actions .icon{padding:3px}.invite time{white-space:normal}.entry{gap:9px}.entry .grow{flex-basis:310px}.entry .stats{margin-left:auto}.entry .stats small{display:block}.seg button{padding-inline:8px}.compare td,.compare th{padding:9px 10px}.line{grid-template-columns:23px 23px 9px minmax(0,1fr) 14px;gap:5px;padding-inline:6px}.nav button{font-size:13px}}
 @media(max-width:800px){
-.global .divider{margin:0}.global .quick{width:auto}.quick .qlabel,.quick .kbd{display:none}.nav{justify-content:space-between;gap:6px}.nav button{gap:6px}.files td:first-child button{font-size:13px}.latest .msg{flex-basis:350px}.latest time{margin-left:auto}.latest .histlink{margin-left:6px}.access .invite .actions button{font-size:12px}.access form button{font-size:12px}.toolbar{gap:8px}.entry .msg{font-size:13px}.entry .grow{flex-basis:270px}.entry .stats{font-size:11px}.entry .stats code{font-size:11px}.locks .device{display:block;margin-left:0}.locks .sep{display:none}.mini .grow{flex-basis:235px}}
+.global .quick{width:auto}.quick .qlabel,.quick .kbd{display:none}.nav{justify-content:space-between;gap:6px}.nav button{gap:6px}.files td:first-child button{font-size:13px}.latest .msg{flex-basis:350px}.latest time{margin-left:auto}.latest .histlink{margin-left:6px}.access .invite .actions button{font-size:12px}.access form button{font-size:12px}.toolbar{gap:8px}.entry .msg{font-size:13px}.entry .grow{flex-basis:270px}.entry .stats{font-size:11px}.entry .stats code{font-size:11px}.locks .device{display:block;margin-left:0}.locks .sep{display:none}.mini .grow{flex-basis:235px}}
 @media(max-width:680px){
-.wrap,main{width:calc(100% - 28px)}.global{gap:4px;height:55px}.mark{font-size:17px}.mark svg{width:18px}.global .badge{font-size:0;gap:0;padding:3px;border:none}.global .divider,.userlabel,.nav .i,.tabs .i{display:none}.global .repo{font-size:13px;gap:5px}.global .quick{padding:4px;background:none;border:none}.global .av{height:24px;width:24px;font-size:10px}.nav,.tabs{gap:6px;justify-content:space-between;overflow-x:auto}.nav button,.tabs button{gap:3px;font-size:12px;padding:9px 0 10px}.nav button.on:after,.tabs button.on:after{bottom:0}.num{font-size:10px;padding:0 4px;min-width:14px}.grid>aside,.diffgrid{display:block}.grid>aside>section:nth-child(2){border-top:1px solid var(--border)}.latest .msg{flex-basis:55%}.latest time{margin:0}.latest .histlink{margin-left:auto}.files thead,.responsive thead{display:none}.files tr,.responsive tr{display:grid;grid-template-columns:1fr auto;align-items:center;padding:9px 11px;gap:4px 8px;border-bottom:1px solid var(--line)}.files tr:last-child,.responsive tr:last-child{border-bottom:0}.files td,.responsive td{height:auto;border:none;padding:0!important;font-size:12px}.files td:nth-child(2){grid-row:2;grid-column:1}.files td:nth-child(4){grid-row:2;grid-column:2}.files td:first-child{font-weight:500}.responsive td:last-child{grid-column:2;grid-row:1}.responsive td:nth-child(3){grid-column:1}.responsive td:nth-child(4){grid-column:2;grid-row:2;text-align:right}.responsive td:nth-child(5):not(:last-child){grid-column:1/-1}.locked time{display:inline}.locked td:first-child{max-width:none}.locks .device,.locks .sep{display:inline}.access .invite td:nth-child(4):before{content:'Creada '}.access .invite td:nth-child(5):before{content:'Vence '}.access .invite td:nth-child(3):before{content:'Usos '}.access .invite td:nth-child(2){grid-column:1;grid-row:2}.access .invite td:nth-child(4){grid-row:3}.access .invite td:nth-child(5){grid-row:4;grid-column:2;text-align:right}.statusrow{gap:5px 14px}.statusrow>span{font-size:12px}.prow{padding:12px;gap:9px}.prow .plain{font-size:14px}.diffnav{position:static;margin-bottom:12px}.diffnav button{width:auto;display:inline-flex}.entry{padding:12px}.entry .grow{flex-basis:100%}.entry .stats{margin:0}.entry .hash{margin-left:auto}.entry .stats small{display:inline}.day{padding-left:21px}.heading{gap:5px}.heading h1{font-size:19px;flex:1}.heading .badge{font-size:11px}.compare td,.compare th{font-size:12px;padding:8px 5px}.compare code{font-size:11px}.compare .av{display:none}.compare time{white-space:normal}.compare .btn,.compare .primary{padding:4px 6px}.seg button{padding:4px 6px;font-size:12px}.line,.line code{font-size:11px}.menu.rightside{max-width:310px}.menu.rightside code{white-space:normal}.toolbar .crumb{order:3;flex-basis:100%}.access form label{flex:1}.access form .grow{min-width:125px}.access form label>select{width:100%}.comment,.padded{padding:12px}.event{padding-left:37px}.event time{margin-left:0}.mini .grow{flex-basis:60%}.global .menu{left:-40px}.tabs{margin-top:13px}.access .actions .red{padding-inline:3px}.hero-stat{flex-basis:100%}}
+.wrap,main{width:calc(100% - 28px)}.global{gap:4px;height:55px}.mark{font-size:17px}.mark svg{width:18px}.global .badge{font-size:0;gap:0;padding:3px;border:none}.userlabel,.nav .i,.tabs .i{display:none}.global .repo{font-size:13px;gap:5px}.global .quick{padding:4px;background:none;border:none}.global .av{height:24px;width:24px;font-size:10px}.nav,.tabs{gap:6px;justify-content:space-between;overflow-x:auto}.nav button,.tabs button{gap:3px;font-size:12px;padding:9px 0 10px}.nav button.on:after,.tabs button.on:after{bottom:0}.num{font-size:10px;padding:0 4px;min-width:14px}.grid>aside,.diffgrid{display:block}.grid>aside>section:nth-child(2){border-top:1px solid var(--border)}.latest .msg{flex-basis:55%}.latest time{margin:0}.latest .histlink{margin-left:auto}.files thead,.responsive thead{display:none}.files tr,.responsive tr{display:grid;grid-template-columns:1fr auto;align-items:center;padding:9px 11px;gap:4px 8px;border-bottom:1px solid var(--line)}.files tr:last-child,.responsive tr:last-child{border-bottom:0}.files td,.responsive td{height:auto;border:none;padding:0!important;font-size:12px}.files td:nth-child(2){grid-row:2;grid-column:1}.files td:nth-child(4){grid-row:2;grid-column:2}.files td:first-child{font-weight:500}.responsive td:last-child{grid-column:2;grid-row:1}.responsive td:nth-child(3){grid-column:1}.responsive td:nth-child(4){grid-column:2;grid-row:2;text-align:right}.responsive td:nth-child(5):not(:last-child){grid-column:1/-1}.locked time{display:inline}.locked td:first-child{max-width:none}.locks .device,.locks .sep{display:inline}.access .invite td:nth-child(4):before{content:'Creada '}.access .invite td:nth-child(5):before{content:'Vence '}.access .invite td:nth-child(3):before{content:'Usos '}.access .invite td:nth-child(2){grid-column:1;grid-row:2}.access .invite td:nth-child(4){grid-row:3}.access .invite td:nth-child(5){grid-row:4;grid-column:2;text-align:right}.statusrow{gap:5px 14px}.statusrow>span{font-size:12px}.prow{padding:12px;gap:9px}.prow .plain{font-size:14px}.diffnav{position:static;margin-bottom:12px}.diffnav button{width:auto;display:inline-flex}.entry{padding:12px}.entry .grow{flex-basis:100%}.entry .stats{margin:0}.entry .hash{margin-left:auto}.entry .stats small{display:inline}.day{padding-left:21px}.heading{gap:5px}.heading h1{font-size:19px;flex:1}.heading .badge{font-size:11px}.compare td,.compare th{font-size:12px;padding:8px 5px}.compare code{font-size:11px}.compare .av{display:none}.compare time{white-space:normal}.compare .btn,.compare .primary{padding:4px 6px}.seg button{padding:4px 6px;font-size:12px}.line,.line code{font-size:11px}.menu.rightside{max-width:310px}.menu.rightside code{white-space:normal}.toolbar .crumb{order:3;flex-basis:100%}.access form label{flex:1}.access form .grow{min-width:125px}.access form label>select{width:100%}.comment,.padded{padding:12px}.event{padding-left:37px}.event time{margin-left:0}.mini .grow{flex-basis:60%}.global .menu{left:-40px}.tabs{margin-top:13px}.access .actions .red{padding-inline:3px}.hero-stat{flex-basis:100%}}
 @media(max-width:410px){.mark{font-size:17px;gap:5px}.nav,.tabs{gap:4px}.nav button,.tabs button{font-size:11px}.heading .badge{margin-left:24px}.latest .histlink{margin-left:0}.latest time{font-size:11px}.compare td,.compare th{padding:7px 4px}.compare .row{gap:4px}.compare td:first-child{width:21%}.diffnav button{padding:5px}.access .invite td:nth-child(5){grid-column:1/-1}.access .invite td:nth-child(4){grid-column:1/-1;grid-row:4;text-align:left}.access .invite td:nth-child(5){grid-row:5;text-align:left}.access .invite td:last-child{grid-row:2}.access .invite td:first-child{grid-column:1/-1}}
 @media(hover:none){.line svg{opacity:1}}
 time{font-variant-numeric:tabular-nums}.invite time,.locked time,.files time,.latest time,.entry time{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}.meta .blue>.i{color:var(--accent)}.chip{gap:4px}.chip .i{height:13px;width:13px}.files td:first-child{font-weight:500}.files td:nth-child(2) button{line-height:1.45}.locked time+time:before{content:' · '}.menu button>.end{display:inline-flex}.diffnav button span{display:block;min-width:0;overflow-wrap:normal}.entry .stats{min-width:148px}.entry .hash{min-width:78px}.review .meta .av{color:#263550}.review .meta .av.ana{color:#302958}.quick .kbd{font-variant-numeric:tabular-nums}.review .meta .av.leo{color:#542e19}
@@ -135,7 +134,7 @@ input::placeholder,textarea::placeholder{color:var(--mut)}
 .welcome-actions{display:grid;gap:12px;min-width:0}.welcome-actions>.link{justify-self:center;min-height:32px;color:var(--accent)}
 .welcome-actions .clone{display:grid;gap:7px;padding:12px 16px;color:var(--sub)}.welcome-actions code{display:flex;gap:8px;flex-wrap:wrap}.welcome-actions code small{margin-left:auto;font-family:system-ui,sans-serif}.welcome-actions b{color:var(--accent)}
 @media(max-width:980px){
-  .welcome .panel{padding:34px;gap:24px}.global:has(.repo) .mirai,.global:has(.repo) .mark+.divider{display:none}
+  .welcome .panel{padding:34px;gap:24px}
 }
 @media(max-width:800px){
   .welcome{max-width:460px;padding-top:clamp(30px,10vh,86px)}.welcome .panel{grid-template-columns:minmax(0,1fr);gap:30px}
@@ -143,7 +142,7 @@ input::placeholder,textarea::placeholder{color:var(--mut)}
 }
 @media(max-width:680px){
   .global{min-height:58px;height:auto;gap:7px}.global .mark svg{width:23px}.mast{gap:5px}
-  .global .mirai{font-size:12px}.global .account{padding:4px}.global>.icon{padding:7px}.mast button,.mast .primary{padding-inline:8px;font-size:12px}
+  .global .account{padding:4px}.global>.icon{padding:7px}.mast button,.mast .primary{padding-inline:8px;font-size:12px}
   .global:has(.repo){flex-wrap:wrap;padding-block:10px}.global .repo{order:3;max-width:calc(100% - 40px);flex:auto;justify-content:start}.global .badge{order:4}
   .global .mark{font-size:18px;gap:5px}.global .userlabel{display:inline;max-width:88px;font-size:12px}.account:has(.userlabel){padding-right:9px}
   .welcome .panel{padding:28px 20px}.welcome h1{font-size:clamp(22px,6.65vw,30px)}
@@ -158,12 +157,11 @@ input::placeholder,textarea::placeholder{color:var(--mut)}
   .solutions td{border:none;padding:0}.solutions td:first-child{width:100%}.solutions td:last-child{margin-left:auto}
 }
 @media(max-width:480px){
-  .global{gap:5px}.global .mirai{margin-left:3px}.global .mark+.divider{display:none}
+  .global{gap:5px}
   .global .userlabel{max-width:clamp(44px,100vw - 364px,88px)}
-  .global:has(.account) .mirai{display:none}
 }
 @media(max-width:379px){
-  .global .mirai,.global .userlabel{display:none}.global .account:has(.userlabel){padding:4px}
+  .global .userlabel{display:none}.global .account:has(.userlabel){padding:4px}
   .global>.icon{padding:5px}.welcome .panel{padding-inline:15px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -178,8 +176,7 @@ const i=k=>'<svg aria-hidden="true" class="i" viewBox="0 0 24 24" fill="none" st
 Object.assign(paths,{proposal:'M6 8v8 M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M21 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M18 16V9q0-4-4-4h-2m3-3-3 3 3 3',commit:'M2 12h5m10 0h5 M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',chat:'M4 4h16v13H9l-5 4z',back:'M15 5l-7 7 7 7',folder:'M2 5h8l2 2h10v13H2z',link:'M10 14l4-4 M9 7l2-2a5 5 0 0 1 7 7l-2 2 M15 17l-2 2a5 5 0 0 1-7-7l2-2',x:'M6 6l12 12M18 6L6 18',agent:'M4 7h16v12H4zM12 3v4M9 11v3m6-3v3M1 11v4m22-4v4',issue:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0'})
 Object.assign(paths,{search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0 M16 16l5 5',file:'M14 3H5v18h14V8z M14 3v6h5 M9 12l-2 2 2 2 M14 12l2 2-2 2',clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',db:'M3 6c0-5 18-5 18 0S3 11 3 6v12c0 5 18 5 18 0V6 M3 12c0 5 18 5 18 0',check:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7 12l3 3 7-7',merge:'M6 8v8 M6 8c0 7 12 2 12 8 M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M21 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0',tag:'M3 3h9l10 10-9 9L3 12zM8 8h.1',plus:'M5 12h14 M12 5v14',arrow:'M3 12h18 M15 6l6 6-6 6',person:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2a8 6 0 0 1 16 0v2',history:'M3 11a9 9 0 1 1 2 7M3 5v6h6 M12 7v5l3 2',terminal:'M4 5l7 7-7 7 M13 19h7',book:'M3 5q5-2 9 1 4-3 9-1v15q-5-2-9 0-4-2-9 0z M12 6v14'})
 Object.assign(paths,{
-  fingerprint:'M4 6a11 11 0 0 1 16 0M2.5 12a9.5 9.5 0 0 1 19 0m-19 3v1m19-1v2M5 19c1-2 1-4 1-7a6 6 0 1 1 12 0c0 3 0 5 1 7M8 21c1-3 1.5-6 1.5-9a2.5 2.5 0 0 1 5 0c0 4 .5 7 1.5 9M12 13c0 3 0 6-1 9',
-  external:'M6 18 18 6M7 6h11v11'
+  fingerprint:'M4 6a11 11 0 0 1 16 0M2.5 12a9.5 9.5 0 0 1 19 0m-19 3v1m19-1v2M5 19c1-2 1-4 1-7a6 6 0 1 1 12 0c0 3 0 5 1 7M8 21c1-3 1.5-6 1.5-9a2.5 2.5 0 0 1 5 0c0 4 .5 7 1.5 9M12 13c0 3 0 6-1 9'
 })
 const table=(headers,rows,cls='')=>`<table class="${cls}"><thead><tr>${headers.map(h=>'<th>'+h+'</th>').join('')}</tr></thead><tbody>${rows.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')}</tbody></table>`
 const visibility=pub=>'<span class="badge" title="'+(pub?'Público':'Privado')+'">'+i(pub?'world':'lock')+(pub?'Público':'Privado')+'</span>'
@@ -379,7 +376,11 @@ async function securityAction(run){
   try{return await run()}catch(error){
     if(error.status!==403||error.message!=='reauth_required')throw error
     if(!user?.passkeys.length){
-      if(me.google_enabled&&me.google_linked)throw Error('Para continuar, cerrá la sesión y volvé a entrar con Google.')
+      if(me.google_enabled&&me.google_linked){
+        if(!confirm('Confirmá tu identidad con Google para @'+user.handle+' y continuar.'))throw Error('Operación cancelada.')
+        await startGoogle('login')
+        throw Error('Operación cancelada.')
+      }
       throw Error('Para continuar, volvé a entrar con kai login --web desde un dispositivo vinculado.')
     }
     if(!confirm('Confirmá tu identidad con una passkey de @'+user.handle+' para continuar.'))throw Error('Operación cancelada.')
@@ -425,7 +426,7 @@ function pairForm(){
 }
 async function approval(code){
   let content
-  if(!me.user)content='<h2>Vincular un dispositivo</h2><p>Iniciá sesión con tu cuenta para autorizarlo.</p>'+btn('passkey',i('fingerprint')+'Entrar con passkey','primary')+googleButton()
+  if(!me.user)content='<h2>Vincular un dispositivo</h2><p>Iniciá sesión con tu cuenta para autorizarlo.</p>'+btn('passkey',i('fingerprint')+'Entrar con passkey','primary')+googleButton()+btn('signup','Crear cuenta','btn')
   else{
     const intro=x=>`<h2>¿Vincular ${esc(x.label)}?</h2><p>Va a tener acceso completo a la cuenta <b>@${esc(me.user.handle)}</b>.</p>`
     try{
@@ -447,7 +448,7 @@ async function approval(code){
   return `<main class="narrow"><section class="panel padded auth">${content}</section></main>`
 }
 let closeTimer
-const closeHint='Podés cerrar esta pestaña y volver a Mirai.'
+const closeHint='Podés cerrar esta pestaña y volver a la terminal.'
 function cancelClose(){
   if(closeTimer===undefined)return
   clearTimeout(closeTimer)
@@ -472,7 +473,7 @@ async function approve(code,confirm_code){
   const status=$('#pair-status'),deadline=Date.now()+15000
   function countdown(){
     const ms=Math.max(0,deadline-Date.now())
-    status.textContent=`Podés volver a Mirai. Esta pestaña se cerrará automáticamente en ${Math.ceil(ms/1000)} s.`
+    status.textContent=`Dispositivo listo. Esta pestaña se cerrará automáticamente en ${Math.ceil(ms/1000)} s.`
     if(ms>0){
       closeTimer=setTimeout(countdown,ms%1000||1000)
       return
@@ -527,7 +528,6 @@ function header(){
   const nav=repo?`<nav class="nav">${tabs.map((key,j)=>key==='access'&&!member()?'':link({tab:key,ref},i(icons[j])+titles[j]+(counts[j]!=null?num(counts[j]):''),key===tab?'on':'')).join('')}</nav>`:''
   return `<header><div class="wrap"><div class="row global">
     ${btn('go:/','<svg viewBox="0 0 28 28" aria-hidden="true"><path fill="currentColor" d="M2 3h6v22H2zM10 14 19 3h7l-9 11 9 11h-7z"/><path fill="#8b5cf6" d="M10 14h7l9 11h-7z"/></svg>Kai','mark','Inicio de Kai')}
-    <span class="divider"></span><a class="mirai" href="https://mirai.net.ar/" title="Mirai" aria-label="Mirai">Mirai ${i('external')}</a>
     ${directory}<span class="grow"></span>
     ${repo?btn('finder',i('search')+'<span class="qlabel">Buscar en el repositorio</span><span class="kbd">⌘ K</span>','quick','Buscar archivos'):''}
     ${btn('theme',i(document.body.classList.contains('light')?'moon':'sun'),'icon','Cambiar tema')}
@@ -539,7 +539,8 @@ function header(){
 function welcome(){
   const actions=me.authenticated?
     btn('new-repo',i('plus')+'Nuevo repositorio','primary')+
-    `<div class="clone"><code><b>kai init &amp;&amp; kai push</b><small>Subir un proyecto</small></code>
+    `<div class="clone">${me.user?.devices?.some(d=>!d.revoked)?'':'<code><b>kai login</b><small>Vincular esta computadora</small></code>'}
+      <code><b>kai init &amp;&amp; kai push</b><small>Subir un proyecto</small></code>
       <code><b>kai clone equipo/juego</b><small>Clonar un repo</small></code></div>`:
     btn('passkey',i('fingerprint')+'Entrar con passkey','primary')+googleButton()+btn('signup','Crear cuenta','btn')
   return `<main class="welcome"><section class="panel">

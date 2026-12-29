@@ -81,10 +81,7 @@ push_link :: proc(p:^Project,t:^remote.Machine,options:Push_Options) -> (l:remot
         }
         return held,.None
     }
-    if t.user_id=={} {
-        t.why="this device has no account yet: kai login joins yours, or kai signup --handle <name> makes one. Then push again"
-        return {},.Unauthorized
-    }
+    if t.user_id=={} {resume(t) or_return}
     if options.public {secrets_refuse(r.s,&r.graph,t,"the push",nil,vcs.repo_working(r),vcs.repo_working(r)) or_return}
     owner:=options.team=={}?authority.user_owner(t.user_id):authority.team_owner(options.team)
     return project_join(p,t,owner,options.public?.Public:.Private)

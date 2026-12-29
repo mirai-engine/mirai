@@ -21,8 +21,8 @@ import "kai:std/base"
 // to write. A sealed pack ends in a trailer of its chunks sorted by address and
 // a Footer; a pack without one is read by scanning its frames.
 
-@(private) PACK_MAGIC :: "MIRPACK3"
-@(private) SEAL_MAGIC :: "MIRSEAL3"
+@(private) PACK_MAGIC :: "KAIPACK1"
+@(private) SEAL_MAGIC :: "KAISEAL1"
 @(private) PACK_SMALL :: 16<<20 // sealed packs under it are merged by a sweep
 @(private) STAGE_BYTES :: 1<<20 // frames gathered before one write
 @(private) ALIGN_SMALL :: 6

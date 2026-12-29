@@ -548,6 +548,7 @@ push_said :: proc(t:^remote.Machine,se:^remote.Session,e:vcs.Error) -> vcs.Error
 // Whether this device writes in the repository of l: Unauthorized, with t.why, otherwise.
 @(private)
 writer :: proc(t:^remote.Machine,l:remote.Link) -> vcs.Error {
+    if t.user_id=={} {resume(t,l.server) or_return}
     if role,_:=remote.machine_role(t,l.repo);role>=.Writer {return .None}
     // A role an admin gave since the team was read counts: it is read again before a refusal.
     se:remote.Session

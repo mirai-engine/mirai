@@ -439,7 +439,7 @@ Numbered layers; a package only imports lower layers.
   `place`, the only way to teleport) and world queries (`World_Queries`).
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
-  local project links and the wire to the server (`kai/31`, where each connection
+  local project links and the wire to the server (`kai/32`, where each connection
   is a stream of `transport`). Its formats and what later versions owe to them
   are in [KAI_FORMAT.md](KAI_FORMAT.md). `kai`, `kai/*`, `store` and `transport` are a copy of
   [mirai-engine/kai](https://github.com/mirai-engine/kai) at the commit `kai.lock` names, made by

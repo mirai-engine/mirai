@@ -5,9 +5,10 @@ Code: `kai/{machine,told,team}.odin`, `kai/authority`, `kai/remote/machine.odin`
 
 ## The machine
 
-- Each machine has one Ed25519 device key whose seed lives in the owner-only `kai-identity` at the
-  machine root (`store.machine_root`), created exclusively on first use and shared by every store
-  layout. An unreadable file is preserved and refused, never replaced.
+- Each machine has one Ed25519 device key whose seed lives in the owner-only `identity` beside the
+  default store (`~/.kai/identity` or `$KAI_HOME/identity`, or `<store>/identity` for an explicit
+  `--store`), created exclusively on first use. An unreadable file is preserved and refused, never
+  replaced.
 - `remote.Machine` caches the active account, its teams, accessible repositories, directories
   and refs. Local workspace links include the server and repository ID.
 

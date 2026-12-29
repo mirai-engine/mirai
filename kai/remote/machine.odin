@@ -41,7 +41,7 @@ Link :: struct {local,repo:kai.Repo_Id,server:string}
 machine_open :: proc(t:^Machine,s:^store.Store,allocator:=context.allocator) -> kai.Error {
     t^={store=s,allocator=allocator}
     identity,e:=kai.machine_identity(s)
-    if e!=.None {return machine_fail(t,e,"the device key at the root of the store does not read: give this user access to the store's folder")}
+    if e!=.None {return machine_fail(t,e,"cannot read the device key: check access to the identity file beside the default store or inside a custom store")}
     t.identity=identity
     texts:=make([dynamic]string,context.temp_allocator)
     if le:=kai.note_get(s,LOGIN,&texts);le==.None {

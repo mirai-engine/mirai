@@ -8,7 +8,7 @@ import "kai:transport"
 // that does not parse ends the connection. Two that speak different ones find
 // it out as they connect (PROTOCOL).
 
-PROTOCOL :: "kai/31"
+PROTOCOL :: "kai/32"
 KAI_PORT :: 7350 // UDP of a server
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20

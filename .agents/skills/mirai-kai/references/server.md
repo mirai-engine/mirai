@@ -183,7 +183,7 @@ them.
 
 ## Deployment
 
-Upgrade the hub, launcher and publishing clients together: wire `kai/31`, release manifest v4,
+Upgrade the hub, launcher and publishing clients together: wire `kai/32`, release manifest v4,
 `mirai-play/3`. Back up first. Install a signed release from Explore before reopening
 publishing. Release documents of an earlier version do not read:
 move `state/releases/` away and republish all three targets with the same game ID and publisher

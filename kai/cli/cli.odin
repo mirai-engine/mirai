@@ -192,10 +192,7 @@ fail_said :: proc(a:^Args,command:string,e:vcs.Error,why:string,w:^vcs.Workspace
 
 @(private)
 refresh_account :: proc(t:^remote.Machine) -> vcs.Error {
-    if t.user_id=={} {
-        t.why="sign in with kai login first, or make an account with kai signup --handle <name>"
-        return .Unauthorized
-    }
+    if t.user_id=={} {return client.resume(t)}
     se:remote.Session
     remote.machine_connect(t,&se) or_return
     defer remote.session_close(&se)
@@ -219,7 +216,10 @@ cmd_clone :: proc(t:^remote.Machine,a:^Args) -> int {
         if _,e:=client.token_take(t,token);e!=.None {return fail_why(a,"clone",t,e)}
     } else if t.user_id!={} {
         if e:=refresh_account(t);e!=.None {return fail_why(a,"clone",t,e)}
-    } else {t.server=vcs.default_server(t.allocator)}
+    } else if e:=client.resume(t);e!=.None {
+        t.why=""
+        t.server=vcs.default_server(t.allocator)
+    }
     owner,name,folder:="",args[0],""
     if len(args)>1 {folder=args[1]}
     if i:=strings.index_byte(name,'/');i>=0 {

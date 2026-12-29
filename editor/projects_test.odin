@@ -86,14 +86,19 @@ a_push_with_no_account_offers_to_sign_in :: proc(t:^testing.T) {
     kp:ka.Project
     if !testing.expect_value(t,ka.project_create(&kp,proj,&opened),vcs.Error.None) {return}
     ka.project_close(&kp)
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"projects-signed-out-hub") {return}
+    defer hub.server_stop(&sv)
     p:=new(Projects);defer free(p)
     p.shown=true
     k:Kai
     s:=Session{projects=p,store=opened,kai=&k}
     defer projects_cancel(&s)
     defer kai_team_close(&s)
-    kai_launcher_push(&s,proj)
+    kai_team_open(&s)
     if !testing.expect(t,s.kai.team!=nil) {return}
+    s.kai.team.machine.server=strings.clone(kai_server_text(&sv),s.kai.team.machine.allocator)
+    kai_launcher_push(&s,proj)
     j:=&s.kai.team.job
     for from:=time.tick_now();sync.atomic_load(&j.state)==.Running && time.tick_since(from)<20*time.Second; {time.sleep(time.Millisecond)}
     kai_job_poll(&s)

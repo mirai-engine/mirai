@@ -154,6 +154,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     sv.backing=folder_backing(&sv.folder)
+    web_load(sv)
     x:=&sv.options.extension
     if x.open!=nil {
         if why:=x.open(x.data,sv);why!="" {return fail(sv,why)}

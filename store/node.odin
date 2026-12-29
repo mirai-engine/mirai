@@ -42,8 +42,8 @@ Group :: struct #packed {
 
 #assert(size_of(Node)==24 && size_of(Entry)==40 && size_of(Group)==32)
 
-NODE_MAGIC :: u32('M')|u32('N')<<8|u32('O')<<16|u32('D')<<24
-NODE_VERSION :: 2
+NODE_MAGIC :: u32('K')|u32('N')<<8|u32('O')<<16|u32('D')<<24
+NODE_VERSION :: 1
 NODE_ENTRIES_MIN :: 64
 NODE_ENTRIES_TARGET :: 1024
 NODE_ENTRIES_MAX :: (CHUNK_MAX-size_of(Node))/size_of(Entry)

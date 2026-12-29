@@ -56,7 +56,7 @@ machine_store_close :: proc(s:^store.Store,engine_root:string) {
     if s.state==nil {return}
     defer store.close(s)
     if os.get_env("MIRAI_CACHE_SWEEP",context.temp_allocator)=="0" {return}
-    marker:=project.path(store.machine_root(s),SWEPT_FILE,allocator=context.temp_allocator)
+    marker:=project.path(s.root,SWEPT_FILE,allocator=context.temp_allocator)
     if info,error:=os.stat(marker,context.temp_allocator);error==nil && time.diff(info.modification_time,time.now())<SWEEP_EVERY {
         _,_=ka.cache_upkeep(s,engine_root)
         return

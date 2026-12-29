@@ -18,7 +18,9 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
     switch verb {
     case "join": return join(t,a,server)
     case "approve":
-        if t.user_id=={} {return fail_why(a,verb,t,refresh_account(t))}
+        if t.user_id=={} {
+            if e:=refresh_account(t);e!=.None {return fail_why(a,verb,t,e)}
+        }
         label,e:=remote.machine_pair_approve(t,args[0])
         if e!=.None {return fail_why(a,verb,t,e)}
         fmt.printfln("%s joined @%s.",label,t.handle)
@@ -37,12 +39,15 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
     case "whoami":
         if len(args)==2 {
             if t.user_id=={} {
+                if e:=client.resume(t);e!=.None && e!=.Unauthorized {return fail_why(a,verb,t,e)}
+            }
+            if t.user_id=={} {
                 if e:=remote.machine_profile_set(t,args[0],args[1]);e!=.None {return fail_why(a,verb,t,e)}
                 say(a,os.stdout,"This machine is %s on %s. It has no account yet: kai login joins yours.",t.name,t.device)
                 return 0
             }
             if e:=remote.machine_profile_update(t,args[0],args[1]);e!=.None {return fail_why(a,verb,t,e)}
-        } else if e:=refresh_account(t);e!=.None && e!=.Unreachable {return fail_why(a,verb,t,e)}
+        } else if e:=refresh_account(t);e!=.None && (e!=.Unreachable || t.user_id=={}) {return fail_why(a,verb,t,e)}
     }
     fmt.printfln("@%s  %s on %s  %s",t.handle,t.name,t.device,remote.server_host(t.server))
     if u,e:=remote.machine_user(t);e==.None {
@@ -78,6 +83,14 @@ signup :: proc(t:^remote.Machine,a:^Args,server:string) -> int {
     return 0
 }
 
+@(private)
+browser_url :: proc(url:string) -> bool {
+    if !strings.has_prefix(url,"https://") && !strings.has_prefix(url,"http://") {return false}
+    if strings.contains_any(url,"\"<>`\\") {return false}
+    for r in url {if r<0x21 || r>0x7e {return false}}
+    return true
+}
+
 // Joins an account that exists, saying what approves this device: on stderr
 // for web, whose token stdout holds alone. A person at a screen of this machine
 // also gets the page that approves it.
@@ -85,17 +98,25 @@ signup :: proc(t:^remote.Machine,a:^Args,server:string) -> int {
 pair :: proc(t:^remote.Machine,a:^Args,server:string) -> vcs.Error {
     Show :: struct {a:^Args,out:^os.File,open:bool}
     web:=.Web in a.flags
-    set :: proc(name:string) -> bool {return os.get_env(name,context.temp_allocator)!=""}
+    _,ssh:=os.lookup_env("SSH_CONNECTION",context.temp_allocator)
+    _,tty:=os.lookup_env("SSH_TTY",context.temp_allocator)
     show:=Show{a=a,out=web?os.stderr:os.stdout}
-    show.open=!web && os.is_tty(os.stdin) && os.is_tty(os.stderr) && !set("SSH_CONNECTION") && !set("SSH_TTY") &&
-              (ODIN_OS==.Darwin || ODIN_OS==.Linux && (set("DISPLAY") || set("WAYLAND_DISPLAY")))
+    show.open=!web && .No_Browser not_in a.flags && !ssh && !tty &&
+              os.is_tty(os.stdout) && os.is_tty(os.stdin) && os.is_tty(os.stderr)
+    when ODIN_OS==.Linux {
+        show.open&&=os.get_env("DISPLAY",context.temp_allocator)!="" ||
+                    os.get_env("WAYLAND_DISPLAY",context.temp_allocator)!=""
+    }
     return client.pair(t,server,a.device,proc(user:rawptr,x:remote.Pair_Request) {
         show:=(^Show)(user)
         fmt.fprintfln(show.out,"Code: %s (%d minutes). Approve this device from your account:",x.code,vcs.PAIR_SECONDS/60)
         if x.approve_url!="" {fmt.fprintfln(show.out,"  in a browser          %s",x.approve_url)}
         say(show.a,show.out,"  on a linked device    kai approve %s",x.code)
         say(show.a,show.out,"No account yet? Stop this and run kai signup --handle <name>.")
-        if show.open && (strings.has_prefix(x.approve_url,"https://") || strings.has_prefix(x.approve_url,"http://")) {
+        if !show.open || !browser_url(x.approve_url) {return}
+        when ODIN_OS==.Windows {
+            open_browser(x.approve_url)
+        } else {
             _,_=subprocess.detached({command={ODIN_OS==.Darwin?"/usr/bin/open":"xdg-open",x.approve_url}})
         }
     },&show)
@@ -178,8 +199,13 @@ revoke :: proc(t:^remote.Machine,a:^Args,scope:authority.Invite_Scope,list:[]aut
 cmd_sharing :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     l,e:=client.project_of(p,t)
     if e!=.None {return fail_why(a,verb,t,e)}
-    if t.server!=l.server {return fail_said(a,verb,.Unauthorized,"log in to this repository's server first")}
-    if e=refresh_account(t);e!=.None {return fail_why(a,verb,t,e)}
+    if t.user_id=={} {
+        e=client.resume(t,l.server)
+    } else {
+        if t.server!=l.server {return fail_said(a,verb,.Unauthorized,"log in to this repository's server first")}
+        e=refresh_account(t)
+    }
+    if e!=.None {return fail_why(a,verb,t,e)}
     x,re:=remote.machine_repo(t,l.repo)
     if re!=.None {return fail_why(a,verb,t,re)}
     args:=a.positionals[:]

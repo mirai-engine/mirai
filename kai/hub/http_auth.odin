@@ -2,11 +2,14 @@ package hub
 
 import "core:crypto"
 import "core:fmt"
+import "core:mem"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:time"
 import "kai:kai"
 import "kai:kai/authority"
+import "kai:std/base"
 
 // The credential of its user a session stands on, and falls with: the digest
 // is the SHA-256 of a device's key or of a passkey's id, or the Google digest.
@@ -24,6 +27,78 @@ Web_Auth :: struct {
 
 WEB_SESSION_LIMIT :: 8192
 WEB_USER_SESSION_LIMIT :: 32
+
+WEB_MAGIC :: "KAIWEB02"
+Web_Record :: struct #packed {
+    id,digest:[32]u8,
+    user:kai.Principal_Id,
+    created_ms,expires:i64le,
+    source:u8,
+}
+#assert(size_of(Web_Record)==97)
+
+// Hold web.lock through rename so a previous snapshot cannot undo a revocation.
+@(private)
+web_save :: proc(sv:^Server,now:i64) {
+    path:=fmt.tprintf("%s/web-sessions",sv.root)
+    temp:=fmt.tprintf("%s.new",path)
+    data:=make([]u8,len(WEB_MAGIC)+32+len(sv.web.sessions)*size_of(Web_Record),context.temp_allocator)
+    at:=copy(data,transmute([]u8)string(WEB_MAGIC))
+    for id,&g in sv.web.sessions {
+        if g.expires<=now {continue}
+        r:=Web_Record{id,g.digest,g.user,i64le(g.created_ms),i64le(g.expires),u8(g.source)}
+        at+=copy(data[at:],mem.ptr_to_bytes(&r))
+    }
+    digest:=web_sha(data[:at])
+    at+=copy(data[at:],digest[:])
+    os.remove(temp)
+    f,e:=os.open(temp,{.Write,.Create,.Excl},{.Read_User,.Write_User})
+    if e==nil {
+        n,we:=os.write(f,data[:at])
+        synced:=we==nil && n==at && os.sync(f)==nil
+        os.close(f)
+        if synced && os.rename(temp,path)==nil {
+            base.folder_sync(sv.root)
+            return
+        }
+        os.remove(temp)
+    }
+    // A stale snapshot could bring a logged-out session back after restart.
+    if err:=os.remove(path);err==nil {
+        base.folder_sync(sv.root)
+    } else if err!=.Not_Exist {
+        fmt.eprintfln("kai: could not remove stale web sessions: %v",err)
+    }
+    fmt.eprintln("kai: could not persist web sessions")
+}
+
+@(private)
+web_load :: proc(sv:^Server) {
+    f,e:=os.open(fmt.tprintf("%s/web-sessions",sv.root),{.Read})
+    if e!=nil {return}
+    defer os.close(f)
+    size,se:=os.file_size(f)
+    overhead :: len(WEB_MAGIC)+32
+    if se!=nil || size<overhead || size>overhead+WEB_SESSION_LIMIT*size_of(Web_Record) ||
+       (size-overhead)%size_of(Web_Record)!=0 {return}
+    data:=make([]u8,int(size),context.temp_allocator)
+    if n,re:=os.read_full(f,data);re!=nil || n!=len(data) || string(data[:len(WEB_MAGIC)])!=WEB_MAGIC {return}
+    end:=len(data)-32
+    digest:=web_sha(data[:end])
+    if string(digest[:])!=string(data[end:]) {return}
+    now:=time.now()._nsec
+    sessions:=make(map[[32]u8]Web_Grant,sv.allocator)
+    defer if sv.web.sessions==nil {delete(sessions)}
+    for at:=len(WEB_MAGIC);at<end;at+=size_of(Web_Record) {
+        r:Web_Record
+        copy(mem.ptr_to_bytes(&r),data[at:])
+        if r.source>u8(Web_Source.Google) || r.user=={} || r.id=={} || r.id in sessions {return}
+        if i64(r.expires)<=now {continue}
+        g:=Web_Grant{{Web_Source(r.source),r.digest},r.user,i64(r.created_ms),i64(r.expires)}
+        if _,err:=map_insert(&sessions,r.id,g);err!=nil {return}
+    }
+    sv.web.sessions=sessions
+}
 
 // The membership mutex serializes all grants. Check capacity before writing
 // a new account or rotating its recovery code.
@@ -61,9 +136,11 @@ web_insert :: proc(sv:^Server,grant:Web_Grant,now:i64,session:bool,replace:=[32]
     if len(table^)>=(session?WEB_SESSION_LIMIT:4096) && !evict && replace not_in table^ {return ""}
     secret:[32]u8
     crypto.rand_bytes(secret[:])
-    if _,e:=map_insert(table,secret,grant);e!=nil {return ""}
+    key:=session?web_sha(secret[:]):secret
+    if _,e:=map_insert(table,key,grant);e!=nil {return ""}
     if evict {delete_key(table,oldest)}
     if session && replace!={} {delete_key(table,replace)}
+    if session {web_save(sv,now)}
     return id_text(secret)
 }
 
@@ -74,12 +151,22 @@ web_issue :: proc(sv:^Server,user:kai.Principal_Id,key:kai.Key,now:i64) -> strin
 }
 
 @(private)
+web_session_key :: proc(text:string) -> (key:[32]u8,ok:bool) {
+    secret:[32]u8
+    if !kai.hex_parse(text,secret[:]) {return {},false}
+    return web_sha(secret[:]),true
+}
+
+@(private)
 web_forget :: proc(q:^HTTP_Request) {
-    id:[32]u8
-    if !kai.hex_parse(q.cookie,id[:]) {return}
+    id,ok:=web_session_key(q.cookie)
+    if !ok {return}
     a:=&q.sv.web
     sync.mutex_lock(&a.lock)
-    delete_key(&a.sessions,id)
+    if id in a.sessions {
+        delete_key(&a.sessions,id)
+        web_save(q.sv,time.now()._nsec)
+    }
     sync.mutex_unlock(&a.lock)
 }
 
@@ -114,8 +201,8 @@ web_enter :: proc(q:^HTTP_Request,grant:Web_Grant) -> bool {
 
 @(private)
 web_authenticate :: proc(q:^HTTP_Request,text:string) -> bool {
-    id:[32]u8
-    if !kai.hex_parse(text,id[:]) {return false}
+    id,ok:=web_session_key(text)
+    if !ok {return false}
     a:=&q.sv.web
     sync.mutex_lock(&a.lock)
     grant:=a.sessions[id]
@@ -187,15 +274,14 @@ web_login :: proc(q:^HTTP_Request,preview:bool) -> HTTP_Response {
 @(private)
 web_session :: proc(q:^HTTP_Request,approver:Web_Approver,now:i64) -> string {
     g:=Web_Grant{approver=approver,user=q.user.id,created_ms=now/WEB_MS,expires=now+604800*1e9}
-    replace:[32]u8
-    if !kai.hex_parse(q.cookie,replace[:]) {replace={}}
+    replace,_:=web_session_key(q.cookie)
     return web_insert(q.sv,g,now,true,replace)
 }
 
 @(private)
 web_sessions :: proc(q:^HTTP_Request,now:i64,revoke_others:=false) -> (count:int) {
-    current:[32]u8
-    if !kai.hex_parse(q.cookie,current[:]) {return}
+    current,ok:=web_session_key(q.cookie)
+    if !ok {return}
     a:=&q.sv.web
     sync.mutex_lock(&a.lock)
     defer sync.mutex_unlock(&a.lock)
@@ -206,6 +292,7 @@ web_sessions :: proc(q:^HTTP_Request,now:i64,revoke_others:=false) -> (count:int
         if revoke_others {append(&remove,id)}
     }
     for id in remove {delete_key(&a.sessions,id)}
+    if len(remove)>0 {web_save(q.sv,now)}
     return
 }
 
@@ -231,6 +318,7 @@ web_purge :: proc(sv:^Server,user:kai.Principal_Id,approver:=Web_Approver{}) {
             if g.user==user && (approver=={} || g.approver==approver) {append(&remove,id)}
         }
         for id in remove {delete_key(table,id)}
+        if table==&a.sessions && len(remove)>0 {web_save(sv,time.now()._nsec)}
     }
 }
 
