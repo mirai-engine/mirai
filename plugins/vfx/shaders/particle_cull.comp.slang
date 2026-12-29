@@ -24,7 +24,8 @@ bool sprite_seen(uint slot, uint index) {
         float3 velocity = particle_world_vector(slot, particle_draw_velocity(slot, p));
         extent.y += abs(align * length(velocity) * particle_emitters[slot].look.x * 0.5);
     }
-    float radius = length(max(extent, float2(particle_sprite_least(center))));
+    float2 reach = 1.0 + abs(particle_emitters[slot].beam.xy);
+    float radius = length(reach * max(extent, float2(particle_sprite_least(center))));
     float4 clip = view_clip(center);
     for (uint axis = 0u; axis < 2u; axis++) {
         float4 side = frame.view_proj[axis], w = frame.view_proj[3];

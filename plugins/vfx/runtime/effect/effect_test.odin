@@ -14,6 +14,8 @@ import "mirai:std/serial"
 particle_effects_keep_their_values_parameters_hidden_fields_and_assets :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     info:=PARTICLE_DEFAULTS
+    testing.expect_value(t,info.pivot,[2]f32{.5,.5})
+    info.pivot={0,.75}
     info.rate,info.render,info.material,info.sub_particle,info.trigger=120,.Ribbon,{3,4},{5,6},.Death
     info.bursts[1]={time=0.5,count=9,cycles=2,interval=0.1}
     info.velocity={{-1,2,0},{1,3,0}}
@@ -158,6 +160,9 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
         {proc(p:^Particle_Info) {p.spin_drag=-1},"spin_drag"},
         {proc(p:^Particle_Info) {p.ribbon_taper=1.01},"ribbon_taper"},
         {proc(p:^Particle_Info) {p.ribbon_fade=-0.1},"ribbon_fade"},
+        {proc(p:^Particle_Info) {p.pivot.x=-.1},"pivot"},
+        {proc(p:^Particle_Info) {p.pivot.y=1.1},"pivot"},
+        {proc(p:^Particle_Info) {p.pivot.y=math.nan_f32()},"pivot"},
         {proc(p:^Particle_Info) {p.velocity_align=2},"velocity_align"},
         {proc(p:^Particle_Info) {p.flipbook_mode=Particle_Flipbook_Mode(5)},"flipbook_mode"},
         {proc(p:^Particle_Info) {p.ribbon_axis=Particle_Ribbon_Axis(2)},"ribbon_axis"},
@@ -197,6 +202,8 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
             testing.expect_value(t,particle_field_applies(&info,field),render!=.Light && render!=.Mesh)
         }
         testing.expect(t,particle_field_applies(&info,"light") && particle_field_applies(&info,"velocity"))
+        testing.expect_value(t,particle_field_applies(&info,"pivot"),
+            render==.Billboard || render==.Velocity || render==.Horizontal)
         testing.expect_value(t,particle_field_applies(&info,"facing"),render==.Mesh)
         testing.expect(t,!particle_field_applies(&info,"distortion"))
         info.blend=.Distort

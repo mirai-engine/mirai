@@ -83,7 +83,7 @@ struct Particle_Emitter {
     uint2 emitter_uid;
     float birth_limit;
     uint ribbon_axis;     // PARTICLE_RIBBON_AXIS_*
-    float4 beam;
+    float4 beam; // beam end and arc, or sprite pivot offset in half extents
     uint4 mesh_handles;   // and the meshes
     float4 scale;         // of every particle; w metres a ribbon repeats its texture over (0: once over its length)
     uint4 ribbons[2];     // the ribbon each group of births joins
@@ -971,6 +971,8 @@ struct Particle_Varyings {
     [[vk::location(11)]] float4 tangent : TEXCOORD11; // along u, w the side of its bitangent (particle_tangent)
     [[vk::location(12)]] float3 normal : TEXCOORD12;  // of what it draws, toward the eye or not
     [[vk::location(13)]] float4 vertex_color : TEXCOORD13; // of a mesh; white
+    [[vk::location(14)]] float3 center : TEXCOORD14;
+    [[vk::location(15)]] float3 velocity : TEXCOORD15;
 };
 
 // Which of the meshes of an emitter a particle shows, by a number from 0 to 1 against their weights.

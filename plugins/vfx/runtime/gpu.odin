@@ -179,7 +179,7 @@ Gpu_Emitter :: struct {
     emitter_uid:[2]u32,
     birth_limit:f32,
     ribbon_axis:u32,    // effect.Particle_Ribbon_Axis
-    beam:[4]f32,
+    beam:[4]f32,        // beam end and arc, or sprite pivot offset in half extents
     mesh_handles:[effect.PARTICLE_MESHES]u32, // and the meshes
     scale:[4]f32,       // of every particle (effect.particle_scale); w: metres a ribbon repeats its texture over, 0 once over its length
     ribbons:[2][4]u32,  // the ribbon each group of births joins
@@ -1042,7 +1042,8 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     }
     g.collide={clamp(m.bounce,0,1),clamp(m.friction,0,1),clamp(m.collision_life,0,1),max(m.distortion,0) if emitter_distorts(d) else 0}
     g.look={max(m.stretch,0),max(m.soft,0),m.intensity,max(m.flipbook_speed,0)}
-    g.beam={m.beam_end.x,m.beam_end.y,m.beam_end.z,m.beam_arc}
+    if m.render==.Beam {g.beam={m.beam_end.x,m.beam_end.y,m.beam_end.z,m.beam_arc}}
+    else {g.beam={1-2*m.pivot.x,2*m.pivot.y-1,0,0}}
     g.attractor={m.attractor.x,m.attractor.y,m.attractor.z,m.attractor_strength}
     g.mesh={d.mesh_count,u32(m.facing),d.outline.count,u32(d.material)}
     g.outline=d.outline.points

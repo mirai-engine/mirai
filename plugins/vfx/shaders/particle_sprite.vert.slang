@@ -40,7 +40,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     float2 corner = float2(float(vertex_id & 1u), float(vertex_id >> 1u));
     float2 c = corner * 2.0 - 1.0;
     bool ribbon = particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_RIBBON;
-    float3 world;
+    float3 world, center;
     float2 uv = float2(corner.x, 1.0 - corner.y);
     Particle p;
     Particle_Look look;
@@ -104,7 +104,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float3 m0 = (length(ta) > 1e-6 ? normalize(ta) : float3(0.0)) * chord;
         float3 m1 = (length(tb) > 1e-6 ? normalize(tb) : float3(0.0)) * chord;
         float u = along_t, u2 = along_t * along_t, u3 = u2 * along_t;
-        float3 center = (2.0 * u3 - 3.0 * u2 + 1.0) * a + (u3 - 2.0 * u2 + u) * m0 + (3.0 * u2 - 2.0 * u3) * b + (u3 - u2) * m1;
+        center = (2.0 * u3 - 3.0 * u2 + 1.0) * a + (u3 - 2.0 * u2 + u) * m0 + (3.0 * u2 - 2.0 * u3) * b + (u3 - u2) * m1;
         float3 along = (6.0 * u2 - 6.0 * u) * a + (3.0 * u2 - 4.0 * u + 1.0) * m0 + (6.0 * u - 6.0 * u2) * b + (3.0 * u2 - 2.0 * u) * m1;
         if (length(along) <= 1e-6) along = b - a;
         // What both ends show, as the frame kept it: no program runs per vertex.
@@ -114,6 +114,8 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         look.color = lerp(la.color, lb.color, along_t);
         look.size = lerp(la.size, lb.size, along_t);
         look.scale = lerp(la.scale, lb.scale, along_t);
+        p.velocity = lerp(particle_draw_velocity(params.emitter, p),
+                          particle_draw_velocity(params.emitter, q), along_t);
         life = lerp(particle_life(p), particle_life(q), along_t);
         half_size = look.size * 0.5 * particle_look_scale(params.emitter, look).x;
         float3 side = cross(along, to_eye(center));
@@ -152,7 +154,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float4 beam = particle_emitters[slot].beam;
         float3 end = transform_vector(particle_emitters[slot].world, beam.xyz);
         float3 arc = transform_vector(particle_emitters[slot].world, float3(0, beam.w, 0));
-        float3 center = particle_world(slot, p.position) + t * end + 4.0 * t * (1.0 - t) * arc;
+        center = particle_world(slot, p.position) + t * end + 4.0 * t * (1.0 - t) * arc;
         float3 side = cross(end + 4.0 * (1.0 - 2.0 * t) * arc, to_eye(center));
         side = dot(side, side) > 1e-12 ? normalize(side) : frame.view[0].xyz;
         half_size = look.size * 0.5 * particle_look_scale(slot, look).x;
@@ -164,7 +166,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         light = (particle_emitters[slot].range.w & PARTICLE_FLAG_LIT) != 0u ? particle_light(p) : emission_render_units(float3(1.0), (particle_emitters[slot].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
     } else {
         life = particle_life(p);
-        float3 center = particle_world(params.emitter, p.position);
+        center = particle_world(params.emitter, p.position);
         float3 to_camera = to_eye(center);
         half_size = look.size * 0.5;
         float3 right = frame.view[0].xyz;
@@ -209,6 +211,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
             uv = particle_outline(params.emitter, vertex_id, drawn, pixel);
             c = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
         }
+        c += particle_emitters[params.emitter].beam.xy;
         if (abs(extent.x) < pixel) uv.x = 0.5;
         if (abs(extent.y) < pixel) uv.y = 0.5;
         extent = drawn * sign(extent + 1e-30);
@@ -223,6 +226,8 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         // Unlit, its color is a luminance in nits, or what the exposed image shows.
         light = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u ? particle_light(p) : emission_render_units(float3(1.0), (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
     }
+    output.center = center;
+    output.velocity = particle_world_vector(params.emitter, p.velocity);
     output.position = view_clip(world);
     output.given_material = uint2(look.given, particle_emitters[params.emitter].mesh.w);
     output.color = look.color;

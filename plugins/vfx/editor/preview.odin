@@ -226,11 +226,14 @@ effect_reach :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (low,high:[3]
     }
     flow:=abs(info.vortex_strength)+abs(info.vortex_pull)
     noise,drift:=effect.particle_curl_bounds(info)
-    size+=info.orbit_radius+noise+flow*life*life
     if info.render==.Velocity || info.velocity_align>0 {
         extent:=linalg.max(linalg.abs(info.velocity[0]),linalg.abs(info.velocity[1]))
         size+=(speed+drift+linalg.length(extent)+(linalg.length(pull)+flow)*life)*info.stretch*0.5
     }
+    if effect.particle_field_applies(info,"pivot") {
+        size*=1+2*max(abs(info.pivot.x-.5),abs(info.pivot.y-.5))
+    }
+    size+=info.orbit_radius+noise+flow*life*life
     low=linalg.clamp(low-size,-PREVIEW_REACH,PREVIEW_REACH)
     high=linalg.clamp(high+size,-PREVIEW_REACH,PREVIEW_REACH)
     return

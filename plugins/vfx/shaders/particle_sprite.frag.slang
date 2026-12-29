@@ -48,6 +48,8 @@ Mirai_Surface_Context sprite_context(Particle_Varyings input, float4 uv, float3 
     Mirai_Surface_Context ctx = material_context(input.world, normal, normal, input.tangent, uv.xy, uv.zw, float2(frame.texturing.x), false);
     ctx.position_dx = ddx(input.world); ctx.position_dy = ddy(input.world);
     ctx.vertex_color = input.vertex_color;
+    ctx.particle_center = input.center;
+    ctx.particle_velocity = input.velocity;
     ctx.particle_color = input.color;
     if (!depth_empty(scene)) ctx.scene_depth = depth_distance(scene);
     ctx.particle_data[0] = input.data0; ctx.particle_data[1] = input.data1;

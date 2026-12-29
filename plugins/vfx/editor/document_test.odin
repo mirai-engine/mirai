@@ -216,6 +216,9 @@ the_preview_of_a_document_shows_what_its_rows_hold_and_frames_where_its_particle
     low,high:=effect_reach(nil,&info)
     testing.expect(t,high.y>0.3 && low.y<-6,"it goes up and falls")
     testing.expect(t,low.x<0 && high.x>0 && low.z<0 && high.z>0)
+    info={size={2,2},size_over_life={values={0=1}},pivot={0,.5}}
+    low,high=effect_reach(nil,&info)
+    testing.expect(t,low.x<=-2 && high.x>=2)
     info={lifetime={1,1},velocity={{8,0,0},{8,0,0}},orbit_speed=1,orbit_radius=3}
     low,high=effect_reach(nil,&info)
     testing.expect(t,low.z<=-11 && high.x>=11)

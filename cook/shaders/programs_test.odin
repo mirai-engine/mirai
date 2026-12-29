@@ -601,6 +601,8 @@ the_probe_of_a_surface_program_says_what_it_reads :: proc(t:^testing.T) {
         {"Near","s.alpha=saturate(ctx.eye_distance*p.tint.x);","",{.View},{}},
         {"Sunlit","if (ctx.sun_direction.w>0.5) {s.emission=p.tint*ctx.sun_color;}","",{.View},{}},
         {"Glinted","if (ctx.sun_direction.w>0.5) {s.roughness=length(mirai_world_position(ctx).dx);}","",{.View,.Position_Gradients},{}},
+        {"Center","s.emission=ctx.particle_center;","",{.Particle},{}},
+        {"Velocity","s.emission=ctx.particle_velocity;","",{.Particle},{}},
         {"Aged","s.emission=ctx.particle_color.rgb*(1.0-ctx.particle_life);","",{.Particle},{}},
         {"Framed","s.emission=float3(ctx.particle_frame);","",{.Particle},{}},
         {"Sway","s.base_color=p.tint;","v.position.x+=sin(ctx.time)*0.1;",{},{.Time,.Tangent}},

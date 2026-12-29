@@ -38,4 +38,14 @@ particle_18_keeps_what_was_sorted_and_the_lights_that_were_none :: proc(t:^testi
     testing.expect_value(t,got[0],After{20,true,.On,.Billboard,{3,4},{{1,0,0},50,2}})
     testing.expect_value(t,got[1],After{5,true,.Auto,.Velocity,{},{{},0,0}})
     testing.expect_value(t,got[2],After{1,false,.Auto,.Light,{},{{},50,0}})
+    next,loaded:=asset.blob_open(moved)
+    if !testing.expect_value(t,loaded,asset.Error.None) {return}
+    centered,step:=particle_19(&next)
+    if !testing.expect_value(t,step,asset.Error.None) {return}
+    latest:asset.Asset
+    testing.expect_value(t,asset.asset_open(&latest,centered),asset.Error.None)
+    Pivot :: struct {rate:f32,pivot:[2]f32}
+    layers,result:=asset.asset_rows(&latest,&types,"particle","",Pivot)
+    if !testing.expect(t,result==.None && len(layers)==len(got)) {return}
+    for layer,i in layers {testing.expect_value(t,layer,Pivot{got[i].rate,{.5,.5}})}
 }

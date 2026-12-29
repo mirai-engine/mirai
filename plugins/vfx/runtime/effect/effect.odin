@@ -164,6 +164,7 @@ Particle_Info :: struct {
     meshes:[PARTICLE_MESHES]base.Asset_Id,    // of Mesh particles, each picked by its weight; none: a cube
     mesh_weights:[PARTICLE_MESHES]f32 `mirai:"min=0"`, // how often each of meshes is picked; all 0: each as often
     facing:Particle_Facing,
+    pivot:[2]f32 `mirai:"min=0,max=1"`, // sprite UV at the particle, from the top left
     scale:[3]f32 `mirai:"min=0"`,             // of every particle: x and y of a sprite, the width of a ribbon or a beam, the axes of a mesh; 0: 1
     ribbon_axis:Particle_Ribbon_Axis,
     ribbon_tile:f32 `mirai:"min=0,unit=m"`,   // a ribbon repeats its texture every this many metres from its head; 0: once from its head to its tail
@@ -194,7 +195,7 @@ PARTICLE_DEFAULTS :: Particle_Info{
     duration=2,rate=20,
     shape=.Cone,shape_size={0.1,0.1,0.1},shape_angle=0.35,
     lifetime={1.5,2},speed={1,2},size={0.2,0.35},colors={{1,1,1,1},{1,1,1,1}},intensity=1,emission_mode=.Relative,
-    blend=.Alpha,distortion=0.05,lit=false,scale={1,1,1},soft=0.3,flipbook={1,1},flipbook_motion_scale=1,
+    blend=.Alpha,distortion=0.05,lit=false,pivot={.5,.5},scale={1,1,1},soft=0.3,flipbook={1,1},flipbook_motion_scale=1,
     size_over_life={values={0.5,1,1,1,1,1,1,1},times={0,0.3,1,1,1,1,1,1}},
     color_over_life={
         colors={{1,1,1,0},{1,1,1,1},{1,1,1,1},{1,1,1,0},{1,1,1,0},{1,1,1,0},{1,1,1,0},{1,1,1,0}},
@@ -323,6 +324,7 @@ particle_info_problem :: proc(p:^Particle_Info,coupled:bool) -> Particle_Problem
     if p.medium>max(Particle_Medium) {return {"medium","Use Any, Air or Fluid"}}
     if p.facing>max(Particle_Facing) {return {"facing","Use Tumble, Velocity or Emitter"}}
     if p.ribbon_axis>max(Particle_Ribbon_Axis) {return {"ribbon_axis","Use Camera or Emitter_Up"}}
+    for uv in p.pivot {if uv<0 || uv>1 {return {"pivot","Use sprite UV coordinates from 0 to 1"}}}
     for scale in p.scale {if scale<0 {return {"scale","Use scales of zero or more; 0 keeps that axis at 1"}}}
     if p.ribbon_tile<0 {return {"ribbon_tile","Use a length of zero or more metres; 0 spans the texture over the whole ribbon"}}
     for weight in p.mesh_weights {if weight<0 {return {"mesh_weights","Use weights of zero or more"}}}
@@ -420,7 +422,7 @@ particle_field_applies :: proc(info:^Particle_Info,top:string) -> bool {
     case "velocity_align":
         return info.render==.Billboard || info.render==.Horizontal ||
             info.render==.Mesh && info.facing==.Tumble
-    case "stretch":
+    case "pivot","stretch":
         return info.render==.Velocity || info.render==.Billboard || info.render==.Horizontal
     case "facing","meshes","mesh_weights": return info.render==.Mesh
     }

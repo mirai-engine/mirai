@@ -582,6 +582,16 @@ emitter_modules_match_the_shader_rows_and_bound_motion :: proc(t:^testing.T) {
     row:Gpu_Emitter
     emitter_row(&row,&s,4096)
     testing.expect(t,row.swirl=={} && row.style=={} && row.modes=={})
+    Case :: struct {render:effect.Particle_Render,pivot:[2]f32,packed:[4]f32}
+    m.beam_end,m.beam_arc={1,2,3},4
+    for c in ([?]Case{{.Billboard,effect.PARTICLE_DEFAULTS.pivot,{}},
+        {.Velocity,{0,0},{1,-1,0,0}},{.Horizontal,{1,.75},{-1,.5,0,0}},
+        {.Beam,{0,0},{1,2,3,4}}}) {
+        m.render,m.pivot=c.render,c.pivot
+        emitter_row(&row,&s,4096)
+        testing.expect_value(t,row.beam,c.packed)
+    }
+    m.render=.Billboard
     m.vortex_strength,m.vortex_pull,m.orbit_speed,m.orbit_radius=-3,2,-4,12
     m.ribbon_taper,m.ribbon_fade,m.velocity_align,m.spin_drag=0.25,0.75,0.5,8
     m.radial_speed,m.flipbook_mode,m.noise_octaves=-20,.Random_Start,3

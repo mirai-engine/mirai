@@ -118,6 +118,11 @@ The contract is `shaders/include/mirai_vfx.slang`
 the forces of the effect, and `render`. With `//! births` it says how many are born and needs
 `max_particles`. Example: `plugins/vfx/shaders/orbit.slang`.
 
+Sprite `pivot` is a UV measured from the top left, centered by default. Surface programs for
+sprites and blended meshes read `particle_center` (origin-relative), `particle_velocity` (world
+m/s) and four custom `particle_data` vectors set by `visual.data` and `visual.given`
+([example](../../../../docs/game/vfx/layers.md#particle-data-in-a-surface-program)).
+
 ### Passes
 
 Simulation, lights and sorting go in `Simulate`; opaque meshes in `Lit`; the rest in `Blend`, after

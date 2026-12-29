@@ -22,6 +22,7 @@ STEPS :: [?]Step{
     {CHARACTER_KIND,19,20,character_20},
     {PARTICLE_KIND,16,17,particle_17},
     {PARTICLE_KIND,17,18,particle_18},
+    {PARTICLE_KIND,18,19,particle_19},
     {PCG_KIND,3,4,pcg_4},
     {TERRAIN_KIND,14,15,terrain_15},
     {asset.KIND_UI,26,27,interface_27},

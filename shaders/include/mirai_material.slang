@@ -67,6 +67,9 @@ struct Mirai_Surface_Context {
     // point, as it means them (a tint, a phase, damage, a height): zero
     // elsewhere (engine/render.instances_set custom, render.batch_set).
     float4 custom;
+    // Particle anchor in the same frame as world_position and world velocity (m/s).
+    float3 particle_center;
+    float3 particle_velocity;
     // What the particle that draws the point gives its material, as its
     // program says (Mirai_Vfx_Visual.data), and which of them it gives: bit
     // i for particle_data[i]. None where no particle draws.

@@ -36,7 +36,9 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     }
     bool turned = particle_look_turned(look);
     float3 scale = particle_look_scale(params.emitter, look);
-    float3 world = particle_world(params.emitter, p.position) + particle_mesh_vector(params.emitter, rotation, v.position * look.size * scale, turned);
+    output.center = particle_world(params.emitter, p.position);
+    output.velocity = particle_world_vector(params.emitter, p.velocity);
+    float3 world = output.center + particle_mesh_vector(params.emitter, rotation, v.position * look.size * scale, turned);
     output.normal = particle_mesh_normal(params.emitter, rotation, v.normal, scale, turned);
     // The tangent goes as the surface stretches; a mirroring scale turns the side of its bitangent.
     float3 along = particle_unit(particle_mesh_vector(params.emitter, rotation, v.tangent.xyz * scale, turned), float3(1.0, 0.0, 0.0));
