@@ -132,24 +132,27 @@ float media_zone_metres(Gpu_Volume v, float3 origin, float3 direction, float fro
 
 // The water of w with the zones over it, by the weight of each: that at origin or, of a stretch from `from`
 // to `to`, its mean. A zone replaces what is below, or adds what it takes and scatters to it and dims the
-// light over it.
-Media_Water media_zoned(Media_Water w, float3 origin, float3 direction = float3(0.0), float from = 0.0, float to = 0.0) {
+// light over it. For sunlight, weight the pattern and light at the receiver
+// while integrating the loss and scatter over the whole wet stretch.
+Media_Water media_zoned(Media_Water w, float3 origin, float3 direction = float3(0.0),
+                        float from = 0.0, float to = 0.0, bool point_light = false) {
     [loop]
     for (uint left = media_zones(); left != 0u; left &= left - 1u) {
         Media_Zone z = frame.media.zones[firstbitlow(left)];
         float weight = to > from ? media_zone_metres(z.volume, origin, direction, from, to) / (to - from) : volume_weight(z.volume, origin);
-        if (!(weight > 0.0)) continue;
+        float influence = point_light ? volume_weight(z.volume, origin) : weight;
+        if (!(weight > 0.0 || influence > 0.0)) continue;
         if (z.volume.kind.y != 0u) {
             w.loss += z.loss.rgb * weight;
             w.scatter += z.scatter.rgb * weight;
-            w.pattern += z.scatter.w * weight;
-            w.light *= lerp(float2(1.0), z.light.xy, weight);
+            w.pattern += z.scatter.w * influence;
+            w.light *= lerp(float2(1.0), z.light.xy, influence);
         } else {
             w.loss = lerp(w.loss, z.loss.rgb, weight);
             w.share = lerp(w.share, z.loss.w, weight);
             w.scatter = lerp(w.scatter, z.scatter.rgb, weight);
-            w.pattern = lerp(w.pattern, z.scatter.w, weight);
-            w.light = lerp(w.light, z.light.xy, weight);
+            w.pattern = lerp(w.pattern, z.scatter.w, influence);
+            w.light = lerp(w.light, z.light.xy, influence);
         }
     }
     return w;
@@ -373,10 +376,9 @@ struct Sun_Through {
 // sun bent by the surface over it (Snell, Tessendorf eq. 56-60), what each
 // body it crosses takes (the highest-priority one at each point), the share
 // the surface it leaves lets in (Fresnel, eq. 61-62) and the sun pattern
-// where it crossed the surface of the body the pattern is of. Under the band
-// of the waves a body reaches, the mean surface, the displaced surface of
-// frame.media.band placing the crossing (its pattern and Fresnel); in the
-// band, that displaced surface; past the square of that map but within the
+// where it crossed the surface of the body the pattern is of. Under the wave
+// band use the mean surface. In the band use the displaced surface of
+// frame.media.band. Past the square of that map but within the
 // reach of its waves, a surface (the sheet of the water far away, what floats
 // there) is where its surface is, and a point of a medium under the mean
 // surface.
@@ -423,22 +425,22 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
     float ior = frame.media.bodies[max(held, 0)].surface.w;
     float3 toward = -refract(-sun, float3(0.0, 1.0, 0.0), 1.0 / ior);
     float rise = max(toward.y, 0.2);
-    // Over the map of the band, the surface where the way back crosses it:
-    // in the band the top the way leaves; under it, where the pattern and the
-    // Fresnel of the crossing are read, the way keeping the mean surface.
-    float crossing_top = band_top;
-    if (band >= 0 && (banded || held == band)) {
+    // Refine the crossing only within reach of the waves.
+    if (banded) {
         float under = band_top - position.y;
         float3 normal;
         float height;
         if (media_band_at(position.xz + toward.xz * (under / rise), height, normal)) {
-            crossing_top = height;
+            band_top = height;
             band_normal = normal;
-            if (banded) band_top = height;
         }
     }
     float3 optical = 0.0, diffuse = 0.0, forward = 0.0;
     float entering = 1.0;
+    float strength = frame.media.pattern_map.w;
+    float sunlight = 1.0;
+    Media_Water column = (Media_Water)0;
+    bool sampled = false;
     float at = 0.0;
     int last = -1; // the last body the way leaves
     [loop]
@@ -453,12 +455,28 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
             }
             float4 loss = frame.media.bodies[through].loss;
             float4 albedo = frame.media.bodies[through].albedo;
-            Media_Water water = media_water(loss.rgb, loss.w);
-            water.scatter = loss.rgb * albedo.rgb;
-            Media_Taken taken = media_taken(water, through, position, toward, at, end);
-            forward += taken.scatter * albedo.w;
-            optical += taken.beam;
-            diffuse += taken.diffuse;
+            // One sample of each map at the receiver, shared across dry
+            // cuts. Another body on the way has its own maps.
+            Media_Water w = media_water(loss.rgb, loss.w);
+            w.scatter = loss.rgb * albedo.rgb;
+            if (media_varies()) {
+                if (through == held && sampled) w = column;
+                else {
+                    w.pattern = frame.media.pattern_map.w;
+                    float3 place = through == held ? position : position + toward * (0.5 * (at + end));
+                    w = media_mapped_at(w, through, place);
+                    if (through == held) { column = w; sampled = true; }
+                }
+                w = media_zoned(w, position, toward, at, end, true);
+                if (through == held) {
+                    strength = w.pattern;
+                    sunlight = w.light.x;
+                }
+            }
+            float metres = end - at;
+            forward += w.scatter * (metres * albedo.w);
+            optical += w.loss * metres;
+            diffuse += w.loss * (w.share * metres);
         }
         if (!(end < FLT_MAX)) break;
         at = end;
@@ -480,17 +498,10 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
         r.down = entering * min(forward, optical) * mean;
     }
     int patterned_body = int(frame.media.counts.y) - 1;
-    float strength = frame.media.pattern_map.w;
-    if (media_varies() && wet) {
-        Media_Water w = media_water(float3(0.0), 0.0);
-        w.pattern = strength;
-        w = media_water_at(w, held, position);
-        strength = w.pattern;
-        r.beam *= w.light.x;
-        r.down *= w.light.x;
-    }
+    r.beam *= sunlight;
+    r.down *= sunlight;
     if (patterned && receiver_up > 0.0 && last >= 0 && last == patterned_body) {
-        float under = (last == band ? crossing_top : frame.media.bodies[last].surface.x) - position.y;
+        float under = (last == band ? band_top : frame.media.bodies[last].surface.x) - position.y;
         // The horizontal projection stretches on steep faces. Fade both the bright
         // and dark parts back to the unpatterned beam, even at strengths above one.
         float pattern = media_pattern(position.xz + toward.xz * (under / rise), under, strength);

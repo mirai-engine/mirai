@@ -208,20 +208,21 @@ Solid_Way solid_way(Material m, uint instance, float3 origin, float3 direction, 
     top = solid_top(instance, top);
     // The body near the start: far along a ray to the sky or reflected into the deep, a lake has ended.
     int body = frame.media.band_texture.z != 0u ? media_body_at(origin + direction * min(0.5 * path, 1.0)) : MEDIA_AIR;
-    // The stretches are as long as what the water takes there allows, whatever ends the path: what stands far
-    // away shows the water the horizon beside it does. Between zones two are enough, each of the mean of its
-    // water. The reads of a map follow the loss they find, from one at the start; in a clear one they span the map.
+    // Set the two stretches by the loss at the eye, independent of a distant
+    // wall or the sky. In clear water limit their reach to the map.
     bool mapped = media_mapped(body);
-    float clearest = mapped ? 0.5 * float(MEDIA_MAP_READS * MEDIA_MAP_READS) * max(frame.media.bodies[body].map_place.z, frame.media.bodies[body].map_place.w) : 1e-6;
-    float span = mapped ? 0.0 : 1.0 / max(luminance(own.loss), clearest);
+    Media_Water first = media_mapped_at(own, body, origin);
+    float floor_loss = mapped ? 2.0 * max(frame.media.bodies[body].map_place.z, frame.media.bodies[body].map_place.w) : 1e-6;
+    float span = (mapped ? 0.5 : 1.0) / max(luminance(first.loss), floor_loss);
     float weights = 0.0, start = 0.0;
     way.along = 0.0;
-    uint last = mapped ? MEDIA_MAP_READS : 1u;
     [loop]
-    for (uint k = 0u; k <= last && start < path; k++) {
+    for (uint k = 0u; k < 2u && start < path; k++) {
         float next = min(start + span, path);
-        Media_Water w = media_zoned(media_mapped_at(own, body, origin + direction * (0.5 * (start + next))), origin, direction, start, next);
-        if (k == last) next = path;
+        Media_Water w = first;
+        if (k != 0u && mapped) w = media_mapped_at(own, body, origin + direction * (0.5 * (start + next)));
+        w = media_zoned(w, origin, direction, start, next);
+        if (k != 0u) next = path;
         // As in an even water, the way down is through the water of here.
         float3 sent = way.through * solid_scattered(around * w.light.y, w.scatter, w.loss, w.loss * max(top - origin.y - direction.y * start, 0.0), direction, next - start);
         float loss = luminance(w.loss), weight = luminance(sent);
@@ -230,7 +231,7 @@ Solid_Way solid_way(Material m, uint instance, float3 origin, float3 direction, 
         weights += weight;
         way.through *= exp(-w.loss * (next - start));
         start = next;
-        span = mapped ? (float(k) + 0.5) / max(loss, clearest) : 2.0 * span;
+        span *= mapped ? 3.0 : 2.0;
     }
     way.along /= max(weights, 1e-12);
     return way;

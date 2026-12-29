@@ -123,7 +123,7 @@ Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 // Auto, or dynamic resolution, are stretched to the size they are shown at.
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
     .Low   ={render_scale=50,indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Off,light_samples=1,light_half_resolution=true,subsurface=.Off,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
-    .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
+    .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=false,textures=.Medium,detail=.Medium,foliage=.Medium},
     .High  ={render_scale=83,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
     .Ultra ={render_scale=100,indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,subsurface=.High,volumetric_fog=.Ultra,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
 }

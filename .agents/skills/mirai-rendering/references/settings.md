@@ -37,9 +37,9 @@
   no independent scale. The editor reports explicit resolution alongside the matched preset.
 - Texture side limits are 1024, 2048, 4096 and 4096 pixels from Low through Ultra.
 - **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
-  coarse cinematic diffusion. Low keeps shadow maps and the smallest probe budget, with one light
-  sample and no contact occlusion, contact shadows or cinematic diffusion. No preset changes
-  antialiasing, resolution, dynamic resolution, frame limit or VSync.
+  coarse cinematic diffusion. Only High and Ultra enable contact shadows. Low keeps shadow maps
+  and the smallest probe budget, with one light sample and no contact occlusion or cinematic
+  diffusion. No preset changes antialiasing, resolution, dynamic resolution, frame limit or VSync.
 - **Default preset by GPU class:** `graphics_settings_for_device` picks the preset of
   `graphics_gpu_index` against `GRAPHICS_GPU_INDEX_PRESETS` (Medium 25, High 60, Ultra 200):
   Apple M-series by generation and tier from the device name (M1 15, +5 per generation, Pro x1.8,
