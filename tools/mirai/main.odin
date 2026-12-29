@@ -64,7 +64,7 @@ COMMANDS :: [?]Command{
     {"scene",SCENE_USAGE,"Reads, writes and checks the scenes of a project as the documents scene.inspect gives with root and scene.write takes, with or without an editor",cmd_scene},
     {"records",RECORDS_USAGE,"Makes, reads, writes and checks the tables of game data of a project (its .records) as the records.* methods do, with or without an editor",cmd_records},
     {"content",CONTENT_USAGE,"Runs the content tool of a project, which writes the assets it makes from code",cmd_content},
-    {"import","import <file>... [--project P] [--folder F] [--rebuild] [--store S] [settings]","Imports models, images, sounds, fonts or prompts manifests from anywhere into the assets of a project as native files, all the files of a command in one process",cmd_import},
+    {"import","import (<file>... | --manifest file.json) [--project P] [--folder F] [--rebuild] [--store S] [settings]","Imports models, images, sounds, fonts or prompts manifests from anywhere into the assets of a project as native files, all the files of a command in one process",cmd_import},
 }
 
 main :: proc() {

@@ -37,6 +37,14 @@ runs the step and checks them; `mirai test game` (or `mirai test` inside the pro
 
 ## Look
 
+Run `mirai capture --project . --plan --write --strict` to save references. Omit `--write` to
+compare. Strict mode fails on loader or console errors, Play problems or unfinished settling.
+In `captures.mirai`, Game views accept [play.step](testing/scenario.md#input) requests.
+Set `profile` for frame and GPU times in ms.
+```json
+{"size":[1280,720],"profile":true,"views":[{"name":"walk","scene":"arena/main.scene",
+ "of":"Game","threshold":0.98,"steps":[{"for":"1s","keys":["W"]},{"for":12}]}]}
+```
 - `play.check` tests conditions on the game now and answers the value each one read: one field
   of one entity is a condition with no `compare`.
 

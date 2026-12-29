@@ -10,7 +10,7 @@ import "mirai:project"
 import "mirai:editor/api"
 import "mirai:std/serial"
 
-CAPTURE_USAGE :: "capture [project] [--strict] [--of Scene|Game] [--out x.png] [--camera NAME | --scene S [--camera-entity NAME | --position x,y,z --target x,y,z] [--fov F]] [--size WxH] [--preset Low|Medium|High|Ultra] [--frames N] [--view MODE] [--reference ref.png] [--threshold SSIM] [--repeat] [--hdr] [--release]\n       --of Game captures active Play through its camera with the HUD and game UI. Scene (default) uses the editor viewport.\n       capture [project] --plan [--strict] [--preset Low|Medium|High|Ultra] [--views a,b] [--references DIR] [--write] [--repeat] [--release]"
+CAPTURE_USAGE :: "capture [project|--project PATH] [--strict] [--of Scene|Game] [--out x.png] [--camera NAME | --scene S [--camera-entity NAME | --position x,y,z --target x,y,z] [--fov F]] [--size WxH] [--preset Low|Medium|High|Ultra] [--frames N] [--view MODE] [--reference ref.png] [--threshold SSIM] [--repeat] [--hdr] [--release]\n       --of Game captures active Play through its camera with the HUD and game UI. Scene (default) uses the editor viewport.\n       capture [project|--project PATH] --plan [--strict] [--preset Low|Medium|High|Ultra] [--views a,b] [--references DIR] [--write] [--repeat] [--release]"
 
 // mirai capture: one image of the world of a project as the editor draws it,
 // through the game camera or a scene camera or pose, with the validation

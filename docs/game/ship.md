@@ -18,8 +18,7 @@ discard pending changes before publishing. A local commit is enough. You can sti
 changes, and projects without Kai can build and publish.
 Mirai verifies game inputs and every selected package before uploading anything.
 
-Run every command from the project folder. `mirai doctor .` checks the machine and the project and
-says how to fix each finding.
+Run commands from your project folder. `mirai doctor .` checks the setup and suggests fixes.
 
 ## Map
 
@@ -35,13 +34,14 @@ says how to fix each finding.
 
 | Command | What it is for |
 | --- | --- |
-| `mirai check` | types of the Odin code only: the fastest answer |
+| `mirai check` | checks code and settings against generated layouts |
 | `mirai generate .` | the generator's errors (attributes, parameters, order), no build |
 | `mirai play .` | compile the project, run it from its folder: iterate with this |
 | `mirai play test . [name]` | run `tests/scenarios` in a headless editor, exit 1 on a failure |
 | `mirai edit .` | the editor, to author scenes and use Play |
 | `mirai build editor .` | the editor's library without opening it |
 | `mirai build game . [--out dir]` | the game at `-o:minimal`, whole: what the built game lacks |
+| `mirai build game . --release --no-cook` | compile and link only, no assets |
 | `mirai build game . --release [--out dir]` | the game you ship: slow |
 | `mirai build game . --target all` | build for Linux x64, Windows x64 and macOS ARM64 |
 | `mirai release publish` | build and publish the three platforms together in Kai |

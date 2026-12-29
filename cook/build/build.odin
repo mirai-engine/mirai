@@ -73,6 +73,7 @@ Desc :: struct {
     target:Target,
     cross:Cross_Game,
     game_backends:shaders.Backends,
+    no_cook:bool, // Game: compile and link only, without a shipping folder
     cooked_assets:string, // Verified assets of the first platform in this build.
     compiler:string,             // empty: compiler_find
     flags:[]string,              // more flags of the compiler, after the ones of platform_flags
@@ -137,6 +138,7 @@ Job :: struct {
     game_backends:shaders.Backends,
     optimized:bool,
     objects,cooked_assets:string,
+    no_cook:bool,
     compiler:string,
     flags:[]string,             // what identifies the build besides its sources
     staged:string,              // what the compiler writes
@@ -223,6 +225,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     a:=virtual.arena_allocator(&job.arena)
     p:=desc.project
     job.target=desc.target
+    job.no_cook=desc.no_cook
     job.action=desc.action
     job.package_folder=strings.clone(desc.package_folder,a)
     job.test=desc.test
@@ -286,7 +289,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         return job_fail(job,.Generate)
     }
     job.asset_check=desc.action==.Build && !desc.asset_skip || desc.action==.Check && desc.package_folder==""
-    if job.asset_check || desc.target==.Game {job_asset_refs_take(job,p,generated.asset_refs)}
+    if job.asset_check || desc.target==.Game && !desc.no_cook {job_asset_refs_take(job,p,generated.asset_refs)}
     job.published=target_output(p,desc.target,desc.output,a,desc.server)
     if desc.target==.Game && project.path_same(job.published[:strings.last_index_byte(job.published,'/')],p.root) {return job_fail(job,.Output_Invalid)}
     job.staged=project.path(job.work,strings.concatenate({job.prefix,desc.target==.Game?project.EXECUTABLE_SUFFIX:project.LIBRARY_SUFFIX},context.temp_allocator),allocator=a)
@@ -305,6 +308,12 @@ job_start :: proc(desc:Desc) -> ^Job {
     else if found,ok:=compiler_find(p.engine_root,a);ok {job.compiler=found}
     else {return job_fail(job,.Compiler_Missing)}
     if desc.target==.Game {
+        job.development=make([dynamic]string,a)
+        for index in p.active {
+            if p.plugins[index].manifest.development {append(&job.development,strings.clone(p.plugins[index].folder,a))}
+        }
+    }
+    if desc.target==.Game && !desc.no_cook {
         job.server=desc.server
         folder:=job.published[:strings.last_index_byte(job.published,'/')]
         settings_error:project.Error
@@ -315,10 +324,6 @@ job_start :: proc(desc:Desc) -> ^Job {
             return job_fail(job,.Settings_Invalid)
         }
         job.copies=game_copies(p,folder,job.compiler,a,desc.server,job.cross)
-        job.development=make([dynamic]string,a)
-        for index in p.active {
-            if p.plugins[index].manifest.development {append(&job.development,strings.clone(p.plugins[index].folder,a))}
-        }
         if assets:=project.folder_path(p.root,.Assets,a);job.cooked_assets=="" && base.is_folder(assets) {
             job.cook={
                 assets=assets,output=project.folder_path(folder,.Assets,a),
@@ -1204,7 +1209,7 @@ job_run :: proc(desc:Desc) -> ^Job {
 @(private)
 job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
     if !job_asset_refs_check(job) {return job}
-    if job.target==.Game {
+    if job.target==.Game && !job.no_cook {
         job.cook.keys=project.cache_path(os.dir(job.published),"game.cook",allocator=virtual.arena_allocator(&job.arena))
         if failure:=job_ship(job);failure!=.None {return job_fail(job,failure)}
     }

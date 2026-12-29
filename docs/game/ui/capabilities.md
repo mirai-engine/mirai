@@ -2,11 +2,16 @@
 
 | Player need | Mirai capability |
 | --- | --- |
+| Browse a long inventory | Put a bounded `List` inside a matching `Scroll`. |
+| Render a 3D preview | Bind `"kind":"View"` to a camera entity. |
+| Show sparks in a panel | Use `"kind":"Particles"` with a particle effect. |
+| Draw a cooldown ring | Give `Progress` a style with `"fill_mode":"Radial"` and a border. |
+| Frost a panel | Set `"variants":{"selected":{"backdrop_blur":16}}` and use `bind_variant`. |
 | Change HUD when leaving the cockpit | Bind a [Switcher](#player-context) to the player's mode. |
 | Find an off-screen goal | Track an entity or point with a [WorldMarker](feedback.md#world-markers). |
 | Send a lift to a floor | Put a [signal](feedback.md#button-signals) on a Button. |
 | Display RPM or a radar sweep | Bind a reading to an [instrument](#instruments). |
-| Read a gauge on a 3D instrument | Put a [World_Widget](hud-panels.md#on-a-mesh) on its mesh slot. |
+| Gauge on a mesh | Use [World_Widget](hud-panels.md#on-a-mesh) with `target=.Mesh`. |
 | See a rear camera inside a screen | Give a `View` node a width and height. Set `bind_value` to an entity field pointing to the camera. |
 | Read time or charge | Use [text formats](#display-formats) for seconds, percentages and counts. |
 | Track moving dots on a map | Paint circles and lines in a [Draw](hud-panels.md#custom-drawing) callback. |

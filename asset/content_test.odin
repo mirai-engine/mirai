@@ -319,3 +319,10 @@ a_node_path_too_long_keeps_its_name_and_its_parents :: proc(t:^testing.T) {
     a,b:=node_path_join("",long),node_path_join("root",strings.concatenate({long,"2"},context.temp_allocator))
     testing.expect(t,len(a)<NODE_PATH_CAPACITY && len(b)<NODE_PATH_CAPACITY && strings.has_prefix(b,"root/n") && a!=b[len("root/"):],"names too long keep their start and differ")
 }
+
+@(test)
+animation_libraries_allow_a_quarter_million_tracks :: proc(t:^testing.T) {
+    tracks:=make([]Animation_Track,262145,context.temp_allocator)
+    testing.expect(t,animation_check({tracks=tracks[:262144]}))
+    testing.expect(t,!animation_check({tracks=tracks}))
+}

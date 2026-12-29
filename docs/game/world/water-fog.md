@@ -62,9 +62,8 @@ $P scene.write '{"entities":[
   around the camera. Underwater views skip the foam simulation on a single screen.
   At Low and Medium volumetric fog, Auto keeps the shafts of sunlight and the caustics on the
   seabed while omitting the caustic pattern from the shafts.
-- `start_distance` of `Water` keeps what is nearer than it to a camera under the surface clear, and
-  the water hides what lies past it as gradually as from the eye: a murky sea where the hands, the
-  sand and the fish close by stay crisp. The light under the water and its look from above stay.
+- Set `Water.start_distance` to 1.5 to keep the first 1.5 metres clear underwater. Fog builds
+  gradually beyond that distance. Underwater lighting and views from above stay the same.
 - Code: `phys.Fluid{density=1025}` with `volume.plane()` is a sea, `phys.FLUID_DEFAULT` with
   `volume.outline(depth)` and a `volume.Spline` a lake, with `volume.box(half)` a pool, and
   `phys.Fluid{priority=1}` with `volume.box(half)` a dry box.

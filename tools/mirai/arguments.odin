@@ -18,7 +18,9 @@ command_run :: proc(root:string,args:[]string) -> int {
             command_usage(args[0],os.stdout)
             return 0
         }
-        return command.run(root,args[1:])
+        rest,ok:=project_position(command.name,args[1:])
+        if !ok {fmt.eprintfln("mirai %s: give --project once with a folder",command.name);return 2}
+        return command.run(root,rest)
     }
     fmt.eprintfln("mirai: unknown command '%s'",args[0])
     usage()
@@ -75,4 +77,32 @@ positionals_only :: proc(command:string,args:[]string) -> int {
         if !positional(arg) {return argument_unknown(command,arg)}
     }
     return 0
+}
+
+// Commands whose project is positional keep a single parser. The project
+// precedes their other positionals, after a verb when they have one.
+@(private)
+project_position :: proc(command:string,args:[]string) -> ([]string,bool) {
+    verb:=0
+    switch command {
+    case "check","generate","doctor","edit","migrate","capture","record","content","play":
+    case "build","bench","session","render": verb=1
+    case: return args,true
+    }
+    at:=-1
+    for i:=0;i<len(args);i+=1 {
+        if args[i]=="--" {break}
+        if args[i]!="--project" {continue}
+        if at>=0 || i+1==len(args) || !positional(args[i+1]) || args[i+1]=="" {return nil,false}
+        at=i
+        i+=1
+    }
+    if at<0 {return args,true}
+    rest:=make([dynamic]string,0,len(args)-1,context.temp_allocator)
+    append(&rest,..args[:at])
+    append(&rest,..args[at+2:])
+    if command=="play" && len(rest)>0 && (rest[0]=="test" || rest[0]=="audit") {verb=1}
+    if verb>len(rest) {return nil,false}
+    inject_at(&rest,verb,args[at+1])
+    return rest[:],true
 }

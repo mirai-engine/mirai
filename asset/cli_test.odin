@@ -169,9 +169,9 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     expect_run(&cli,0,"false\n","get",file(&cli,"plant.mesh"),"mesh.flags.Has_Colors")
     expect_run(&cli,0,"\"Lamp\"\n","get",file(&cli,"level.scene"),"entities[@0x20].name")
     expect_run(&cli,0,"3\n","get",file(&cli,"level.scene"),"Light[@0x20].value.intensity")
-    expect_run(&cli,0,"{\"id\": \"0x0000000000000030\", \"parent\": \"0x0000000000000010\", \"order\": 1, \"name\": \"Plant\"}\n","get",file(&cli,"level.scene"),"entities[2]")
-    expect_run(&cli,0,"[\n  {\"entity\": 1, \"value\": {\"color\": [1, 1, 1], \"intensity\": 3, \"range\": 10}}\n]\n","get",file(&cli,"level.scene"),"Light")
-    expect_run(&cli,0,"{\n  \"reward\": 25,\n  \"optional\": true,\n  \"position\": [4, 5, 6]\n}\n","get",file(&cli,"water.quest"),"steps[1]")
+    expect_run(&cli,0,`{"id":"0x0000000000000030","parent":"0x0000000000000010","order":1,"name":"Plant"}`+"\n","get",file(&cli,"level.scene"),"entities[2]")
+    expect_run(&cli,0,`[{"entity":1,"value":{"color":[1,1,1],"intensity":3,"range":10}}]`+"\n","get",file(&cli,"level.scene"),"Light")
+    expect_run(&cli,0,`{"reward":25,"optional":true,"position":[4,5,6]}`+"\n","get",file(&cli,"water.quest"),"steps[1]")
     expect_run(&cli,0,"\"Open\"\n","get",file(&cli,"water.quest"),"quest.state")
     wrong:=expect_run(&cli,1,"","get",file(&cli,"level.scene"),"Light[@0x20].value.brightness")
     testing.expect_value(t,wrong.err,fmt.tprintf("mirai asset get: %s: Light[@0x20].value.brightness: the type has no such field (column 20)\n",file(&cli,"level.scene")))
@@ -187,7 +187,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     expect_run(&cli,0,"","set",copy_path,"Light[@0x20].value.intensity=7.5","entities[@0x20].name=Big \"lamp\"","Mesh[@0x30].value.mesh=00000000000003e50000000000000001","Transform[@0x30].value={\"position\": [9, 8, 7]}","entities[@0x30].parent=0x20")
     expect_run(&cli,0,"7.5\n","get",copy_path,"Light[@0x20].value.intensity")
     expect_run(&cli,0,"\"Big \\\"lamp\\\"\"\n","get",copy_path,"entities[@0x20].name")
-    expect_run(&cli,0,"{\"entity\": 2, \"value\": {\"position\": [9, 8, 7], \"rotation\": [0, 0, 0, 1], \"scale\": [1, 1, 1]}}\n","get",copy_path,"Transform[@0x30]")
+    expect_run(&cli,0,`{"entity":2,"value":{"position":[9,8,7],"rotation":[0,0,0,1],"scale":[1,1,1]}}`+"\n","get",copy_path,"Transform[@0x30]")
     expect_run(&cli,0,"00000000000003a70000000000000001\n00000000000003e50000000000000001\n","deps",copy_path)
     before,_:=serial.file_read(copy_path,context.temp_allocator)
     wrong=expect_run(&cli,1,"","set",copy_path,"Light[@0x20].value.range=1","Light[@0x20].value.intensity=bright")
@@ -203,7 +203,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     expect_run(&cli,0,"","set",file(&cli,"plant.mesh"),"mesh.flags.Closed=true")
     expect_run(&cli,0,"[\"Closed\"]\n","get",file(&cli,"plant.mesh"),"mesh.flags")
     expect_run(&cli,0,"","set",file(&cli,"water.quest"),"quest.state=Done","steps[0].reward=11","quest.title=Water it")
-    expect_run(&cli,0,"{\n  \"title\": \"Water it\",\n  \"state\": \"Done\",\n  \"giver\": \"00000000000003a70000000000000001\"\n}\n","get",file(&cli,"water.quest"),"quest")
+    expect_run(&cli,0,`{"title":"Water it","state":"Done","giver":"00000000000003a70000000000000001"}`+"\n","get",file(&cli,"water.quest"),"quest")
 
     // diff: by entity and field, whatever the order of the rows.
     expect_run(&cli,0,"","diff",file(&cli,"level.scene"),file(&cli,"level.scene"))
@@ -264,12 +264,12 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
 
     // dump: JSON, with the types when asked.
     dump:=expect_run(&cli,0,ANY,"dump",file(&cli,"water.quest"))
-    testing.expect(t,strings.has_prefix(dump.out,"{\n  \"mirai_asset\": 1,\n  \"kind\": \"QUST\",") && strings.contains(dump.out,`"reward": 250`) && !strings.contains(dump.out,`"schema"`),dump.out)
+    testing.expect(t,strings.has_prefix(dump.out,`{"mirai_asset":1,"kind":"QUST",`) && strings.contains(dump.out,`"reward":250`) && !strings.contains(dump.out,`"schema"`),dump.out)
     reader:serial.Text_Reader
     serial.text_reader_init(&reader,dump.out,context.temp_allocator)
     testing.expect(t,serial.text_skip(&reader) && serial.text_end(&reader),"dump prints one JSON value")
     with_schema:=expect_run(&cli,0,ANY,"dump",file(&cli,"plant.mesh"),"--schema")
-    testing.expect(t,strings.contains(with_schema.out,`{"kind": "Struct", "name": "Mesh_Page", "size": 44, "align": 4, "fields": [`) && !strings.contains(with_schema.out,`"data": [0,`),"the schema is printed and bulk rows are not")
+    testing.expect(t,strings.contains(with_schema.out,`{"kind":"Struct","name":"Mesh_Page","size":44,"align":4,"fields":[`) && !strings.contains(with_schema.out,`"data":[0,`),"the schema is printed and bulk rows are not")
     // A scene is its document, which the game of its project reads: of no project, there is none.
     lone:=expect_run(&cli,1,"","dump",file(&cli,"level.scene"))
     testing.expect(t,strings.contains(lone.err,"is in no project"),lone.err)
