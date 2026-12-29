@@ -817,6 +817,7 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
         rebase(instance,&node.value);rebase(instance,&node.visible);rebase(instance,&node.selected)
         rebase(instance,&node.disabled);rebase(instance,&node.image);rebase(instance,&node.tint);rebase(instance,&node.variant);rebase(instance,&node.options)
         rebase(instance,&node.target);rebase(instance,&node.position)
+        rebase(instance,&node.col);rebase(instance,&node.row);rebase(instance,&node.col_span);rebase(instance,&node.row_span)
         rebase(instance,&node.action);rebase(instance,&node.watch)
     }
     for &part in instance.parts {rebase(instance,&part.bound)}

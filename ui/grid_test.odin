@@ -181,6 +181,54 @@ list_items_bind_their_cells_and_are_hit_dragged_and_clipped_over_all_of_them :: 
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
 }
 
+// The fields of the elements of a list that nothing binds are not copied: the cells are still
+// those of each element, whatever is between the fields that say them.
+@(test)
+the_cells_of_a_list_skip_the_fields_nothing_binds :: proc(t:^testing.T) {
+    Slot :: struct {key:i32,skipped:[6]i32,col:i32,after_col:[2]i32,row:i32,after_row:[4]i32,wide:i32,after_wide:[2]i32,high:i32}
+    Slots :: struct {items:[2]Slot,count:i32}
+    Run :: struct {tree:Widget_Tree,instance:Tree_Instance,host:Test_Host,slots:Slots}
+    reading:=Reading{raw=`{"version":1,"id":"00000000000000010000000000000001","nodes":[
+        {"kind":"List","name":"items","tracks":[20,20,20,20,20,20],"row_tracks":[20,20,20,20,20,20,20,20],"gap":2,
+          "width":130,"height":174,"bind_items":"Test.items","bind_value":"Test.count","bind_key":"key","children":[
+          {"kind":"Box","name":"item","width":"grow","height":"grow","flags":["Draggable"],
+           "bind_col":"col","bind_row":"row","bind_col_span":"wide","bind_row_span":"high"}]}]}`}
+    data,_,read:=tree_source_read(&reading)
+    if !testing.expect(t,read,reading.problem) {return}
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    type,_:=serial.schema_add(&schema,Slots)
+    s:=new(Run,context.temp_allocator)
+    s.slots.count=2
+    for &item,i in s.slots.items {
+        item={key=i32(i)+1,skipped=5,col=i32(i)*2+1,after_col=5,row=i32(i)+2,after_row=5,wide=i32(i)+2,after_wide=5,high=4-i32(i)}
+    }
+    if !testing.expect(t,tree_load(&s.tree,data,{})) {return}
+    defer tree_destroy(&s.tree)
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,test_host(&s.host,&schema,type,&s.slots))) {return}
+    defer tree_instance_destroy(&s.instance)
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    input:=test_input()
+    for _ in 0..<2 {
+        test_frame(&ctx,&input,proc(ctx:^Context,user:rawptr) {
+            s:=(^Run)(user)
+            tree_values_refresh(&s.instance,&s.host.host,0)
+            tree_build(ctx,&s.tree,&s.instance,{})
+        },s)
+    }
+    for item,i in s.slots.items {
+        key:=int(u32(tree_item_key(&s.instance.items[0],raw_data(s.instance.values),i)))
+        id_push(&ctx,id(&ctx,"item",key))
+        got:=test_rect(t,&ctx,tree_element_id(&ctx,"item"))
+        id_pop(&ctx)
+        want:=Rect{f32(item.col)*22,f32(item.row)*22,f32(item.wide)*22-2,f32(item.high)*22-2}
+        testing.expectf(t,got==want,"item %d: %v, not %v",i,got,want)
+    }
+}
+
 @(test)
 grid_cells_read_from_a_document_and_reject_what_is_no_cell :: proc(t:^testing.T) {
     for c in ([]struct{keys:string,valid:bool}{
