@@ -152,3 +152,49 @@ a_sun_pattern_reads_the_same_world_from_any_origin :: proc(t: ^testing.T) {
 	frame_media(r, {sea}, pattern)
 	testing.expect_value(t, media_frame(r).pattern_varied, Vec4{})
 }
+
+// The view of a camera takes the zones of the water it can meet, with 20 m to spare: those in sight, those whose
+// water stands between what it sees and the sun, and those a ray meets once the surface bends it or turns it
+// back; under the water none past where it hides all. The other passes keep all, whichever way it looks.
+@(test)
+a_view_takes_the_water_zones_it_can_meet :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, shape = .Plane, ior = 1.333, loss = {0.07, 0.1, 0.4}} // dark past 100 m
+	zone :: proc(at, half: Vec3, turned := false) -> (z: Media_Zone) {
+		z.volume.kind.x, z.volume.shape, z.loss = 1, {half.x, half.y, half.z, 4}, 0.5
+		z.volume.to_local = {{1, 0, 0, -at.x}, {0, 1, 0, -at.y}, {0, 0, 1, -at.z}}
+		if turned {z.volume.to_local = {{0, 0, -1, at.z}, {0, 1, 0, -at.y}, {1, 0, 0, -at.x}}}
+		return
+	}
+	UP, LOW :: Vec3{0, 1, 0}, Vec3{0.8, 0.6, 0}
+	Case :: struct {name: string, zone: Media_Zone, eye, ahead, sun: Vec3, depth: f32, seen: bool}
+	for c in ([]Case{
+		{"in front", zone({0, -10, -60}, 10), {0, -5, 0}, {0, 0, -1}, UP, 5, true},
+		{"behind", zone({0, -10, 60}, 10), {0, -5, 0}, {0, 0, -1}, UP, 5, false},
+		{"around the eye", zone({0, -10, 0}, 30), {0, -5, 0}, {0, 0, -1}, UP, 5, true},
+		{"behind, within what it keeps to spare", zone({0, -10, 25}, 10), {0, -5, 0}, {0, 0, -1}, UP, 5, true},
+		{"past what the water hides", zone({0, -10, -400}, 10), {0, -5, 0}, {0, 0, -1}, UP, 5, false},
+		{"as far, from the air", zone({0, -10, -400}, 10), {0, 5, 0}, {0, 0, -1}, UP, 0, true},
+		{"on the way of a low sun to what it sees", zone({90, -10, -60}, 10), {0, -80, 0}, {0, -0.6, -0.8}, LOW, 80, true},
+		{"beside it, the sun overhead", zone({150, -10, -60}, 10), {0, -80, 0}, {0, -0.6, -0.8}, UP, 80, false},
+		{"mirrored by the surface it looks up to", zone({0, -70, -40}, 5), {0, -5, 0}, {0, 0.6, -0.8}, UP, 5, true},
+		{"long to the side and turned to lie ahead", zone({0, -10, -90}, {60, 5, 5}, true), {0, -5, 0}, {0, 0, -1}, UP, 5, true},
+		{"without an end", {loss = 0.5}, {0, -5, 0}, {0, 0, -1}, UP, 5, true},
+	}) {
+		for origin in ([]Vec3{{}, {1024, 0, -2048}}) {
+			r.origin = {}
+			frame_media(r, {sea}, zones = {c.zone})
+			r.media_zones[0].volume.to_local = origin_from_world(c.zone.volume.to_local, -origin)
+			r.origin = origin
+			f := Gpu_Frame{media = media_frame(r), sun_direction = {c.sun.x, c.sun.y, c.sun.z, 1}, camera_position = {c.eye.x, c.eye.y, c.eye.z, 0.1}, scene_box = {{-500, -100, -500, 0}, {500, 50, 500, 0}}}
+			camera := Camera{position = c.eye, forward = c.ahead, up = {0, 1, 0}, fov_y = 60, near = 0.1}
+			view, proj, _ := camera_matrices(camera, 1, 1000)
+			f.frustum = frustum_from_eye(proj * matrix_from_eye(view), c.eye)
+			testing.expect_value(t, f.media.band_texture.y, 0x10001)
+			media_zones_seen(r, &f, {c.eye, c.depth, 0})
+			testing.expectf(t, f.media.band_texture.y == (0x10001 if c.seen else 1), "%s, from %v: %x", c.name, origin, f.media.band_texture.y)
+			testing.expect(t, media_even(&f.media) == !c.seen)
+		}
+	}
+}

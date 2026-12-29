@@ -404,7 +404,7 @@ Shader_Code :: struct {
 }
 
 // The most constants a shader declares; shaders/include/native.slang has as many.
-MAX_SHADER_CONSTANTS :: 8
+MAX_SHADER_CONSTANTS :: 9
 // The constants of a shader that are true in a pipeline, by id: the driver
 // compiles the shader with them folded, so one code serves every combination.
 // A SPIR-V specialization constant, a Metal function constant.

@@ -8,6 +8,8 @@
 //! constant decals MIRAI_DECALS
 //! constant listed MIRAI_VIS_LISTED
 //! constant dry MIRAI_DRY_VIEW
+// even: no water the view can meet changes from place to place.
+//! constant even MIRAI_MEDIA_EVEN
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
 // Coat and unlit only. Program bins also require simple vertex and row inputs.
 //! constant simple MIRAI_VIS_SIMPLE

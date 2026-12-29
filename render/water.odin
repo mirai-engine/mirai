@@ -200,7 +200,7 @@ water_shade :: proc(p: ^Pass) -> bool {
 	modes: rhi.Shader_Constants
 	if p.frame.media.counts.x == 0 {modes += {WATER_FRAG_DRY}}
 	if !p.glass_transmits {modes += {WATER_FRAG_FRONT}}
-	if media_even(p) {modes += {WATER_FRAG_EVEN}}
+	if media_even(&p.frame.media) {modes += {WATER_FRAG_EVEN}}
 	// Each face has a stage without the code of the other: both in one cost twice as much.
 	outside := modes + {WATER_FRAG_ABOVE}
 	if params.points != 0 && p.use_gi {outside += {WATER_FRAG_GIVEN}}
@@ -237,7 +237,7 @@ water_shade :: proc(p: ^Pass) -> bool {
 water_copy :: proc(p: ^Pass, params: ^Glass_Params, media, effect, source, output: rhi.Texture) {
 	r, cmd, t := p.r, p.cmd, p.t
 	if params.snapshot != 2 {rhi.cmd_timestamp(cmd, "water snapshot")}
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass])
+	rhi.cmd_bind_pipeline(cmd, glass_stage(p))
 	set_params(cmd, params)
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, r.dummy_layers)
@@ -285,10 +285,6 @@ water_points :: proc(p: ^Pass, params: ^Glass_Params) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.glass_probes)
 	rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, GLASS_DISPATCH_POINTS)
 }
-
-// Whether no zone nor map changes a water of the frame (media_varies).
-@(private = "file")
-media_even :: proc "contextless" (p: ^Pass) -> bool {return p.frame.media.band_texture.yz == 0}
 
 // The rows and the instances of the surfaces, by the tag of a pixel.
 @(private)

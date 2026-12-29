@@ -335,21 +335,17 @@ a_round_room_is_cut_out_by_its_shape :: proc(t:^testing.T) {
     testing.expect(t,box.scale==[3]f32{4,2,4} && air==nil)
 }
 
-// media_walk_end on an axis through a box. Each ramp is linear, so a
-// midpoint in each shell and core gives the exact integrated weight.
+// media_zone_metres (sun_through.slang) along x through a box: one look at the middle of what the ray crosses
+// and one at each end give the weight along it, whatever the length of the way.
 @(test)
 a_long_water_path_keeps_the_blend_at_each_face :: proc(t:^testing.T) {
-    integrate :: proc(z:render.Media_Zone,from,to:f32) -> (depth:f32) {
-        extent,blend:=z.volume.shape.x,z.volume.shape.w
-        start:=from
-        for face in ([5]f32{-extent,-extent+blend,extent-blend,extent,to}) {
-            end:=clamp(face,start,to)
-            if end==start {continue}
-            p:=[3]f32{0.5*(start+end),0,0}
-            depth+=volume.gpu_volume_weight(z.volume,p)*(end-start)
-            start=end
-        }
-        return
+    metres :: proc(box:volume.Gpu_Volume,from,to:f32) -> f32 {
+        low,high:=clamp(-box.shape.x,from,to),clamp(box.shape.x,from,to)
+        part:=0.5*(high-low)
+        if !(part>0) {return 0}
+        middle:=volume.gpu_volume_weight(box,{low+part,0,0})
+        ramp:=middle-[2]f32{volume.gpu_volume_weight(box,{low,0,0}),volume.gpu_volume_weight(box,{high,0,0})}
+        return 2*part*middle-0.5*linalg.dot(ramp,linalg.min(linalg.abs(ramp)*box.shape.w,[2]f32{part,part}))
     }
     // The lamp path uses five midpoints across the entire segment.
     lamp :: proc(box:volume.Gpu_Volume,start,direction:[3]f32) -> (depth:f32) {
@@ -361,22 +357,21 @@ a_long_water_path_keeps_the_blend_at_each_face :: proc(t:^testing.T) {
     }
     for blend in ([3]f32{0,2,16}) {
         box:=volume.gpu_volume(volume.box({60,60,60}),mm.TRANSFORM_IDENTITY,{blend=blend})
-        z:=zone_media(optics_of(WATER_DEFAULT),box)
-        testing.expect(t,abs(integrate(z,-70,70)-(120-blend))<1e-4)
-        testing.expect(t,abs(integrate(z,-70,-20)-(40-0.5*blend))<1e-4)
+        testing.expect(t,abs(metres(box,-70,70)-(120-blend))<1e-4)
+        testing.expect(t,abs(metres(box,-70,-20)-(40-0.5*blend))<1e-4)
         if blend==0 {continue}
         for offset in ([3]f32{-0.01,0,0.01}) {
             // A 40 m grazing ray one centimetre inside the face sees only
             // that centimetre of the fade, even far along the surface.
             along:=lamp(box,{-60+offset,0,-20},{0,0,1})
             testing.expect(t,abs(along-40*max(offset,0)/blend)<1e-4)
-            crossing:=integrate(z,-60+offset,-20+offset)
+            crossing:=metres(box,-60+offset,-20+offset)
             testing.expect(t,abs(crossing-(40-0.5*blend))<0.011)
             if blend==16 {
                 light:=lamp(box,{-60+offset,0,0},{1,0,0})
                 testing.expect(t,abs(light-crossing)<1e-4)
             }
-            entering:=integrate(z,-100+offset,-60+offset)
+            entering:=metres(box,-100+offset,-60+offset)
             testing.expect(t,abs(entering-max(offset,0)*max(offset,0)/(2*blend))<1e-6)
         }
     }

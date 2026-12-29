@@ -600,6 +600,7 @@ glass_shade :: proc(p: ^Pass, side: Water_Side) -> bool {
 	if !p.glass_material_layers {modes += {GLASS_LIGHT_COMP_UNLAYERED}}
 	if !through {modes += {GLASS_LIGHT_COMP_BLEND}} else if !p.glass_sheets && p.glass_medium == 0 {modes += {GLASS_LIGHT_COMP_PANES}}
 	if p.frame.media.counts.x == 0 {modes += {GLASS_LIGHT_COMP_DRY}}
+	if media_even(&p.frame.media) {modes += {GLASS_LIGHT_COMP_EVEN}}
 	id := Pipeline_Id.Glass_Light
 	if glass_mapped(p) {
 		id = .Glass_Mapped
@@ -651,7 +652,7 @@ glass_shade :: proc(p: ^Pass, side: Water_Side) -> bool {
 				glass_snapshot(p, &params, effect, near, deeper, snapshot + 16)
 				rhi.cmd_timestamp(cmd, "glass background")
 				params.snapshot = 2
-				rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass])
+				rhi.cmd_bind_pipeline(cmd, glass_stage(p))
 				set_params(cmd, &params)
 				rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.scene_copy)
 				rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
@@ -681,12 +682,19 @@ glass_shade :: proc(p: ^Pass, side: Water_Side) -> bool {
 	return true
 }
 
+// The stage of glass.comp: without the walks of a water that varies while the view meets none.
+@(private)
+glass_stage :: proc(p: ^Pass) -> rhi.Pipeline {
+	modes := rhi.Shader_Constants{GLASS_COMP_EVEN} if media_even(&p.frame.media) else {}
+	return pipeline_of(p.r, .Glass, modes, modes)^
+}
+
 @(private)
 glass_snapshot :: proc(p: ^Pass, params: ^Glass_Params, effect, near, deeper: rhi.Texture, snapshot: u64) {
 	r, cmd, t := p.r, p.cmd, p.t
 	k := int(params.layer)
 	rhi.cmd_timestamp(cmd, "glass snapshot")
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass])
+	rhi.cmd_bind_pipeline(cmd, glass_stage(p))
 	set_params(cmd, params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, effect)
@@ -815,7 +823,7 @@ glass_inside :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.opaque_depth)
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass])
+	rhi.cmd_bind_pipeline(cmd, glass_stage(p))
 	set_params(cmd, &params)
 	// Culling the boundary never culls the path from the eye to the scene.
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))

@@ -14,7 +14,8 @@ import phys "plugins:physics/runtime"
 // light of the sun and its caustics on what is under it, the light around of the sky. Its start_distance alone is
 // of the eye: that of an eye in the zone. A frame takes the
 // render.MEDIA_ZONES nearest the view, whichever way it looks: what of the light is kept over frames would
-// start again with each turn of the camera. The surface keeps the look of its Fluid.
+// start again with each turn of the camera. The renderer leaves those a view cannot meet out of its shading alone
+// (render.media_zones_seen). The surface keeps the look of its Fluid.
 
 // What a water does with light at a point.
 @(private)

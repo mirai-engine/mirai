@@ -318,6 +318,7 @@ visibility_modes :: proc(p: ^Pass, lighting := true) -> (modes: Visibility_Modes
 	modes.lit = p.frame.debug_view == 0 && (p.gathered || !p.use_gi) &&
 	            p.frame.flags & FRAME_FLAG_GI_GIVEN == 0
 	if p.frame.media.counts.x == 0 {modes.common += {VIS_SHADE_COMP_DRY}}
+	if media_even(&p.frame.media) {modes.common += {VIS_SHADE_COMP_EVEN}}
 	crowded := visibility_lights_crowded(s.light_tree[:])
 	modes.sampled = VISIBILITY_LIGHT_CONSTANTS[.Walked if crowded else .Each]
 	modes.classes = 1
@@ -364,7 +365,7 @@ visibility_flags :: proc(
 	} else {
 		flags += modes.sampled
 	}
-	// Eight constants fit. Directional and compact bins already exclude shapes,
+	// Directional and compact bins already exclude shapes,
 	// so their last light bit can specialize away sun shadows instead.
 	if VIS_SHADE_COMP_DIRECTIONAL in flags {
 		if !sun_maps_needed(p.r) {flags += {VIS_SHADE_COMP_UNSHADOWED}}

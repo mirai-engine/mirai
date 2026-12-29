@@ -184,7 +184,7 @@ pipeline_keys_reject_what_is_no_list :: proc(t: ^testing.T) {
 		{"a stage that cannot be one", H + "1 Cu/ll any -\n", -1},
 		{"a name too long", strings.concatenate({H, "1 ", long, " any -\n"}, context.temp_allocator), -1},
 		{"a constant that cannot be one", H + "1 Cull any - a.b\n", -1},
-		{"more constants than a shader has", H + "1 Cull any - a b c d e f g h i\n", -1},
+		{"more constants than a shader has", H + "1 Cull any - a b c d e f g h i j\n", -1},
 		{"more keys than a list holds", strings.to_string(many), -1},
 		{"bytes past the size of a list", strings.concatenate({H, strings.repeat("1 Cull any -\n", PIPELINE_KEYS_BYTES / 12, context.temp_allocator)}, context.temp_allocator), -1},
 		{"a zero byte", H + "1 Cull\x00 any -\n", -1},

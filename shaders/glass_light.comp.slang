@@ -4,6 +4,8 @@
 // front: while no glass in sight may transmit diffusely (Translucent.transmits), the back of none is lit.
 //! constant front MIRAI_GLASS_LIGHT_FRONT
 //! constant dry MIRAI_DRY_VIEW
+// even: no water the view can meet changes from place to place.
+//! constant even MIRAI_MEDIA_EVEN
 //! constant blend MIRAI_GLASS_BLEND
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
 // panes: while the view is in no solid and sees no open one, without exits or sheets.

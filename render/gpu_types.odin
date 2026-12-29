@@ -123,7 +123,7 @@ Gpu_Media :: struct {
 	pattern_more:     Vec4,   // x of plane 4; y m of the patches (0 one reading); z texels across; w m from the eye of the view the bodies are clear to it (frame_eye_medium)
 	pattern_local:    Vec4,   // of the square what scales it covers: xy its lowest corner, z m across (0 none)
 	band:             Vec4,   // of the square of the band of the waves: xy its lowest corner, z m across (0 none); w m the waves reach
-	band_texture:     [4]u32, // x in the texture table; y zones, in the order they apply; z 1 when some body has maps; w places
+	band_texture:     [4]u32, // x in the texture table; y a bit for each zone, in the order they apply, and over 16 bits for each the view can meet; z 1 when some body has maps; w places
 	bodies:           [abi.MEDIA_BODIES]Gpu_Media_Body,
 	places:           [abi.MEDIA_BODIES + abi.MEDIA_CUTS]Gpu_Media_Place, // of the bodies and the dry rooms, in priority order
 	zones:            [abi.MEDIA_ZONES]Gpu_Media_Zone,

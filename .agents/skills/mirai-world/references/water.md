@@ -46,15 +46,17 @@ Simulated fluids are the external plugin `fluids`
   takes, scatters and gets of the sun and of the sky without probes (`ambient_scale`), at each point
   by its weight. They go to `frame_media`, which the glass of the surface, the fog, `sun_through`
   and `medium_through` read. A dry room in one keeps its light. The 16 nearest go, by distance:
-  never cull them by the frustum, since each one that comes or goes restarts the light kept over
-  frames in its bounds. The view only breaks ties of distance past 16.
+  never cull them here by the frustum, since each one that comes or goes restarts the light kept
+  over frames in its bounds. The view only breaks ties of distance past 16. The renderer leaves out
+  of the shading of each view, and of nothing else, those it cannot meet (`media_zones_seen`).
 - **Maps** (`Water.loss_map`, `scatter_map`, `map_bounds`): the same by `x` and `z`, one read of
   each `.tex` at a point (`media_map`), under the zones. Without a size they take the box of a fluid
   that ends (`water_map_bounds`). `media_water_at` is the one place that
   puts both together; `optics_at` of `zones_test.odin` is what the tests hold the pixels to. What
   knows a water only by where it is (its glass, its fog, the eye) finds it with `media_body_at`.
-  `solid_way` spaces its samples by the loss it reads on the way, never by the length of the view:
-  else distant geometry and the open water beside it read other places and a seam shows.
+  `solid_way` spaces its stretches by the loss, never by the length of the view: else distant
+  geometry and the open water beside it read other places and a seam shows. Each stretch takes a
+  zone by its metres of it (`media_zone_metres`), one look for each zone and no walk of the faces.
 
 ## What physics shows
 

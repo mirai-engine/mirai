@@ -1,4 +1,6 @@
 #include "native.slang"
+// even: no water the view can meet changes from place to place.
+//! constant even MIRAI_MEDIA_EVEN
 // Integrate the eye path after front Lit, or prepare the scene behind a
 // peel before refraction. Alpha on a snapshot gives glass_levels coverage.
 #include "glass_pass.slang"

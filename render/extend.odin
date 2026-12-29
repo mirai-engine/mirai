@@ -530,7 +530,8 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 		}
 		m.zones[i].volume.to_local = origin_from_world(z.volume.to_local, origin)
 	}
-	m.band_texture.y = u32(r.media_zone_count)
+	// Until a view says which its rays can meet (media_zones_seen), all.
+	m.band_texture.y = (1 << u32(r.media_zone_count) - 1) * 0x10001
 	if p := r.media_pattern; p.planes[0] != 0 {
 		texels := f32(texture_size(r, p.planes[0]).x)
 		if texels > 0 && texture_size(r, p.planes[1]).x > 0 {
@@ -561,6 +562,74 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 		m.counts.z = u32(m.places[b.body].room.z)
 	}
 	return
+}
+
+#assert(MEDIA_ZONES <= 16) // of a half of Gpu_Media.band_texture.y
+
+// Whether no zone the view can meet nor map changes a water of the frame: MIRAI_MEDIA_EVEN of its passes.
+@(private)
+media_even :: proc "contextless" (m: ^Gpu_Media) -> bool {return m.band_texture.y >> 16 == 0 && m.band_texture.z == 0}
+
+// The optical depth past which a water lets under a thousandth of the light through.
+@(private = "file")
+MEDIA_DARK :: f32(7)
+// m a zone is kept past where the view stops meeting it, for the waves that bend its ways.
+@(private)
+MEDIA_ZONE_SPARE :: f32(20)
+
+// The box of a volume, from the place its rows are from; without end for a plane and the whole world.
+@(private = "file")
+media_zone_box :: proc "contextless" (v: abi.Gpu_Volume) -> (box: mm.Aabb, ends: bool) {
+	if v.shape.xyz == {} {return}
+	center, half: Vec3
+	for row, j in v.to_local { // turned and moved, not scaled: its transpose goes back
+		center -= row.xyz * row.w
+		half += linalg.abs(row.xyz) * v.shape[j]
+	}
+	return {center - half, center + half}, true
+}
+
+// The zones of the frame the shading of a view can meet, a bit each. The probes and the fog keep
+// them all, so what they hold over frames stays as the camera turns. A zone counts in three places:
+// in itself; under it along the bent light of the sun, as far as the water leaves any or the scene
+// goes; and over it, up to its image in the surface, where a ray the surface bends or turns back
+// into it leaves the frustum. Under the water it also has to be nearer than the water hides.
+@(private)
+media_zones_seen :: proc(r: ^Renderer, f: ^Gpu_Frame, eye: Eye_Medium) {
+	m := &f.media
+	all := m.band_texture.y & 0xffff
+	// The nested views share the constants of their shaders with the view.
+	if all == 0 || nested_requested(r) {return}
+	least :: proc "contextless" (v: Vec3) -> f32 {return min(v.x, v.y, v.z)}
+	top, loss, ior := -max(f32), max(f32), max(f32)
+	for b in m.bodies[:m.counts.x] {
+		top, ior = max(top, b.surface.x + b.surface.y), min(ior, b.surface.w)
+		loss = min(loss, least(b.loss.xyz) if b.maps.x == abi.MEDIA_MAP_NONE else 0)
+	}
+	for z in m.zones[:r.media_zone_count] {
+		if z.volume.kind.y == 0 {loss = min(loss, least(z.loss.xyz))}
+	}
+	reach := MEDIA_DARK / max(loss, 1e-6)
+	sun := f.sun_direction.xyz
+	bent := Vec3{sun.x, 0, sun.z} / ior
+	bent.y = math.sqrt(max(1 - linalg.dot(bent, bent), 0.04))
+	seen: u32
+	for z, i in m.zones[:r.media_zone_count] {
+		box, ends := media_zone_box(z.volume)
+		if ends && m.counts.x != 0 {
+			low, high := box.min, box.max
+			if sun.y > 0 {
+				under := bent * min(reach, max(high.y - f.scene_box[0].y, 0) / bent.y)
+				box.min, box.max = linalg.min(low, low - under), linalg.max(high, high - under)
+			}
+			box.max.y = max(box.max.y, 2 * top - low.y)
+			box.min, box.max = box.min - MEDIA_ZONE_SPARE, box.max + MEDIA_ZONE_SPARE
+			away := linalg.length(linalg.max(linalg.max(box.min - f.camera_position.xyz, f.camera_position.xyz - box.max), Vec3{}))
+			if !mm.frustum_overlaps_aabb(transmute(mm.Frustum)f.frustum, box) || eye.depth > 0 && away > eye.clear + reach {continue}
+		}
+		seen |= 1 << u32(i)
+	}
+	m.band_texture.y = all | seen << 16
 }
 
 // The lights an extension writes on the GPU, at most DYNAMIC_LIGHTS_MAX of a

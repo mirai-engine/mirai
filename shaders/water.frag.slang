@@ -10,7 +10,7 @@
 //! constant below MIRAI_WATER_BELOW
 // given: every pixel takes the light of the probe volume from the points.
 //! constant given MIRAI_WATER_GIVEN
-// even: no water of the frame changes from place to place.
+// even: no water the view can meet changes from place to place.
 //! constant even MIRAI_MEDIA_EVEN
 // open: the frame has one water, and the draw is of its outside: the sun reaches it through none.
 //! constant open MIRAI_SUN_OPEN

@@ -267,6 +267,10 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
   new world bounds, or omit them for a change everywhere. This refreshes lighting without
   invalidating the geometric hits. The dry rooms go to `frame_solid_top` too, as the cuts of the
   drawn surface, and the sheet of a water reads the zones along the view (`solid_way`).
+  A stage that declares the constant `MIRAI_MEDIA_EVEN` (water, glass, visibility shading) takes
+  only the zones its view can meet (`media_zones_seen`: in the frustum or bent, mirrored or lit
+  into it, with 20 m to spare) and, with none and no maps, holds no zone code. The others (probes,
+  fog) take all, so turning the camera lights nothing again.
 - **Gotcha:** Every stage including `trace.slang` or `lighting.slang` must include
   `<extension_hooks.slang>` afterwards or linking fails when hooks are active.
 - Contracts: `mirai_ray_gate` (max 2 segments; shadow rays crossing block), `mirai_probe_gate`,

@@ -19,6 +19,7 @@
 [vk::constant_id(5)] const bool mirai_constant_5 = false;
 [vk::constant_id(6)] const bool mirai_constant_6 = false;
 [vk::constant_id(7)] const bool mirai_constant_7 = false;
+[vk::constant_id(8)] const bool mirai_constant_8 = false;
 
 // The index of the texture table varies per pixel and per ray. The marker has
 // to be written where the table is indexed: through a function it is lost.

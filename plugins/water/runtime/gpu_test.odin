@@ -875,6 +875,46 @@ far_geometry_fades_into_the_open_water_of_its_maps :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A zone anywhere between the eye and a wall takes of the light of the wall what its water does over its own
+// metres, its blend counting half, however far the wall is; behind the eye it leaves the view as it was.
+@(test)
+a_zone_across_a_view_takes_its_own_metres :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea, zone := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.waters, sea, Water{attenuation_color = {0.9, 0.9, 0.9}, attenuation_distance = 10, sun_scale = 1, ambient_scale = 1})
+	core.add(&w.volumes, zone, volume.box({5, 40, 40}))
+	murk := Water{attenuation_color = {0.7, 0.8, 0.9}, attenuation_distance = 3, sun_scale = 1, ambient_scale = 1, zone = {mode = .Add, blend = 4}}
+	camera := gpu.Camera{position = {0, 2, 0}, forward = {1, 0, 0}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 1000, exposure = gpu.UNIT_EXPOSURE}
+	for distance in ([]f32{25, 60}) {
+		clear: [3]f32
+		for at in ([]f32{0, -60, 9, 14}) { // the middle of the zone; 0: none
+			core.add(&w.transforms, zone, core.Transform{{at, 0, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+			core.add(&w.worlds, zone, core.World_Transform{transform = {{at, 0, 0}, 1, 1}})
+			if at != 0 {core.add(&w.waters, zone, murk)} else {core.remove(&w.waters, zone)}
+			// Of two albedos the difference: what the water sends on its own is the same.
+			seen: [3]f32
+			for tint, i in ([2]f32{0.9, 0.1}) {
+				wall := gpu.Instance_Desc{object_id = 23, mesh = f.cube, tint = tint, transform = mm.transform_matrix({{distance + 1, 0, 0}, mm.QUAT_IDENTITY, {2, 400, 400}})}
+				pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, {wall}, camera = camera)
+				if !ok {return}
+				delete(pixels)
+				seen += (1 if i == 0 else -1) * light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+			}
+			if at == 0 {clear = seen; continue}
+			kept := linalg.exp(-absorption(murk) * 6) if at > 0 else 1
+			testing.expectf(t, linalg.length(seen / clear - kept) < 0.03, "a zone at %v m before a wall at %v m leaves %v of it, not %v", at, distance, seen / clear, kept)
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A round room that pierces the surface opens a round hole in it: in the corners of its box the sea goes on.
 @(test)
 a_round_room_opens_a_round_hole_in_the_surface :: proc(t: ^testing.T) {

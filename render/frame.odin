@@ -1192,7 +1192,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 	f.origin = origin_cells(r.origin)
 	f.ground, f.ground_slabs, f.ground_table = ground_frame(r)
 	f.media = media_frame(r)
-	f.media.pattern_more.w = eye_medium_at(r, camera.position).clear
+	eye := eye_medium_at(r, camera.position)
+	f.media.pattern_more.w = eye.clear
 	f.scene_box = {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, 0}}
 	if !p.view.has_previous {p.view.prev_view_proj, p.view.prev_depth_plane, p.view.prev_eye = unjittered, f.depth_plane, camera.position}
 	f.prev_view_proj, f.prev_depth_plane = p.view.prev_view_proj, p.view.prev_depth_plane
@@ -1230,6 +1231,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if p.draw {media_visibility(p, &f)}
 	scale := s.light_scale if s.light_scale > 0 else 1
 	frame_sun_sky(&f, s.sun, s.environment, scale, max(settings.sun_radius, SUN_RADIUS), r.air.built, settings.sun_shadows && !s.sun.shadowless)
+	media_zones_seen(r, &f, eye)
 	f.sky_map = sky_map(r, sky_image_of(r, 0, s.environment.sky_texture, s.environment.sky_program), s.environment.sky_atmosphere)
 	f.sky_from_map = sky_map(r, sky_image_of(r, 1, s.environment.sky_from_texture, s.environment.sky_from_program), s.environment.sky_from_atmosphere)
 	if s.environment.use_background {
