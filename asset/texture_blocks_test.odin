@@ -138,10 +138,18 @@ fields_split_and_join_give_back_the_same_blocks :: proc(t:^testing.T) {
 mode_planes_preserve_all_modes_and_refuse_hostile_headers :: proc(t:^testing.T) {
     for format in ([]Texture_Format{.BC6H,.BC7}) {
         // Exercise every possible first byte, including every reserved prefix.
-        blocks:[256*16]u8
+        blocks:[259*16]u8
         state:=u64(27)
         for &byte,i in blocks {
             byte=u8(i/16) if i%16==0 else u8(test_random(&state))
+        }
+        // A compact solid and a flat RGB block with independent alpha.
+        if format==.BC7 {
+            mem.zero_slice(blocks[256*16:])
+            blocks[256*16]=32
+            blocks[257*16]=32
+            blocks[257*16+15]=1
+            blocks[258*16]=64
         }
         size:=texture_fields_size(format,blocks[:])
         planes:=make([]u8,size,context.temp_allocator)
@@ -149,6 +157,12 @@ mode_planes_preserve_all_modes_and_refuse_hostile_headers :: proc(t:^testing.T) 
         joined:[len(blocks)]u8
         testing.expect(t,texture_fields_join(format,planes,joined[:]))
         testing.expect(t,joined==blocks)
+        alias:=make([]u8,size+len(blocks),context.temp_allocator)
+        copy(alias,planes)
+        overlap:=alias[1:][:len(blocks)]
+        testing.expect(t,!texture_fields_join(format,alias[:size],overlap))
+        testing.expect(t,!texture_fields_split(format,overlap,alias[:size]))
+        testing.expect(t,mem.compare(alias[:size],planes)==0)
         for n in 0..<size {
             testing.expect(t,!texture_fields_join(format,planes[:n],joined[:]))
         }
@@ -160,13 +174,21 @@ mode_planes_preserve_all_modes_and_refuse_hostile_headers :: proc(t:^testing.T) 
         for count in index.counts[:layout.modes] {testing.expect(t,count>0)}
         testing.expect_value(t,index.counts[layout.modes-1],u32(1 if format==.BC7 else 32))
         // Corrupt counts, a valid mode with the wrong population, and an out-of-range mode.
-        for change in ([][2]int{{0,255},{4,255},{head,1},{head,255}}) {
+        for change in ([][2]int{{0,255},{4,255},{head,int(planes[head]~1)},{head,255}}) {
             byte:=planes[change[0]]
             replacement:=u8(change[1])
             if replacement==byte {replacement=0}
             planes[change[0]]=replacement
             testing.expect(t,!texture_fields_join(format,planes,joined[:]))
             planes[change[0]]=byte
+        }
+        // A trailing tag nibble and reserved prefixes have only one spelling.
+        bad:=[2]int{head+len(index.tags)-1,index.offsets[layout.modes-1][0]}
+        for at,j in bad {
+            byte:=planes[at]
+            planes[at]=byte|128 if j==0 else 1
+            testing.expect(t,!texture_fields_join(format,planes,joined[:]))
+            planes[at]=byte
         }
         for _ in 0..<256 {
             at:=int(test_random(&state)%u64(size))
@@ -177,4 +199,93 @@ mode_planes_preserve_all_modes_and_refuse_hostile_headers :: proc(t:^testing.T) 
         }
     }
     free_all(context.temp_allocator)
+}
+
+@(test)
+packed_modes_validate_padding_and_row_boundaries :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    for format in ([]Texture_Format{.BC7,.BC6H}) {
+        layout:=texture_field_layout(format)
+        for n in ([]int{1,2,3,4,5,7,15,31,32,33,63,64,65,129}) {
+            blocks:=make([]u8,16*n,context.temp_allocator)
+            for i in 0..<n {
+                if format==.BC7 {blocks[i*16]=64 if i%3==0 else 32}
+                else {blocks[i*16]=11}
+            }
+            planes:=make([]u8,texture_fields_size(format,blocks),context.temp_allocator)
+            for &b in planes {b=255}
+            testing.expect(t,texture_fields_split(format,blocks,planes))
+            rows:=make([]Texture_Field_Counts,n+1,context.temp_allocator)
+            index,ok:=texture_fields_index(&layout,planes,n,rows)
+            if !testing.expect(t,ok) {continue}
+            testing.expect_value(t,index.bits,uint(2 if format==.BC7 else 4))
+            testing.expect_value(t,texture_field_tag(&index,-1),-1)
+            testing.expect_value(t,texture_field_tag(&index,n),-1)
+            if n==1 {
+                _,short:=texture_fields_index(&layout,planes,n,rows[:1])
+                _,huge:=texture_fields_index(&layout,planes,max(int))
+                bogus:=layout
+                bogus.mode[0].widths[0]=max(u32)
+                _,forged:=texture_fields_index(&bogus,planes,n)
+                testing.expect(t,!short && !huge && !forged)
+            }
+            for i in 0..<n {
+                k:=texture_field_tag(&index,i)
+                testing.expect_value(t,rows[i+1][k],rows[i][k]+1)
+            }
+            joined:=make([]u8,len(blocks),context.temp_allocator)
+            testing.expect(t,texture_fields_join(format,planes,joined))
+            testing.expect(t,mem.compare(joined,blocks)==0)
+            if uint(n)*index.bits%8!=0 {
+                last:=len(index.tags)-1
+                index.tags[last]|=128
+                testing.expect(t,!texture_fields_join(format,planes,joined))
+                index.tags[last]&=127
+            }
+            // Spare endpoint bits and the anchor's restored high bit must be zero.
+            color:=index.offsets[BC7_LINE][0] if format==.BC7 else index.offsets[12][1]
+            anchor:=index.offsets[BC7_LINE][2] if format==.BC7 else index.offsets[12][3]
+            for at,i in ([2]int{color,anchor}) {
+                old:=planes[at]
+                planes[at]|=128 if i==0 else 8
+                testing.expect(t,!texture_fields_join(format,planes,joined))
+                _,valid:=texture_fields_index(&layout,planes,n,rows)
+                testing.expect(t,!valid)
+                planes[at]=old
+            }
+        }
+    }
+}
+
+@(test)
+bc7_compact_solids_preserve_the_exact_mode_five_encoding :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    blocks:[256][16]u8
+    for &block,i in blocks {
+        rgba:=[4]u8{u8(i),u8(255-i),u8(73*i),u8(37*i)}
+        bits:=u128(32)|u128(rgba.a)*257<<50
+        for byte,c in rgba[:3] {
+            a:=u128(byte)>>1
+            b:=a+u128(byte&1)-(a>>6)
+            bits|=(a|b<<7)<<uint(8+14*c)
+            if a!=b {bits|=u128(0x2aaa_aaab)<<66}
+        }
+        block=transmute([16]u8)bits
+        for pixel in texture_bc7_block_decode(block) {testing.expect_value(t,pixel,rgba)}
+    }
+    raw:=mem.slice_to_bytes(blocks[:])
+    planes:=make([]u8,texture_fields_size(.BC7,raw),context.temp_allocator)
+    testing.expect(t,texture_fields_split(.BC7,raw,planes))
+    layout:=texture_field_layout(.BC7)
+    index,ok:=texture_fields_index(&layout,planes,len(blocks))
+    testing.expect(t,ok && index.counts[BC7_SOLID]==len(blocks))
+    joined:[len(blocks)][16]u8
+    testing.expect(t,texture_fields_join(.BC7,planes,mem.slice_to_bytes(joined[:])))
+    testing.expect(t,joined==blocks)
+
+    // Equal decoded colors alone do not authorize dropping a selector.
+    for delta in ([]u128{1<<6,1<<16,1<<50,1<<66,1<<97}) {
+        altered:=transmute([16]u8)(transmute(u128)blocks[1]~delta)
+        testing.expect(t,bc7_bucket(raw_data(altered[:]))!=BC7_SOLID)
+    }
 }

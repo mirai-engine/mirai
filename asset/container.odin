@@ -20,7 +20,7 @@ import "mirai:std/serial"
 // chunk lies; blob_open validates all of it before anything is used.
 
 MAGIC :: u32('M')|u32('I')<<8|u32('R')<<16|u32('A')<<24
-VERSION :: 3
+VERSION :: 4
 HEADER_SIZE :: 80
 CHUNK_ENTRY_SIZE :: 32
 MAX_CHUNKS :: 1<<16
@@ -248,7 +248,7 @@ blob_verify_hash :: proc(blob:^Blob) -> bool {
     return blob_hash(blob.data)==blob.header.content_hash
 }
 
-// A chunk to store. Compression is kept only when it makes the chunk smaller.
+// A chunk to store. META replaces multiple directory entries and always carries a stream.
 Build_Chunk :: struct {
     tag:Fourcc,
     index:u16,
@@ -277,7 +277,7 @@ blob_build :: proc(w:^serial.Writer,kind:Fourcc,kind_version:u16,id,owner:base.A
         if chunk.compression!=.None && codecs!=.None && len(chunk.data)>0 && len(chunk.data)<PACK_MAX {
             if resize(scratch,pack_bound(len(chunk.data)))!=nil {return .Out_Of_Memory}
             size:=pack(&encoder,profile,codecs,chunk.data,scratch[:],worker) or_return
-            if size<len(chunk.data) {
+            if size<len(chunk.data) || chunk.tag==TAG_META {
                 stored=scratch[:size]
                 entry.compression,entry.size=.Stream,u64(size)
             }

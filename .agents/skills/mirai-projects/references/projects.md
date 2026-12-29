@@ -38,7 +38,7 @@ JSON with enums by name; a missing field takes its default and an unknown one is
   ([game releases](../../mirai-kai/SKILL.md#publish-a-game-and-manage-devices)).
 - `sources` pins git plugins and is written by `mirai plugin`. `thumbnail` falls back to a view of
   `start_scene`, then the icon.
-- `build` sets optimization and debug of `editor` and `play`. `compression` empty means MDC3.
+- `build` sets optimization and debug of `editor` and `play`. `compression` empty means MDC4.
 - A plugin's `test_dependencies` never enable anything. `development` keeps it out of shipped games.
   `automatic` enables it when its dependencies are there, and cannot be listed in a project.
 - `asset_kinds` generates a tracked `kinds_gen.odin`, and `program_uses` declares what its materials

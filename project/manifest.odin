@@ -46,7 +46,7 @@ Build_Options :: struct {
     optimization:Optimization,                  // of the module libraries; the shipped game is always built for speed
     debug:bool,                                 // debug information in the libraries editor and play: a crash names their procedures and lines
     defines:[MAX_DEFINES]Define `mirai:"text,trim"`, // NAME or NAME=value, given to every build of the project
-    compression:Name `mirai:"text"`,            // what its assets and its game are compressed with: none, or empty for MDC3
+    compression:Name `mirai:"text"`,            // none, or empty for MDC4
 }
 
 // How the game opens: maximized, on the whole display, or as a window of
@@ -479,7 +479,10 @@ error_text :: proc(folder:string,error:Error,allocator:=context.allocator) -> st
     case .Dependency_Missing: text=fmt.tprintf("%s: depends on '%s', which exists neither in the project nor in the engine",file,subject)
     case .Dependency_Cycle:   text=fmt.tprintf("%s: depends on '%s', which depends on it",file,subject)
     case .Automatic_Named:    text=fmt.tprintf("%s: enables the plugin '%s', which is automatic: it is enabled by itself when its dependencies are; remove it from plugins",file,subject)
-    case .Compression_Invalid: text=fmt.tprintf("%s: build.compression '%s' is invalid: use 'none' or leave it empty for MDC3",file,subject)
+    case .Compression_Invalid:
+        text=fmt.tprintf(
+            "%s: build.compression '%s' is invalid: use 'none' or leave it empty for MDC4",
+            file,subject)
     case .Automatic_Alone:    text=fmt.tprintf("%s: '%s' is automatic and depends on nothing; name in dependencies the plugins it joins or remove automatic",file,subject)
     case .Source_Invalid:     text=fmt.tprintf("%s: the source '%s' has no url or its commit is not a full hash",file,subject)
     case .Import_Source_Invalid: text=fmt.tprintf("%s: the import source '%s' needs an extension of a dot and lowercase letters, digits and '_', once",file,subject)

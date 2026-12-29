@@ -130,7 +130,7 @@ sets Details card); parameters pack into a fixed reflected block.
   `include/programs/plugins/<name>/` and writes `<project>/.mirai/shaders` (no Odin tables).
   `--output <path> --no-odin` writes loadable `catalog.json` + manifest (`shader_assets_load`).
 - Engine generation compiles `rhi.TEST_SHADERS`, writes `@(rodata)` `render/shaders_gen.odin` and
-  `rhi/shaders_gen_test.odin`, and MDC3-packs `shaders/build/shaders.{spv,metal}.lz` (generation
+  `rhi/shaders_gen_test.odin`, and MDC4-packs `shaders/build/shaders.{spv,metal}.lz` (generation
   stamp and embedded cache key include `asset.STREAM_VERSION`). Code-only edits keep
   `render/shaders_gen.odin` unchanged. `renderer_reload_shaders` swaps live.
 
@@ -138,13 +138,13 @@ sets Details card); parameters pack into a fixed reflected block.
 
 Engine generation builds `shaders/cook` into `shaders/build/cook` (shipped with installed engine).
 `cook/textures.Gpu_Context` encodes all mips/layers in one immediate transaction (positive lambda
-runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side).
+runs activity-guided GPU palette RDO; BC7 preserves exact alpha extrema and cutoff side).
 
 ## Cache and fingerprints
 
 - **Stage cache (`cache.odin`):** compiled stages live in the machine store's `cache-shaders`
   namespace (`STAGES_CACHE`, `cook/cache.entry_put`; `Options.store_root`, default the machine
-  store): one object per digest with its entry and the code of each backend, MDC3-compressed and
+  store): one object per digest with its entry and the code of each backend, MDC4-compressed and
   shared by every checkout and project of the machine. Code is hash-verified on read; hits set
   their refs again in one commit at the end, and the machine sweep forgets entries unread for
   14 days ([store caches](../../mirai-store/references/store.md#caches)).

@@ -91,7 +91,7 @@ smooth_image :: proc(size:int,alpha:bool) -> []u8 {
     return pixels
 }
 
-// What the file keeps of the blocks, saved with MDC3, and
+// What the file keeps of the blocks, saved with MDC4, and
 // what the blocks keep of the image without RDO: the error RDO trades is the encoder's own.
 @(test)
 a_compressed_texture_survives_the_file_within_what_a_block_keeps :: proc(t:^testing.T) {

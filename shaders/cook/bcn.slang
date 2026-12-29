@@ -4,7 +4,8 @@
 struct Params {
     uint width, height, source_format;
     float cutoff, lambda;
-    uint srgb;
+    uint srgb, source_y, source_rows;
+    uint hdr, normal;
 };
 
 struct Fit {
@@ -23,9 +24,26 @@ struct Fit {
 #endif
 [[vk::binding(3, 0)]] RWByteAddressBuffer output : register(u3);
 
+static const uint TILE_LANES = BC_COOK_GROUP * BC_COOK_GROUP;
 static const float INVALID_FIT = 1e20;
 static float4 pixels[16];
 static float cutoff_byte;
+
+struct Moments {
+    float4 top, bottom;
+};
+
+#ifdef BC_COOK_ACTIVITY
+[[vk::binding(4, 0)]] RWStructuredBuffer<Moments> moments : register(u4);
+#elif !defined(BC_COOK_RDO)
+[[vk::binding(4, 0)]] StructuredBuffer<Moments> moments : register(t4);
+#endif
+
+// Squared minimum normal half. Subnormals contribute absolute error at this scale.
+static const float HDR_FLOOR2 = 3.725290298461914e-9;
+#ifdef BC_ENCODE_6H
+static float4 hdr_source[16];
+#endif
 
 uint4 unpack_bytes(uint word) {
     return (word >> uint4(0, 8, 16, 24)) & 255;
@@ -35,29 +53,35 @@ uint pack_bytes(uint4 value) {
     return value.x | (value.y << 8) | (value.z << 16) | (value.w << 24);
 }
 
+float4 source_texel(uint at) {
+    float4 value;
+    if (params.source_format == BC_COOK_SOURCE_RGBA8) {
+        value = float4(unpack_bytes(source.Load(4 * at))) / 255;
+    } else if (params.source_format == BC_COOK_SOURCE_RGBA32F) {
+        value = asfloat(source.Load4(16 * at));
+    } else {
+        uint2 pair = source.Load2(8 * at);
+        uint4 v = uint4(pair.x, pair.x >> 16, pair.y, pair.y >> 16) & 65535;
+        value = params.source_format == BC_COOK_SOURCE_RGBA16F ?
+            float4(half_value(v.x), half_value(v.y), half_value(v.z), half_value(v.w)) :
+            float4(v) / 65535;
+    }
+    value = float4(isnan(value.x) ? 0 : value.x, isnan(value.y) ? 0 : value.y,
+                   isnan(value.z) ? 0 : value.z, isnan(value.w) ? 0 : value.w);
+    return value;
+}
+
 void load_block(uint2 block) {
     cutoff_byte = ceil(params.cutoff * 255);
     for (uint i = 0; i < 16; ++i) {
         uint2 p = min(4 * block + uint2(i & 3, i >> 2),
                       uint2(params.width, params.height) - 1);
-        uint at = p.y * params.width + p.x;
-        float4 value;
-        if (params.source_format == BC_COOK_SOURCE_RGBA8) {
-            value = float4(unpack_bytes(source.Load(4 * at))) / 255;
-        } else if (params.source_format == BC_COOK_SOURCE_RGBA32F) {
-            value = asfloat(source.Load4(16 * at));
-        } else {
-            uint2 pair = source.Load2(8 * at);
-            uint4 v = uint4(pair.x, pair.x >> 16, pair.y, pair.y >> 16) & 65535;
-            value = params.source_format == BC_COOK_SOURCE_RGBA16F ?
-                float4(half_value(v.x), half_value(v.y), half_value(v.z), half_value(v.w)) :
-                float4(v) / 65535;
-        }
-        value = float4(isnan(value.x) ? 0 : value.x, isnan(value.y) ? 0 : value.y,
-                       isnan(value.z) ? 0 : value.z, isnan(value.w) ? 0 : value.w);
+        uint at = (p.y + params.source_y) * params.width + p.x;
+        float4 value = source_texel(at);
 #ifdef BC_ENCODE_6H
         const float scale = 255.0 / 31743.0;
         value = clamp(value, 0, 65504);
+        hdr_source[i] = float4(value.xyz, rcp(max(dot(value.xyz, value.xyz), HDR_FLOOR2)));
         pixels[i] = float4(float3(half_nearest(value.x), half_nearest(value.y),
                                  half_nearest(value.z)) * scale, 255);
 #else
@@ -90,17 +114,22 @@ void put_bits(inout uint4 value, inout uint at, uint bits, uint width) {
     at += width;
 }
 
-float activity_of_block() {
-    float3 sum = 0;
-    float square = 0;
-    for (uint i = 0; i < 16; ++i) {
-        float3 v = pixels[i].xyz;
-        sum += v;
-        square += dot(v, v);
-    }
-    float3 mean = sum / 16;
-    return saturate(sqrt(max(square / 16 - dot(mean, mean), 0)) / 64);
+#if !defined(BC_COOK_ACTIVITY) && !defined(BC_COOK_RDO)
+// Vertical box filter over the horizontal moments. The two-texel halo
+// crosses both 4x4 block edges and command batch boundaries.
+float activity_of_block(uint index, uint columns) {
+    Moments middle = moments[index + columns];
+    float4 sum = (moments[index].bottom + middle.top +
+                  middle.bottom + moments[index + 2 * columns].top) * (1.0 / 64.0);
+    float variance = max(sum.w - dot(sum.xyz, sum.xyz), 0.0);
+#ifdef BC_ENCODE_6H
+    variance /= max(dot(sum.xyz, sum.xyz), HDR_FLOOR2);
+    return variance / (variance + 0.015625);
+#else
+    return variance / (variance + 0.00390625);
+#endif
 }
+#endif
 
 #if defined(BC_ENCODE_6H) || defined(BC_ENCODE_7)
 static const uint partitions[64] = BC_COOK_PARTITIONS;
@@ -125,7 +154,7 @@ bool anchor_of(uint partition, uint texel) {
 
 float4 channel_weights() {
 #if defined(BC_ENCODE_7)
-    if (params.srgb != 0) return float4(0.8, 1.5, 0.6, 1.0);
+    if (params.srgb != 0) return float4(0.95, 1.15, 0.9, 1.0);
 #endif
     return 1;
 }

@@ -17,7 +17,7 @@ Oldest :: struct {kind:string,version:u16}
 
 @(private="file",rodata)
 OLDEST:=[?]Oldest{
-    {"MESH",15},{"TEX ",5},{"MAT ",8},{"SCEN",8},{"PREF",8},{"ANIM",7},{"SKEL",3},{"SND ",4},{"SSET",5},{"UI  ",26},
+    {"MESH",17},{"TEX ",6},{"MAT ",8},{"SCEN",8},{"PREF",8},{"ANIM",8},{"SKEL",3},{"SND ",4},{"SSET",5},{"UI  ",26},
     {"FONT",1},{"STRG",1},{"PRMT",1},{"RCDS",3},
     // Of the plugins.
     {"CHAR",17},{"PART",16},{"FRAC",5},{"NAVM",3},{"PANT",2},{"PCGG",3},{"PCAC",2},{"TERR",14},

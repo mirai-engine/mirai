@@ -11,7 +11,7 @@ Profile :: enum u8 {
 // Four characters, stored beside what a format wrote so that a read finds what decodes it.
 Format :: distinct u32
 
-MDC3 :: Format(u32('M')|u32('D')<<8|u32('C')<<16|u32('3')<<24)
+MDC4 :: Format(u32('M')|u32('D')<<8|u32('C')<<16|u32('4')<<24)
 
 Error :: enum u8 {
     None,
@@ -42,6 +42,9 @@ encoder_init :: proc(e:^Encoder,allocator:=context.allocator) -> Error {
 encoder_destroy :: proc(e:^Encoder) {
     if e.mdc!=nil {
         delete(e.mdc.scratch,e.allocator)
+        delete(e.mdc.transformed,e.allocator)
+        delete(e.mdc.far_table,e.allocator)
+        delete(e.mdc.far_match,e.allocator)
         delete(e.mdc.head,e.allocator)
         delete(e.mdc.sequences,e.allocator)
         delete(e.mdc.decisions,e.allocator)
@@ -68,7 +71,7 @@ decoder_destroy :: proc(d:^Decoder) {
 
 // The format a profile writes.
 format :: proc "contextless" (profile:Profile) -> Format {
-    return MDC3
+    return MDC4
 }
 
 // The most encode writes for size bytes, whatever the profile.
@@ -80,7 +83,7 @@ bound :: proc "contextless" (size:int) -> int {
 // What format wrote into src, into all of dst, which is its decoded size. Never reads or writes
 // outside them, whatever src holds.
 decode :: proc(d:^Decoder,format:Format,src,dst:[]u8) -> Error {
-    if format!=MDC3 {return .Unknown_Format}
+    if format!=MDC4 {return .Unknown_Format}
     if len(dst)>MAX_BYTES {return .Corrupt}
-    return decode_mdc3(d,src,dst)
+    return decode_mdc4(d,src,dst)
 }

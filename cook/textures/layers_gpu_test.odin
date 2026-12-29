@@ -70,3 +70,33 @@ a_cube_cooks_all_faces_in_blocks :: proc(t:^testing.T) {
     if !testing.expect_value(t,error,Error.None) {return}
     testing.expect(t,blocks.format==.BC7 && len(blocks.mips[0])==asset.texture_level_size(.BC7,SIDE,SIDE)*6)
 }
+
+@(test)
+hdr_relative_fit_covers_subnormals_and_exposure_changes :: proc(t:^testing.T) {
+    gpu:Gpu_Context
+    if !test_gpu_context(t,&gpu) {return}
+    defer gpu_context_destroy(&gpu)
+    defer free_all(context.temp_allocator)
+    scales:=[8]f32{0,1.0/65536,1.0/16384,0.003,0.125,1,16,12000}
+    W :: 32
+    H :: 8
+    pixels:[W*H][4]f32
+    for &p,i in pixels {
+        x,y:=i%W,i/W
+        v:=scales[x/4]*(1+f32((x%4)+y%4)/32)
+        p={v,0.75*v,0.5*v,1}
+    }
+    source:=Source{texels=floats_of(pixels[:]),width=W,height=H,format=.RGBA32F}
+    built,err:=build(source,{},gpu=&gpu)
+    if !testing.expect_value(t,err,Error.None) {return}
+    defer built_destroy(&built)
+    if !testing.expect_value(t,built.format,asset.Texture_Format.BC6H) {return}
+    total:f64
+    for v,i in decoded_level(&built,0,0) {
+        d,p:=v-pixels[i],pixels[i]
+        energy:=p.r*p.r+p.g*p.g+p.b*p.b
+        total+=f64((d.r*d.r+d.g*d.g+d.b*d.b)/max(energy,1.0/(1<<28)))
+    }
+    testing.expectf(t,total/len(pixels)<0.0001,"HDR mean relative squared error %g",
+        total/len(pixels))
+}

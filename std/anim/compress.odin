@@ -20,7 +20,7 @@ Compress_Config :: struct {
 COMPRESS_DEFAULT :: Compress_Config{precision=.0001,shell=.03,float_precision=.0001,vector_precision=.0001}
 // Advances whenever library_compress gives other streams for the same keys and config: a
 // compression kept by its inputs is made again.
-COMPRESS_VERSION :: 5
+COMPRESS_VERSION :: 6
 // The sample rate of a clip whose keys have no interval in common.
 COMPRESS_RATE :: 30
 Compress_Error :: enum u8 {None,Invalid,Out_Of_Memory,Prepared}
@@ -42,7 +42,7 @@ Compress_Stats :: struct {
 @(private) COMPRESS_FIXED :: 255
 @(private) SEGMENT_IDEAL :: 16
 @(private) SEGMENT_MAX :: 31
-// The longest chain of bones measured; a longer one starts at its last COMPRESS_CHAIN bones.
+// Limit the heuristic search only. Verification and measurement use the whole hierarchy.
 @(private) COMPRESS_CHAIN :: 256
 // Fine samples of the longest segment, with the first sample of the next.
 @(private) COMPRESS_SEGMENT_FINE :: SEGMENT_MAX*COMPRESS_SUBDIVISIONS+1
@@ -85,6 +85,7 @@ Compress_Work :: struct {
     starts:[]int, // the first sample of each segment and, last, the sample count
     segments:int,
     rates:[]u8,   // per track and segment
+    axes:[]u8,    // rotation axis per segment and track
     low,span:[]u8, // per track, segment and component: the segment's range in 255ths of the track's
     middle:[]u16, // per track, segment and component: where it holds still with 0 bits, in 65535ths
     // The search of one segment: per Animated track (slot) and rate its decoded samples, and the
@@ -359,6 +360,9 @@ compress_clip :: proc(lib:^Library,clip:Clip_Data,b:Compress_Base,parents:[]i32,
     compress_classify(&w,tracks,config)
     if w.samples>1 {
         if !compress_segment(&w) {return 0,0,true}
+        // With no decoded samples yet, test the holds against exact animated tracks.
+        compress_final(&w,tracks)
+        compress_reopen(&w,tracks,config,.Animated)
         compress_ranges(&w,tracks)
         for s in 0..<w.segments {compress_search(&w,tracks,s,config)}
         if !compress_verify(&w,tracks,config) {return 0,0,true}
@@ -370,10 +374,9 @@ compress_clip :: proc(lib:^Library,clip:Clip_Data,b:Compress_Base,parents:[]i32,
         for &kind,i in w.kind {if kind==.Animated {kind,w.value[i]=.Constant,stream_finish(w.source[i],tracks[i].property)}}
     }
     worst,curve_worst=compress_measure(&w,tracks,config)
-    if w.reference!=nil && !(worst<=config.precision) {
-        // Combined errors (including a scaled parent) may exceed the budget
-        // even at raw delta rates. Preserve the authored transforms exactly.
-        for track,t in tracks {if track.property<=.Scale {w.kind[t]=.Keys}}
+    // Changing a shared parent may expose error on a sibling. Every pass restores
+    // at least one track to exact keys.
+    for worst>config.precision && compress_reopen(&w,tracks,config,.Keys) {
         worst,curve_worst=compress_measure(&w,tracks,config)
     }
     // The stream holds the keys of a Keys track when they are linear: fewer bytes than Keyframes.
@@ -385,6 +388,25 @@ compress_clip :: proc(lib:^Library,clip:Clip_Data,b:Compress_Base,parents:[]i32,
     copy(kinds,w.kind)
     if !any {return worst,curve_worst,true}
     return worst,curve_worst,compress_encode(&w,lib,tracks,held,out)
+}
+
+// A local constant can move a descendant beyond its shell, even when all the
+// sampled ancestors are exact. Retry the holds as sampled tracks before the
+// rate search. Fall back to original keys on any remaining violations.
+@(private)
+compress_reopen :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config,retry:Stream_Kind) -> (changed:bool) {
+    for point,at in w.world[:w.bone_count*w.fine] {
+        if compress_points(point,w.final[at],config.shell)<=config.precision {continue}
+        for b:=at/w.fine;b>=0;b=w.bones[b].parent {
+            for t in w.bones[b].tracks {
+                if t<0 || w.kind[t]==.Keys || w.kind[t]==retry {continue}
+                if compress_final_value(w,tracks,t,at%w.fine)==w.exact[t*w.fine+at%w.fine] {continue}
+                w.kind[t]=retry
+                changed=true
+            }
+        }
+    }
+    return
 }
 
 // Keys that the stream can hold: linear without easing after the first.
@@ -430,7 +452,7 @@ compress_work_free :: proc(w:^Compress_Work) {
     delete(w.reference,a)
     delete(w.exact,a);delete(w.bones,a);delete(w.world,a);delete(w.order,a);delete(w.sorted,a);delete(w.bone_of,a);delete(w.kind,a)
     delete(w.value,a);delete(w.minimum,a);delete(w.extent,a);delete(w.best,a);delete(w.trial,a)
-    delete(w.starts,a);delete(w.rates,a);delete(w.low,a);delete(w.span,a);delete(w.middle,a)
+    delete(w.starts,a);delete(w.rates,a);delete(w.axes,a);delete(w.low,a);delete(w.span,a);delete(w.middle,a)
     delete(w.lossy,a);delete(w.lossy_done,a);delete(w.decoded,a);delete(w.final,a)
     delete(w.chain_local,a);delete(w.chain_world,a);delete(w.chain_done,a)
     delete(w.trial_local,a);delete(w.trial_done,a)
@@ -676,9 +698,10 @@ compress_classify :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config
     between :: proc(w:^Compress_Work,t,j:int,data:rawptr) -> math.Vec4 {
         property:=(^Property)(data)^
         k:=j/COMPRESS_SUBDIVISIONS
-        a:=stream_finish(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
+        a:=w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS]
         if j%COMPRESS_SUBDIVISIONS==0 {return a}
-        return stream_mix(a,stream_finish(w.source[t*w.fine+(k+1)*COMPRESS_SUBDIVISIONS],property),f32(j%COMPRESS_SUBDIVISIONS)/COMPRESS_SUBDIVISIONS,property)
+        b:=w.source[t*w.fine+(k+1)*COMPRESS_SUBDIVISIONS]
+        return stream_mix(a,b,f32(j%COMPRESS_SUBDIVISIONS)/COMPRESS_SUBDIVISIONS,property)
     }
     defaults:=STREAM_DEFAULTS
     for track,i in tracks {
@@ -740,7 +763,7 @@ compress_segment :: proc(w:^Compress_Work) -> bool {
         }
     }
     a:=w.allocator
-    e:[12]runtime.Allocator_Error
+    e:[13]runtime.Allocator_Error
     w.segments=count
     fine:=w.bone_count*COMPRESS_SEGMENT_FINE
     w.starts,e[0]=make([]int,count+1,a)
@@ -755,6 +778,7 @@ compress_segment :: proc(w:^Compress_Work) -> bool {
     w.chain_done,e[9]=make([]bool,fine,a)
     w.trial_local,e[10]=make([]math.Transform,fine,a)
     w.trial_done,e[11]=make([]bool,fine,a)
+    w.axes,e[12]=make([]u8,w.count*count,a)
     for value in e {if value!=nil {return false}}
     at:=0
     for s in 0..<count {w.starts[s]=at;at+=lengths[s]}
@@ -762,12 +786,33 @@ compress_segment :: proc(w:^Compress_Work) -> bool {
     return true
 }
 
-// What a track stores of a value: a rotation's x, y and z with w>=0.
+// The dropped component is positive. Swapping it with W is its own inverse.
 @(private)
-compress_stored :: #force_inline proc "contextless" (v:math.Vec4,property:Property) -> math.Vec4 {
-    if property==.Rotation {return v if v.w>=0 else -v}
-    return v
+compress_stored :: #force_inline proc "contextless" (v:math.Vec4,property:Property,axis:u8=0) -> math.Vec4 {
+    if property!=.Rotation {return v}
+    q:=stream_swap(v,axis)
+    return q if q.w>=0 else -q
 }
+
+// Prefer the basis with the smallest quantization error bound. A small omitted
+// component amplifies errors in the other three through the square root.
+@(private)
+compress_axis :: proc "contextless" (w:^Compress_Work,t,first,last:int) -> (best:u8) {
+    score:=max(f32)
+    for axis in u8(0)..<4 {
+        low:=compress_stored(w.source[t*w.fine+first*COMPRESS_SUBDIVISIONS],.Rotation,axis)
+        high:=low
+        for k in first+1..<last {
+            q:=compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],.Rotation,axis)
+            for c in 0..<4 {low[c]=min(low[c],q[c]);high[c]=max(high[c],q[c])}
+        }
+        d:=high-low
+        error:=(d.x*d.x+d.y*d.y+d.z*d.z)/max(low.w*low.w,1e-12)
+        if error<score {best,score=axis,error}
+    }
+    return
+}
+
 // Where a stored component falls in its track's range.
 @(private)
 compress_normalized :: #force_inline proc "contextless" (value,minimum,extent:f32) -> f32 {
@@ -783,10 +828,15 @@ compress_ranges :: proc(w:^Compress_Work,tracks:[]Track) {
     for track,i in tracks {
         if w.kind[i]!=.Animated {continue}
         components:=stream_components(track.property)
-        low,high:=compress_stored(w.source[i*w.fine],track.property),compress_stored(w.source[i*w.fine],track.property)
-        for k in 0..<w.samples {
-            v:=compress_stored(w.source[i*w.fine+k*COMPRESS_SUBDIVISIONS],track.property)
-            for c in 0..<components {low[c]=min(low[c],v[c]);high[c]=max(high[c],v[c])}
+        low,high:=math.Vec4(max(f32)),math.Vec4(-max(f32))
+        for s in 0..<w.segments {
+            axis:=u8(0)
+            if track.property==.Rotation {axis=compress_axis(w,i,w.starts[s],w.starts[s+1])}
+            w.axes[s*w.count+i]=axis
+            for k in w.starts[s]..<w.starts[s+1] {
+                v:=compress_stored(w.source[i*w.fine+k*COMPRESS_SUBDIVISIONS],track.property,axis)
+                for c in 0..<components {low[c]=min(low[c],v[c]);high[c]=max(high[c],v[c])}
+            }
         }
         w.minimum[i],w.extent[i]=low,high-low
         for c in components..<4 {w.minimum[i][c],w.extent[i][c]=0,0}
@@ -795,7 +845,9 @@ compress_ranges :: proc(w:^Compress_Work,tracks:[]Track) {
             for c in 0..<components {
                 seg_low,seg_high=1,0
                 for k in w.starts[s]..<w.starts[s+1] {
-                    n:=compress_normalized(compress_stored(w.source[i*w.fine+k*COMPRESS_SUBDIVISIONS],track.property)[c],w.minimum[i][c],w.extent[i][c])
+                    sample:=w.source[i*w.fine+k*COMPRESS_SUBDIVISIONS]
+                    value:=compress_stored(sample,track.property,w.axes[s*w.count+i])
+                    n:=compress_normalized(value[c],w.minimum[i][c],w.extent[i][c])
                     seg_low,seg_high=min(seg_low,n),max(seg_high,n)
                 }
                 at:=(i*w.segments+s)*4+c
@@ -813,8 +865,9 @@ compress_ranges :: proc(w:^Compress_Work,tracks:[]Track) {
 // The decoded value of sample k of an Animated track at a bit rate, in segment s.
 @(private)
 compress_lossy_sample :: proc "contextless" (w:^Compress_Work,property:Property,t,k,s,rate:int) -> math.Vec4 {
-    stored:=compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
-    if rate==COMPRESS_RAW {return stream_finish(stored,property)}
+    axis:=w.axes[s*w.count+t]
+    stored:=compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],property,axis)
+    if rate==COMPRESS_RAW {return stream_swap(stream_finish(stored,property),axis)}
     bits_table:=COMPRESS_BITS
     bits:=int(bits_table[rate])
     ranged:=w.segments>1
@@ -826,7 +879,8 @@ compress_lossy_sample :: proc "contextless" (w:^Compress_Work,property:Property,
         if ranged {low[c],span[c]=w.low[at],w.span[at]}
         q[c]=compress_quantized(w,property,t,k,s,rate,c)
     }
-    return stream_finish(stream_dequantize(w.minimum[t],w.extent[t],low,span,bits,q,ranged),property)
+    v:=stream_dequantize(w.minimum[t],w.extent[t],low,span,bits,q,ranged)
+    return stream_swap(stream_finish(v,property),axis)
 }
 
 // The search of one segment: per Animated track and rate, its decoded samples of the segment,
@@ -858,7 +912,7 @@ compress_value_stored :: #force_inline proc "contextless" (w:^Compress_Work,trac
     property:=tracks[t].property
     k:=j/COMPRESS_SUBDIVISIONS
     sample :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,rates:[]u8,t,k,s:int) -> math.Vec4 {
-        if k>=w.starts[s+1] {return stream_finish(compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],tracks[t].property),tracks[t].property)}
+        if k>=w.starts[s+1] {return w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS]}
         return compress_lossy(w,tracks[t],t,k,s,int(rates[t]))
     }
     a:=sample(w,tracks,rates,t,k,s)
@@ -1182,6 +1236,20 @@ compress_decode_all :: proc "contextless" (w:^Compress_Work,tracks:[]Track) {
         }
     }
 }
+// Use playback's f32 time and fractional sample, including when rounding moves a
+// sample just to one side of a segment boundary.
+@(private)
+compress_position :: #force_inline proc "contextless" (w:^Compress_Work,j:int) -> (k:int,amount:f32) {
+    h:=Stream_Header{count=u32(w.samples),rate=w.rate,duration=w.duration}
+    return stream_position(h,compress_time(w,j))
+}
+
+@(private)
+compress_sides :: #force_inline proc "contextless" (w:^Compress_Work,j:int) -> (left,right:int) {
+    k,amount:=compress_position(w,j)
+    return compress_segment_of(w,k+int(amount==1)),compress_segment_of(w,k+int(amount>0))
+}
+
 @(private)
 compress_final_value :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,t,j:int) -> math.Vec4 {
     v:=compress_final_value_stored(w,tracks,t,j)
@@ -1194,10 +1262,10 @@ compress_final_value_stored :: #force_inline proc "contextless" (w:^Compress_Wor
     case .Keys:return w.exact[t*w.fine+j]
     case .Animated:
     }
-    k:=j/COMPRESS_SUBDIVISIONS
-    a:=w.decoded[t*w.samples+k]
-    if j%COMPRESS_SUBDIVISIONS==0 {return a}
-    return stream_mix(a,w.decoded[t*w.samples+k+1],f32(j%COMPRESS_SUBDIVISIONS)/COMPRESS_SUBDIVISIONS,tracks[t].property)
+    if w.decoded==nil {return w.source[t*w.fine+j]}
+    k,amount:=compress_position(w,j)
+    at:=t*w.samples+k
+    return stream_mix(w.decoded[at],w.decoded[at+1],amount,tracks[t].property)
 }
 @(private)
 compress_final_local :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,bone:Compress_Bone,j:int) -> math.Transform {
@@ -1228,14 +1296,8 @@ compress_final_chain :: proc "contextless" (w:^Compress_Work,tracks:[]Track,b,j:
 @(private)
 compress_final :: proc "contextless" (w:^Compress_Work,tracks:[]Track) {
     if w.decoded!=nil {compress_decode_all(w,tracks)}
-    chain:Compress_Final_Chain=---
     for bone,b in w.bones[:w.bone_count] {
         for j in 0..<w.fine {
-            if bone.depth>=COMPRESS_CHAIN {
-                compress_final_chain(w,tracks,b,j,&chain)
-                w.final[b*w.fine+j]=chain.world[0]
-                continue
-            }
             local:=compress_final_local(w,tracks,bone,j)
             w.final[b*w.fine+j]=local if bone.parent<0 else math.transform_compose(w.final[bone.parent*w.fine+j],local)
         }
@@ -1253,10 +1315,8 @@ compress_segment_of :: #force_inline proc "contextless" (w:^Compress_Work,k:int)
 // makes it move most, until nothing does or nothing can be raised.
 @(private)
 compress_verify :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config) -> bool {
-    if w.decoded==nil {
-        e:runtime.Allocator_Error
-        if w.decoded,e=make([]math.Vec4,w.count*w.samples,w.allocator);e!=nil {return false}
-    }
+    allocation:runtime.Allocator_Error
+    if w.decoded,allocation=make([]math.Vec4,w.count*w.samples,w.allocator);allocation!=nil {return false}
     chain:Compress_Final_Chain=---
     for _ in 0..<4096 {
         compress_final(w,tracks)
@@ -1266,15 +1326,14 @@ compress_verify :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config) 
                 exact:=w.world[b*w.fine+j]
                 e:=compress_points(exact,w.final[b*w.fine+j],config.shell)
                 if e<=config.precision {continue}
-                k:=j/COMPRESS_SUBDIVISIONS
-                sides:=[2]int{k,min(k+1,w.samples-1)} if j%COMPRESS_SUBDIVISIONS!=0 else [2]int{k,k}
+                left_segment,right_segment:=compress_sides(w,j)
                 best,best_track,best_segment:=e,-1,-1
                 compress_final_chain(w,tracks,b,j,&chain)
                 for at,i in chain.bones[:chain.count] {
                     for t,slot in w.bones[at].tracks {
                         if t<0 || w.kind[t]!=.Animated {continue}
-                        s:=compress_segment_of(w,sides[0])
-                        if int(w.rates[s*w.count+t])>=COMPRESS_RAW {s=compress_segment_of(w,sides[1])}
+                        s:=left_segment
+                        if int(w.rates[s*w.count+t])>=COMPRESS_RAW {s=right_segment}
                         if int(w.rates[s*w.count+t])>=COMPRESS_RAW {continue}
                         // The bone with this track exact.
                         local,value:=chain.local[i],w.exact[t*w.fine+j]
@@ -1299,9 +1358,8 @@ compress_verify :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config) 
             precision:=compress_curve_precision(track.property,config)
             for j in 0..<w.fine {
                 if compress_curve_distance(compress_final_value(w,tracks,t,j),w.exact[t*w.fine+j],track.property)<=precision {continue}
-                k:=j/COMPRESS_SUBDIVISIONS
-                for k_side in ([2]int{k,min(k+1,w.samples-1)}) {
-                    s:=compress_segment_of(w,k_side)
+                left,right:=compress_sides(w,j)
+                for s in left..=right {
                     if int(w.rates[s*w.count+t])<COMPRESS_RAW {w.rates[s*w.count+t]+=1;raised=true}
                 }
             }
@@ -1339,7 +1397,8 @@ compress_track_bytes :: proc "contextless" (w:^Compress_Work,track:Track,t:int) 
 // The quantized component c of sample k of an Animated track in segment s at a bit rate.
 @(private)
 compress_quantized :: #force_inline proc "contextless" (w:^Compress_Work,property:Property,t,k,s,rate,c:int) -> u32 {
-    stored:=compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],property)
+    axis:=w.axes[s*w.count+t]
+    stored:=compress_stored(w.source[t*w.fine+k*COMPRESS_SUBDIVISIONS],property,axis)
     bits_table:=COMPRESS_BITS
     bits:=int(bits_table[rate])
     if bits==STREAM_RAW {return transmute(u32)stored[c]}
@@ -1415,13 +1474,17 @@ compress_encode :: proc(w:^Compress_Work,lib:^Library,tracks:[]Track,held:[]bool
     h.table=u32(len(out)-start)
     if h.animated>0 {
         table:=len(out)
-        for _ in 0..<w.segments {if !put(out,Stream_Segment{}) {return false}}
+        if w.segments==1 {
+            if !put(out,u32(0)) {return false}
+        } else {
+            for _ in 0..<w.segments {if !put(out,Stream_Segment{}) {return false}}
+        }
         bits_table:=COMPRESS_BITS
         for s in 0..<w.segments {
             segment:=Stream_Segment{start=u32(w.starts[s]),bits=u32(len(out)-start)}
             for t in order {
                 bits:=bits_table[w.rates[s*w.count+t]]
-                if !put(out,bits) {return false}
+                if !put(out,bits|w.axes[s*w.count+t]<<6) {return false}
                 segment.stride+=u32(int(bits)*stream_components(tracks[t].property))
             }
             if w.segments>1 {
@@ -1450,8 +1513,13 @@ compress_encode :: proc(w:^Compress_Work,lib:^Library,tracks:[]Track,held:[]bool
                 }
             }
             if used>0 {if !put(out,u8(word)) {return false}}
-            bytes:=transmute([size_of(Stream_Segment)]u8)segment
-            copy(out[table+s*size_of(Stream_Segment):],bytes[:])
+            if w.segments==1 {
+                bytes:=transmute([4]u8)segment.stride
+                copy(out[table:],bytes[:])
+            } else {
+                bytes:=transmute([size_of(Stream_Segment)]u8)segment
+                copy(out[table+s*size_of(Stream_Segment):],bytes[:])
+            }
         }
     }
     h.bytes=u32(len(out)-start)

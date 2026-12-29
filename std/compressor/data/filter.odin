@@ -5,16 +5,48 @@ import "base:intrinsics"
 @(private)
 Filter :: struct {stride,planes:int,second:bool}
 
+// The first-order two-plane filter operates on little-endian words. Biasing
+// by 128 makes all differences in [-128,127] share a zero high byte.
+@(private="file") WORD_DELTA :: Filter{2,2,false}
+@(private) FIELD_DELTAS :: 8
+@(private="file") Words :: #simd[8]u16
+
 @(private="file")
 predictable :: #force_inline proc "contextless" (v:Bytes16) -> Bytes16 {
     return -(intrinsics.simd_lanes_eq(v,Bytes16{})*2 +
              intrinsics.simd_lanes_lt(v+3,Bytes16(7)))
 }
 
-@(private="file")
+@(private)
 sample_sum :: #force_inline proc "contextless" (v:Bytes16) -> int {
     pairs:=transmute(#simd[8]u16)v
     return int(intrinsics.simd_reduce_add_ordered((pairs&255)+intrinsics.simd_shr(pairs,8)))
+}
+
+@(private="file") SAMPLES :: 16
+@(private="file") PERIOD :: 128
+
+@(private="file")
+sample_position :: #force_inline proc "contextless" (bytes,index:int) -> int {
+    return 2*PERIOD+index*((bytes-2*PERIOD-16)/(SAMPLES-1))
+}
+
+// On text and blocks with little word or vector alignment, use a five-byte
+// minimum for new distances. These streams rarely repay building a dictionary.
+@(private)
+prefers_long_keys :: proc "contextless" (src:[]u8) -> bool {
+    if len(src)<8192 {return false}
+    printable,zero,words,vectors:Bytes16
+    for j in 0..<SAMPLES {
+        i:=sample_position(len(src),j)
+        x:=intrinsics.unaligned_load((^Bytes16)(&src[i]))
+        printable-=intrinsics.simd_lanes_lt(x-32,Bytes16(95))
+        zero-=intrinsics.simd_lanes_eq(x,Bytes16{})
+        words-=intrinsics.simd_lanes_eq(x,intrinsics.unaligned_load((^Bytes16)(&src[i-4])))
+        vectors-=intrinsics.simd_lanes_eq(x,intrinsics.unaligned_load((^Bytes16)(&src[i-16])))
+    }
+    z:=sample_sum(zero)
+    return sample_sum(printable)>=208 || z<48 && max(sample_sum(words),sample_sum(vectors))<z+16
 }
 
 // A sample of 256 bytes scores exact predictions three times as highly as
@@ -22,34 +54,39 @@ sample_sum :: #force_inline proc "contextless" (v:Bytes16) -> int {
 // Price those alternatives against the unfiltered block, preserving its history.
 @(private)
 try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8,
-    early:=false) -> int {
+    frame_bytes:=0) -> int {
+    early:=frame_bytes>0
+    multi:=frame_bytes>BLOCK_BYTES
     if len(src)<(4096 if profile==.Fast else 2048) || len(output)<len(src)/512 {return 0}
-    if is_word_stream(src) {
-        filtered:=w.filtered[:len(src)]
-        group_words(src,w.literals[:len(src)],filtered)
-        index_begin(w,len(src),profile)
-        limit:=len(output)
-        if profile==.Balanced {limit-=len(src)/14}
-        if profile==.Fast {limit-=len(src)/48}
-        if limit>0 {
-            if n:=encode_block(w,profile,filtered,0,output[:limit]);n>0 {
-                output[0]|=WORD_ROWS
-                return n
-            }
-        }
-    }
-    SAMPLES :: 16
-    PERIOD :: 128
     sample:[SAMPLES]Bytes16
     pos:[SAMPLES]int
     printable,zeros:Bytes16
     for &x,i in sample {
-        pos[i]=PERIOD*2+i*((len(src)-2*PERIOD-16)/(SAMPLES-1))
+        pos[i]=sample_position(len(src),i)
         x=intrinsics.unaligned_load((^Bytes16)(&src[pos[i]]))
         printable-=intrinsics.simd_lanes_lt(x-32,Bytes16(95))
         zeros-=intrinsics.simd_lanes_eq(x,Bytes16{})
     }
     if sample_sum(printable)>208 {return 0}
+    // Count varying 16-bit values whose deltas fit in a signed byte.
+    close,equal:Words
+    for at in pos {
+        i:=at&~1
+        delta:=intrinsics.unaligned_load((^Words)(&src[i]))-
+               intrinsics.unaligned_load((^Words)(&src[i-2]))
+        close-=intrinsics.simd_lanes_lt(delta+128,Words(256))
+        equal-=intrinsics.simd_lanes_eq(delta,Words{})
+    }
+    hits:=intrinsics.simd_reduce_add_ordered(close)
+    words:=hits>=96 && hits-intrinsics.simd_reduce_add_ordered(equal)>=24
+    if early && profile==.Fast && len(src)>16384 && words && hits>=112 {
+        n:=filter_trial(w,profile,src,output[:len(src)*2/3],WORD_DELTA)
+        // The trial indexed transformed bytes. Restart before any direct block,
+        // including this one if the transform missed its size target.
+        if multi {index_begin(w,frame_bytes,profile)}
+        if n>0 {return n}
+    }
+    if multi {return 0}
     zero:=sample_sum(zeros)
     scores:[PERIOD+1]int
     best,score:=0,0
@@ -63,6 +100,8 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
         scores[d]=total
         if total>score+4 {score,best=total,d}
     }
+    // Weak predictors can still pay off when the direct parse saved little.
+    if !early && profile==.Fast && score<384 && 4*len(output)<=3*len(src) {return 0}
     if score<96 || score==768 {return 0}
     second:Bytes16
     for x,i in sample {
@@ -76,11 +115,20 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
     strong:=score>=zero*3+64 || next>score
     // Exact repeats alone also score highly on block-compressed bytes.
     // Require a stronger second difference to preselect a wide stride.
-    if early && (!strong || next*2<score || best>6 && next<=score) {return 0}
+    if early {
+        if !strong || next*2<score || best>6 && next<=score {return 0}
+        if !fast || len(src)>16384 {
+            if best<=32 || next<score+4 || !fast && score<384 {return 0}
+        }
+    } else if !words && best!=2 {
+        if best<=16 && score<384 {return 0}
+        if best!=6 && (next*5<score*4 ||
+           best<=16 && next*50<score*49 && len(output)>=len(src)/8) {return 0}
+    }
     a,b:Filter
     switch best {
     case 2,3,6:
-        if !strong {return 0}
+        if !strong && !words {return 0}
         n:=2 if best==2 else 3
         a={best,n,next>=score}
         if best==3 && scores[1]>=score/2 {b={1,1,false}}
@@ -92,6 +140,7 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
         else if scores[48]+32>=score {b={48,1,false}}
         else if !fast {b={0,4,false}}
     case 16:
+        if !words && next<=score && dense {return 0}
         if !dense || next>score || 3*len(output)>=len(src) && strong {a={16,16,false}}
         if zero>=128 && max(scores[2],scores[4])>=512 {
             n:=2 if scores[2]>scores[4] else 4
@@ -114,12 +163,20 @@ try_filter :: proc "contextless" (w:^Encode_Work,profile:Profile,src,output:[]u8
     // Compare wire bytes plus the estimated decode cost in bytes. Charge
     // every candidate so a cheaper inverse can replace a smaller one.
     price,size:=len(output),0
-    for f in ([2]Filter{a,b}) {
+    candidates:=[4]Filter{a,b,{},{}}
+    if best%4==0 && score>=512 && zero>=80 {
+        // Repeated fields often score just as well at a multiple of the row size.
+        stride:=best
+        for stride%8==0 && scores[stride/2]+32>=score {stride/=2}
+        candidates[3]={stride,FIELD_DELTAS,false}
+    }
+    if words && a!=WORD_DELTA && b!=WORD_DELTA {candidates[2]=WORD_DELTA}
+    for f in candidates {
         if f.planes==0 {continue}
         cost:=0
         if profile!=.Ultra {
             cost=len(src)/(384 if f.planes<=4 else 128)
-            if f.second {cost+=len(src)/20}
+            if f.second {cost+=len(src)/48}
         }
         limit:=price-cost
         if limit<5 {continue}
@@ -135,7 +192,16 @@ filter_trial :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8,
     f:Filter) -> int {
     filtered:=w.filtered[:len(src)]
     input:=src
-    if f.stride!=0 {
+    if f.planes==FIELD_DELTAS {
+        field_deltas(src,filtered,f.stride/4,false)
+    } else if f==WORD_DELTA {
+        input=w.literals[:len(src)]
+        copy(input[:2],src[:2])
+        for i:=2;i+2<=len(src);i+=2 {
+            write16(&input[i],read16(&src[i])-read16(&src[i-2])+128)
+        }
+        if len(src)&1!=0 {input[len(src)-1]=src[len(src)-1]}
+    } else if f.stride!=0 {
         if f.second {
             subtract_literals(w.literals[:len(src)],src,0,f.stride)
             input=w.literals[:len(src)]
@@ -160,6 +226,10 @@ filter_trial :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8,
 @(private)
 undo_filter :: proc "contextless" (src,block:[]u8,f:Filter) {
     stride:=f.stride
+    if f.planes==FIELD_DELTAS {
+        field_deltas(src,block,stride/4,true)
+        return
+    }
     if f.second && stride==2 && f.planes==2 {
         reorder(src,block,2,true,2,true)
         return
@@ -169,8 +239,27 @@ undo_filter :: proc "contextless" (src,block:[]u8,f:Filter) {
         return
     }
     if f.planes==2 {
-        if stride==2 {reorder(src,block,2,true,2,false);stride=0}
-        else {reorder(src,block,2,true,0,false)}
+        reorder(src,block,2,true,0,false)
+        if f==WORD_DELTA {
+            // Undo the bias and accumulate the little-endian values, carrying across vectors.
+            if len(block)<2 {return}
+            prev:=read16(&block[0])
+            i:=2
+            for ;i+16<=len(block);i+=16 {
+                v:=intrinsics.unaligned_load((^Words)(&block[i]))-128
+                v+=transmute(Words)prefix_shift(transmute(Bytes16)v,2)
+                v+=transmute(Words)prefix_shift(transmute(Bytes16)v,4)
+                v+=transmute(Words)prefix_shift(transmute(Bytes16)v,8)
+                v+=Words(prev)
+                prev=intrinsics.simd_extract(v,7)
+                intrinsics.unaligned_store((^Words)(&block[i]),v)
+            }
+            for ;i+2<=len(block);i+=2 {
+                prev+=read16(&block[i])-128
+                write16(&block[i],prev)
+            }
+            return
+        }
     }
     if f.planes==3 {
         if stride==6 {reorder(src,block,3,true,6,false);stride=0}

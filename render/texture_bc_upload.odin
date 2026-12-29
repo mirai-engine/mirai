@@ -11,18 +11,16 @@ Texture_Plane_Mip :: struct {
 }
 
 Bc_Upload_Header :: struct {
-	columns, rows, words, modes: u32,
+	count, words, modes, green: u32,
 }
 
 Bc_Upload_Mode :: struct {
-	layout:  asset.Texture_Field_Mode,
 	offsets: [asset.TEXTURE_FIELD_PLANES]u32,
-	bit_groups, first_bit: u32,
+	first, prefix, precision, spans: u32,
 }
 
 #assert(size_of(Bc_Upload_Header) == 16)
-#assert(size_of(Bc_Upload_Mode) ==
-	4 * (4 + 2 * asset.TEXTURE_FIELD_PLANES + asset.TEXTURE_FIELD_SPANS))
+#assert(size_of(Bc_Upload_Mode) == 32)
 
 @(private)
 texture_field_format :: proc "contextless" (format: rhi.Format) -> asset.Texture_Format {
@@ -84,69 +82,69 @@ texture_bc_scratch :: proc(r: ^Renderer) -> bool {
 	return t.bc_scratch != 0
 }
 
-// Stages contiguous slices of each plane. Row checkpoints bound those slices;
-// the shader ranks the blocks within each row.
+// Stage contiguous slices of each plane. A destination per rank keeps
+// neighboring GPU lanes in the same mode, including across short rows.
 @(private)
 texture_bc_batch :: proc(layout: ^asset.Texture_Field_Layout, mip: ^Texture_Plane_Mip,
 	level: []u8, columns, row, rows, stride: int, dst: []u8 = nil) -> (size: int) {
 	modes := max(layout.modes, 1)
 	at := size_of(Bc_Upload_Header) + modes * size_of(Bc_Upload_Mode)
-	modes_at := at
-	first, last: asset.Texture_Field_Counts
+	order_at := at
+	first, last, rank: asset.Texture_Field_Counts
 	first[0], last[0] = u32(row * columns), u32((row + rows) * columns)
 	if layout.modes > 0 {
 		first, last = mip.rows[row], mip.rows[row + rows]
-		at += columns * rows
-		row_at := (at + 3) & ~int(3)
-		at = row_at + rows * size_of(asset.Texture_Field_Counts)
-		if dst != nil {
-			copy(dst[modes_at:], mip.index.modes[row * columns:][:rows * columns])
-			checkpoints := ([^]asset.Texture_Field_Counts)(raw_data(dst[row_at:]))
-			for i in 0..<rows {
-				for m in 0..<modes {checkpoints[i][m] = mip.rows[row + i][m] - first[m]}
-			}
-		}
+		at += 4 * columns * rows
 	}
 	if dst != nil {
 		header := (^Bc_Upload_Header)(raw_data(dst))
-		header^ = {u32(columns), u32(rows), u32(stride / 4), u32(layout.modes)}
+		header^ = {u32(columns * rows), u32(stride / 4), u32(layout.modes), u32(mip.index.green)}
 	}
+	span_tables := asset.BC6H_ENDPOINT_SPANS
 	for m in 0..<modes {
+		if m > 0 {rank[m] = rank[m-1] + last[m-1] - first[m-1]}
 		count := int(last[m] - first[m])
 		if count == 0 {continue}
 		mode := &layout.mode[m]
-		upload := Bc_Upload_Mode{layout = mode^}
-		first_group := int(first[m]) / 8
-		groups := asset.texture_field_group_count(int(last[m])) - first_group
-		upload.bit_groups, upload.first_bit = u32(groups), first[m] % 8
+		upload := Bc_Upload_Mode{first = rank[m], prefix = mode.prefix, precision = mode.precision}
+		if layout.format == .BC6H && m < 10 {
+			spans := span_tables[m]
+			assert(len(spans) < asset.TEXTURE_FIELD_SPANS)
+			upload.spans = u32(at)
+			if dst != nil {
+				words := ([^]u32)(raw_data(dst[at:]))
+				for s, i in spans {
+					words[i] = u32(s[0]) | u32(s[1])<<2 | u32(s[2])<<4 |
+						u32(s[3])<<8 | u32(s[4])<<16
+				}
+				words[len(spans)] = 0
+			}
+			at += (len(spans) + 1) * 4
+		}
 		for width, p in mode.widths {
 			if width == 0 {continue}
-			from := mip.index.offsets[m][p]
 			upload.offsets[p] = u32(at)
-			if asset.texture_field_bit_plane(mode, p) {
-				bytes := int(width) * 8 * groups
-				if dst != nil {
-					all_groups := asset.texture_field_group_count(int(mip.index.counts[m]))
-					for bit in 0..<int(width) * 8 {
-						start := from + bit * all_groups + first_group
-						copy(dst[at + bit * groups:][:groups], level[start:][:groups])
-					}
-				}
-				at += bytes
-			} else {
-				bytes := int(width) * count
-				if dst != nil {
-					from += int(first[m]) * int(width)
-					copy(dst[at:][:bytes], level[from:][:bytes])
-				}
-				at += bytes
+			bytes := int(width) * count
+			if dst != nil {
+				from := mip.index.offsets[m][p] + int(first[m]) * int(width)
+				copy(dst[at:][:bytes], level[from:][:bytes])
 			}
+			at += (bytes + 3) & ~int(3)
 		}
 		if dst != nil {
 			(([^]Bc_Upload_Mode)(raw_data(dst[size_of(Bc_Upload_Header):])))[m] = upload
 		}
 	}
-	return (at + 3) & ~int(3)
+	if dst != nil && layout.modes > 0 {
+		order := ([^]u32)(raw_data(dst[order_at:]))
+		for i in 0..<columns * rows {
+			m := asset.texture_field_tag(&mip.index, row * columns + i)
+			order[rank[m]] = u32(i)<<4 | u32(m)
+			rank[m] += 1
+		}
+	}
+	// One word after a final unaligned triple for the two-word shader load.
+	return at + 4
 }
 
 @(private)
@@ -168,23 +166,19 @@ texture_bc_fit :: proc(layout: ^asset.Texture_Field_Layout, mip: ^Texture_Plane_
 
 @(private)
 texture_bc_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, input: rhi.Transient,
-	columns, rows: u32, mode_planes: bool) {
+	columns, rows: u32) {
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Bc_Reassemble])
 	rhi.cmd_bind_transient(cmd, abi.SLOT_PASS0, input)
 	rhi.cmd_bind_buffer(cmd, abi.SLOT_PASS1, r.textures.residency.bc_scratch)
-	if mode_planes {
-		rhi.cmd_dispatch(cmd, rows)
-	} else {
-		rhi.cmd_dispatch(cmd, groups(columns * rows, BC_UPLOAD_LANES))
-	}
+	rhi.cmd_dispatch(cmd, groups(columns * rows, BC_UPLOAD_LANES))
 }
 
 BC_UPLOAD_LANES :: 32
 
 @(private)
 texture_bc_copy :: proc(r: ^Renderer, cmd: ^rhi.Command_List, input: rhi.Transient,
-	texture: rhi.Texture, mip, width, height, row, rows: u32, mode_planes: bool) {
-	texture_bc_record(r, cmd, input, (width + 3) / 4, rows, mode_planes)
+	texture: rhi.Texture, mip, width, height, row, rows: u32, _: bool) {
+	texture_bc_record(r, cmd, input, (width + 3) / 4, rows)
 	rhi.cmd_copy_buffer_to_texture(cmd, r.textures.residency.bc_scratch, 0, texture, mip,
 		{0, row * 4, width, min(rows * 4, height - row * 4)})
 }

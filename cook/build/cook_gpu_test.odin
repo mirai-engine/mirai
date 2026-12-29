@@ -223,7 +223,7 @@ a_cook_writes_again_only_what_is_made_of_what_changed :: proc(t:^testing.T) {
 }
 
 // What a cook writes is compressed as its project allows and reads back as what the project
-// holds, with optional MDC3 streams.
+// holds, with optional MDC4 streams.
 @(test)
 a_cook_compresses_as_its_project_says_and_what_it_writes_decodes :: proc(t:^testing.T) {
     gpu:textures.Gpu_Context

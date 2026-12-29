@@ -23,7 +23,7 @@ import "kai:std/base"
 // one mutex, and a ^Store may be handed to any thread.
 
 // The first line of the root's LAYOUT file; another one is refused.
-LAYOUT_VERSION :: "6"
+LAYOUT_VERSION :: "7"
 LAYOUT :: "mirai store " + LAYOUT_VERSION + "\n"
 @(private) LAYOUT_FOLDER :: "/v" + LAYOUT_VERSION
 ROOT_MAX :: 1024 // bytes of a root path

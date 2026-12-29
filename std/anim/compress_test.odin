@@ -574,3 +574,158 @@ clips_compressed_at_once_give_the_bytes_of_one_after_another :: proc(t:^testing.
         }
     }
 }
+
+@(test)
+compressed_half_turns_use_fixed_axes_and_one_stride_before_database_split :: proc(t:^testing.T) {
+    N :: 19
+    keys:[4][N]Keyframe
+    descs:[4]Track_Desc
+    for &desc,i in descs {
+        desc={target=u64(i+1),property=.Rotation if i<3 else .Position,keys=keys[i][:]}
+        for &key,k in keys[i] {
+            key.time=f32(k)/30
+            if i==3 {key.value.x=key.time;continue}
+            axis:math.Vec3
+            axis[i]=1
+            key.value=quat_vec4(math.quat_axis_angle(axis,math.PI+(key.time-.3)*.8))
+            if k%2==1 {key.value=-key.value}
+        }
+    }
+    lib:=make_library(t,keys=N*4,tracks=4,clips=1,markers=0)
+    defer library_destroy(&lib)
+    clip,added:=clip_add(&lib,{tracks=descs[:]})
+    if !testing.expect_value(t,added,Clip_Error.None) {return}
+    stats,err:=library_compress(&lib)
+    if !testing.expect_value(t,err,Compress_Error.None) {return}
+    if !testing.expectf(t,stats.sampled_tracks==4 && stats.error<=COMPRESS_DEFAULT.precision,"%v",stats) {return}
+    tracks:=clip_tracks(&lib,clip)
+    data:=clip_stream(&lib,clip_data(&lib,clip))
+    h:=stream_load(Stream_Header,data,0)
+    if !testing.expect_value(t,h.segments,u32(1)) {return}
+    row:=stream_row(data,h,0)
+    testing.expect_value(t,row.bits,h.table+4)
+    testing.expect_value(t,row.samples,row.bits+h.animated)
+    for i in 0..<3 {testing.expect_value(t,data[int(row.bits)+i]>>6,u8(i+1))}
+    _,valid:=stream_check(data,tracks)
+    testing.expect(t,valid)
+    for cut in 0..<int(h.bytes) {
+        if _,ok:=stream_check(data[:cut],tracks,0);ok {testing.expectf(t,false,"cut %d",cut);break}
+    }
+    saved:=data[row.bits]
+    for code in ([4]u8{0,24,31,255}) {
+        data[row.bits]=code
+        _,ok:=stream_check(data,tracks)
+        testing.expect(t,!ok)
+    }
+    data[row.bits]=saved
+    for at in ([]int{int(h.table),int(row.bits)+3}) {
+        data[at]~=64
+        _,ok:=stream_check(data,tracks)
+        testing.expect(t,!ok)
+        data[at]~=64
+    }
+    samples:[N*2][4]math.Vec4
+    for &sample,k in samples {
+        at:=f32(k)/60
+        testing.expect(t,clip_sample(&lib,clip,at,sample[:]))
+        for track,i in tracks {testing.expect_value(t,sample[i],clip_evaluate(&lib,track,at))}
+    }
+    bulk,split:=segment_database_build(&lib,3,.Full)
+    if !testing.expect_value(t,split,Compress_Error.None) {return}
+    defer delete(bulk)
+    id:=segment_at(&lib,clip,.2)
+    if !testing.expect_value(t,id,0) {return}
+    for slot in 0..<3 {
+        tier:=Segment_Tier(slot+1)
+        at,n:=segment_page(lib.database,id,tier)
+        testing.expect(t,n>0 && segment_load(lib.database,id,tier,slot,bulk[at:][:n]))
+    }
+    for sample,k in samples {
+        loaded:[4]math.Vec4
+        testing.expect(t,clip_sample(&lib,clip,f32(k)/60,loaded[:]))
+        testing.expect_value(t,loaded,sample)
+    }
+}
+
+@(test)
+four_wide_rotation_mix_matches_each_pair_of_omitted_axes :: proc(t:^testing.T) {
+    a,b:Stream_Rotations
+    left,right:[16]u8
+    a.rates,b.rates=left[:],right[:]
+    terms:=stream_terms(.36)
+    expected,actual:[16]math.Vec4
+    for &v,k in expected {
+        left[k],right[k]=u8(k%4)<<6|13,u8(k/4)<<6|11
+        a.x[k],a.y[k],a.z[k]=.22,-.34,.07
+        b.x[k],b.y[k],b.z[k]=.19,-.29,.12
+        p:=stream_swap(stream_quat({a.x[k],a.y[k],a.z[k],0}),left[k]>>6)
+        q:=stream_swap(stream_quat({b.x[k],b.y[k],b.z[k],0}),right[k]>>6)
+        v=stream_rotation_mix(p,q,terms)
+    }
+    for n in 13..=16 {
+        actual={}
+        stream_mix_rotations(actual[:n],&a,&b,n,terms)
+        for v,k in actual {testing.expect_value(t,v,expected[k] if k<n else math.Vec4{})}
+    }
+}
+
+@(test)
+compressed_holds_share_one_object_space_error_budget :: proc(t:^testing.T) {
+    keys:[21]Keyframe
+    for &key,k in keys {key={time=f32(k)/30,value={.00008*f32(k)/20,0,0,0}}}
+    descs:[3]Track_Desc
+    for &d,i in descs {d={target=u64(i+1),property=.Position,keys=keys[:]}}
+    lib:=make_library(t,keys=len(keys)*len(descs),tracks=len(descs),clips=1,markers=0)
+    defer library_destroy(&lib)
+    clip,added:=clip_add(&lib,{tracks=descs[:]})
+    if !testing.expect_value(t,added,Clip_Error.None) {return}
+    stats,err:=library_compress(&lib,{-1,0,1})
+    if !testing.expect_value(t,err,Compress_Error.None) {return}
+    testing.expectf(t,stats.error<=COMPRESS_DEFAULT.precision && stats.sampled_tracks>0,"%v",stats)
+    for step in 0..=80 {
+        values:[3]math.Vec4
+        at:=f32(step)/120
+        testing.expect(t,clip_sample(&lib,clip,at,values[:]))
+        x:=track_evaluate(keys[:],.Position,at).x
+        delta:=f32(0)
+        for v in values {
+            delta+=v.x-x
+            testing.expect(t,abs(delta)<=COMPRESS_DEFAULT.precision)
+        }
+    }
+}
+
+@(test)
+compressed_segment_seams_match_the_error_measured_at_playback_times :: proc(t:^testing.T) {
+    keys:[49]Keyframe
+    for &key,k in keys {
+        key.time=f32(k)/30
+        key.value=quat_vec4(math.quat_axis_angle({1,0,0},f32(k)*math.PI/48))
+    }
+    lib:=make_library(t,keys=len(keys),tracks=1,clips=1,markers=0)
+    defer library_destroy(&lib)
+    clip,added:=clip_add(&lib,{tracks={{target=1,property=.Rotation,keys=keys[:]}}})
+    if !testing.expect_value(t,added,Clip_Error.None) {return}
+    stats,err:=library_compress(&lib)
+    if !testing.expect_value(t,err,Compress_Error.None) {return}
+    data:=clip_stream(&lib,clip_data(&lib,clip))
+    h:=stream_load(Stream_Header,data,0)
+    if !testing.expect(t,h.segments>=2) {return}
+    first,last:=stream_row(data,h,0),stream_row(data,h,int(h.segments)-1)
+    testing.expect_value(t,data[first.bits]>>6,u8(0))
+    testing.expect_value(t,data[last.bits]>>6,u8(1))
+    w:=Compress_Work{samples=int(h.count),rate=h.rate,duration=h.duration}
+    worst:=f32(0)
+    for j in 0..=COMPRESS_SUBDIVISIONS*(w.samples-1) {
+        at:=compress_time(&w,j)
+        values:[1]math.Vec4
+        testing.expect(t,clip_sample(&lib,clip,at,values[:]))
+        testing.expect_value(t,values[0],clip_evaluate(&lib,lib.tracks[0],at))
+        exact,loaded:=math.TRANSFORM_IDENTITY,math.TRANSFORM_IDENTITY
+        exact.rotation=vec4_quat(linalg.normalize0(track_evaluate(keys[:],.Rotation,at)))
+        loaded.rotation=vec4_quat(values[0])
+        worst=max(worst,compress_points(exact,loaded,COMPRESS_DEFAULT.shell))
+    }
+    testing.expect(t,worst<=COMPRESS_DEFAULT.precision)
+    testing.expect_value(t,worst,stats.error)
+}

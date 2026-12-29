@@ -17,7 +17,7 @@ What Kai v1.0 writes, and what every later version owes to it. The
   old records stay as they are, and the reader is what grows.
 - **Reading is one way.** An older Kai refuses a record or a layout newer than itself. It never
   guesses, and never writes over what it does not read.
-- **Formats before v1.0 are not covered**: other versions of a kind and layouts other than 6 are
+- **Formats before v1.0 are not covered**: other versions of a kind and layouts other than 7 are
   refused.
 - `kai/format_v1_test.odin` and `store/format_v1_test.odin` hold v1.0 as literal bytes, with their
   addresses and a signature. When one fails, the change broke the contract: fix the change, not
@@ -37,10 +37,10 @@ What Kai v1.0 writes, and what every later version owes to it. The
 Today there is one version of each, so the readers compare for equality; the first change adds the
 choice.
 
-## Store layout 6
+## Store layout 7
 
 Integers are little endian and structures have no padding. The root's file `LAYOUT` holds
-`mirai store 6` and a line feed.
+`mirai store 7` and a line feed.
 
 - **Address:** BLAKE3, 32 bytes, of the uncompressed bytes of a chunk. An object's is that of its
   root node.
@@ -54,13 +54,13 @@ Integers are little endian and structures have no padding. The root's file `LAYO
   and once sealed a trailer and a footer.
 - **Frame:** a head of 48 bytes (kind, codec, log2 of the alignment, a zero, stored `u32`, raw
   `u32`, address, CRC-32 of the 44 bytes before it), then its data, aligned. Kinds: 1 chunk, 2 ref,
-  3 touch, 4 tombstone, 5 commit. Codecs: 0 as it is, 6 MDC3. Only what a commit frame closes is
+  3 touch, 4 tombstone, 5 commit. Codecs: 0 as it is, 7 MDC4. Only what a commit frame closes is
   read.
 - **Trailer:** the addresses in order, their locations (30 bytes each), 256 counts by first byte,
   the other frames, and a footer of 48 bytes that ends in `MIRSEAL3`.
 - **Index:** `index/` holds the generation a sweep last folded the sealed packs into.
 
-No address covers how MDC3 packs a chunk, so its encoder may change. Its decoder reads every frame
+No address covers how MDC4 packs a chunk, so its encoder may change. Its decoder reads every frame
 ever written.
 
 ## Records

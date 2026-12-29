@@ -17,7 +17,7 @@ import "mirai:std/base"
 // of its cubes. Block formats store 4x4 blocks: BC1 in 8 bytes, BC5, BC6H
 // and BC7 in 16. With Fields, each mip stores the fields of its blocks in planes.
 
-TEXTURE_VERSION :: 5
+TEXTURE_VERSION :: 6
 TEXTURE_MAX_SIZE :: 16384
 TEXTURE_MAX_MIPS :: 15
 // Of an array or of cube faces: the least every GPU Mirai runs on takes.
@@ -397,10 +397,10 @@ texture_levels_check :: proc(info:^Texture_Info,mips:[]Texture_Mip) -> bool {
     if info.format>max(Texture_Format) || !finite(info.alpha_coverage) {return false}
     if !texture_layers_valid(int(info.layers),int(info.width),int(info.height),info.flags) {return false}
     if int(info.mip_count)!=len(mips) || len(mips)==0 || len(mips)>texture_mip_count(int(info.width),int(info.height)) {return false}
-    header,floor,ceiling,pad,block:=0,0,0,0,texture_block_bytes(info.format)
+    header,floor,ceiling,block:=0,0,0,texture_block_bytes(info.format)
     if .Fields in info.flags {
         if block==0 {return false}
-        header,floor,ceiling,pad=texture_fields_bounds(info.format)
+        header,floor,ceiling=texture_fields_bounds(info.format)
     }
     end:=u64(0)
     #reverse for mip,i in mips {
@@ -410,7 +410,11 @@ texture_levels_check :: proc(info:^Texture_Info,mips:[]Texture_Mip) -> bool {
         low,high:=raw,raw
         if .Fields in info.flags {
             n:=raw/block
-            low,high=header+floor*n,header+ceiling*n+pad
+            low,high=header+floor*n,header+ceiling*n
+            if header>0 {
+                low+=(n+3)/4
+                high+=(n+1)/2
+            }
         }
         if int(mip.size)<low || int(mip.size)>high {return false}
         offset:=(end+TEXTURE_BULK_ALIGNMENT-1)&~u64(TEXTURE_BULK_ALIGNMENT-1)

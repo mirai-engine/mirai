@@ -1261,3 +1261,93 @@ a_document_of_plain_types_carries_the_defaults_of_the_world :: proc(t:^testing.T
     serial.migration_apply(&m,mem.ptr_to_bytes(&read),mem.ptr_to_bytes(&old),1)
     testing.expect_value(t,read,Lamp_Now{intensity=7,share=1})
 }
+
+// The store, a document carried through a migration and a loaded asset see identical columns.
+@(test)
+scene_small_records_share_one_lazy_stream_with_checked_offsets :: proc(t:^testing.T) {
+    types:Types;types_init(&types);defer types_destroy(&types)
+    doc:Document
+    document_init(&doc,KIND_SCENE,{0x71,0x72})
+    defer document_destroy(&doc)
+    doc.kind_version=SCENE_VERSION
+    fields:=[]struct {name:string,n,alignment:int,flags:Table_Flags,tag:Fourcc}{
+        {"name",255,1,{},TAG_META},
+        {"source",141,4,{.Import},TAG_IMPT},
+        {"empty",0,8,{},TAG_META},
+        {"small",4095,16,{},TAG_META},
+        {"large",4096,1,{},TAG_RECS},
+        {"wide",1024,32,{},TAG_RECS},
+        {"values",100,1,{.Bulk},TAG_BULK},
+        {"data_blocks",512,16,{},TAG_RECS},
+        {"last",63,8,{},TAG_META},
+    }
+    values:[4096]u8
+    for field,i in fields {
+        for &v,j in values {v=u8(i+j%21)}
+        _,error:=document_put(&doc,&types,field.name,values[:field.n],field.flags,field.alignment)
+        if !testing.expect_value(t,error,Error.None) {return}
+    }
+    doc.codecs=.Compressed
+    bytes,error:=document_bytes(&doc,context.temp_allocator)
+    if !testing.expect_value(t,error,Error.None) {return}
+    failure:=Allocation_Failure{owner=context.allocator,remaining=1000}
+    allocator:=runtime.Allocator{failure_allocator,&failure}
+    a:Asset
+    if !testing.expect_value(t,asset_open(&a,bytes,allocator),Error.None) {return}
+    defer asset_close(&a)
+    shared,found:=blob_find(&a.blob,TAG_META)
+    if !testing.expect(t,found && a.metadata==nil) {return}
+    testing.expect_value(t,a.blob.header.chunk_count,u32(4+len(fields)-3))
+    failure.remaining=0
+    _,error=asset_column_data(&a,&a.tables[3],0)
+    testing.expect_value(t,error,Error.Out_Of_Memory)
+    testing.expect(t,a.metadata==nil && !a.tables[3].columns[0].ready)
+    failure.remaining=1000
+    for i in 0..<len(fields) {
+        index:=len(fields)-1-i
+        table:=&a.tables[index]
+        column:=table.columns[0]
+        field:=fields[index]
+        testing.expect_value(t,blob_chunk(&a.blob,column.chunk).tag,field.tag)
+        testing.expect_value(t,column.chunk==shared,field.tag==TAG_META)
+        data,decoded:=asset_column_data(&a,table,0)
+        if !testing.expect_value(t,decoded,Error.None) {return}
+        testing.expect(t,mem.compare(data,doc.tables[index].columns[0].data)==0)
+        testing.expect(t,uintptr(raw_data(data))&uintptr(field.alignment-1)==0)
+        if field.tag==TAG_META && len(data)>0 {
+            testing.expect(t,raw_data(data)==&a.metadata[column.metadata_offset-1])
+        }
+    }
+    doc.codecs=.None
+    original,encode:=document_bytes(&doc,context.temp_allocator)
+    if !testing.expect_value(t,encode,Error.None) {return}
+    copied:Document
+    if !testing.expect_value(t,document_from_asset(&copied,&a),Error.None) {return}
+    defer document_destroy(&copied)
+    copied.codecs=.None
+    plain,write:=document_bytes(&copied,context.temp_allocator)
+    testing.expect(t,write==.None && mem.compare(original,plain)==0)
+
+    entries:=mem.slice_data_cast([]Chunk_Entry,bytes[HEADER_SIZE:][:a.blob.header.chunk_count*CHUNK_ENTRY_SIZE])
+    entry:=entries[shared]
+    for delta in ([]int{-1,1,PACK_PIECE}) {
+        entries[shared].uncompressed_size=u64(int(entry.uncompressed_size)+delta)
+        other:Asset
+        testing.expect_value(t,asset_open(&other,bytes),Error.Corrupt)
+        asset_close(&other)
+    }
+    entries[shared]=entry
+    directory,_:=blob_find(&a.blob,TAG_TDIR)
+    dir:=blob_stored(&a.blob,entries[directory])
+    dir[len(dir)-1]=255
+    bad:Asset
+    testing.expect_value(t,asset_open(&bad,bytes),Error.Corrupt)
+    asset_close(&bad)
+    dir[len(dir)-1]=3
+    bytes[entry.offset]=STREAM_VERSION-1
+    if testing.expect_value(t,asset_open(&bad,bytes),Error.None) {
+        defer asset_close(&bad)
+        _,broken:=asset_column_data(&bad,&bad.tables[0],0)
+        testing.expect_value(t,broken,Error.Version)
+    }
+}

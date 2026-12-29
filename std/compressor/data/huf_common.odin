@@ -16,6 +16,7 @@ Huff_Error :: enum {
 HUF_TABLELOG_MAX :: 12
 @(private)
 HUF_TABLELOG_DEFAULT :: 11
+HUF_EIGHT :: 1536
 @(private)
 HUF_SYMBOLVALUE_MAX :: 255
 #assert(ODIN_ENDIAN==.Little)

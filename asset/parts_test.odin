@@ -106,8 +106,13 @@ kind_files :: proc(t:^testing.T,types:^Types) -> (names:[dynamic]string,files:[d
 // Every table and column of two opened assets, decoded.
 @(private="file")
 assets_equal :: proc(t:^testing.T,name:string,file,object:^Asset) -> bool {
-    // Sizes and the hash are of how the chunks are stored, which the store's object does not compress.
+    // A shared stream on disk becomes one uncompressed chunk per column in the store.
     a,b:=file.blob.header,object.blob.header
+    shared:=u32(0)
+    for table in file.tables {
+        for column in table.columns {if column.metadata_offset!=0 {shared+=1}}
+    }
+    if shared!=0 {a.chunk_count+=shared-1}
     a.total_size,a.content_hash,b.total_size,b.content_hash=0,0,0,0
     if !testing.expectf(t,a==b && len(file.tables)==len(object.tables) && slice.equal(file.dependencies,object.dependencies),"%s: the same header, tables and dependencies",name) {return false}
     for &table,at in file.tables {

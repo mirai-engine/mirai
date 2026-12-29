@@ -10,24 +10,17 @@ uint partition_of(Fit fit) {
 #ifdef BC_ENCODE_6H
     return fit.mode >= 11 ? 0 : partitions[fit.partition];
 #else
-    return fit.mode == 1 ? partitions[fit.partition] : 0;
+    return (fit.mode == 1 || fit.mode == 3 || fit.mode == 7) ? partitions[fit.partition] : 0;
 #endif
 }
 
 #ifdef BC_ENCODE_7
-bool separate_alpha(Fit fit) { return fit.mode == 5; }
+bool separate_alpha(Fit fit) { return fit.mode == 5 || fit.mode == 4; }
 #else
 bool separate_alpha(Fit fit) { return false; }
 #endif
 
-uint index_bits(Fit fit) {
-    return 16 * index_width(fit) - (partition_of(fit) == 0 ? 1 : 2) +
-        (separate_alpha(fit) ? 31 : 0);
-}
-
-uint endpoint_bits(Fit fit) {
-    return 128 - index_bits(fit);
-}
+uint alpha_width(Fit fit) { return fit.mode == 4 ? 3 : 2; }
 
 #ifdef BC_ENCODE_6H
 uint hdr_precision(uint mode) {
@@ -77,19 +70,6 @@ uint3 quant_hdr(float3 v, uint precision) {
     return uint3(floor(levels + 0.5));
 }
 
-float4 decoded_endpoints(Fit fit, uint at) {
-    uint3 unquantized = unquant_hdr(hdr_endpoint(fit, at), hdr_precision(fit.mode));
-    return float4(float3((unquantized * 31) >> 6) * (255.0 / 31743.0), 255);
-}
-
-float4 interpolate_endpoints(Fit fit, uint at, uint w) {
-    uint precision = hdr_precision(fit.mode);
-    uint3 a = unquant_hdr(hdr_endpoint(fit, at), precision);
-    uint3 b = unquant_hdr(hdr_endpoint(fit, at + 1), precision);
-    uint3 half_bits = ((((64 - w) * a + w * b + 32) >> 6) * 31) >> 6;
-    return float4(float3(half_bits) * (255.0 / 31743.0), 255);
-}
-
 bool legal_endpoints(Fit fit) {
     uint delta_width = hdr_delta_width(fit.mode);
     if (delta_width == 0) return true;
@@ -118,15 +98,14 @@ void set_endpoints(inout Fit fit, uint at, Line line, uint parity) {
 float4 decoded_endpoints(Fit fit, uint at) {
     uint4 ep = unpack_bytes(fit.endpoints[at]);
     if (fit.mode == 1) ep = (ep << 1) | (ep >> 6);
+    if (fit.mode == 4) {
+        ep.xyz = (ep.xyz << 3) | (ep.xyz >> 2);
+        ep.w = (ep.w << 2) | (ep.w >> 4);
+    }
     if (fit.mode == 5) ep.xyz = (ep.xyz << 1) | (ep.xyz >> 6);
-    if (fit.mode == 1) ep.w = 255;
+    if (fit.mode == 7) ep = (ep << 2) | (ep >> 4);
+    if (fit.mode == 1 || fit.mode == 3) ep.w = 255;
     return float4(ep);
-}
-
-float4 interpolate_endpoints(Fit fit, uint at, uint w) {
-    uint4 a = uint4(decoded_endpoints(fit, at));
-    uint4 b = uint4(decoded_endpoints(fit, at + 1));
-    return float4(((64 - w) * a + w * b + 32) >> 6);
 }
 
 bool legal_endpoints(Fit fit) { return true; }
@@ -144,6 +123,16 @@ uint4 quant_with_parity(float4 value, uint parity, uint bits) {
                                    0, float((1u << (bits - 1)) - 1))) + parity;
 }
 
+uint4 quant_partition(float4 v, uint mode) {
+    uint bits = mode == 7 ? 6 : 8;
+    uint4 a = quant_with_parity(v, 0, bits), b = quant_with_parity(v, 1, bits);
+    if (mode == 7 && (v.w == 0 || v.w == 255)) return v.w == 0 ? a : b;
+    float4 da = float4(mode == 7 ? (a << 2) | (a >> 4) : a) - v;
+    float4 db = float4(mode == 7 ? (b << 2) | (b >> 4) : b) - v;
+    if (mode == 3) { da.w = 0; db.w = 0; }
+    return dot(da, da) < dot(db, db) ? a : b;
+}
+
 void set_endpoints(inout Fit fit, uint at, Line line, uint parity) {
     uint4 a, b;
     switch (fit.mode) {
@@ -159,6 +148,16 @@ void set_endpoints(inout Fit fit, uint at, Line line, uint parity) {
         b = odd ? b1 : b0;
         break;
     }
+    case 3: case 7:
+        a = quant_partition(line.a, fit.mode);
+        b = quant_partition(line.b, fit.mode);
+        break;
+    case 4: {
+        float4 scale = float4(31, 31, 31, 63) / 255;
+        a = uint4(floor(line.a * scale + 0.5));
+        b = uint4(floor(line.b * scale + 0.5));
+        break;
+    }
     case 5:
         a = uint4(floor(line.a * float4(127.0 / 255, 127.0 / 255, 127.0 / 255, 1) + 0.5));
         b = uint4(floor(line.b * float4(127.0 / 255, 127.0 / 255, 127.0 / 255, 1) + 0.5));
@@ -172,16 +171,6 @@ void set_endpoints(inout Fit fit, uint at, Line line, uint parity) {
     fit.endpoints[at + 1] = pack_bytes(b);
 }
 #endif
-
-static float4 palette[2][16];
-
-void prepare_palette(Fit fit, uint partition, uint width) {
-    for (uint s = 0; s < (partition == 0 ? 1 : 2); ++s) {
-        for (uint j = 0; j < (1u << width); ++j) {
-            palette[s][j] = interpolate_endpoints(fit, 2 * s, weight(width, j));
-        }
-    }
-}
 
 void reverse_subset(inout Fit fit, uint partition, uint subset, uint width, bool alpha) {
 #ifdef BC_ENCODE_6H
@@ -205,71 +194,139 @@ void reverse_subset(inout Fit fit, uint partition, uint subset, uint width, bool
     }
 }
 
-void assign_indices(inout Fit fit, bool fixed_endpoints) {
-    uint partition = partition_of(fit);
-    uint width = index_width(fit);
+// Project onto the fitted segment, then compare adjacent *decoded* texels.
+// Only a shared color/alpha selector with constrained alpha needs a wider search.
+float evaluate(inout Fit fit, bool assign, bool fixed_endpoints) {
+    uint partition = partition_of(fit), width = index_width(fit);
     uint count = 1u << width;
-    prepare_palette(fit, partition, width);
-    fit.distortion = 0;
+    float total = 0;
     bool separate = separate_alpha(fit);
-    for (uint i = 0; i < 16; ++i) {
-        uint subset = subset_of(partition, i);
-        uint limit = fixed_endpoints && anchor_of(partition, i) ? count / 2 : count;
-        float error = INVALID_FIT, alpha_error = INVALID_FIT;
-        uint index = 0, alpha_index = 0;
-        float4 v = pixels[i];
-        uint first = 0;
+    for (uint subset = 0; subset < (partition == 0 ? 1u : 2u); ++subset) {
+        uint base = 2 * subset;
 #ifdef BC_ENCODE_6H
-        float3 start = palette[subset][0].xyz;
-        float3 direction = palette[subset][count - 1].xyz - start;
-        float t = saturate(dot(v.xyz - start, direction) / max(dot(direction, direction), 1e-8));
-        int near = int(t * (count - 1));
-        first = min(uint(max(near - 1, 0)), limit - 1);
-        limit = min(limit, first + 4);
+        uint precision = hdr_precision(fit.mode);
+        uint3 a = unquant_hdr(hdr_endpoint(fit, base), precision);
+        uint3 b = unquant_hdr(hdr_endpoint(fit, base + 1), precision);
+        float4 start = float4(float3((a * 31) >> 6) * (255.0 / 31743.0), 255);
+        float4 end = float4(float3((b * 31) >> 6) * (255.0 / 31743.0), 255);
+#else
+        float4 start = decoded_endpoints(fit, base);
+        float4 end = decoded_endpoints(fit, base + 1);
+        uint4 a = uint4(start), b = uint4(end);
 #endif
-        for (uint j = first; j < limit; ++j) {
-            float4 p = palette[subset][j];
+        float4 dir = end - start;
+        if (separate) dir.w = 0;
+        float4 projection = dir * channel_weights();
+        projection *= float(count - 1) / max(dot(dir, projection), 1e-12);
+        for (uint i = 0; i < 16; ++i) {
+            if (partition != 0 && subset_of(partition, i) != subset) continue;
+            float4 v = pixels[i];
+            uint first = index_at(fit, i);
+            uint limit = first + 1;
+            if (assign) {
+                uint last = ((fixed_endpoints && anchor_of(partition, i)) ? count / 2 : count) - 1;
+                float projected = dot(v - start, projection);
+                first = uint(clamp(floor(projected), 0.0, float(last)));
+                limit = min(first + 2, last + 1);
 #ifdef BC_ENCODE_7
-            bool within = alpha_kept(v.w, p.w);
-            if (separate && within) {
-                float d = v.w - p.w;
-                if (d * d < alpha_error) { alpha_error = d * d; alpha_index = j; }
-            }
-            if (!separate && !within) continue;
-            if (separate) p.w = v.w;
+                if (!separate && a.w != b.w) {
+                    first = 0;
+                    limit = last + 1;
+                }
 #endif
-            float e = color_error(v, p);
-            if (e < error) { error = e; index = j; }
+            }
+            float error = INVALID_FIT;
+            uint best = first;
+            for (uint j = first; j < limit; ++j) {
+                uint w = weight(width, j);
+                uint3 rgb = ((64 - w) * a.xyz + w * b.xyz + 32) >> 6;
+#ifdef BC_ENCODE_6H
+                uint3 bits = (rgb * 31) >> 6;
+                float3 decoded = float3(half_value(bits.x), half_value(bits.y), half_value(bits.z));
+                float3 d = hdr_source[i].xyz - decoded;
+                float e = dot(d, d) * hdr_source[i].w;
+#else
+                float alpha = separate ? v.w : float(((64 - w) * a.w + w * b.w + 32) >> 6);
+                if (!alpha_kept(v.w, alpha)) continue;
+                float e = color_error(v, float4(float3(rgb), alpha));
+#endif
+                if (e < error) { error = e; best = j; }
+            }
+            if (assign) set_index(fit, i, best);
+            total += error;
+#ifdef BC_ENCODE_7
+            if (separate) {
+                uint alpha_first = assign ? 0u : index_at(fit, i, 1);
+                uint levels = 1u << alpha_width(fit);
+                uint alpha_end = assign ? (fixed_endpoints && i == 0 ? levels / 2 : levels) :
+                    alpha_first + 1;
+                float closest = INVALID_FIT;
+                uint index = 0;
+                for (uint j = alpha_first; j < alpha_end; ++j) {
+                    uint w = weight(alpha_width(fit), j);
+                    float value = float(((64 - w) * a.w + w * b.w + 32) >> 6);
+                    if (!alpha_kept(v.w, value)) continue;
+                    float d = value - v.w;
+                    if (d * d < closest) { closest = d * d; index = j; }
+                }
+                if (assign) set_index(fit, i, index, 1);
+                total += closest;
+            }
+#endif
         }
-        set_index(fit, i, index);
-        if (separate) set_index(fit, i, alpha_index, 1);
-        fit.distortion += error + (separate ? alpha_error : 0);
     }
+    return total;
+}
+
+void assign_indices(inout Fit fit, bool fixed_endpoints) {
+    uint partition = partition_of(fit), width = index_width(fit);
+    uint count = 1u << width;
+    fit.distortion = evaluate(fit, true, fixed_endpoints);
     if (fixed_endpoints) return;
     if (index_at(fit, 0) >= count / 2) reverse_subset(fit, partition, 0, width, false);
     if (partition != 0 && index_at(fit, partition >> 16) >= count / 2) {
         reverse_subset(fit, partition, 1, width, false);
     }
-    if (separate && index_at(fit, 0, 1) >= 2) reverse_subset(fit, partition, 0, 2, true);
+    if (separate_alpha(fit) && index_at(fit, 0, 1) >= (1u << (alpha_width(fit) - 1))) {
+        reverse_subset(fit, partition, 0, alpha_width(fit), true);
+    }
     if (!legal_endpoints(fit)) fit.distortion = INVALID_FIT;
 }
 
 float measure(Fit fit) {
-    uint partition = partition_of(fit), width = index_width(fit);
-    prepare_palette(fit, partition, width);
-    float error = 0;
-    for (uint i = 0; i < 16; ++i) {
-        uint subset = subset_of(partition, i);
-        float4 decoded = palette[subset][index_at(fit, i)];
-#ifdef BC_ENCODE_7
-        if (separate_alpha(fit)) decoded.w = palette[0][index_at(fit, i, 1)].w;
-        if (!alpha_kept(pixels[i].w, decoded.w)) return INVALID_FIT;
-#endif
-        error += color_error(pixels[i], decoded);
-    }
-    return error;
+    if (!legal_endpoints(fit)) return INVALID_FIT;
+    return evaluate(fit, false, true);
 }
 
+#ifdef BC_ENCODE_6H
+// Interpolation is linear in half codes. Weight each channel's normal
+// equations by the local squared slope into radiance and by the reciprocal
+// source energy. Quantized candidates are scored in linear light above.
+Line refine_line(Fit fit, uint partition, uint subset) {
+    float3 aa = 0, ab = 0, bb = 0, av = 0, bv = 0;
+    uint width = index_width(fit);
+    for (uint i = 0; i < 16; ++i) {
+        if (subset_of(partition, i) != subset) continue;
+        float3 slope = max(asfloat(asuint(hdr_source[i].xyz) & 0x7f800000u), 0.00006103515625);
+        float3 weight3 = slope * slope * hdr_source[i].w;
+        float t = float(weight(width, index_at(fit, i))) / 64;
+        float3 wa = (1 - t) * weight3, wb = t * weight3;
+        aa += wa * (1 - t);
+        ab += wa * t;
+        bb += wb * t;
+        av += wa * pixels[i].xyz;
+        bv += wb * pixels[i].xyz;
+    }
+    float3 det = aa * bb - ab * ab;
+    float3 center = (av + bv) / max(aa + 2 * ab + bb, 1e-30);
+    float3 inv = rcp(max(det, 1e-30));
+    bool3 singular = det <= 1e-5 * (aa + bb) * (aa + bb);
+    float3 a = select(singular, center, (bb * av - ab * bv) * inv);
+    float3 b = select(singular, center, (aa * bv - ab * av) * inv);
+    Line line = {float4(clamp(a, 0, 255), 255), float4(clamp(b, 0, 255), 255)};
+    return line;
+}
+#else
 Line refine_line(Fit fit, uint partition, uint subset) {
     LeastSquares color = {}, alpha = {};
     uint width = index_width(fit);
@@ -278,7 +335,8 @@ Line refine_line(Fit fit, uint partition, uint subset) {
         if (subset_of(partition, i) != subset) continue;
         add_sample(color, float(weight(width, index_at(fit, i))) / 64, pixels[i]);
         if (separate) {
-            add_sample(alpha, float(weight(2, index_at(fit, i, 1))) / 64, pixels[i].w);
+            add_sample(alpha, float(weight(alpha_width(fit), index_at(fit, i, 1))) / 64,
+                pixels[i].w);
         }
     }
     Line fallback = {decoded_endpoints(fit, subset * 2), decoded_endpoints(fit, subset * 2 + 1)};
@@ -292,17 +350,26 @@ Line refine_line(Fit fit, uint partition, uint subset) {
     return line;
 }
 
-#ifdef BC_ENCODE_7
+#endif
+
 void refit_indices(inout Fit fit) {
     uint partition = partition_of(fit);
     Line first = refine_line(fit, partition, 0);
     Line second = first;
     if (partition != 0) second = refine_line(fit, partition, 1);
     uint parity = (fit.endpoints.x & 1) | ((fit.endpoints.y & 1) << 1);
+    uint count = 1u << index_width(fit);
+    if (index_at(fit, 0) >= count / 2 ||
+        (partition != 0 && index_at(fit, partition >> 16) >= count / 2)) {
+        fit.distortion = INVALID_FIT;
+        return;
+    }
     set_endpoints(fit, 0, first, parity);
     if (partition != 0) set_endpoints(fit, 2, second, 0);
     fit.distortion = measure(fit);
 }
+
+#ifdef BC_ENCODE_7
 void snap_endpoints(inout Fit fit, uint step) {
     for (uint e = 0; e < 2; ++e) {
         uint4 ep = unpack_bytes(fit.endpoints[e]);
@@ -313,7 +380,7 @@ void snap_endpoints(inout Fit fit, uint step) {
 
 #endif
 
-Fit fit_mode(uint mode, uint partition_id, uint rounds) {
+Fit fit_lines(uint mode, uint partition_id, uint rounds, Line a, Line b) {
     Fit best = {};
     best.mode = mode;
     best.partition = partition_id;
@@ -321,21 +388,9 @@ Fit fit_mode(uint mode, uint partition_id, uint rounds) {
     uint partition = partition_of(best);
 #ifdef BC_ENCODE_7
     uint parities = mode == 6 ? 4 : 1;
-    float4 channels = float4(1, 1, 1, float(mode == 6));
 #else
     uint parities = 1;
-    float4 channels = float4(1, 1, 1, 0);
 #endif
-    Line a = initial_line(partition, 0, channels), b = a;
-    if (partition != 0) b = initial_line(partition, 1, channels);
-    if (separate_alpha(best)) {
-        a.a.w = 255;
-        a.b.w = 0;
-        for (uint i = 0; i < 16; ++i) {
-            a.a.w = min(a.a.w, pixels[i].w);
-            a.b.w = max(a.b.w, pixels[i].w);
-        }
-    }
     for (uint round = 0; round < rounds; ++round) {
         float previous = best.distortion;
         for (uint parity = 0; parity < parities; ++parity) {
@@ -352,6 +407,29 @@ Fit fit_mode(uint mode, uint partition_id, uint rounds) {
     return best;
 }
 
+Fit fit_mode(uint mode, uint partition_id, uint rounds) {
+    Fit spec = {};
+    spec.mode = mode;
+    spec.partition = partition_id;
+    uint partition = partition_of(spec);
+#ifdef BC_ENCODE_7
+    float4 channels = float4(1, 1, 1, float(mode == 6 || mode == 7));
+#else
+    float4 channels = float4(1, 1, 1, 0);
+#endif
+    Line a = initial_line(partition, 0, channels), b = a;
+    if (partition != 0) b = initial_line(partition, 1, channels);
+    if (separate_alpha(spec)) {
+        a.a.w = 255;
+        a.b.w = 0;
+        for (uint i = 0; i < 16; ++i) {
+            a.a.w = min(a.a.w, pixels[i].w);
+            a.b.w = max(a.b.w, pixels[i].w);
+        }
+    }
+    return fit_lines(mode, partition_id, rounds, a, b);
+}
+
 // Rank splits by the sum of squared distances to their two subset means.
 uint4 select_partitions(uint count, uint trials) {
     float4 errors = INVALID_FIT;
@@ -365,6 +443,9 @@ uint4 select_partitions(uint count, uint trials) {
         for (uint i = 0; i < 16; ++i) if (subset_of(partition, i) != 0) sum += pixels[i];
         float4 rest = total - sum;
         float error = -dot(sum.xyz, sum.xyz) / n - dot(rest.xyz, rest.xyz) / (16 - n);
+#ifdef BC_ENCODE_7
+        error -= sum.w * sum.w / n + rest.w * rest.w / (16 - n);
+#endif
         uint trial = p;
         for (uint j = 0; j < trials; ++j) {
             if (error < errors[j]) {
@@ -384,7 +465,7 @@ void write_indices(inout uint4 bits, inout uint at, Fit fit) {
     }
     if (separate_alpha(fit)) {
         for (uint i = 0; i < 16; ++i) {
-            put_bits(bits, at, index_at(fit, i, 1), 2 - uint(i == 0));
+            put_bits(bits, at, index_at(fit, i, 1), alpha_width(fit) - uint(i == 0));
         }
     }
 }
@@ -404,14 +485,20 @@ Fit encode_block() {
     float span = max(max(hi.x - lo.x, hi.y - lo.y), hi.z - lo.z);
     uint mode = span < 0.025 ? 14 : (span < 7 ? 13 : (span < 30 ? 12 : 11));
     Fit best = fit_mode(mode, 0, rounds);
-    if (best.distortion < 0.08) return best;
+    if (best.distortion < 0.00030) return best;
+    if (mode >= 13 && best.distortion >= INVALID_FIT) choose(best, fit_mode(12, 0, rounds));
+    if (best.distortion < 0.00030) return best;
     if (mode != 11) choose(best, fit_mode(11, 0, rounds));
 
-    uint4 pick = select_partitions(32, 3);
-    for (uint i = 0; i < 3; ++i) {
-        choose(best, fit_mode(10, pick[i], rounds));
-        choose(best, fit_mode(2, pick[i], rounds));
-        choose(best, fit_mode(1, pick[i], rounds));
+    uint4 pick = select_partitions(32, 4);
+    for (uint i = 0; i < 4; ++i) {
+        if (best.distortion == 0 || (i >= 2 && best.distortion < 0.001)) break;
+        uint partition = partitions[pick[i]];
+        Line a = initial_line(partition, 0, float4(1, 1, 1, 0));
+        Line b = initial_line(partition, 1, float4(1, 1, 1, 0));
+        choose(best, fit_lines(10, pick[i], rounds, a, b));
+        choose(best, fit_lines(2, pick[i], rounds, a, b));
+        choose(best, fit_lines(1, pick[i], rounds, a, b));
     }
     return best;
 }
@@ -467,11 +554,15 @@ Fit encode_block() {
     if (best.distortion == 0) return best;
     bool opaque = true;
     for (uint i = 0; i < 16; ++i) opaque = opaque && pixels[i].w == 255;
-    if (opaque) {
-        uint4 pick = select_partitions(64, 4);
-        for (uint i = 0; i < 4; ++i) choose(best, fit_mode(1, pick[i], rounds));
-    }
     choose(best, fit_mode(5, 0, rounds));
+    if (!opaque && best.distortion > 100) choose(best, fit_mode(4, 0, rounds));
+    if (opaque || best.distortion > 128) {
+        uint4 pick = select_partitions(64, 4);
+        for (uint i = 0; i < 4; ++i) {
+            choose(best, fit_mode(opaque ? 1 : 7, pick[i], rounds));
+            if (opaque && best.distortion > 60) choose(best, fit_mode(3, pick[i], rounds));
+        }
+    }
     return best;
 }
 
@@ -479,13 +570,15 @@ void store_block(uint block, Fit fit) {
     uint4 bits = 0;
     uint at = 0;
     put_bits(bits, at, 1u << fit.mode, fit.mode + 1);
-    uint endpoints = fit.mode == 1 ? 4 : 2;
-    if (fit.mode == 1) put_bits(bits, at, fit.partition, 6);
-    if (fit.mode == 5) put_bits(bits, at, 0, 2);
-    uint components = fit.mode == 1 ? 3 : 4;
+    uint endpoints = partition_of(fit) != 0 ? 4 : 2;
+    if (endpoints == 4) put_bits(bits, at, fit.partition, 6);
+    if (separate_alpha(fit)) put_bits(bits, at, 0, 7 - fit.mode);
+    uint components = fit.mode == 1 || fit.mode == 3 ? 3 : 4;
     for (uint c = 0; c < components; ++c) {
         uint width = fit.mode == 1 ? 6 : (fit.mode == 5 && c == 3 ? 8 : 7);
-        uint pbit = uint(fit.mode != 5);
+        if (fit.mode == 4) width = c == 3 ? 6 : 5;
+        if (fit.mode == 7) width = 5;
+        uint pbit = uint(!separate_alpha(fit));
         for (uint e = 0; e < endpoints; ++e) {
             put_bits(bits, at, ((fit.endpoints[e] >> (c * 8)) & 255) >> pbit, width);
         }
@@ -493,9 +586,8 @@ void store_block(uint block, Fit fit) {
     if (fit.mode == 1) {
         put_bits(bits, at, fit.endpoints[0] & 1, 1);
         put_bits(bits, at, fit.endpoints[2] & 1, 1);
-    } else if (fit.mode == 6) {
-        put_bits(bits, at, fit.endpoints[0] & 1, 1);
-        put_bits(bits, at, fit.endpoints[1] & 1, 1);
+    } else if (!separate_alpha(fit)) {
+        for (uint e = 0; e < endpoints; ++e) put_bits(bits, at, fit.endpoints[e] & 1, 1);
     }
     write_indices(bits, at, fit);
     output.Store4(block * 16, bits);

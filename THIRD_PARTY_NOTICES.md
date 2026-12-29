@@ -128,9 +128,12 @@ are kept here and, where the license asks for it, in the header of the file.
   `demo/clusterlod.h` with the retry of its stuck groups and its limit of the error by edge
   length), and its rules for groups (error the
   largest of the children's and its own, sphere around theirs, a stuck group a root) in the groups
-  of islands of `cluster_islands.odin`. Game. That retry where whole levels
+  of islands of `cluster_islands.odin`, plus the 16-edge / 16-vertex FIFO triangle coding concept
+  (`indexcodec.cpp`) in `asset/mesh_page_code.odin`. Game. That retry where whole levels
   stop in `cook/import/levels.odin`, the vertex codec and the quaternion and exponential filters of
   `cook/import/gltf/meshopt.odin`. Editor.
+- **SMOL-V** (MIT or Unlicense; © Aras Pranckevičius), <https://github.com/aras-p/smol-v>.
+  The SPIR-V relative ID delta and opcode swizzle concepts in `asset/spirv.odin`. Game.
 - **Lore** (MIT; © 2026 Epic Games, Inc.), <https://github.com/EpicGames/lore>.
   The streaming windows of the chunker of `store/chunk.odin`, and the reservation of a range of a
   pack under its lock, written outside it, a failed write giving its range back unless another
@@ -220,10 +223,14 @@ are kept here and, where the license asks for it, in the header of the file.
   translated from `ffx_opticalflow.cpp`, `ffx_frameinterpolation.cpp` and `ffx_fsr3.cpp`. Game,
   with the `fsr` plugin.
 - **Zstandard 1.5.7** (BSD-3-Clause; © Meta Platforms, Inc. and affiliates),
-  <https://github.com/facebook/zstd>. MDC3's Huffman tables, bitstreams and histograms in
+  <https://github.com/facebook/zstd>. MDC4's Huffman tables, bitstreams and histograms in
   `std/compressor/data` are modified Odin ports of the upstream entropy code (`huf_compress.c`,
-  `huf_decompress.c`, `hist.c`, `bitstream.h` and `entropy_common.c`). See
-  `std/compressor/data/LICENSE-zstd.txt`. Game.
+  `huf_decompress.c`, `hist.c`, `bitstream.h` and `entropy_common.c`). MDC4 also uses the concepts
+  of SIMD row hashing, sparse long-distance matching and repeating Huffman tables from Zstandard,
+  with Mirai's own layout and search. See `std/compressor/data/LICENSE-zstd.txt`. Game.
+- **XZ Utils** (0BSD) and the **LZMA SDK** (public domain). The x86-64 and ARM64 branch address
+  transforms in `std/compressor/data/branch.odin` use the BCJ concept with original Odin SIMD
+  scanning, operand layout and reversible translations. Game.
 - **Bevy** (MIT or Apache-2.0; © the Bevy contributors), <https://github.com/bevyengine/bevy>.
   The band over which a level of the sun blends into the next, in
   `shaders/include/shadow_maps.slang` and `shaders/direct_maps.comp.slang`, the auto-exposure

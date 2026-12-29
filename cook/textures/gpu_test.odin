@@ -146,7 +146,8 @@ gpu_tile_reuses_blocks_in_final_cooks :: proc(t:^testing.T) {
         pixels[i+1]=u8(90+shift+8*(y%4))
         pixels[i+2]=u8(80+shift+8*(y%4))
         pixels[i+3]=255
-        copy(pixels[W*H*4+i:][:4],([]u8{12,25,30,255}))
+        // Tied solid colors would trade their seeds if both could borrow.
+        copy(pixels[W*H*4+i:][:4],([]u8{u8(12+shift%2),25,30,255}))
     }
     source:=rgba8(pixels[:],W,H)
     source.layers=2
@@ -169,6 +170,7 @@ gpu_tile_reuses_blocks_in_final_cooks :: proc(t:^testing.T) {
     testing.expectf(t,unique(final.mips[0][:size])<unique(baseline.mips[0][:size]),
         "rate optimization should reuse block contents: %d against %d unique blocks",
         unique(final.mips[0][:size]),unique(baseline.mips[0][:size]))
+    testing.expect_value(t,unique(final.mips[0][size:]),1)
     for mip,level in final.mips {
         w,h:=max(W>>uint(level),1),max(H>>uint(level),1)
         size:=asset.texture_level_size(.BC7,w,h)
@@ -176,6 +178,9 @@ gpu_tile_reuses_blocks_in_final_cooks :: proc(t:^testing.T) {
         for layer in 0..<source.layers {
             ok:=asset.texture_level_rgba8(.BC7,mip[layer*size:][:size],w,h,out[:w*h*4])
             if !testing.expect(t,ok) {continue}
+            if layer==1 && level==0 {
+                testing.expect(t,bytes.equal(out[:4],pixels[W*H*4:][:4]))
+            }
             for i in 0..<w*h {
                 if !testing.expect(t,out[4*i+3]==255 &&
                     (out[4*i]>100 if layer==0 else out[4*i]<40)) {break}
@@ -208,6 +213,34 @@ gpu_tile_reuses_blocks_in_final_cooks :: proc(t:^testing.T) {
         testing.expect(t,bytes.equal(mip,reencoded.mips[i]))
     }
 
+}
+
+@(test)
+gpu_activity_crosses_batch_boundaries :: proc(t:^testing.T) {
+    gpu:Gpu_Context
+    if !test_gpu_context(t,&gpu) {return}
+    defer gpu_context_destroy(&gpu)
+    // Identical neighborhoods at two edges. Only the latter straddles the
+    // one-megatexel batch boundary, halfway through the repeated pattern.
+    W :: 1024
+    EDGE :: 1024
+    TILE :: GPU_GROUP*4
+    H :: EDGE+2*TILE
+    pixels:=make([][4]u8,W*H)
+    defer delete(pixels)
+    for &p,i in pixels {
+        x,y:=i%W,i/W%(2*TILE)
+        v:=64+96*(y/TILE)
+        p={u8(v+(x*7+y*3)%31),u8(v+(x*3+y*5)%29),0,255}
+    }
+    level:=rgba8(mem.slice_to_bytes(pixels),W,H)
+    mips:[1][]u8
+    err:=gpu_chain(&gpu,{level},mips[:],.BC5,{normal_map=true},context.allocator)
+    if !testing.expect_value(t,err,Error.None) {return}
+    defer delete(mips[0])
+    at:=(EDGE-TILE)*W
+    n:=2*TILE*W
+    testing.expect(t,bytes.equal(mips[0][at-n:at],mips[0][at:at+n]))
 }
 
 GPU_BENCH :: #config(COOK_GPU_BENCH,false)

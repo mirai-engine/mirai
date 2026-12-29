@@ -558,7 +558,7 @@ SHADER_MANIFEST :: "manifest.json"
 // The code of the stages of a shipped game, in place of a file each: how many
 // entries its manifest has and the size of the code of each (u32, little
 // endian; 0 for one without code), in the order of shaders, program_stages and
-// extensions, then that code as one stream (asset.unpack, MDC3).
+// extensions, then that code as one stream (asset.unpack_stages, MDC4).
 SHADER_PACK :: "stages.lz"
 
 Shader_Manifest :: struct {

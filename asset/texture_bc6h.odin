@@ -1,5 +1,7 @@
 package asset
 
+import "core:math/bits"
+
 // BC6H without sign (BC6H_UF16): 4x4 texels of rgb half floats in 16 bytes,
 // in one of 14 modes (D3D11 functional specification, 19.5.13). A mode has one
 // subset or two (those of the first 32 partitions of BC7), endpoints of 6 to
@@ -207,4 +209,172 @@ texture_bc6h_block_decode :: proc "contextless" (block:[16]u8) -> (texels:[16][3
         }
     }
     return
+}
+
+// Each nibble predicts the next row in its column. Keep carries inside
+// nibbles, then recover four rows with a two-step parallel prefix sum.
+@(private)
+bc6h_delta4 :: #force_inline proc "contextless" (x:u64) -> u64 {
+    HIGH :: 0x8888_8888_8888_8888
+    y:=x<<16
+    return ((x|HIGH)-(y&~u64(HIGH)))~((~x~y)&HIGH)
+}
+
+@(private)
+bc6h_sum4 :: #force_inline proc "contextless" (a,b:u64) -> u64 {
+    LOW :: 0x7777_7777_7777_7777
+    return ((a&LOW)+(b&LOW))~((a~b)&~u64(LOW))
+}
+
+@(private)
+bc6h_indices :: #force_inline proc "contextless" (x:u64) -> u64 {
+    v:=bc6h_sum4(x,x<<16)
+    return bc6h_sum4(v,v<<32)
+}
+
+@(private)
+bc6h_planes_valid :: proc "contextless" (p:Field_Planes,m,n:int) -> bool {
+    if m==len(BC6H_MODES) {
+        for i in 0..<n {
+            if texture_bc6h_mode(p[0][8*i])<len(BC6H_MODES) {return false}
+        }
+    } else if m>=10 {
+        spare:=p[2] if m==13 else p[1]
+        for i in 0..<n {
+            if p[3][8*i]&8!=0 || field_read3(spare[3*i:])&0xf0f0f0!=0 {return false}
+        }
+    } else {
+        modes:=BC6H_MODES
+        mode:=modes[m]
+        masks:[3]u32
+        for &mask,c in masks {
+            width:=mode.epb if mode.db==0 else mode.db+u8(c==int(mode.bc))
+            mask=0x01010100*((1<<width)-1)|u32(min((1<<uint(mode.epb))-1,255))
+        }
+        for i in 0..<n {
+            extra:=u64(field_load(p[3][8*i:],u16le))
+            if !bc_indices3_valid(field_read6(p[3][8*i+2:]),extra&31) {return false}
+            for mask,c in masks {
+                if u32(field_load(p[c][4*i:],u32le))&~mask!=0 ||
+                    (extra>>uint(5+3*c)&7)>=(1<<uint(max(int(mode.epb)-8,0))) {return false}
+            }
+            if extra>>14!=0 {return false}
+        }
+    }
+    return true
+}
+
+// Each mode scatters a fixed list of spans. Specializing that list avoids
+// a variable shift and an indirect channel lookup per span.
+@(private)
+bc6h_move_endpoints :: #force_inline proc "contextless" (mode:int,wire:^u128,
+    channels:^[3]u32,extra:^u64,join:bool) {
+    layouts:=BC6H_ENDPOINT_SPANS
+    #unroll(TEXTURE_FIELD_SPANS) for span in layouts[mode] {
+        c,e,bit,at,width:=span[0],span[1],span[2],span[3],span[4]
+        mask:=(u32(1)<<width)-1
+        shift:=uint(e*8+bit)
+        if join {
+            v:=channels[c]>>shift
+            if e==0 {v=(channels[c]&255|u32(extra^>>uint(5+3*c)&7)<<8)>>bit}
+            wire^|=u128(v&mask)<<at
+        } else {
+            v:=u32(wire^>>at)&mask
+            if e==0 {
+                extra^|=u64(v<<bit>>8)<<uint(5+3*c)
+                v&=255>>bit
+            }
+            channels[c]|=v<<shift
+        }
+    }
+}
+
+// All one-subset modes have 20 bits per channel. Separate the two low
+// bytes from their shared high bits and decorrelate each triple modulo
+// the actual precision. The second value is already a delta in modes 12-14.
+@(private)
+bc6h_planes_move :: #force_inline proc "contextless" (b:[^]u8,p:Field_Planes,m,i:int,join:bool) {
+    x,y:u64
+    if !join {x,y=u64(field_load(b,u64le)),u64(field_load(b[8:],u64le))}
+    if m==len(BC6H_MODES) {
+        if join {x,y=u64(field_load(p[0][8*i:],u64le)),u64(field_load(p[1][8*i:],u64le))}
+        else {
+            field_store(p[0][8*i:],u64le(x))
+            field_store(p[1][8*i:],u64le(y))
+        }
+    } else if m>=10 {
+        modes:=BC6H_MODES
+        precision:=uint(modes[m].epb)
+        mask:=(u64(1)<<precision)-1
+        delta_mask:=(u64(1)<<(20-precision))-1
+        root,second:[3]u64
+        if join {
+            #unroll for c in 0..<3 {
+                at:=3*i+c
+                high:=u64(p[1][at])
+                root[c]=(u64(p[0][at])|high<<8)&mask
+                second[c]=u64(p[2][at])|(high>>(precision-8))<<8
+            }
+            x=u64(texture_bc6h_mode_prefix(m))
+            pairs:u64
+            #unroll for c in 0..<3 {
+                a,d:=root[c],second[c]
+                if c!=1 {
+                    a=(a+root[1])&mask
+                    d=(d+second[1])&delta_mask
+                }
+                x|=(a&1023)<<uint(5+10*c)
+                rev:=u64(bits.reverse_bits(u16(a>>10))>>6)
+                pairs|=(d|rev)<<uint(10*c)
+            }
+            x|=pairs<<35
+            q:=bc6h_indices(u64(field_load(p[3][8*i:],u64le)))
+            y=pairs>>29|bc_pack_anchor(q,3)<<1
+        } else {
+            pairs:=x>>35|y<<29
+            #unroll for c in 0..<3 {
+                pair:=pairs>>uint(10*c)&1023
+                high:=u64(bits.reverse_bits(u16(pair))>>6)
+                root[c]=((x>>uint(5+10*c)&1023)|high<<10)&mask
+                second[c]=pair&delta_mask
+            }
+            #unroll for c in 0..<3 {
+                at:=3*i+c
+                a,d:=root[c],second[c]
+                if c!=1 {
+                    a=(a-root[1])&mask
+                    d=(d-second[1])&delta_mask
+                }
+                p[0][at]=u8(a)
+                p[1][at]=u8(a>>8|(d>>8)<<(precision-8))
+                p[2][at]=u8(d)
+            }
+            field_store(p[3][8*i:],u64le(bc6h_delta4(bc7_insert_zero(y>>1,3))))
+        }
+    } else {
+        // Group the four endpoints of a channel in one word. The root's
+        // high bits share the partition word next to the aligned indices.
+        channels:[3]u32
+        wire:=u128(x)|u128(y)<<64
+        extra:=(y>>13)&31
+        if join {
+            extra=u64(field_load(p[3][8*i:],u16le))
+            #unroll for c in 0..<3 {channels[c]=u32(field_load(p[c][4*i:],u32le))}
+            wire=u128(texture_bc6h_mode_prefix(m))|u128(extra&31)<<77|
+                u128(bc_indices3_pack(field_read6(p[3][8*i+2:]),extra&31))<<82
+        }
+        #unroll for mode in 0..<10 {
+            if m==mode {bc6h_move_endpoints(mode,&wire,&channels,&extra,join)}
+        }
+        if join {x,y=u64(wire),u64(wire>>64)}
+        else {
+            #unroll for c in 0..<3 {field_store(p[c][4*i:],u32le(channels[c]))}
+            field_store(p[3][8*i:],u16le(extra))
+            field_write6(p[3][8*i+2:],bc_indices3_expand(y>>18,extra&31))
+        }
+    }
+    if join {
+        field_store(b,u64le(x))
+        field_store(b[8:],u64le(y))
+    }
 }

@@ -218,7 +218,7 @@ sizes_valid :: proc "contextless" (codec:u8,stored,raw:u32) -> bool {
     if stored<1 || stored>CHUNK_MAX {return false}
     if codec==CODEC_NONE {return raw==stored}
     if codec==CODEC_LENT {return stored==4 && raw>=LENT_MIN && raw<=CHUNK_MAX}
-    return codec==CODEC_MDC3 && raw>stored && raw<=CHUNK_MAX
+    return codec==CODEC_MDC4 && raw>stored && raw<=CHUNK_MAX
 }
 
 // What a commit sums of a frame: its head, the payload of one that is not a

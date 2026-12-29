@@ -11,8 +11,17 @@ texture_fields_format :: proc "contextless" (format:Texture_Format) -> bool {
     return texture_block_bytes(format)>0
 }
 
-// Splits a mip into a buffer of texture_fields_size bytes.
+// A gather must not overwrite a tag or field that has yet to be read.
+@(private="file")
+fields_overlap :: #force_inline proc "contextless" (a,b:[]u8) -> bool {
+    if len(a)==0 || len(b)==0 {return false}
+    x,y:=uintptr(raw_data(a)),uintptr(raw_data(b))
+    return x<y+uintptr(len(b)) && y<x+uintptr(len(a))
+}
+
+// Splits a mip into a disjoint buffer of texture_fields_size bytes.
 texture_fields_split :: proc "contextless" (format:Texture_Format,blocks,planes:[]u8) -> bool {
+    if fields_overlap(blocks,planes) {return false}
     if format==.BC6H || format==.BC7 {return fields_modes_move(format,blocks,planes,false)}
     return fields_move(format,blocks,planes,false)
 }
@@ -20,6 +29,7 @@ texture_fields_split :: proc "contextless" (format:Texture_Format,blocks,planes:
 // The blocks of a level from the planes texture_fields_split wrote: a gather
 // of bytes at the speed of memory.
 texture_fields_join :: proc "contextless" (format:Texture_Format,planes,blocks:[]u8) -> bool {
+    if fields_overlap(blocks,planes) {return false}
     if format==.BC6H || format==.BC7 {return fields_modes_move(format,blocks,planes,true)}
     return fields_move(format,blocks,planes,true)
 }

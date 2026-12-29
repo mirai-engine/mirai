@@ -281,7 +281,7 @@ a_slot_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^testing.T) {
     if !save_test_init(t,&f) {return}
     defer save_test_destroy(&f)
     w:=f.w
-    for i in 1..=64 {
+    for i in 1..=128 {
         e:=core.create(&w.entities)
         core.add(&w.ids,e,core.Id{base.Entity_Id(i)})
         core.add(&w.transforms,e,core.Transform{position={1,2,3},rotation=1,scale={1,1,1}})
@@ -317,13 +317,13 @@ a_slot_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^testing.T) {
 
     first:=core.entity_of(&w.entities,1)
     testing.expect_value(t,restore(ref,&f.app,broken),Error.Failed)
-    testing.expect_value(t,w.entities.alive,64)
+    testing.expect_value(t,w.entities.alive,128)
     testing.expect_value(t,core.entity_of(&w.entities,1),first)
-    testing.expect_value(t,core.count(&w.transforms),64)
+    testing.expect_value(t,core.count(&w.transforms),128)
     testing.expect_value(t,host.app_world_count(&f.app),1)
 
     testing.expect_value(t,restore(ref,&f.app,serial.writer_bytes(&out)),Error.None)
-    testing.expect_value(t,w.entities.alive,64)
+    testing.expect_value(t,w.entities.alive,128)
     testing.expect(t,!core.alive(&w.entities,first))
     again:=core.entity_of(&w.entities,1)
     placed,found:=core.get(&w.transforms,again)
