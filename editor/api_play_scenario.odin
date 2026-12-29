@@ -490,8 +490,11 @@ api_scenario_steps :: proc(s:^Session,call:^api.Call,sc:^Scenario,check:^host.Ro
         if check!=nil && check.failed {
             held,why=false,"No memory to save or restore a rollback snapshot"
             if check.expected!=check.actual {
+                location:=check.difference
+                if check.step!="" {location=fmt.tprintf("%s, step %s",location,check.step)}
+                if check.entity!=core.NONE {location=fmt.tprintf("%s, entity %d",location,check.entity)}
                 why=fmt.tprintf("rollback diverged at tick %d in %s (straight %016x, replay %016x)",
-                    check.tick,check.difference,check.expected,check.actual)
+                    check.tick,location,check.expected,check.actual)
             }
         }
         base.arena_rewind(&server.scratch,mark)
