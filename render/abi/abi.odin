@@ -220,6 +220,8 @@ GPU_LIGHT_RECT             :: -3.0
 // No sphere or capsule of light is narrower than this radius, metres: a light
 // of radius 0 is one of this, in its light, its highlight and its shadow.
 LIGHT_RADIUS_MIN           :: f32(0.01)
+// A blend that only reflects light is left out under this many times Settings.instance_min_pixels across.
+BLEND_SMALL                :: f32(2)
 // The bit of the image word of a light (Gpu_Light.size.w) whose other bits
 // are the entry of the texture table it projects; without it, those of a
 // rectangle are the material row whose emission it shows.

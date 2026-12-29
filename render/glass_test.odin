@@ -1264,6 +1264,42 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(glass_visible(&pass, &frame)), FILLERS + 4)
 }
 
+// A small lit blend fades out before the view leaves it out, and one that
+// gives light of its own shows as it is at any size.
+@(test)
+glass_small_lit_blends_fade_out_and_those_that_glow_stay :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := glass_settings()
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	lit := DEFAULT_MATERIAL
+	lit.alpha_mode, lit.base_color, lit.two_sided = .Blend, {1, 1, 1}, true
+	glowing := lit
+	glowing.emission, glowing.emission_mode = {0.5, 0.5, 0.5}, .Relative
+	if !testing.expect(t, materials_set(r, {lit, glowing}), r.error) {return}
+	sheet := sheet_mesh(r)
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 400, exposure = UNIT_EXPOSURE}
+	// The sheet spans three pixels from corner to corner, about the middle of one.
+	width := 2 * 100 * math.tan(f32(math.PI) / 6) / 64
+	side := 3 * width / math.sqrt(f32(2))
+	at := Vec3{0.5 * width, 0.5 * width, -100}
+	for material in 1 ..= 2 {
+		shown: [3]f32
+		for least, i in ([3]f32{0, 1, 2}) {
+			settings.instance_min_pixels = least
+			testing.expect(t, renderer_apply_settings(r, settings))
+			scene_given(r, {{object_id = 1, mesh = sheet, material = Material_Handle(material), transform = standing(at, side, side), tint = 1}}, nil,
+				{direction = {0, 0.3, 1}, color = 1, illuminance = 3, enabled = true}, {})
+			for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+			shown[i] = read_halves(t, &f, r.targets.display, glass_pixel(r, camera, at))[1]
+		}
+		if material == 1 {testing.expectf(t, shown[0] > 0.05 && shown[1] > 0.2 * shown[0] && shown[1] < 0.8 * shown[0] && shown[2] == 0, "a lit blend: %v", shown)
+		} else {testing.expectf(t, shown[0] > 0.05 && shown[1] == shown[0] && shown[2] == shown[0], "one that glows: %v", shown)}
+	}
+	testing.expect_value(t, rhi.device_error(f.device), "")
+}
+
 @(test)
 glass_cost_counts_only_forward_fragments_by_mesh_and_material :: proc(t: ^testing.T) {
 	f: Fixture

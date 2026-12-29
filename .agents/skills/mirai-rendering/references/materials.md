@@ -207,6 +207,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 - **Additive (`additive`):** Forward pipeline writing alpha 0 (order-independent, feeds
   `Targets.reactive`, ignores `transmission`) that sends emission x coverage alone, unlit: the base
   `translucent.frag` has no lighting, so a program compiles no lighting for it.
+  Blends that only reflect light (`blend_lost`: no emission, additive, unlit, program, medium or
+  water) fade out from 4 to 2 times `instance_min_pixels` and are left out past
+  `Media_Visibility.faint`, where the fog around the eye leaves 1 % of them.
   Blended batch slots enter `batches_translucent` per instance. Glass draws them individually.
   `translucency_in_frustum` also counts draw capacity and checks for diffuse back lighting.
   One program takes a single draw. Several programs reserve at most one per mesh slot.

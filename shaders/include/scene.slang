@@ -577,10 +577,11 @@ float box_faded(float3 low, float3 high, float fade, float cull) {
     return saturate((length(eye - clamp(eye, low, high)) - start) / max(cull - start, 1e-4));
 }
 
-// How much of an instance with that box its size on the screen fades out: 1 where the diagonal of its box spans frame.cut.y pixels or
-// fewer, 0 from twice that, between them the pattern of the fade.
-float box_small_faded(float3 low, float3 high) {
-    float least = frame.cut.y;
+// How much of an instance with that box its size on the screen fades out: 1
+// where the diagonal of its box spans `times` frame.cut.y pixels or fewer, 0
+// from twice that, between them the pattern of the fade.
+float box_small_faded(float3 low, float3 high, float times = 1.0) {
+    float least = times * frame.cut.y;
     if (least <= 0.0) return 0.0;
     float3 eye = frame.detail_eye.xyz;
     float distance = max(length(eye - clamp(eye, low, high)), frame.detail_eye.w);

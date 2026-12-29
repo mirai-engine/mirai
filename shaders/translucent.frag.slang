@@ -116,9 +116,12 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     }
     Fragment f = fragment_evaluate(input, material, inst, opaque_depth_at(g_depth, p));
     Glass g = fragment_glass(f, input.in_world);
-    if (!overflow && !(g.alpha > 0.0)) discard;
     // A program may say it of this point alone.
     emissive = emissive || (f.values.layers.bits & MATERIAL_LAYER_UNLIT) != 0u;
+    // As blend_lost of render/glass.odin leaves it out: what may give light of its own shows however small.
+    if (!overflow && !emissive && material.program_id == 0u && !any(material.emission > 0.0) && !any(input.in_emission > 0.0))
+        g.alpha *= 1.0 - box_small_faded(inst.bounds_min.xyz, inst.bounds_max.xyz, BLEND_SMALL);
+    if (!overflow && !(g.alpha > 0.0)) discard;
     float3 color = emissive ? g.emission * saturate(g.alpha) : glass_light(g, glass_shading(f.material, g), overflow ? 0.08 : 0.0, params.light_budget);
     return translucent_output(material, color, overflow ? 0.0 : saturate(g.alpha), medium, air);
 }

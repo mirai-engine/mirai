@@ -194,6 +194,7 @@ Translucent :: struct {
 	water:           bool, // the surface of a body of water (Instance_Desc.water)
 	single:          bool, // of the view drawing it: the pass of the water draws it (water.odin), not the glass layer
 	transmits:       bool, // some glass of it may transmit diffusely (its own layers or its program's): layer.frag lights its back
+	glows:           bool, // a blended material of it may give light of its own: additive, unlit, with emission or a program
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
 	// Every material of it the glass layer (the forward pass) may draw shows
 	// only its front faces (fragment_blended): the raster leaves their back
@@ -1345,6 +1346,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 } else if values.program_id != a.translucent.program {
                     a.translucent.multi_program = true
                 }
+                a.translucent.glows ||= m == .Additive || .Unlit in layers || values.emission != {} || values.program_id != 0
                 if values.transmission > 0 {
                     a.translucent.glass = true
                     a.translucent.glass_front &&= values.thickness > 0

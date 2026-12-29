@@ -97,6 +97,7 @@ Pass :: struct {
 	draw, draw_forward, draw_glass, draw_water, draw_overlays: bool, // draw_water: the surfaces of water (water.odin); draw_glass: the glass layer (translucent_in_layer)
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
 	draw_cursor, cluster_cursor: u32, // the draws and the clusters the passes of the view took so far of the lists of cluster_draws.odin
+	blend_faint: f32, // metres past which the media around the eye leave nothing of a blend (Media_Visibility.faint), 0 unknown
 	blend_draw_room: int, // upper bound on Surface programs across the visible blended instances
 	glass_transmits: bool, // some visible glass may take diffuse light from behind
 	glass_sheets: bool, // the glass layer may hold an open solid, as the surface of water
@@ -1077,26 +1078,31 @@ sky_map :: proc(r: ^Renderer, texture: Texture_Handle, atmosphere: bool) -> Vec4
 	return {f32(texture_entry(index)), 0, math.floor(math.log2(f32(max(size[0], size[1], 1)))), 1}
 }
 
-// Tighten the camera's far plane only. The projection, the scene that rays
-// trace and the shadow caster lists still reach the whole world.
+// What the writer of the media of the view says of them around the eye.
 @(private)
-media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) {
+media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) -> (v: Media_Visibility) {
 	r := p.r
 	if .Media not_in r.node_uses || .Lit not_in p.plan.stages || view_inspected(p.inspection) ||
 	   p.camera.projection == .Orthographic || nested_requested(r) {return}
-	eye := f.camera_position.xyz
 	for &node in r.nodes[:r.node_count] {
-		if node.visibility == nil {continue}
-		v := node.visibility(eye + r.origin, node.user)
-		if v.loss > 0 && v.loss <= max(f32) && v.reach > 0 && v.reach <= max(f32) && f.detail_eye.xyz == eye {
-			f.detail_footprint.zw = {v.loss, v.reach}
-		}
-		// A displaced sample can read a different ray behind a refractor.
-		if p.draw_glass || p.draw_water || p.glass_medium != 0 || !(v.opaque > 0) {continue}
-		if far := media_opaque_depth(v.opaque, r.settings.media); far > f.camera_position.w && far < f.camera_forward.w {
-			axis := f.camera_forward.xyz
-			f.frustum[4] = {-axis.x, -axis.y, -axis.z, linalg.dot(axis, eye) + far}
-		}
+		if node.visibility != nil {v = node.visibility(f.camera_position.xyz + r.origin, node.user)}
+	}
+	return
+}
+
+// Tighten the camera's far plane only. The projection, the scene that rays
+// trace and the shadow caster lists still reach the whole world.
+@(private)
+media_visibility_apply :: proc(p: ^Pass, f: ^Gpu_Frame, v: Media_Visibility) {
+	eye := f.camera_position.xyz
+	if v.loss > 0 && v.loss <= max(f32) && v.reach > 0 && v.reach <= max(f32) && f.detail_eye.xyz == eye {
+		f.detail_footprint.zw = {v.loss, v.reach}
+	}
+	// A displaced sample can read a different ray behind a refractor.
+	if p.draw_glass || p.draw_water || p.glass_medium != 0 || !(v.opaque > 0) {return}
+	if far := media_opaque_depth(v.opaque, p.r.settings.media); far > f.camera_position.w && far < f.camera_forward.w {
+		axis := f.camera_forward.xyz
+		f.frustum[4] = {-axis.x, -axis.y, -axis.z, linalg.dot(axis, eye) + far}
 	}
 }
 
@@ -1202,6 +1208,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 	p.draw = p.instance_count + p.batch_slots > 0 && s.index_buffer != 0
 	// Modes of inspection show the opaque scene alone.
 	transparency := .Transparency in p.plan.stages && !view_inspected(p.inspection)
+	media := media_visibility(p, &f) if p.draw else {}
+	p.blend_faint = media.faint
 	if p.draw && transparency {
 		translucency_in_frustum(p, &f)
 		if (p.draw_glass || p.draw_water) && !ensure_layer_targets(p) {return false}
@@ -1220,7 +1228,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 		t.aux_depth = 0
 	}
 	t.glass_wet ||= p.wet_blend
-	if p.draw {media_visibility(p, &f)}
+	media_visibility_apply(p, &f, media)
 	scale := s.light_scale if s.light_scale > 0 else 1
 	frame_sun_sky(&f, s.sun, s.environment, scale, max(settings.sun_radius, SUN_RADIUS), r.air.built, settings.sun_shadows && !s.sun.shadowless)
 	media_zones_seen(r, &f, eye)

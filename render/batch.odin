@@ -443,9 +443,9 @@ scene_row :: proc "contextless" (s: ^Scene_State, index: u32) -> ^Gpu_Instance {
 
 // Appends to visible the blended instances of the batches drawn that the
 // view of frame sees, each with its distance from the eye squared: in its
-// layers, in the frustum and nearer than the cull distance of its batch.
+// layers, in the frustum, nearer than the cull distance of its batch and not lost (blend_lost).
 @(private)
-batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]Translucent) {
+batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]Translucent, faint: f32) {
 	s := &r.scene
 	b := &s.batch
 	if b.blended == 0 {return}
@@ -465,7 +465,7 @@ batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]
 			low, high := rows_bounds(batch_rows(&record.desc, batch_instance_at(s, record, k)), mesh.bounds_min, mesh.bounds_max)
 			low, high = low + offset, high + offset
 			if cull > 0 && linalg.length(eye - linalg.clamp(eye, low, high)) >= cull {continue}
-			if !mm.frustum_overlaps_aabb(frustum, {low, high}) {continue}
+			if !mm.frustum_overlaps_aabb(frustum, {low, high}) || blend_lost(s, frame, entry, {low, high}, row.material_values, faint) {continue}
 			between := (low + high) * 0.5 - eye
 			entry.instance, entry.distance, entry.box = u32(len(s.instances)) + record.slot + k, linalg.dot(between, between), {low, high}
 			entry.mirrored = rows_mirrored(batch_rows(&record.desc, batch_instance_at(s, record, k)))

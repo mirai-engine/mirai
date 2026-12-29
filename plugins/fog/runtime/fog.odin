@@ -502,8 +502,12 @@ fog_visibility :: proc(eye:[3]f32,user:rawptr) -> render.Media_Visibility {
             // Near cells sample the start ramp at a point. Only the far grid
             // integrates an arbitrary start distance over the actual segment.
             delayed:=v.start.x>0 && v.start.x<render.MEDIA_DISTANCE
-            if !glass && !delayed && v.params.x==0 && opaque*1.25<min(reach,d-blend) && (result.opaque==0 || opaque<result.opaque) {
-                result.opaque=opaque
+            certain:=min(reach,d-blend)
+            if !delayed && v.params.x==0 {
+                if !glass && opaque*1.25<certain && (result.opaque==0 || opaque<result.opaque) {result.opaque=opaque}
+                // -ln(0.01): a blend past it shows nothing.
+                faint:=v.start.x+4.61/density
+                if faint*1.25<certain && (result.faint==0 || faint<result.faint) {result.faint=faint}
             }
         }
         if replace {break}

@@ -31,26 +31,27 @@ only_continuous_fog_around_the_eye_occludes :: proc(t:^testing.T) {
     fog:=Fog_Volume{density=1,zone={blend=4}}
     volume_gpu(&state,fog,place,pose,nil)
     v:=fog_visibility(pose.position,&state)
-    testing.expect_value(t,v,render.Media_Visibility{loss=1,reach=98,opaque=32})
+    testing.expect_value(t,v,render.Media_Visibility{loss=1,reach=98,opaque=32,faint=4.61})
     state.volumes[0].gpu.start.x=3
     testing.expect_value(t,fog_visibility(pose.position,&state),render.Media_Visibility{loss=0.25,reach=98})
     state.volumes[0].gpu.start.x=0
     testing.expect_value(t,fog_visibility({155,-5,0},&state).opaque,f32(0))
     state.volumes[0].gpu.params.x=1
     mist:=fog_visibility(pose.position,&state)
-    testing.expect_value(t,mist.opaque,f32(0))
+    testing.expect(t,mist.opaque==0 && mist.faint==0,"wisps can be clear")
     testing.expect_value(t,mist.loss,v.loss)
     state.volumes[0].gpu.params.x=0
     volume_gpu(&state,{},volume.box({5,5,5}),{position={100,-5,0},rotation=1,scale=1},nil)
     gap:=fog_visibility(pose.position,&state)
     testing.expect_value(t,gap.reach,f32(15))
     testing.expect_value(t,gap.opaque,f32(0))
+    testing.expect_value(t,gap.faint,f32(4.61))
     testing.expect_value(t,fog_visibility({100,-5,0},&state),render.Media_Visibility{})
     resize(&state.volumes,1)
     testing.expect(t,medium_gpu(&state,{box={position=pose.position,rotation=1,scale=100},
         density=8,glass=true,shade={0.9,0.5,0.25}}))
     testing.expect_value(t,fog_visibility(pose.position,&state),
-                         render.Media_Visibility{loss=1.25,reach=88.4,opaque=32})
+                         render.Media_Visibility{loss=1.25,reach=88.4,opaque=32,faint=4.61})
     testing.expect(t,medium_gpu(&state,{box=pose,dry=true}))
     testing.expect_value(t,fog_visibility(pose.position,&state),render.Media_Visibility{})
 }

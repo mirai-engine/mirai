@@ -4,6 +4,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:slice"
 import "mirai:asset"
+import "mirai:render/abi"
 import "mirai:rhi"
 import mm "mirai:std/math"
 
@@ -71,6 +72,23 @@ glass_medium :: proc(p: ^Pass, entry: ^Translucent, box: mm.Aabb, camera: Vec3,
 	p.glass_medium_top, p.glass_cuts = surface, cuts
 }
 
+// Whether nothing of a blend shows that only reflects light: too few pixels
+// across, or behind the media around the eye, which leave less than a
+// hundredth of what comes from `faint` metres on (Media_Visibility.faint; 0:
+// unknown). What the camera can be in, water and what gives light of its own
+// always show, and glass at any size: it fades out by no opacity.
+@(private)
+blend_lost :: proc "contextless" (s: ^Scene_State, f: ^Gpu_Frame, entry: Translucent, box: mm.Aabb, values: u32, faint: f32) -> bool {
+	if entry.glows || entry.water || entry.medium != 0 {return false}
+	away :: proc "contextless" (box: mm.Aabb, eye: Vec3) -> f32 {return linalg.length(eye - linalg.clamp(eye, box.min, box.max))}
+	lost := faint > 0 && away(box, f.camera_position.xyz) > faint
+	if !lost && !entry.glass {
+		width := f.detail_footprint.x + f.detail_footprint.y * max(away(box, f.detail_eye.xyz), f.detail_eye.w)
+		lost = linalg.length(box.max - box.min) <= abi.BLEND_SMALL * f.cut.y * width
+	}
+	return lost && instance_emission(s, values) == {}
+}
+
 // Partitions the scene list in place. Only the visible prefix is sorted and drawn.
 @(private)
 glass_visible :: proc(p: ^Pass, frame: ^Gpu_Frame) -> []Translucent {
@@ -90,7 +108,7 @@ glass_visible :: proc(p: ^Pass, frame: ^Gpu_Frame) -> []Translucent {
 				p.wet_blend ||= s.meshes[entry.mesh].flags & MESH_FLAG_CLOSED == 0
 			}
 		}
-		if !visible {continue}
+		if !visible || blend_lost(s, frame, entry, box, inst.material_values, p.blend_faint) {continue}
 		offset := (box.min + box.max) * 0.5 - frame.camera_position.xyz
 		entry.distance = linalg.dot(offset, offset)
 		entry.box = box
@@ -106,7 +124,7 @@ glass_visible :: proc(p: ^Pass, frame: ^Gpu_Frame) -> []Translucent {
 	if s.batch.blended > 0 {
 		clear(&s.batch.visible)
 		append(&s.batch.visible, ..visible)
-		batches_translucent(r, frame, &s.batch.visible)
+		batches_translucent(r, frame, &s.batch.visible, p.blend_faint)
 		visible = s.batch.visible[:]
 	}
 	slice.sort_by(visible, proc(a, b: Translucent) -> bool {

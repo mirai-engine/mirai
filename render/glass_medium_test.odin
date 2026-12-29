@@ -6,6 +6,29 @@ import "mirai:render/abi"
 import "mirai:rhi"
 import mm "mirai:std/math"
 
+// A blend that only reflects light is left out where it is too small, unless it
+// is glass, and past where the media leave nothing of it. One around the eye,
+// one the camera can be in, water and one with light of its own never are.
+@(test)
+glass_only_blends_without_light_of_their_own_are_lost_from_far :: proc(t: ^testing.T) {
+	s: Scene_State
+	// A pixel is 1 cm at a metre: at 100 m two of them are 2 m.
+	f := Gpu_Frame{detail_eye = {0, 0, 0, 0.1}, detail_footprint = {0, 0.01, 0, 0}, cut = {1, 1, 0, 0}}
+	at :: proc(z, size: f32) -> mm.Aabb {return {{0, 0, z}, {0, size, z}}}
+	around := mm.Aabb{{-50, -50, -50}, {50, 50, 50}}
+	for c in ([]struct {entry: Translucent, box: mm.Aabb, faint: f32, lost: bool}{
+		{{forward = true}, at(100, 1.9), 0, true}, {{forward = true}, at(100, 2.1), 0, false},
+		{{glass = true}, at(100, 1.9), 0, false}, {{glass = true}, at(100, 10), 90, true},
+		{{forward = true}, at(100, 10), 90, true}, {{forward = true}, at(100, 10), 110, false},
+		{{forward = true}, around, 0.5, false}, {{glass = true, medium = 1}, at(100, 1), 90, false},
+		{{forward = true, water = true}, at(100, 1), 90, false}, {{forward = true, glows = true}, at(100, 1), 90, false},
+	}) {
+		testing.expectf(t, blend_lost(&s, &f, c.entry, c.box, 0, c.faint) == c.lost, "%v over %v m", c.entry, c.faint)
+	}
+	f.cut.y = 0
+	testing.expect(t, !blend_lost(&s, &f, {forward = true}, at(100, 0.1), 0, 0), "without a least size every one shows")
+}
+
 // The surface an extension gives over an eye (frame_solid_top) holds the camera of a pass at that eye in the
 // solid while under it, measured from the origin of the frame: far from the centre of the world, after the
 // origin jumped, as near it. A pass of another camera (another view of the screen) keeps the top of the box:

@@ -101,11 +101,12 @@ Stage_Proc :: #type proc(s: ^Stage_Pass, user: rawptr)
 Post_After_Proc :: #type proc(world: u64, fragment: string, user: rawptr) -> string
 
 // A writer of Media can bound visibility before geometry. The mean loss guides
-// detail only. A positive opaque distance must hold for every ray from the eye.
+// detail only. A positive opaque or faint distance must hold for every ray from the eye.
 Media_Visibility :: struct {
 	loss:   f32, // mean extinction per metre
 	reach:  f32, // metres over which the estimate applies
 	opaque: f32, // metres to complete extinction, or zero if unknown
+	faint:  f32, // metres past which less than a hundredth of the light gets to the eye, or zero if unknown
 }
 Media_Visibility_Proc :: #type proc(eye: Vec3, user: rawptr) -> Media_Visibility
 
