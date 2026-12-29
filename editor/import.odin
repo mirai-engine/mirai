@@ -724,7 +724,7 @@ import_ask :: proc(s:^Session) {
     models:=strings.builder_make(context.temp_allocator)
     for &format in import_formats(s) {dialog_patterns(format.extensions[:],&models)}
     images,sounds,fonts:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
-    image_extensions,sound_extensions,font_extensions:=sources.IMAGE_EXTENSIONS,sources.SOUND_EXTENSIONS,sources.FONT_EXTENSIONS
+    image_extensions,sound_extensions,font_extensions:=project.IMAGE_EXTENSIONS,project.SOUND_EXTENSIONS,project.FONT_EXTENSIONS
     filters:=make([dynamic]platform.Dialog_Filter,context.temp_allocator)
     append(&filters,
         platform.Dialog_Filter{"Models",strings.to_string(models)},{"Images",dialog_patterns(image_extensions[:],&images)},{"Sounds",dialog_patterns(sound_extensions[:],&sounds)},

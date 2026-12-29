@@ -32,10 +32,6 @@ import "mirai:store"
 @(rodata)
 FORMATS:=[?]importer.Format{gltf.FORMAT,usd.FORMAT,fbx.FORMAT,obj.FORMAT}
 
-IMAGE_EXTENSIONS :: [?]string{".png",".jpg",".jpeg",".tga",".bmp",".gif",".psd",".hdr",".exr"}
-SOUND_EXTENSIONS :: [?]string{".wav",".ogg"}
-FONT_EXTENSIONS :: [?]string{".ttf",".otf",".ttc"}
-
 Source_Kind :: enum u8 {None,Model,Image,Sound,Font,Prompts}
 
 // The use of an image by its name in asset.import and the settings: auto, color,

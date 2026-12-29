@@ -11,7 +11,8 @@ import "mirai:std/base"
 // An import is never run with an editor library its project's sources would
 // not build: that of the project of the file is built first while it is missing or built from other sources (the
 // fingerprint of its last build no longer matches, or what the engine
-// generates for it changed). What is not in a project, a store and
+// generates for it changed). An image, a sound or a font needs no library
+// unless --only asks who claims it. What is not in a project, a store and
 // what is not there build nothing.
 @(test)
 an_import_builds_the_editor_library_of_its_project_first_unless_it_is_current :: proc(t:^testing.T) {
@@ -22,6 +23,11 @@ an_import_builds_the_editor_library_of_its_project_first_unless_it_is_current ::
     testing.expect(t,os.make_directory_all(project.path(folder,"assets","props",allocator=context.temp_allocator))==nil)
     model:=project.path(folder,"assets","props","crate.glb",allocator=context.temp_allocator)
     testing.expect(t,os.write_entire_file(model,"glTF")==nil)
+    plain:[3]string
+    for name,i in ([3]string{"crate.PNG","knock.ogg","sign.ttf"}) {
+        plain[i]=project.path(folder,"assets","props",name,allocator=context.temp_allocator)
+        testing.expect(t,os.write_entire_file(plain[i],"art")==nil)
+    }
     outside:=project.path(root,"assets",allocator=context.temp_allocator)
     // The library a build left, as it leaves it: its output, what the engine
     // generated for it, the sources it read and the fingerprint of other ones.
@@ -48,6 +54,10 @@ an_import_builds_the_editor_library_of_its_project_first_unless_it_is_current ::
     Case :: struct {name:string,library:Library,args:[]string,stale:bool}
     cases:=[]Case{
         {"a model of a project never built",.None,{model},true},
+        {"an image, a sound and a font",.None,plain[:],false},
+        {"an image given its project",.None,{"--project",folder,plain[0]},false},
+        {"an image beside a model",.None,{plain[0],model},true},
+        {"one entry of an image",.None,{plain[0],"--only","a/b"},true},
         {"a store",.None,{"--store",folder},false},
         {"what is not there",.None,{project.path(folder,"assets","gone.glb",allocator=context.temp_allocator)},false},
         {"what is in no project",.None,{outside},false},

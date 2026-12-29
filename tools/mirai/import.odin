@@ -2,7 +2,9 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
+import "core:strings"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
@@ -42,10 +44,21 @@ cmd_import :: proc(root:string,args:[]string) -> int {
     return run(here,command[:])
 }
 
+// Whether a file is an image, a sound or a font by its extension.
+@(private="file")
+plain_source :: proc(path:string) -> bool {
+    images,sounds,fonts:=project.IMAGE_EXTENSIONS,project.SOUND_EXTENSIONS,project.FONT_EXTENSIONS
+    for known in ([3][]string{images[:],sounds[:],fonts[:]}) {
+        for extension in known {if strings.equal_fold(filepath.ext(path),extension) {return true}}
+    }
+    return false
+}
+
 // The projects the import loads editor libraries from, whose libraries a build
 // in mode would compile.
 import_libraries_stale :: proc(root:string,args:[]string,mode:Build_Mode) -> []string {
     explicit:string
+    only:=false
     files:=make([dynamic]string,context.temp_allocator)
     for i:=0;i<len(args);i+=1 {
         switch args[i] {
@@ -54,13 +67,21 @@ import_libraries_stale :: proc(root:string,args:[]string,mode:Build_Mode) -> []s
             explicit=args[i+1]
             i+=1
         case "--store","--folder","--skeleton","--rdo-lambda","--alpha-coverage",
-             "--lods","--parts","--front","--scale","--only","--rig","--rig-crotch",
+             "--lods","--parts","--front","--scale","--rig","--rig-crotch",
              "--rig-neck","--sound":
+            i+=1
+        case "--only":
+            only=true
             i+=1
         case:
             if positional(args[i]) {append(&files,args[i])}
         }
     }
+    // The import loads no library for these, but to look for who claims --only.
+    if !only {
+        for i:=len(files)-1;i>=0;i-=1 {if plain_source(files[i]) {ordered_remove(&files,i)}}
+    }
+    if len(files)==0 {return nil}
     candidates:=files[:]
     if explicit!="" {candidates=[]string{explicit}}
     stale:=make([dynamic]string,context.temp_allocator)

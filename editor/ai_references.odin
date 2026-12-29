@@ -8,7 +8,6 @@ import gpu "mirai:render"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "mirai:cook/import/sources"
 import "mirai:cook/textures"
 import "mirai:editor/acp"
 import "mirai:host"
@@ -26,7 +25,7 @@ import "mirai:ui"
 // Whether a file is an image a message can take.
 ai_reference_image :: proc(path:string) -> bool {
     extension:=strings.to_lower(filepath.ext(path),context.temp_allocator)
-    for known in sources.IMAGE_EXTENSIONS {if known==extension {return true}}
+    for known in project.IMAGE_EXTENSIONS {if known==extension {return true}}
     return false
 }
 
@@ -56,7 +55,7 @@ ai_reference_remove :: proc(m:^Ai,index:int) {
 @(private)
 ai_reference_ask :: proc(s:^Session) {
     images:=strings.builder_make(context.temp_allocator)
-    extensions:=sources.IMAGE_EXTENSIONS
+    extensions:=project.IMAGE_EXTENSIONS
     filters:=[?]platform.Dialog_Filter{{"Images",dialog_patterns(extensions[:],&images)}}
     if !platform.dialog_show(s.app.platform,{kind=.Open_File,tag=DIALOG_AI_REFERENCE,filters=filters[:]}) {notify(s,"A file dialog is already open")}
 }

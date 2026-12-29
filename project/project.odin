@@ -23,6 +23,11 @@ FOLDER_NAMES :: [Folder]string{
 }
 PART_NAMES :: [Plugin_Part]string{.Runtime="runtime",.Editor="editor",.Shaders="shaders",.Assets="assets",.Recipes="recipes",.Cook="cook"}
 
+// Of the images, the sounds and the fonts a project imports, in lower case.
+IMAGE_EXTENSIONS :: [?]string{".png",".jpg",".jpeg",".tga",".bmp",".gif",".psd",".hdr",".exr"}
+SOUND_EXTENSIONS :: [?]string{".wav",".ogg"}
+FONT_EXTENSIONS :: [?]string{".ttf",".otf",".ttc"}
+
 // What build.compression names besides the default, MDC3.
 COMPRESSION_NONE :: "none"
 
