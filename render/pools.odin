@@ -231,6 +231,9 @@ geometry_released :: proc(s: ^Scene_State, bytes: u64) {
 geometry_refused_problem :: proc(r: ^Renderer, buffer: []u8) -> string {
 	s := &r.scene
 	refused := s.refused
+	if held := rhi.accels_full(r.device); held > 0 {
+		return fmt.bprintf(buffer, "the device holds its %d acceleration structures already: meshes and poses without one are missing from the rays, and meshes hidden, until others go. Fewer sections loaded at once (Streaming_Settings), fewer animated or deformed meshes, or rays traced by software (Settings.trace_mode = .Software) avoid it", held)
+	}
 	if refused.meshes == 0 && refused.batches == 0 && refused.blases == 0 && refused.values == 0 {return ""}
 	MB :: f64(1 << 20)
 	missing: [5]string

@@ -1088,6 +1088,7 @@ render_sync :: proc(
     }
     view_postprocess_sync(a,r,0,look.layers,&sync.postprocess,view_volumes,problems)
     values_refused_report(problems,gpu.scene_values_refused(r))
+    material_parameters_report(problems,a)
     if sync.starved {sync_fail(sync,r)}
 }
 
@@ -1098,6 +1099,14 @@ render_sync :: proc(
 values_refused_report :: proc(problems:^core.Problems,refused:int) {
     if refused<=0 {return}
     core.report(problems,core.NONE,"render.instance_values","%d instances are drawn without the tint, the materials of slots or the values their entities give them: the index pool of the renderer has no room for them. Fewer sections loaded at once (Streaming_Settings) or fewer instances that override their mesh free it; renderer_problem of engine.status says what the pools hold",refused)
+}
+
+// The values of the parameters of materials their programs do not take, which draw as if not given.
+@(private)
+material_parameters_report :: proc(problems:^core.Problems,a:^host.Assets) {
+    for e in host.assets_errors(a) {
+        if e.problem==.Parameter {core.report(problems,core.NONE,"render.material_parameter","%s",host.assets_error_text(a,e))}
+    }
 }
 
 // The tables render_sync makes instances and lights from.

@@ -1,12 +1,16 @@
 package render
 
-import "core:testing"
+import "core:fmt"
 import "core:mem"
+import "core:strings"
+import "core:testing"
 import "mirai:asset"
 import "mirai:host"
 import "mirai:core"
+import "mirai:std/base"
 import "mirai:std/jobs"
 import gpu "mirai:render"
+import "mirai:render/abi"
 
 @(test)
 a_simulated_mesh_moves_once_per_draw_even_between_ticks :: proc(t:^testing.T) {
@@ -314,4 +318,34 @@ parallel_placement_keeps_instance_order_and_exact_anchors_and_matrices :: proc(t
     }
     stats:=jobs.system_stats(&pool)
     testing.expect(t,stats.executed>0 && stats.temp_peak==0)
+}
+
+// A texture given to a number of a program, as one whose //! parameter lacks its kind, is a problem
+// that names both until the material is given what the program takes.
+@(test)
+a_texture_its_program_does_not_take_is_a_problem :: proc(t:^testing.T) {
+    r:=new(gpu.Renderer)
+    defer free(r)
+    text:=fmt.tprintf(`{{"version":%d,"programs":[{{"id":1,"name":"Sail","domain":"Surface","size":4,"parameters":[{{"name":"cloth","kind":"Float","components":1,"offset":0,"defaults":[0,0,0,0],"max":1}}]}}]}}`,abi.SHADER_CATALOG_VERSION)
+    parsed:bool
+    r.programs,parsed=gpu.program_catalog_parse(transmute([]u8)text)
+    if !testing.expect(t,parsed) {return}
+    defer gpu.program_catalog_destroy(&r.programs)
+    r.programs.loaded=true
+    a:host.Assets
+    if !testing.expect(t,host.assets_init(&a,{root=base.test_folder(t,"parameters"),capacity=4})) {return}
+    defer host.assets_destroy(&a)
+    a.renderer=r
+    defer a.renderer=nil
+    p:Procedural
+    defer procedural_free(&p)
+    problems:core.Problems
+    for parameter,i in ([]asset.Material_Parameter{procedural_parameter_texture("cloth",{7,7}),procedural_parameter("cloth",0.5)}) {
+        _,made:=procedural_material(&p,&a,"sail",asset.MATERIAL_DEFAULTS,{parameter},"Sail")
+        problems.count=0
+        material_parameters_report(&problems,&a)
+        said:=core.problem_find(&problems,core.NONE,"render.material_parameter")
+        testing.expect(t,made && (said!=nil)==(i==0))
+        if said!=nil {testing.expect(t,strings.contains(base.text_get(said.text[:]),`"cloth"`))}
+    }
 }

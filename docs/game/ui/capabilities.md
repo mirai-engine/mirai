@@ -62,7 +62,9 @@ mirai ui audit --sizes 1280x720,1440x900,1920x1080 --json
 Omit `--json` for a readable report. The audit uses compiled game types, default binding values,
 built-in fonts and source-language text. It opens hidden roots, visits each Switcher page with
 its ancestors selected and checks the first list item. Review `documents[].frames[].pages` and
-`checked` to see what ran. Clipping, overlap and collapsed content can fail the command.
+`checked` to see what ran. Clipping, overlap and collapsed content can fail the command. It does
+not compare the children of a `Stack`, nor two roots with `bind_visible`, which may never show
+together: `ui.audit` compares those that do.
 Repeated labels and low contrast against a known fill produce warnings.
 
 During Play, run `mirai rpc ui.audit` to inspect the last completed layout of visible screens

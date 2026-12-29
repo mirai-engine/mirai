@@ -191,7 +191,7 @@ missing_and_wrong_kind_meshes_report_even_after_another_error :: proc(t:^testing
         testing.expect(t,assets_mesh_shown(&a,{})==nil)
         if id==material {testing.expect(t,!assets_material(&a,material).failed)}
         testing.expect_value(t,assets_load_problem(&a),"")
-        append(&a.errors,Assets_Error{{7,8},.Texture,.Corrupt,.Hash})
+        append(&a.errors,Assets_Error{id={7,8},kind=.Texture,problem=.Corrupt,detail=.Hash})
         testing.expect(t,assets_material(&a,{5,6}).failed)
         testing.expect(t,strings.contains(assets_load_problem(&a),"1 invalid asset"))
         buffer:[512]u8
@@ -466,7 +466,7 @@ without_a_renderer_texture_jobs_release_their_bytes_before_take :: proc(t:^testi
             testing.expect_value(t,prepared.cost,len(pixels))
             testing.expect(t,entry.width==64 && entry.height==32 && entry.flags=={.Srgb})
         } else if testing.expect_value(t,len(a.errors),1) {
-            testing.expect_value(t,a.errors[0],Assets_Error{SHORT,.Texture,.Corrupt,.Corrupt})
+            testing.expect_value(t,a.errors[0],Assets_Error{id=SHORT,kind=.Texture,problem=.Corrupt,detail=.Corrupt})
         }
     }
 }

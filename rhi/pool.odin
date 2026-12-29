@@ -40,6 +40,11 @@ pool_has_room :: proc "contextless" (p: ^Pool($T)) -> bool {
 	return p.free_count > 0 || p.used < len(p.items)
 }
 
+// The acceleration structures the device can hold, when it holds them all; 0 while there is room.
+accels_full :: proc "contextless" (d: ^Device) -> int {
+	return 0 if d == nil || pool_has_room(&d.accels) else len(d.accels.items)
+}
+
 pool_add :: proc "contextless" (p: ^Pool($T), item: T) -> base.Handle {
 	index: u32
 	if p.used < len(p.items) {

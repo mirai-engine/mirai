@@ -177,7 +177,7 @@ blocking_texture_loads_bound_the_reads_and_release_before_the_first_frame :: pro
     testing.expect_value(t,p.assets.stats.loads,len(ids)-1)
     testing.expect_value(t,p.assets.stats.textures,len(ids))
     if testing.expect_value(t,len(p.assets.errors),1) {
-        testing.expect_value(t,p.assets.errors[0],host.Assets_Error{missing,.Texture,.Missing,.Not_Found})
+        testing.expect_value(t,p.assets.errors[0],host.Assets_Error{id=missing,kind=.Texture,problem=.Missing,detail=.Not_Found})
     }
     testing.expect_value(t,len(p.app.asset_releases.queued),0)
     testing.expect(t,!host.app_assets_uploading(&p.app) && !jobs.pending(&job.counter))

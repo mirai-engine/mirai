@@ -966,6 +966,7 @@ pose_ray_release :: proc(r: ^Renderer, p: ^Pose_Slot) {
 	if p.blas != 0 {
 		if r.device != nil {rhi.accel_destroy(r.device, p.blas)}
 		p.blas = 0
+		geometry_released(s, u64(p.triangle_count) * BLAS_TRIANGLE_BYTES)
 	}
 	if p.blas_index_count > 0 {
 		pool_release(&s.indices, &s.pool_free[.Index], p.blas_index_word, p.blas_index_count)

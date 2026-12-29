@@ -1611,10 +1611,11 @@ geometry_migrate :: proc(r: ^Renderer, hardware: bool) -> bool {
 	return true
 }
 
-// A refusal belongs to this mesh. Another, smaller build can still fit.
+// A refusal belongs to this mesh. Another, smaller build can still fit. Without a place in the
+// device for one more structure, the next one that goes leaves it, whatever its bytes.
 @(private)
-blas_refuse :: proc(s: ^Scene_State, m: ^Mesh_Record, triangles: int) {
-	m.blas_retry = s.released + max(u64(triangles) * BLAS_TRIANGLE_BYTES, POOL_RETRY_BYTES)
+blas_refuse :: proc(s: ^Scene_State, m: ^Mesh_Record, triangles: int, full := false) {
+	m.blas_retry = s.released + (1 if full else max(u64(triangles) * BLAS_TRIANGLE_BYTES, POOL_RETRY_BYTES))
 }
 
 // Reserve the native inputs before the pools are published. A deferred mesh
@@ -1790,7 +1791,7 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel,
 				blas = create(r.device, blas_desc(r, m, ray))
 			}
 			if blas == 0 {
-				blas_refuse(s, &m, int(ray.table_count))
+				blas_refuse(s, &m, int(ray.table_count), rhi.accels_full(r.device) > 0)
 				continue
 			}
 			if _, error := append(pending, blas); error != nil {

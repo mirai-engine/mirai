@@ -532,6 +532,8 @@ Frame_Begin :: struct {
     settings:UI_Settings,
     preferences:UI_Preferences,
     time:core.Time,
+    frame:core.Frame_Time,
+    draws:core.Ref(render.Draw_Transforms),
     seat_state:core.Ref(inp.Seats),
     seat_runtime:core.Ref(inp.Seat_States),
     seats:^core.Table(inp.Seat,.Read),
@@ -590,7 +592,7 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
     count:=max(args.seat_state.local_count,1)
     views_update(args.gui,args.app,count,args.seat_state.focus)
     if !preview {plan_screens(args.gui,args.app,args.world,args.screens,args.hidden,args.regions.parents,args.seats,args.seat_state,args.moves,args.time,args.seat_state.local_count,args.problems)}
-    plan_widgets(args.gui,args.app,args.drawn.ptr,args.world,args.widgets,args.regions.worlds,args.meshes,args.hidden,args.regions.parents,args.time,count,args.problems,preview)
+    plan_widgets(args.gui,args.app,args.drawn.ptr,args.world,args.widgets,args.regions.worlds,args.meshes,args.hidden,args.regions.parents,args.time,args.frame,args.draws,count,args.problems,preview)
     for &entry in args.gui.plan {
         for request in args.gui.requests {
             if request.entity==entry.entity {args.gui.instances[entry.instance].changed=true}
