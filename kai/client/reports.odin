@@ -3,6 +3,7 @@ package client
 import "base:runtime"
 import "core:encoding/json"
 import "core:os"
+import "core:strings"
 import vcs "kai:kai"
 import "kai:kai/authority"
 import "kai:kai/remote"
@@ -213,7 +214,7 @@ file_detail_report :: proc(x:Changed,d:^File_Detail,rows:bool,allocator:=context
     report.added,report.removed,report.changed=d.added,d.removed,d.changed
     if !rows {return}
     list:=make([dynamic]Row_Report,0,len(d.rows),allocator)
-    for r in d.rows {append(&list,Row_Report{change=words[r.kind],old=r.old,new=r.new,skipped=r.skipped,text=r.text})}
+    for r in d.rows {append(&list,Row_Report{change=words[r.kind],old=r.old,new=r.new,skipped=r.skipped,text=strings.clone(r.text,allocator)})}
     report.rows,report.rows_cut=list[:],d.cut
     return
 }

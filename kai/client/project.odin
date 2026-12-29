@@ -424,10 +424,12 @@ diff :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]vcs.Diff,alloc
 // parents, a file that left one path for another with the same bytes as one
 // move, and every file its tree holds in conflict, which a merge leaves there
 // though the commit itself wrote none of them (held false leaves those out).
-changes :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]Changed,allocator:=context.temp_allocator,held:=true) -> vcs.Error {
+// With entries, also give the sorted tree diff in temporary memory for diff_detail.
+changes :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]Changed,allocator:=context.temp_allocator,held:=true,entries:^[]vcs.Diff=nil) -> vcs.Error {
     r:=&w.repo
     diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
     diff(w,revision,&diffs,allocator) or_return
+    if entries!=nil {entries^=diffs[:]}
     first:=len(out)
     for d in diffs {
         if _,e:=append(out,Changed{path=d.path,mark=vcs.diff_mark(d)});e!=nil {return .Out_Of_Memory}

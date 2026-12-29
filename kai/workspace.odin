@@ -1267,11 +1267,13 @@ Hash_Job :: struct {
 hash_files :: proc(w:^Workspace,files:[]^Found) {
     job:=Hash_Job{w,files}
     run :: proc(job:^Hash_Job,first,last:int,worker:int) {
+        buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
         for k in first..<last {
             f:=job.files[k]
+            if made!=nil {f.error=.Out_Of_Memory;continue}
             path:=strings.concatenate({job.w.root,"/",f.path},context.temp_allocator)
             size:u64
-            f.address,size,f.error=file_put(job.w.repo.s,path)
+            f.address,size,f.error=file_put_buffer(job.w.repo.s,path,buffer)
             if f.error!=.None {continue}
             // A file that changed while it was read is read again next time.
             if size!=f.size {f.racy=true}
@@ -1313,11 +1315,16 @@ files_parallel :: proc(
 
 // Puts the file at path as an object, read once: its address and the bytes put.
 file_put :: proc(s:^store.Store,path:string) -> (address:store.Hash,size:u64,error:Error) {
+    buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
+    if made!=nil {return {},0,.Out_Of_Memory}
+    return file_put_buffer(s,path,buffer)
+}
+
+@(private)
+file_put_buffer :: proc(s:^store.Store,path:string,buffer:[]u8) -> (address:store.Hash,size:u64,error:Error) {
     file,open_error:=os.open(path)
     if open_error!=nil {return {},0,.Io}
     defer os.close(file)
-    buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
-    if made!=nil {return {},0,.Out_Of_Memory}
     p,begin:=store.put_begin(s)
     if begin!=.None {return {},0,store_error(begin)}
     for {

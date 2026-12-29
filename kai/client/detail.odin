@@ -1,6 +1,7 @@
 package client
 
 import "base:runtime"
+import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 import lines_diff "kai:std/diff"
@@ -61,12 +62,15 @@ File_Detail :: struct {
 file_detail :: proc(w:^vcs.Workspace,revision:vcs.Revision,path:string,out:^File_Detail,allocator:=context.temp_allocator,host:=Host{}) -> vcs.Error {
     diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
     diff(w,revision,&diffs) or_return
-    found:=-1
-    for d,k in diffs {
-        if d.path==path {found=k;break}
-    }
-    if found<0 {return .Invalid_Argument}
-    d:=diffs[found]
+    return diff_detail(w,diffs[:],path,out,allocator,host)
+}
+
+// Look up a file in the sorted diff once computed for the whole report.
+// A conflict inherited unchanged from a parent has no entry.
+diff_detail :: proc(w:^vcs.Workspace,diffs:[]vcs.Diff,path:string,out:^File_Detail,allocator:=context.temp_allocator,host:=Host{},stat:=false) -> vcs.Error {
+    at,found:=slice.binary_search_by(diffs,path,proc(d:vcs.Diff,p:string) -> slice.Ordering {return slice.cmp(d.path,p)})
+    if !found {return .Invalid_Argument}
+    d:=diffs[at]
     out^={path=strings.clone(path,allocator),before=d.before.size,after=d.after.size,mark=vcs.diff_mark(d)}
     if d.before.size>DETAIL_BYTES || d.after.size>DETAIL_BYTES {
         out.kind=.Oversized
@@ -84,12 +88,12 @@ file_detail :: proc(w:^vcs.Workspace,revision:vcs.Revision,path:string,out:^File
         }
     }
     if missing {return .Missing}
-    return detail_bytes(sides,DETAIL_TEXT,out,allocator,host)
+    return detail_bytes(sides,DETAIL_TEXT,out,allocator,host,stat)
 }
 
 // What new is to old, both in memory, into the kind and rows of out: a nil
 // side is an addition or removal. Too_Large past text.lines lines.
-detail_bytes :: proc(sides:[2][]u8,text:Detail_Text,out:^File_Detail,allocator:=context.temp_allocator,host:=Host{}) -> vcs.Error {
+detail_bytes :: proc(sides:[2][]u8,text:Detail_Text,out:^File_Detail,allocator:=context.temp_allocator,host:=Host{},stat:=false) -> vcs.Error {
     if out==nil || text.line<0 || text.rows<0 || text.lines<0 {return .Invalid_Argument}
     if len(sides[0])>DETAIL_BYTES || len(sides[1])>DETAIL_BYTES {
         out.kind=.Oversized
@@ -107,9 +111,10 @@ detail_bytes :: proc(sides:[2][]u8,text:Detail_Text,out:^File_Detail,allocator:=
     lines:=make([dynamic]lines_diff.Line,context.temp_allocator)
     stats,e:=lines_diff.lines(old,new,&lines,context.temp_allocator)
     if e!=.None {return e==.Too_Large?.Too_Large:.Out_Of_Memory}
+    out.kind,out.added,out.removed=.Text,stats.added,stats.removed
+    if stat {return .None}
     rows:=make([dynamic]lines_diff.Row,context.temp_allocator)
     if lines_diff.rows(lines[:],DETAIL_CONTEXT,&rows)!=.None {return .Out_Of_Memory}
-    out.kind,out.added,out.removed=.Text,stats.added,stats.removed
     kept:=min(len(rows),text.rows)
     out.rows=make([]Detail_Row,kept,allocator)
     out.cut=len(rows)-kept

@@ -1,6 +1,7 @@
 package cli
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -504,7 +505,8 @@ cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
         if r,e:=client.revision_resolve(p,t,paths[0]);e==.None {target,paths=r,paths[1:]}
     }
     rows:=make([dynamic]client.Changed,context.temp_allocator)
-    if e:=client.changes(w,target,&rows);e!=.None {return fail_error(a,"diff",e,w)}
+    entries:[]vcs.Diff
+    if e:=client.changes(w,target,&rows,entries=&entries);e!=.None {return fail_error(a,"diff",e,w)}
     picks:=make([]string,len(paths),context.temp_allocator)
     for text,i in paths {
         picks[i]=project_path(p,text)
@@ -526,15 +528,21 @@ cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
         for parent in c.parents {client.files_ensure(p,t,parent)}
     }
     marks:=client.DETAIL_MARKS
-    report:=make([dynamic]client.File_Report,context.temp_allocator)
+    outer:=context.temp_allocator
+    report:=make([dynamic]client.File_Report,outer)
+    scratch:virtual.Arena
+    defer virtual.arena_destroy(&scratch)
     for x in rows {
         picked:=len(picks)==0
         for path in picks {picked||=vcs.path_under(x.path,path)}
         if !picked {continue}
+        // Only the JSON report outlives this file's bytes and driver scratch.
+        context.temp_allocator=virtual.arena_allocator(&scratch)
+        defer virtual.arena_free_all(&scratch)
         d:client.File_Detail
-        e:=x.mark=='R'?vcs.Error.Invalid_Argument:client.file_detail(w,target,x.path,&d,host=p.host)
+        e:=x.mark=='R'?vcs.Error.Invalid_Argument:client.diff_detail(w,entries,x.path,&d,host=p.host,stat=.Stat in a.flags)
         if .Json in a.flags {
-            append(&report,e==.None?client.file_detail_report(x,&d,.Stat not_in a.flags):client.file_report(x))
+            append(&report,e==.None?client.file_detail_report(x,&d,.Stat not_in a.flags,outer):client.file_report(x))
             continue
         }
         counts:=""
