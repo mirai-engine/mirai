@@ -122,8 +122,8 @@ spatial_same_reference :: proc(a,b:Spatial_Target) -> bool {
     return false
 }
 
-// The world transform a target names now. A bone or socket reads the pose
-// its rig sampled in the tick frame (0: this one).
+// Placed leaders have finished their constraints. Earlier reads and warp targets
+// for the previous tick use the sampled chain.
 spatial_target_sample :: proc(target:Spatial_Target,binding:^Spatial_Target_Binding,playback:^Playback,transforms:^core.Table(core.Transform,$A),parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,$C),frame:u64=0) -> (result:mm.Transform,ok:bool) {
     if binding==nil || !spatial_target_valid(target) {return mm.TRANSFORM_IDENTITY,false}
     switch target.kind {
@@ -155,7 +155,23 @@ spatial_target_sample :: proc(target:Spatial_Target,binding:^Spatial_Target_Bind
         binding.target=target
         binding.revision,binding.skeleton_revision,binding.ready=source.bound,source.skeleton_revision,true
     }
-    result=mm.TRANSFORM_IDENTITY
+    if playback.frame!=0 && source.placed==playback.frame && !source.lod.skip {
+        world:=playing_pose(source,.World)
+        if binding.bone<0 || int(binding.bone)>=len(world) {return mm.TRANSFORM_IDENTITY,false}
+        result=world[binding.bone]
+    } else {
+        result,ok=spatial_sampled_bone(source,binding,transforms,parents,worlds)
+        if !ok {return mm.TRANSFORM_IDENTITY,false}
+    }
+    result=mm.transform_compose(mm.transform_compose(result,binding.socket),spatial_offset(target))
+    return result,spatial_transform_valid(result)
+}
+
+@(private)
+spatial_sampled_bone :: proc(source:^Playing,binding:^Spatial_Target_Binding,
+    transforms:^core.Table(core.Transform,$A),parents:^core.Table(core.Parent,.Read),
+    worlds:^core.Table(core.World_Transform,$C)) -> (mm.Transform,bool) {
+    result:=mm.TRANSFORM_IDENTITY
     ancestry:=playing_topology(source).parents[:]
     chain:[SPATIAL_TARGET_DEPTH]i32
     count:=0
@@ -174,8 +190,7 @@ spatial_target_sample :: proc(target:Spatial_Target,binding:^Spatial_Target_Bind
             result=actor
         } else {result=mm.transform_compose(result,playing_pose(source,.Sampled)[index])}
     }
-    result=mm.transform_compose(mm.transform_compose(result,binding.socket),spatial_offset(target))
-    return result,spatial_transform_valid(result)
+    return result,true
 }
 
 // The bone a socket of the skeleton of source is on, and its offset from it; -1 without one of

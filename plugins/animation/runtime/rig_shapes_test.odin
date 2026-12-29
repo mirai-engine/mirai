@@ -145,6 +145,35 @@ spatial_bone_and_socket_targets_read_the_sampled_pose_and_keep_their_binding :: 
 }
 
 @(test)
+a_follower_reads_the_leaders_constrained_socket_only_after_placement :: proc(t:^testing.T) {
+    leader,prop:=core.entity_make(1,1),core.entity_make(2,1)
+    playback:=Playback{frame=3};defer playback_free(&playback)
+    append(&playback.states,rig_test_state(leader,3,.5))
+    resize(&playback.rows,2);playback.rows[1]=1
+    source:=&playback.states[0];source.seen=playback.frame
+    test_state_sockets(source,{base.name_hash("grip"),3,{{0,.2,0},1,{1,1,1}}})
+    follower:=rig_test_state(prop,1,0);defer playing_free(&follower)
+    modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
+    sets:Character_Assets;defer character_assets_free(&sets)
+    move:=FOLLOW_CONSTRAINT_DEFAULT
+    move.bone,move.target=bone_ref("joint3"),spatial_definition_point({3,2,0})
+    move.target.rotation=mm.quat_axis_angle({0,0,1},mm.PI/2)
+    test_modifier_profile(&modifiers,&sets,leader,{follow={move}})
+    attach:=FOLLOW_CONSTRAINT_DEFAULT
+    attach.bone=bone_ref("joint1")
+    attach.target.kind,attach.target.entity,attach.target.position=.Socket,leader,{0,0,.5}
+    base.text_set(attach.target.socket[:],"grip")
+    test_modifier_profile(&modifiers,&sets,prop,{follow={attach}})
+    testing.expect(t,test_rigs_apply(source,&modifiers,&sets,{},nil,nil,mm.TRANSFORM_IDENTITY,0))
+    for want,i in ([2]mm.Vec3{{0,1.2,.5},{2.8,2,.5}}) {
+        if i==1 {source.placed=playback.frame}
+        testing.expect(t,test_rigs_apply(&follower,&modifiers,&sets,{},nil,nil,
+            mm.TRANSFORM_IDENTITY,0,&playback))
+        testing.expect(t,linalg.length(playing_pose(&follower,.World)[1].position-want)<1e-5)
+    }
+}
+
+@(test)
 follow_switches_spaces_without_a_jump_and_keeps_its_channel_masks :: proc(t:^testing.T) {
     rig,anchor:=core.entity_make(1,1),core.entity_make(2,1)
     state:=rig_test_state(rig,3,.5);defer playing_free(&state)

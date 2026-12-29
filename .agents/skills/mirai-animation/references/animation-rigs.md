@@ -9,8 +9,9 @@ each table.
 
 `Spatial_Target` (`spatial_point`, `spatial_entity`, `spatial_bone`, `spatial_socket`) is the one
 kind of target for IK, look, follow and [warp windows](animation-actions.md#warping). Bones and
-sockets are read from the pose sampled this tick (warping, the previous one). One that does not
-resolve skips the operation that tick and says it in `animation.inspect`, not at the call.
+sockets read a placed leader's constrained world pose. Earlier reads use the sampled pose
+(warping uses the previous tick). Unresolved targets skip the operation for that tick and
+report it in `animation.inspect`.
 
 ## Poles
 
