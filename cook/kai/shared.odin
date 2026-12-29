@@ -331,8 +331,10 @@ MESH_SOURCES :: [?]u64{
     u64(#load_hash("../../asset/document.odin","murmur64")),
     u64(#load_hash("../../asset/record.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/arrays.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/branch.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/columns.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/data.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/distance.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/encode.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/entropy.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/entropy_common.odin","murmur64")),
@@ -342,6 +344,8 @@ MESH_SOURCES :: [?]u64{
     u64(#load_hash("../../std/compressor/data/huf_common.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/huf_compress.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/huf_decompress.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/records.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/repeat.odin","murmur64")),
 }
 
 @(private)
@@ -368,8 +372,10 @@ TEXTURE_SOURCES :: [?]u64{
     u64(#load_hash("../../asset/document.odin","murmur64")),
     u64(#load_hash("../../asset/record.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/arrays.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/branch.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/columns.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/data.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/distance.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/encode.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/entropy.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/entropy_common.odin","murmur64")),
@@ -379,6 +385,8 @@ TEXTURE_SOURCES :: [?]u64{
     u64(#load_hash("../../std/compressor/data/huf_common.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/huf_compress.odin","murmur64")),
     u64(#load_hash("../../std/compressor/data/huf_decompress.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/records.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/repeat.odin","murmur64")),
 }
 
 // With the versions of the compilers: GENERATOR_CONTRACT, SLANG_VERSION, COMPILER_PROTOCOL.
