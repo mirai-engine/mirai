@@ -1,9 +1,10 @@
 package core
 
 import "base:runtime"
-import "core:mem"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
+import "core:slice"
 import "core:testing"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
@@ -103,6 +104,41 @@ react_reads_simulated_subtrees_and_end_keeps_the_tick_start :: proc(t:^testing.T
         testing.expect_value(t,stamp(&f.worlds,row_of(&f.worlds,still)),unchanged)
         if tick>=2 {testing.expect_value(t,allocation.requests,before)}
     }
+}
+
+// The first pass with more rows than any before makes room for them: what moved the tick before
+// still stops. What the list held before it grew is overwritten, as whoever takes it next does.
+@(test)
+what_moved_stops_in_the_tick_whose_rows_need_more_room :: proc(t:^testing.T) {
+    f:Hierarchy_Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    defer f.propagation.moving,f.propagation.spare=nil,nil
+    scribble:=runtime.Allocator{proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        if mode==.Free {return nil,nil}
+        if mode!=.Resize && mode!=.Resize_Non_Zeroed {return mem.alloc_bytes(size,alignment,context.temp_allocator,loc)}
+        grown,error:=mem.alloc_bytes(size,alignment,context.temp_allocator,loc)
+        if error!=nil {return nil,error}
+        old:=([^]byte)(old_memory)[:old_size]
+        copy(grown,old)
+        slice.fill(old,0xff)
+        return grown,nil
+    },nil}
+    f.propagation.moving,f.propagation.spare=make([dynamic]Entity,scribble),make([dynamic]Entity,scribble)
+    body:=create(&f.entities)
+    add(&f.locals,body,TRANSFORM_IDENTITY)
+    test_world_settle(&f)
+    fixture_propagate(&f,.Fixed)
+    edit(&f.locals,body).position={1,0,0}
+    fixture_propagate(&f,.Fixed)
+    moving,_:=get(&f.worlds,body)
+    testing.expect(t,moving.previous.position=={} && moving.position==[3]f32{1,0,0})
+    for _ in 0..<64 {add(&f.locals,create(&f.entities),TRANSFORM_IDENTITY)}
+    test_world_settle(&f)
+    room:=cap(f.propagation.moving)
+    fixture_propagate(&f,.Fixed)
+    stopped,_:=get(&f.worlds,body)
+    testing.expect(t,room<65 && stopped.previous==stopped.transform)
 }
 
 @(test)

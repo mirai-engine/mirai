@@ -30,7 +30,9 @@ import wire "mirai:net"
 //
 // A correction, or whoever plays a frame again, sets core.Time.resimulating:
 // the outbox follows it (outbox_follow), so send drops what is asked again,
-// and the tail neither publishes nor sends.
+// and the tail neither publishes nor sends. An end that is alone or the server
+// sends itself what it sends in the World (Net_Pending), which goes back with it:
+// there a tick that runs again sends and reads it again.
 
 @(step="input",loops="game",stage="begin",before="clock_requests",after="scene_launch")
 net_begin :: proc(launch:^Match_Launch,world:core.World_Ref,app:^host.App,session:^Net_Session,
@@ -39,7 +41,7 @@ net_begin :: proc(launch:^Match_Launch,world:core.World_Ref,app:^host.App,sessio
     session.problems=problems
     defer session.problems=previous
     defer authority_follow(session,world)
-    outbox_follow(world)
+    outbox_follow(session,world)
     if !session.opened {
         match_configure(launch,app,session)
         session_start(session,world,app,settings)
@@ -73,6 +75,16 @@ net_rewind :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,rewin
     client_rewinds(session,world,app,asked)
 }
 
+// What the frame sent this end itself is of the World before its ticks run.
+@(step="input",loops="game",stage="end")
+net_local :: proc(world:core.World_Ref,session:^Net_Session,outbox:^Net_Outbox,pending:^Net_Pending,time:core.Time,problems:^core.Problems) {
+    if !sends_itself(session) {return}
+    previous:=session.problems
+    session.problems=problems
+    defer session.problems=previous
+    local_messages(session,world,outbox,pending,time.resimulating)
+}
+
 @(step="fixed",loops="game",stage="begin",before="pose_targets_place")
 net_tick_head :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,inputs:^Remote_Inputs,connections:^Net_Connections,messages:^core.Net_Messages,problems:^core.Problems) {
     previous:=session.problems
@@ -82,13 +94,16 @@ net_tick_head :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,in
     authority_follow(session,world)
     time:=core.world_storage_of(world,core.Time)
     if time==nil {return}
-    outbox_follow(world)
+    outbox_follow(session,world)
     // A tick run again has those it had.
     if connections!=nil && !time.resimulating {
         for event in session.arrived {core.push(&connections.queue,event)}
         clear(&session.arrived)
     }
-    defer if messages!=nil && !time.resimulating {messages_fill(session,messages)}
+    pending:=core.world_storage_of(world,Net_Pending)
+    defer if messages!=nil && pending!=nil && (!time.resimulating || sends_itself(session)) {
+        messages_fill(session,pending,messages,time.resimulating)
+    }
     if !session.host_ready {return}
     world_follow(session,world)
     tick:=u32(time.tick)
@@ -143,8 +158,8 @@ net_tick_tail :: proc(world:core.World_Ref,session:^Net_Session,outbox:^Net_Outb
     made:=core.take(&spawns.queue)
     time:=core.world_storage_of(world,core.Time)
     if time==nil {return}
-    if !time.resimulating && (!session.host_ready || session.mode==.Server) {
-        local_messages(session,world,outbox)
+    if sends_itself(session) {
+        local_messages(session,world,outbox,core.world_storage_of(world,Net_Pending),time.resimulating)
     }
     if !session.host_ready {return}
     spawns_take(session,world,made,time.tick)
@@ -160,7 +175,7 @@ net_tick_tail :: proc(world:core.World_Ref,session:^Net_Session,outbox:^Net_Outb
 
 @(step="frame",loops="game",stage="begin")
 net_frame :: proc(world:core.World_Ref,session:^Net_Session,problems:^core.Problems) {
-    outbox_follow(world)
+    outbox_follow(session,world)
     if !session.host_ready || session.mode!=.Client {return}
     previous:=session.problems
     session.problems=problems
@@ -173,10 +188,10 @@ net_frame :: proc(world:core.World_Ref,session:^Net_Session,problems:^core.Probl
 // The outbox of a world knows whether what runs now runs again (core.Time.resimulating), at
 // the start of each phase and of each tick: send needs no Time.
 @(private)
-outbox_follow :: proc(w:core.World_Ref) {
+outbox_follow :: proc(s:^Net_Session,w:core.World_Ref) {
     time,outbox:=core.world_storage_of(w,core.Time),core.world_storage_of(w,Net_Outbox)
     if time==nil || outbox==nil {return}
-    outbox.replaying=time.resimulating
+    outbox.replaying,outbox.local=time.resimulating,sends_itself(s)
     if !outbox.catalogued && !time.resimulating {
         clear(&outbox.owner_types)
         for m in w.info.messages {
