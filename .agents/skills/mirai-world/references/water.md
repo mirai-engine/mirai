@@ -58,9 +58,12 @@ Simulated fluids are the external plugin `fluids`
   that ends (`water_map_bounds`). `media_water_at` is the one place that
   puts both together; `optics_at` of `zones_test.odin` is what the tests hold the pixels to. What
   knows a water only by where it is (its glass, its fog, the eye) finds it with `media_body_at`.
-  `solid_way` spaces its stretches by the loss, never by the length of the view: else distant
-  geometry and the open water beside it read other places and a seam shows. Each stretch takes a
-  zone by its metres of it (`media_zone_metres`), one look for each zone and no walk of the faces.
+  `solid_way_body`, which the sheet (`solid_way`) and the blends under it (`medium_scattered`)
+  share, spaces its three stretches by the loss with the zones, and reads each halfway through what
+  it sends, never by the length of the view: else distant geometry and the open water beside it read
+  other places and a seam shows, or the horizon takes the color of a biome far away. Each stretch
+  takes a zone by its metres of it (`media_zone_metres`), one look for each zone and no walk of the
+  faces; the last, by those near its start.
 
 ## What physics shows
 

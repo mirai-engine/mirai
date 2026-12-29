@@ -904,6 +904,118 @@ far_geometry_fades_into_the_open_water_of_its_maps :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// The open horizon under the water is of the water near the eye, by day or night: a biome far away gives no more than
+// what the water before it lets through, on a map (of kilometres) as in zones over a clear sea, and no row by the horizon stands out.
+@(test)
+the_open_horizon_is_of_the_water_near_the_eye :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	SURFACE, EYE :: f32(7), f32(2)
+	night := Frame_Light{sky = {0.02, 0.02, 0.02}}
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, SURFACE, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	camera := gpu.Camera{position = {0, EYE, 0}, forward = {1, 0, 0}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 4000, exposure = gpu.UNIT_EXPOSURE}
+	SIDE, SIZE :: 256, f32(4096)
+	Biome :: struct {loss, scatter: [3]f32} // 1/m
+	kelp := Biome{{0.08, 0.025, 0.06}, {0.008, 0.022, 0.005}}
+	// Blue shallows around the eye and green kelp from x = `border` on; wall: where the water before it hides it.
+	for c in ([]struct {name: string, near: Biome, border, wall: f32}{
+		{"shallows", {{0.02, 0.008, 0.006}, {0.002, 0.005, 0.005}}, 120, 400},
+		{"wide shallows", {{0.02, 0.008, 0.006}, {0.002, 0.005, 0.005}}, 180, 400},
+		{"water that takes the red", {{0.04, 0.012, 0.008}, {0.004, 0.008, 0.007}}, 100, 300},
+	}) {
+		loss, scatter := make([][4]f32, SIDE * SIDE, context.temp_allocator), make([][4]f32, SIDE * SIDE, context.temp_allocator)
+		for i in 0 ..< SIDE * SIDE {
+			biome := c.near if (f32(i % SIDE) + 0.5) * SIZE / SIDE - 0.5 * SIZE < c.border else kelp
+			loss[i].rgb, scatter[i].rgb = biome.loss, biome.scatter
+			loss[i].a, scatter[i].a = 1, 1
+		}
+		core.add(&w.waters, sea, Water{scatter_color = {0.5, 0.5, 0.5}, sun_scale = 1, ambient_scale = 1, map_bounds = {-0.5 * SIZE, -0.5 * SIZE, SIZE, SIZE},
+			loss_map = map_texture(t, f, loss, SIDE, true), scatter_map = map_texture(t, f, scatter, SIDE, true)})
+		// What the horizon sends, marched in steps of a metre.
+		exact, through := [3]f32{}, [3]f32{0 ..< 3 = 1}
+		for step in 0 ..< 4000 {
+			biome := c.near if f32(step) < c.border else kelp
+			for i in 0 ..< 3 {
+				kept := math.exp(-biome.loss[i])
+				exact[i] += through[i] * biome.scatter[i] / biome.loss[i] * (1 - kept) * math.exp(-biome.loss[i] * (SURFACE - EYE))
+				through[i] *= kept
+			}
+		}
+		// A black wall over the right half of the view.
+		wall := gpu.Instance_Desc{object_id = 23, mesh = f.cube, tint = {0, 0, 0}, transform = mm.transform_matrix({{c.wall + 1, 0, 400}, mm.QUAT_IDENTITY, {2, 800, 800}})}
+		pixels, ok := water_frame(t, f, night, {wall}, camera = camera)
+		if !ok {return}
+		delete(pixels)
+		display := f.renderer.main.targets.display
+		open, stands := light_at(t, f, display, WIDTH / 2 - 3, HEIGHT / 2), light_at(t, f, display, WIDTH / 2 + 3, HEIGHT / 2)
+		hue, expected := open.g / open.b, exact.g / exact.b
+		testing.expectf(t, open.b > 1e-4 && hue < 1.9 && abs(hue - expected) < 0.25 * expected, "%s: the open horizon is %v, green over blue %v, not %v", c.name, open, hue, expected)
+		testing.expectf(t, linalg.length(stands - open) < 0.02 * linalg.length(open), "%s: a wall at %v m shows %v, the open water beside it %v", c.name, c.wall, stands, open)
+		// From the underside of the surface over the horizon to the open water under it.
+		before := light_at(t, f, display, WIDTH / 4, HEIGHT / 2 - 8)
+		for y in HEIGHT / 2 - 7 ..= HEIGHT / 2 + 4 {
+			row := light_at(t, f, display, WIDTH / 4, y)
+			testing.expectf(t, linalg.length(row - before) < 0.1 * linalg.length(before) && row.g < 1.9 * row.b, "%s: row %d shows %v, the one over it %v", c.name, y, row, before)
+			before = row
+		}
+	}
+
+	// A clear sea: only its zones take and scatter, a blue one around the eye and a green one past it.
+	core.add(&w.waters, sea, Water{sun_scale = 1, ambient_scale = 1})
+	near, far := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.volumes, near, volume.box({120, 40, 120}))
+	core.add(&w.volumes, far, volume.box({200, 40, 200}))
+	core.add(&w.waters, near, Water{attenuation_color = {0.37, 0.61, 0.67}, attenuation_distance = 10, scatter_color = {0.1, 0.4, 0.8}, sun_scale = 1, ambient_scale = 1})
+	for zone, i in ([2]core.Entity{near, far}) {
+		at := [3]f32{700 * f32(i), 0, 0}
+		core.add(&w.transforms, zone, core.Transform{at, mm.QUAT_IDENTITY, {1, 1, 1}})
+		core.add(&w.worlds, zone, core.World_Transform{transform = {at, 1, 1}})
+	}
+	seen: [2][3]f32
+	for &open, i in seen {
+		if i == 1 {core.add(&w.waters, far, Water{attenuation_color = {0.37, 0.8, 0.5}, attenuation_distance = 10, scatter_color = {0.1, 0.9, 0.2}, sun_scale = 1, ambient_scale = 1})}
+		pixels, ok := water_frame(t, f, night, camera = camera)
+		if !ok {return}
+		delete(pixels)
+		open = light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+	}
+	testing.expectf(t, seen[0].b > 1e-4 && seen[1].g < seen[1].b && linalg.length(seen[1] - seen[0]) < 0.02 * linalg.length(seen[0]), "a zone past the one of the eye changes its horizon from %v to %v", seen[0], seen[1])
+
+	// From above a murky sea with that green zone in its deep and no bed: a black blend under the surface takes back
+	// all it hides, as an opaque one does.
+	core.remove(&w.waters, near)
+	core.add(&w.waters, sea, Water{attenuation_color = {0.37, 0.61, 0.67}, attenuation_distance = 30, scatter_color = {0.1, 0.4, 0.8}, sun_scale = 1, ambient_scale = 1})
+	core.add(&w.volumes, far, volume.box({200, 500, 200}))
+	core.add(&w.transforms, far, core.Transform{{0, -600, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.worlds, far, core.World_Transform{transform = {{0, -600, 0}, 1, 1}})
+	above := gpu.Camera{position = {60, 14, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 4000, exposure = gpu.UNIT_EXPOSURE}
+	solid := host.assets_material_values(&f.assets, 0)
+	solid.opacity, solid.roughness, solid.base_color = 1, 1, {0.8, 0.8, 0.8}
+	blend := solid
+	blend.alpha_mode = .Blend
+	rows: [2]gpu.Material_Handle
+	for desc, i in ([2]gpu.Material_Desc{solid, blend}) {
+		row, made := host.assets_material_derive(&f.assets, desc)
+		if !testing.expect(t, made) {return}
+		rows[i] = gpu.Material_Handle(row)
+	}
+	for row, i in rows {
+		card := gpu.Instance_Desc{object_id = 31, mesh = f.cube, material = row, tint = {0, 0, 0}, transform = mm.transform_matrix({{60, EYE, 0}, mm.QUAT_IDENTITY, {3, 0.05, 3}})}
+		pixels, ok := water_frame(t, f, night, {card}, camera = above)
+		if !ok {return}
+		delete(pixels)
+		seen[i] = light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+	}
+	testing.expectf(t, seen[0].b > 1e-4 && linalg.length(seen[1] - seen[0]) < 0.02 * linalg.length(seen[0]), "a black blend under the surface shows %v, an opaque card %v", seen[1], seen[0])
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A zone anywhere between the eye and a wall takes of the light of the wall what its water does over its own
 // metres, its blend counting half, however far the wall is; behind the eye it leaves the view as it was.
 @(test)
