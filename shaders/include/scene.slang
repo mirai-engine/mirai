@@ -1372,14 +1372,16 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
     values.metallic = saturate(result.metallic); values.roughness = clamp(result.roughness, MIN_ROUGHNESS, 1.0);
     values.occlusion = saturate(result.occlusion); values.emission = result.emission + added_emission;
     normal = normalize(result.normal);
-    // The layers a program gives, where the row says it may give them.
+    // The layers a program gives, where the row says it may give them. An unlit
+    // material stays so under any program, and a program says it of any material.
     Material_Layers l = material_layers_none();
-    l.bits = result.unlit ? MATERIAL_LAYER_UNLIT : 0u;
-    if (!result.unlit && result.stylized && (m.layers & MATERIAL_LAYER_STYLIZED) != 0u) {
+    bool unlit = result.unlit || (m.layers & MATERIAL_LAYER_UNLIT) != 0u;
+    l.bits = unlit ? MATERIAL_LAYER_UNLIT : 0u;
+    if (!unlit && result.stylized && (m.layers & MATERIAL_LAYER_STYLIZED) != 0u) {
         l.bits = MATERIAL_LAYER_STYLIZED;
         l.stylized_softness = saturate(result.stylized_softness);
         l.stylized_shade = saturate(result.stylized_shade);
-    } else if (!result.unlit) {
+    } else if (!unlit) {
         l.coat = saturate(result.coat_weight); l.coat_roughness = saturate(result.coat_roughness); l.coat_color = saturate(result.coat_color);
         l.coat_ior = max(result.coat_ior, 1.0); l.coat_normal = normalize(result.coat_normal);
         l.fuzz = saturate(result.fuzz_weight); l.fuzz_color = saturate(result.fuzz_color); l.fuzz_roughness = saturate(result.fuzz_roughness);
@@ -1390,7 +1392,7 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
         l.bits = (l.coat > 0.0 ? MATERIAL_LAYER_COAT : 0u) | (l.fuzz > 0.0 ? MATERIAL_LAYER_FUZZ : 0u) | (l.anisotropy > 0.0 ? MATERIAL_LAYER_ANISOTROPY : 0u)
             | (l.diffuse_transmission > 0.0 ? MATERIAL_LAYER_DIFFUSE_TRANSMISSION : 0u) | (l.subsurface > 0.0 ? MATERIAL_LAYER_SUBSURFACE : 0u);
     }
-    l.bits &= material_layers_allowed(m.layers);
+    l.bits &= material_layers_allowed(m.layers) | MATERIAL_LAYER_UNLIT;
     material_layers_settle(l);
     if ((l.bits & MATERIAL_LAYER_COAT) == 0u) l.coat = 0.0;
     if ((l.bits & MATERIAL_LAYER_FUZZ) == 0u) l.fuzz = 0.0;

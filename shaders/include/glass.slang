@@ -117,11 +117,10 @@ float3 glass_direct(Shading s, uint light_budget, uint which, bool front) {
     return color;
 }
 
-// Forward overflow lights the whole surface.
+// Forward overflow lights the whole surface. Not of an unlit one, which sends its emission alone.
 float3 glass_light(Glass g, Shading s, float faint, uint light_budget) {
     float covered = saturate(g.alpha);
     if (!(covered > 0.0)) return float3(0.0);
-    if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return g.emission * covered;
     float3 color = glass_direct(s, light_budget, LIGHTS_SUN | LIGHTS_LOCAL | LIGHTS_EXTENSION, false);
     color += glass_indirect(g, s, faint, covered);
     return (color + g.emission) * covered;

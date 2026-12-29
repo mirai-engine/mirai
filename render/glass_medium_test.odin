@@ -159,7 +159,8 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 }
 
 // The glass layer draws glass, and the forward pass what lets no light through:
-// the lit blends with light and the additive ones by their emission alone. Only
+// the lit blends with light, the additive and the unlit ones by their emission alone.
+// A program that may say unlit of a point leaves its material lit. Only
 // glass is Glass for the pipelines a game makes first (abi.material_features).
 @(test)
 the_glass_layer_draws_glass_and_the_forward_pass_the_other_blends :: proc(t: ^testing.T) {
@@ -170,6 +171,10 @@ the_glass_layer_draws_glass_and_the_forward_pass_the_other_blends :: proc(t: ^te
 	additive := DEFAULT_MATERIAL
 	additive.alpha_mode = .Additive
 	opaque := DEFAULT_MATERIAL
+	unlit := blend
+	unlit.unlit = true
+	unlit_program, says_unlit := unlit, blend
+	unlit_program.program_id, says_unlit.program_id = 1, 2
 	Case :: struct {
 		name:             string,
 		a, b:             Material_Desc,
@@ -183,6 +188,10 @@ the_glass_layer_draws_glass_and_the_forward_pass_the_other_blends :: proc(t: ^te
 		{"lit blend beside an additive one", blend, additive, false, true, true},
 		{"glass beside a lit blend", glass, blend, true, true, true},
 		{"opaque beside a lit blend", opaque, blend, false, true, true},
+		{"unlit blend", unlit, unlit, false, true, false},
+		{"unlit blend of a program", unlit_program, unlit_program, false, true, false},
+		{"unlit blend beside a lit one", unlit, blend, false, true, true},
+		{"blend of a program that says unlit", says_unlit, says_unlit, false, true, true},
 	}
 	vertices, indices := edit_grid(2, 1)
 	defer delete(vertices)
@@ -191,6 +200,7 @@ the_glass_layer_draws_glass_and_the_forward_pass_the_other_blends :: proc(t: ^te
 		r := new(Renderer)
 		defer free(r)
 		r.allocator = context.allocator
+		r.programs = {loaded = true, programs = {{id = 1, domain = .Surface}, {id = 2, domain = .Surface, standard = true, layers = {.Unlit}}}}
 		scene_init(r)
 		defer scene_destroy(r)
 		materials_set(r, {c.a, c.b})

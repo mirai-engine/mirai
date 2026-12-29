@@ -43,6 +43,7 @@ import "mirai:std/serial"
 // than a pixel says `//! detail <metres>` (abi.Program.detail).
 // `//! optional layers`: of the layers its source names, it gives those its
 // material or the entity turns on (material_value) alone, and costs nothing for the others.
+// Unlit is not one to turn on: a program that says it of a point is unlit there.
 
 MAX_PARAMETERS :: 32
 PARAMETER_BYTES :: abi.PROGRAM_PARAMETER_BYTES

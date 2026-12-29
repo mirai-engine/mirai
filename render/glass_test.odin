@@ -2074,6 +2074,73 @@ lit_blend_keeps_sky_while_probes_arrive :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A blend of an unlit material sends its emission alone, whatever its Surface program gives, and
+// does not take the lit stage; a program says it of a point of a lit one, which keeps its light
+// elsewhere. Dry and under a sea, whose water in front of it both stages add.
+@(test)
+unlit_blends_send_their_emission_alone_with_and_without_a_program :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, glass_settings(), programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	grid, half := program_find(r, "Grid", .Surface), program_find(r, "Half_Unlit", .Surface)
+	if !testing.expect(t, grid != nil && half != nil, "the tests have the Grid and Half_Unlit programs") {return}
+	sheet := sheet_mesh(r)
+	camera := Camera{position = {0, 6, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, still = 2, shape = .Plane, ior = 1.333, loss = {0.3, 0.1, 0.05}, diffuse_share = 1, albedo = 0.5}
+	EMISSION :: Vec3{0.1, 0.2, 0.3}
+	Case :: struct {
+		name:    string,
+		program: ^Program,
+		unlit:   bool,
+		glows:   bool, // it shows the emission of its material: Grid gives none
+		lit:     [2]bool, // its left and its right half
+	}
+	cases := []Case{
+		{"unlit", nil, true, true, {}},
+		{"unlit, of a program on the standard model", half, true, true, {}},
+		{"unlit, of a program that gives a lit surface", grid, true, false, {}},
+		{"lit, of that program", grid, false, false, {true, true}},
+		{"lit, of a program that says unlit of its left", half, false, true, {false, true}},
+	}
+	for bodies in ([2][]Media_Body{nil, {sea}}) {
+		plain: [2]Vec3
+		for c in cases {
+			m := DEFAULT_MATERIAL
+			m.alpha_mode, m.base_color, m.emission, m.unlit = .Blend, {0.8, 0.8, 0.8}, EMISSION, c.unlit
+			if c.program != nil {m.program_id, m.custom_params = c.program.id, program_defaults(c.program)}
+			materials_set(r, {m})
+			pane := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({0, 1, 0}, {3, 1, 3}), material = 1, tint = {1, 1, 1}}
+			testing.expect(t, scene_given(r, {pane}, nil, SUN, {sky = {1, 1, 1}}), r.error)
+			for done := false; !done; {
+				for _ in 0 ..< 3 {
+					frame_media(r, bodies)
+					testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
+				}
+				// A program draws its row until its pipelines are made.
+				done = renderer_pipelines_pending(r) == 0
+				renderer_pipelines_wait(r)
+			}
+			testing.expectf(t, r.scene.translucent[0].lit_blend == !c.unlit, "%s: drawn by the lit stage %v", c.name, r.scene.translucent[0].lit_blend)
+			for lit, k in c.lit {
+				at := Vec3{-0.8 if k == 0 else 0.8, 1, 0.3}
+				seen := read_halves(t, &f, r.targets.display, glass_pixel(r, camera, at))
+				if c.program == nil {
+					plain[k] = seen
+					testing.expectf(t, (linalg.length(seen - EMISSION) < 0.01) == (len(bodies) == 0), "%s, half %d, %d waters: %v", c.name, k, len(bodies), seen)
+				} else if lit {
+					testing.expectf(t, seen.r > plain[k].r + 0.05, "%s, half %d, %d waters: %v is lit over %v", c.name, k, len(bodies), seen, plain[k])
+				} else if c.glows {
+					testing.expectf(t, linalg.length(seen - plain[k]) < 0.005, "%s, half %d, %d waters: %v, not %v", c.name, k, len(bodies), seen, plain[k])
+				} else {
+					testing.expectf(t, seen.r < plain[k].r && (len(bodies) != 0 || seen == {}), "%s, half %d, %d waters: %v under %v", c.name, k, len(bodies), seen, plain[k])
+				}
+			}
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A lit translucent mesh shades both directional sun and local lights by its
 // surface normal, including an edged spotlight in a dense light cell.
 @(test)

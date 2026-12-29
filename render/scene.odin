@@ -188,7 +188,7 @@ Translucent :: struct {
 	slots:           u8,  // mesh slots, capped at MESH_MAX_SLOTS, for render-pass command budget
 	multi_program:   bool, // more than one blended Surface program across its slots
 	forward, glass:  bool, // a blended material of it lets no light through (lit or additive); one does (refracts)
-	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend: the forward pass lights it
+	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend and not unlit: the forward pass lights it
 	before:          bool, // of the view drawing it: nearer than every glass where it covers
 	medium:          u32,  // the row plus one of a blended material of it with a medium (material_solid), 0 none: the camera can be in it
 	water:           bool, // the surface of a body of water (Instance_Desc.water)
@@ -791,7 +791,8 @@ gpu_material_values :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row 
 		for program in renderer_programs(r) {
 			if program.id != m.program_id || program.domain != .Surface {continue}
 			if !program.standard {layers -= {.Subsurface}}
-			layers += program.layers
+			// The row says unlit of its material alone: a program says it of each point.
+			layers += program.layers - {.Unlit}
 			if .Time in program.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_CHANGING}
 
 			if program.gi {result.volume.flags |= abi.MATERIAL_PROGRAM_GI}
@@ -1335,7 +1336,8 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
             m=asset.Alpha_Mode(values.alpha_mode)
             decal:=m==.Decal
             held:=&s.materials[row]
-            lit:=transmute(asset.Material_Layers)values.layers-{.Unlit}
+            layers:=transmute(asset.Material_Layers)values.layers
+            lit:=layers-{.Unlit}
             if asset.alpha_blended(m) {
                 if !blended_seen {
                     a.translucent.program = values.program_id
@@ -1352,7 +1354,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                     a.translucent.forward = true
                     a.translucent.forward_front &&= values.two_sided == 0
                     a.translucent.additive ||= m == .Additive
-                    a.translucent.lit_blend ||= m == .Blend
+                    a.translucent.lit_blend ||= m == .Blend && .Unlit not_in layers
                 }
             } else if decal {
                 a.decals |= 1 << u32(k)

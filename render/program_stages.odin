@@ -188,7 +188,8 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [5]Pipeline_Id, count: int) {
 	switch {
 	case alpha_blended(row.alpha_mode) && row.transmission > 0: return {.Layer, .Layer_Mapped, .Layer_Points, .Glass_Filter, .Translucent_Lit}, 5
-	case row.alpha_mode == u32(asset.Alpha_Mode.Blend):         return {0 = .Translucent_Lit}, 1
+	case row.alpha_mode == u32(asset.Alpha_Mode.Blend) && .Unlit not_in transmute(asset.Material_Layers)row.layers:
+		return {0 = .Translucent_Lit}, 1
 	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
 	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
 	}

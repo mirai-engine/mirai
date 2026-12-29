@@ -64,6 +64,8 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 `asset.material_layers` sets row `layers` bits. Surface programs add bits for fields written on
 `Mirai_Surface` and inherit [subsurface](#subsurface) only through the standard model. With
 `//! optional layers` a program adds none: it gives those its material or entity turns on.
+The row bit `Unlit` is of the material alone: an unlit material stays unlit under any program, and
+a program sets `s.unlit` per point on any material.
 `unlit` and `stylized` exclude all other layers. The `unlayered` specialization skips
 layer shading when no visible surface uses it.
 Stack order: fuzz over coat over base via
@@ -197,9 +199,11 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   [glass](#glass) layer and the water, by `Translucent_Lit` (`translucent.frag` with constant
   `lit`): sun from the maps, local lights unshadowed, probes, fog and its own way through water, no
   ray. It covers what the water behind it scatters and adds that of the water in front
-  (`medium_scattered`). It takes no layer, scene copy or `glass_points`. The `Blend` stage of
-  extensions comes after the forward blends of its side: smoke behind a pane of glass stays behind
-  it, smoke behind a lit blend shows over it. Skips casting, visibility writes and bounces.
+  (`medium_scattered`). An instance whose blends are all `unlit` materials draws with the unlit base
+  stage, as additive ones; `s.unlit` of a program alone keeps the lit one. It takes no layer, scene
+  copy or `glass_points`. The `Blend` stage of extensions comes after the forward blends of its
+  side: smoke behind a pane of glass stays behind it, smoke behind a lit blend shows over it. Skips
+  casting, visibility writes and bounces.
 - **Additive (`additive`):** Forward pipeline writing alpha 0 (order-independent, feeds
   `Targets.reactive`, ignores `transmission`) that sends emission x coverage alone, unlit: the base
   `translucent.frag` has no lighting, so a program compiles no lighting for it.
