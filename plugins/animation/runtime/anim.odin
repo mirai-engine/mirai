@@ -54,6 +54,7 @@ Layer_Ask :: struct {
     reference_clip:u64,  // Additive: name in the library of that clip; 0: its own clip
     curves:Curve_Blend,
     mesh_space:bool, // its rotations blend or add in the space of the rig
+    group:Suppressed_Layer,
     action,yields:bool,
     suppress_layers:Layer_Suppression,
     space:u8,        // instead of clip: 1 + the space of the set its parameters sample

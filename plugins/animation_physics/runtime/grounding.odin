@@ -30,7 +30,7 @@ animation_grounding :: proc(
         if fade<=0 {fade=GROUNDING_LAND_BLEND}
         if !grounded {fade=min(fade,GROUNDING_TAKEOFF_BLEND)}
         name,_,_:=anim.modifier_definition(profile,.Grounding,0)
-        anim.modifier(requests,{rig=entity,kind=.Grounding,enabled=grounded,
+        anim.modifier(requests,{rig=entity,kind=.Grounding,support=true,enabled=grounded,
             weight=1 if grounded else 0,fade=fade},name)
     }
 }

@@ -20,7 +20,7 @@ character_test_set :: proc() -> Character_Set {
     samples[0].position={-100,0};samples[1].position={100,0};samples[2].position={100,10};samples[3].position={-100,10}
     for &sample,i in samples {sample.speed=1;base.text_set(sample.clip[:],fmt.tprintf("clip%d",i))}
     clips:=make([]Match_Source,1);base.text_set(clips[0].clip[:],"walk");clips[0].loop=true;clips[0].modes=1
-    layers:=make([]Stack_Layer,1);layers[0]=STACK_LAYER_DEFAULT;base.text_set(layers[0].name[:],"Aim");base.text_set(layers[0].space[:],"aim");layers[0].mode=.Additive
+    layers:=make([]Stack_Layer,1);layers[0]=STACK_LAYER_DEFAULT;layers[0].aim=true;base.text_set(layers[0].name[:],"Aim");base.text_set(layers[0].space[:],"aim");layers[0].mode=.Additive
     actions:=make([]Action_Definition,1);actions[0]=ACTION_DEFINITION_DEFAULT;base.text_set(actions[0].name[:],"Wave");base.text_set(actions[0].clip[:],"wave")
     sections:=make([]Action_Section,1);sections[0]={action=0,next=-1};base.text_set(sections[0].name[:],"Hello")
     windows:=make([]Motion_Window,1);windows[0]=MOTION_WINDOW_DEFAULT;base.text_set(windows[0].name[:],"Reach")

@@ -19,7 +19,7 @@ Action_Write_Params :: struct {
     path:[1024]u8 `mirai:"text,label=Replaces layers, actions, sections and span suppressions in one .character"`,
     animation:base.Asset_Id `mirai:"optional,label=The .anim of its clips; needed for a new .character"`,
     layers:[anim.STACK_LAYERS]anim.Stack_Layer `mirai:"optional,label=The stack over the base in order: each plays a clip or a space of the set by itself over a branch of the body or all of it; replacing or adding. The parameter of its name is its weight and the axes of its space are parameters (animation.request parameters)"`,
-    actions:[anim.ACTION_CAPACITY]anim.Action_Definition `mirai:"optional,label=What animation.request actions plays by name: a clip once in its layer; or over the whole body when it names none. Over locomotion that one takes the rig from the search through an inertial blend, and hides the layers, the aim and the look unless keep_layers names them. With root_motion and body_move its root motion moves the Character of its entity. The spans of its clip that are not its sections are its windows"`,
+    actions:[anim.ACTION_CAPACITY]anim.Action_Definition `mirai:"optional,label=What animation.request actions plays by name: a clip once in its layer; or over the whole body when it names none. Over locomotion that one takes the rig from the search through an inertial blend, and hides clips, blend spaces, aim, look and grounding unless keep_layers names them. With root_motion and body_move its root motion moves the Character of its entity. The spans of its clip that are not its sections are its windows"`,
     sections:[anim.ACTION_ROWS]Action_Section_Params `mirai:"optional"`,
     masks:[anim.MASK_ROWS]anim.Mask_Branch `mirai:"optional,label=The branches of the masks the actions name, a row each"`,
     span_suppressions:[anim.ACTION_ROWS]Action_Span_Suppression_Params `mirai:"optional,label=Layers to fade out during each named span"`,
@@ -93,8 +93,8 @@ action_authoring_prepare :: proc(s:^editor.Session,call:^api.Call,p:^Action_Writ
         if !found {authoring_failure(call,fmt.tprintf("actions[%d].layer",i),"Missing_Reference","a layer of this set, or none for the whole body",base.text_get(value.layer[:]),"The action names a layer the set does not have");return}
         if value.keep_layers-(anim.ACTION_HIDES if layer<0 else {})!={} {
             authoring_failure(call,fmt.tprintf("actions[%d].keep_layers",i),"Invalid_Layers",
-                "Layers, Aim or Look in an action without a layer",fmt.tprint(value.keep_layers),
-                "Only an action over the whole body hides what plays over it; leave keep_layers empty in one with a layer. Release Grounding, IK or Locomotion with span_suppressions")
+                "Layers, Blend_Spaces, Aim, Look or Grounding in an action without a layer",fmt.tprint(value.keep_layers),
+                "Only an action over the whole body hides what plays over it; leave keep_layers empty in one with a layer. Release IK or Locomotion with span_suppressions")
             return
         }
         if value.root_motion!=.None && layer>=0 && (anim.layer_over(profile.layers[layer].over)!={} || profile.layers[layer].mode!=.Override) {authoring_failure(call,fmt.tprintf("actions[%d].root_motion",i),"UnsupportedPolicy","the whole body, or an Override layer without over","a layer over a branch or an Additive one","An action with root motion takes the whole pose; leave its layer empty or give it a layer without over");return}

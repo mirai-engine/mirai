@@ -75,6 +75,7 @@ Grounding_Record :: struct {
 
 Grounding_Binding :: struct {
     record:Grounding_Record,
+    support:Modifier_Control_State,
 }
 
 // What the rays of a rig skip: the nearest of it and its parents with a body.

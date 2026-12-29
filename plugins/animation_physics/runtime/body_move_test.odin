@@ -217,8 +217,10 @@ feet_fade_out_and_back_without_replacing_contact :: proc(t:^testing.T) {
     rig:=&runtime.rigs[0]
     rig.first[int(anim.Modifier_Kind.Grounding)+1]=1
     if !testing.expect(t,core.pool_resize(&runtime.controls,&rig.groups.controls,1) &&
+        core.pool_resize(&runtime.grounding,&rig.groups.grounding,1) &&
         core.pool_resize(&runtime.overrides,&rig.groups.overrides,1)) {return}
     view:=anim.modifier_rig(core.ref(&runtime),e)
+    view.grounding[0].support={start=1,target=1,enabled=true}
     view.controls[0]={name=name,start=1,target=1,enabled=true,base_weight=1,base_enabled=true}
     contact:=anim.Modifier_Request{rig=e,kind=.Grounding,name=name,enabled=true,goal=true,weight=.4}
     view.overrides[0]=contact
@@ -240,6 +242,18 @@ feet_fade_out_and_back_without_replacing_contact :: proc(t:^testing.T) {
             actual,enabled,_,_,_,_,ok:=anim.modifier_influence(core.ref(&runtime),e,.Grounding,name)
             testing.expectf(t,ok && enabled==(weight>0) && abs(actual-weight)<1e-5,"%v step %d: %v",c,i,actual)
             testing.expect(t,view.overrides[0]==contact && feet.global_contact==.7)
+        }
+    }
+    for explicit in ([3]f32{0,.3,1}) {
+        anim.modifier(&requests,{rig=e,kind=.Grounding,name=name,enabled=explicit>0,weight=explicit})
+        for standing in ([3]bool{true,false,true}) {
+            core.edit(&w.found,e).standing=standing
+            animation_grounding(core.read(&w.found),core.read(&w.states),core.read(&w.animations),
+                core.ref(&runtime),core.ref(&assets),&requests)
+            anim.modifier_take(&runtime,core.ref(&assets),&requests,nil,1)
+            actual:=anim.modifier_grounding(core.ref(&runtime),view,feet^)
+            testing.expect_value(t,actual.weight,explicit if standing else f32(0))
+            testing.expect_value(t,actual.enabled,standing && explicit>0)
         }
     }
 }

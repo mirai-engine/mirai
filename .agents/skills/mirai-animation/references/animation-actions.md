@@ -27,10 +27,10 @@ and their meaning are in `plugins/animation/runtime/actions.odin`.
 
 ### Suppression
 
-An action of the whole body hides the layers, the aim (layers of a space) and the look by its
-weight; `keep_layers` names the ones that stay, as the aim over a mantle. An action in a layer hides
-nothing, and shows over it unless it `yields`. `span_suppressions` lowers any of them, locomotion,
-grounding or IK while a span is open.
+A full-body action fades out `Layers` (clips), `Blend_Spaces`, `Aim`, `Look` and `Grounding`
+by its weight. Mark an aim layer with `aim=true` to group it under `Aim`. Use `keep_layers` to
+retain groups. A layered action stays visible unless it `yields`. A span can suppress any group,
+locomotion or IK. Physics support and explicit grounding influence multiply with the action share.
 
 ## Requests and lifecycle
 

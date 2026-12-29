@@ -1011,7 +1011,7 @@ an_action_of_the_whole_body_hides_what_plays_over_it_but_what_it_keeps_and_other
     for want in ([2]f32{.7,.4}) {
         stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1)
         for kind in Suppressed_Layer {
-            share:=want if kind in (Layer_Suppression{.Layers,.Look}) else 1
+            share:=want if kind in (Layer_Suppression{.Layers,.Blend_Spaces,.Look,.Grounding}) else 1
             testing.expect(t,abs(suppression_share(&state,kind)-share)<1e-5)
         }
         testing.expect(t,abs(layer_share(state.stack,0)-first.weight)<1e-5)
@@ -1027,6 +1027,29 @@ an_action_of_the_whole_body_hides_what_plays_over_it_but_what_it_keeps_and_other
         stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1)
         testing.expect(t,abs(suppression_share(&state,.Look)-want)<1e-5)
         actions_finish(&actions,&playback,.1)
+    }
+}
+
+@(test)
+aim_and_other_spaces_can_be_kept_independently :: proc(t:^testing.T) {
+    space:=Blend_Info{}
+    base.text_set(space.name[:],"offset")
+    layers:=[2]Stack_Layer{{space=space.name,aim=true},{space=space.name}}
+    plan:=Action_Plan{profile={layers=layers[:]}}
+    testing.expect(t,action_plan_bind(&plan,{spaces={space}}))
+    state:Playing;defer playing_free(&state)
+    stack:=stack_make(&state)
+    for layer,i in plan.layers[:2] {
+        stack.asked[i+1]=layer
+        stack.layers[i+1].weight=1
+    }
+    Case :: struct {keep:Layer_Suppression,aim,other,feet:f32}
+    for c in ([?]Case{{{.Aim,.Look},1,0,0},{{.Blend_Spaces,.Grounding},0,1,1}}) {
+        stack.asked[0]={weight=1,suppress_layers=ACTION_HIDES-c.keep}
+        suppression_advance(stack,1,.1)
+        testing.expect_value(t,layer_share(stack,1),c.aim)
+        testing.expect_value(t,layer_share(stack,2),c.other)
+        testing.expect_value(t,stack.suppression[.Grounding],c.feet)
     }
 }
 
@@ -1301,7 +1324,7 @@ saved_actions_wait_for_the_set_and_reject_stale_names_and_clocks :: proc(t:^test
 an_action_serial_only_stops_its_own_play_and_events_keep_that_serial :: proc(t:^testing.T) {
     profile:=action_test_profile()
     defer action_profile_free(&profile)
-    profile.actions[0].keep_layers={.Aim}
+    profile.actions[0].keep_layers={.Aim,.Grounding,.Blend_Spaces}
     profile.span_suppressions=make([]Action_Span_Suppression,2)
     for span,i in ([2]string{"windup","contact"}) {
         rule:=&profile.span_suppressions[i]

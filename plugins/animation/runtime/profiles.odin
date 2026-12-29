@@ -369,10 +369,17 @@ modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animat
     return true
 }
 
+@(private)
+grounding_weight :: proc(rig:Modifier_View,now:f64) -> (f32,bool) {
+    weight,enabled:=modifier_weight(&modifier_states(rig,.Grounding)[0],now)
+    support:=modifier_alpha(&rig.grounding[0].support,now)
+    return weight*support,enabled && support>0
+}
+
 modifier_grounding :: proc(runtime:core.Ref(Modifier_Runtime),rig:Modifier_View,profile:Foot_Grounding) -> Foot_Grounding {
     config:=profile
     if runtime.ptr==nil || rig.row==nil || len(modifier_states(rig,.Grounding))==0 {return config}
-    config.weight,config.enabled=modifier_weight(&modifier_states(rig,.Grounding)[0],runtime.time)
+    config.weight,config.enabled=grounding_weight(rig,runtime.time)
     if override:=modifier_override(rig,.Grounding,0);override!=nil {
         config.global_contact=override.weight
     }

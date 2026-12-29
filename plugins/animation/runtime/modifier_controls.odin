@@ -12,6 +12,7 @@ Modifier_Request :: struct {
     weight,fade:f32,
     kind:Modifier_Kind,
     enabled:bool,
+    support:bool, // physical support fades independently of explicit grounding requests
     goal:bool, // changes the target, bone dynamics force or ground contact along with influence
 }
 
@@ -20,7 +21,8 @@ modifier :: proc(requests:^Animation_Requests,request:Modifier_Request,name:stri
     request:=request
     if name!="" {request.name=base.name_hash(name)}
     if effector!="" {request.effector=base.name_hash(effector)}
-    if request.rig==core.NONE || request.name==0 || request.kind>max(Modifier_Kind) ||
+    if request.support && (request.kind!=.Grounding || request.goal) ||
+        request.rig==core.NONE || request.name==0 || request.kind>max(Modifier_Kind) ||
         !profile_weight(request.weight) || !finite(request.fade) || request.fade<0 ||
         request.goal && (!profile_vector(request.position) ||
         request.kind in MODIFIER_TARGETED && !spatial_target_valid(request.target)) {
@@ -96,7 +98,8 @@ modifier_influence :: proc(runtime:core.Ref(Modifier_Runtime),entity:core.Entity
     slot:=modifier_control_slot(rig,kind,name)
     if slot<0 {return}
     control:=&modifier_states(rig,kind)[slot]
-    weight,enabled=modifier_weight(control,runtime.time)
+    if kind==.Grounding {weight,enabled=grounding_weight(rig,runtime.time)}
+    else {weight,enabled=modifier_weight(control,runtime.time)}
     return weight,enabled,modifier_alpha(control,runtime.time),control.target,
         max(0,control.duration-f32(runtime.time-control.began)),control.enabled,true
 }
@@ -120,6 +123,10 @@ modifier_effector_slot :: proc(pose:Pose_Profile,kind:Modifier_Kind,slot:int,nam
 @(private)
 modifier_controls_prepare :: proc(next,old:Modifier_View,pose:Pose_Profile) {
     pose:=pose
+    if len(next.grounding)>0 {
+        next.grounding[0].support={start=1,target=1,enabled=true}
+        if len(old.grounding)>0 {next.grounding[0].support=old.grounding[0].support}
+    }
     capacity:=0
     for kind in Modifier_Kind {
         for &control,slot in modifier_states(next,kind) {
@@ -204,6 +211,7 @@ modifier_take :: proc(runtime:^Modifier_Runtime,characters:core.Ref(Character_As
             continue
         }
         control:=&modifier_states(rig,request.kind)[slot]
+        if request.support {control=&rig.grounding[0].support}
         start:=modifier_alpha(control,runtime.time)
         target:=request.weight if request.enabled else 0
         turning:=false

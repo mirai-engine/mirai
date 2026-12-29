@@ -44,10 +44,10 @@ share by name. Each uses its own clip speed and the master's elapsed seconds, sc
 
 ### Suppress layers during a span
 
-An action without a layer hides the layers, the aim and the look but those its `keep_layers` names
-(`Layers`, `Aim`, `Look`). One in a layer plays on over it unless it `yields`, as the pose of what a
-hand holds should. To release the feet and IK just during the pull of a climb, give this row with
-the layers, actions and sections of `animation.action.set`, which replaces them together.
+A whole-body action fades out clip layers (`Layers`), `Blend_Spaces`, `Aim`, `Look` and `Grounding`.
+Set `aim=true` on an aim layer so `keep_layers=["Aim","Look"]` preserves it while lean and slope
+spaces fade out. An action in a layer stays visible unless it `yields`.
+To release feet only during the pull, keep `Grounding` and add this to `animation.action.set`.
 
 ```json
 {"span_suppressions":[

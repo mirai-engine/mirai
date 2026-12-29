@@ -41,7 +41,7 @@ when #config(MIRAI_AVATAR_TEST,false) {
         anim.playing_free(&f.state);f.state.entity=f.rig
         playback:anim.Playback;defer anim.playback_free(&playback)
         definition:=anim.Skeleton_Content{id=skeleton_file.blob.header.id,revision=1,bones=skeleton_view.bones}
-        if !testing.expect(t,anim.skeleton_bind(&playback,&f.state,&definition,nil,&f.transforms) && grounding_state_resize(f,f.state.pose_count)) {return}
+        if !testing.expect(t,anim.skeleton_bind(&playback,&f.state,&definition,nil,&f.transforms) && grounding_state_resize(&f,f.state.pose_count)) {return}
         skeleton:=anim.playing_skeleton(&f.state)
         tracks:=make([]lib.Bone_Tracks,len(anim.playing_pose(&f.state,.Local)));defer delete(tracks)
         if !testing.expect(t,lib.skeleton_bind(&library,clip,skeleton,tracks)) {return}

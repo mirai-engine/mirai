@@ -23,13 +23,14 @@ STACK_LAYERS :: 12
 STACK_SLOTS :: STACK_LAYERS+1
 STACK_PARAMETERS :: STACK_LAYERS*4 // a weight and up to three axes per authored layer
 
-Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look,Grounding,IK}
+Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look,Grounding,IK,Blend_Spaces}
 Layer_Suppression :: bit_set[Suppressed_Layer;u8]
-SUPPRESSIBLE_LAYERS :: Layer_Suppression{.Locomotion,.Layers,.Aim,.Look,.Grounding,.IK}
+SUPPRESSIBLE_LAYERS :: ACTION_HIDES+Layer_Suppression{.Locomotion,.IK}
 // What an action over the whole body hides while it plays, unless it keeps it.
-ACTION_HIDES :: Layer_Suppression{.Layers,.Aim,.Look}
+ACTION_HIDES :: Layer_Suppression{.Layers,.Blend_Spaces,.Aim,.Look,.Grounding}
 @(private)
-NO_SUPPRESSION :: [Suppressed_Layer]f32{.Locomotion=1,.Layers=1,.Aim=1,.Look=1,.Grounding=1,.IK=1}
+NO_SUPPRESSION :: [Suppressed_Layer]f32{.Locomotion=1,.Layers=1,.Aim=1,.Look=1,.Grounding=1,.IK=1,
+    .Blend_Spaces=1}
 
 Layer_Mode :: enum u8 {Override,Additive}
 Action_Cancel_Policy :: enum u8 {Allow,Finish_Section,Deny}
@@ -70,6 +71,7 @@ Stack_Layer :: struct {
     clip:[64]u8 `mirai:"text,optional,names=clip"`,    // what it plays while no action does; empty: nothing
     animation:base.Asset_Id `mirai:"optional"`, // of the clip; empty is the set's
     space:[32]u8 `mirai:"text,optional,names=space"`,   // instead of clip: the space of the set (aim offsets, additive poses) its axes sample
+    aim:bool `mirai:"optional"`, // Aim suppression group for this layer
     speed:f32 `mirai:"optional"`,
     loop:bool `mirai:"optional"`,
     sync:bool `mirai:"optional"`,           // its clip keeps the phase of the base, by markers when both have them
@@ -99,8 +101,7 @@ Action_Definition :: struct {
     wrap:Action_Wrap `mirai:"optional"`,
     mask:[32]u8 `mirai:"text,optional,names=mask"`, // in a layer: the mask of the set whose branches it moves in place of those of the layer
     yields:bool `mirai:"optional"`, // in a layer: an action of the whole body hides it, as it hides what the layer plays by itself (the pose of what a hand holds)
-    // Over the whole body: what still shows over it, of the layers, the aim (a layer of a space) and
-    // the look, which it hides when it names none.
+    // Whole body only. Each group named here stays active unless a span suppresses it.
     keep_layers:Layer_Suppression `mirai:"optional"`,
 }
 ACTION_DEFINITION_DEFAULT :: Action_Definition{weight=1,speed=1,fade_in=.1,fade_out=.1,exit=1}
@@ -476,6 +477,7 @@ action_plan_bind :: proc(plan:^Action_Plan,set:Character_Set) -> bool {
     for &layer,i in plan.profile.layers {
         plan.layer_names[i]=base.name_hash(base.text_get(layer.name[:]))
         plan.layers[i]={
+            group=.Aim if layer.aim else .Blend_Spaces if layer.space[0]!=0 else .Layers,
             clip=base.name_hash(base.text_get(layer.clip[:])) if layer.clip[0]!=0 else 0,over=layer_over(layer.over),weight=layer.weight,speed=layer.speed,fade=layer.fade,loop=layer.loop,sync=layer.sync,
             mode=layer.mode,reference=layer.reference,reference_clip=base.name_hash(base.text_get(layer.reference_clip[:])) if layer.reference_clip[0]!=0 else 0,curves=layer.curves,mesh_space=layer.mesh_space,space=u8(character_space(set,layer.space)+1) if layer.space[0]!=0 else 0,
         }
@@ -1296,7 +1298,7 @@ suppression_share :: #force_inline proc "contextless" (state:^Playing,kind:Suppr
 layer_share :: #force_inline proc "contextless" (stack:^Stack_Playing,slot:int) -> f32 {
     asked:=&stack.asked[slot]
     if asked.action && !asked.yields || stack.clips[slot].active {return stack.layers[slot].weight}
-    return stack.layers[slot].weight*stack.suppression[.Aim if asked.space!=0 else .Layers]
+    return stack.layers[slot].weight*stack.suppression[asked.group]
 }
 
 // The clock of the action that plays in the layer leading, which has share of the root of state;
