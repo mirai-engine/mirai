@@ -22,9 +22,9 @@ replicate_bounds :: proc(
     replicates:^core.Table(multiplayer.Replicate,.Read),bounds:^core.Table(multiplayer.Replicate_Bounds),
     colliders:^core.Table(phys.Collider,.Read),rigids:^core.Table(phys.Rigid_Body,.Read),
     locals:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
-    physics:core.Ref(phys.Physics_State),seen:^Bounds_Seen,time:core.Time,
+    physics:core.Ref(phys.Physics_State),seen:^Bounds_Seen,
 ) {
-    if time.resimulating || physics.ptr==nil || !physics.ready {return}
+    if physics.ptr==nil || !physics.ready {return}
     if !(core.touched(colliders,&seen.colliders) | core.touched(replicates,&seen.replicates) | seen.waiting) {return}
     seen.waiting=false
     for row:=core.count(bounds)-1;row>=0;row-=1 {

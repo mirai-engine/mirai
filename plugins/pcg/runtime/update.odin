@@ -323,6 +323,14 @@ pcg_update :: proc(
     time:core.Time,frame:core.Frame_Time,job_system:^jobs.Job_System,allocator:runtime.Allocator,problems:^core.Problems,
 ) {
     g:=generated
+    // A rollback comparison can park the world between begin and simulate.
+    if g.epoch!=selection.epoch {
+        pcg_bind(g,core.ref(selection),allocator)
+        if g.epoch!=selection.epoch {
+            core.report(problems,core.NONE,"pcg.memory","out of memory restoring generated cells")
+            return
+        }
+    }
     changed:=false
     defer {
         if changed && !selection_keep(selection,g) {core.report(problems,core.NONE,"pcg.memory","out of memory keeping generated cells")}

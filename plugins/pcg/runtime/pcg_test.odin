@@ -1112,6 +1112,35 @@ ground_layers_canonical_and_reporting :: proc(t:^testing.T) {
     }
 }
 
+// Rollback attribution alternates two tick entries after each step. Both
+// have run pcg_bind before either gets to pcg_update on the shared driver.
+@(test)
+each_parked_tick_spends_its_own_placement_budget :: proc(t:^testing.T) {
+    f:Pcg_Test
+    if !test_init(t,&f) {return}
+    defer test_destroy(&f)
+    s:Pcg_Source
+    forest(&s)
+    if !testing.expect_value(t,source_compile(&s).kind,Pcg_Issue_Kind.None) {source_destroy(&s);return}
+    graph:=test_graph(&f,&s,{8,8})
+    core.add(&f.volumes,graph,volume.box({35,10,35}))
+    test_world_settle(&f.w)
+    test_step(&f,.Fixed)
+    if !testing.expect(t,len(f.selection.cells)>0) {return}
+    first:=f.selection.graphs[0]
+    for replay in ([]bool{false,true}) {
+        parked:=Pcg_Selection{epoch=f.generated.epoch+1}
+        defer pcg_selection_free(&parked)
+        pcg_update(&f.generated,&parked,core.ref(&f.data),core.ref(&f.ground),
+            core.ref(&f.suppressions),core.read(&f.graphs),core.read(&f.zones),core.read(&f.ids),
+            test_where(&f.w),{resimulating=replay},{phase=.Fixed},nil,context.allocator,&f.problems)
+        if testing.expect_value(t,len(parked.graphs),1) {
+            testing.expect_value(t,parked.graphs[0],first)
+            testing.expect_value(t,len(parked.cells),first.count)
+        }
+    }
+}
+
 // The corrected terrain announces the same region at the same revision,
 // with different samples. The original placement is in the cache throughout.
 @(test)

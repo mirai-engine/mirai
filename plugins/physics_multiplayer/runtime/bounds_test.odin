@@ -30,10 +30,10 @@ what_replicates_without_a_radius_reaches_as_far_as_it_collides :: proc(t:^testin
     w.settings={bodies=32,shapes=32,contacts=64,joints=4,characters=4}
     tick :: proc(w:^Bounds_World,h:^phys.Test_Physics_Host,resimulating:=false) {
         test_world_settle(w)
-        phys.test_step(&w.physics,h,1.0/60)
+        phys.test_step(&w.physics,h,1.0/60,resimulating)
         test_world_settle(w)
         replicate_bounds(core.read(&w.replicates),&w.bounds,core.read(&w.colliders),core.read(&w.rigids),
-            core.read(&w.transforms),core.read(&w.parents),core.ref(&w.state),&w.seen,{resimulating=resimulating})
+            core.read(&w.transforms),core.read(&w.parents),core.ref(&w.state),&w.seen)
         test_world_settle(w)
     }
     body :: proc(w:^Bounds_World,x:f32,collider:Maybe(phys.Collider),rigid:Maybe(phys.Rigid_Body),radius:f32=0) -> core.Entity {
@@ -61,7 +61,7 @@ what_replicates_without_a_radius_reaches_as_far_as_it_collides :: proc(t:^testin
     core.add(&w.transforms,mast,core.Transform{{0,10,0},1,1})
     core.add(&w.parents,mast,core.Parent{entity=raft})
     core.add(&w.colliders,mast,phys.collider_box({0.5,0.5,0.5}))
-    tick(&w,h)
+    tick(&w,h,true)
     cases:=[?]struct {name:string,e:core.Entity,radius:f32}{
         {"a hull",ship,13},
         {"a ball without a body, in its box",ball,2*linalg.SQRT_THREE},
@@ -78,12 +78,12 @@ what_replicates_without_a_radius_reaches_as_far_as_it_collides :: proc(t:^testin
     before,_:=core.get(&w.bounds,ship)
     core.edit(&w.colliders,ball).size.x=5
     tick(&w,h,true)
-    same,_:=core.get(&w.bounds,ball)
-    testing.expect(t,same.radius<4,"a tick simulated again leaves them")
+    replayed,_:=core.get(&w.bounds,ball)
+    testing.expect(t,replayed.radius>=5*linalg.SQRT_THREE-0.01)
     tick(&w,h)
     grown,_:=core.get(&w.bounds,ball)
     after,_:=core.get(&w.bounds,ship)
-    testing.expectf(t,grown.radius>=5*linalg.SQRT_THREE-0.01 && after==before,"grown %v",grown.radius)
+    testing.expectf(t,grown==replayed && after==before,"grown %v",grown.radius)
     core.edit(&w.replicates,ship).radius=3
     tick(&w,h)
     testing.expect(t,!core.has(&w.bounds,ship))
