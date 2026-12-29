@@ -54,9 +54,9 @@ Interaction_Owner :: struct {
 
 @(storage,shared)
 Foliage_Interactions :: struct {
-    owners:[dynamic]Interaction_Owner,
-    cells:core.Pool(Interaction_Cell),
-    entries:core.Pool(Interaction_Entry),
+    owners:[dynamic]Interaction_Owner `mirai:"transient"`, // made again with the prefabs and what the graphs place, as cells and entries
+    cells:core.Pool(Interaction_Cell) `mirai:"transient"`,
+    entries:core.Pool(Interaction_Entry) `mirai:"transient"`,
     overrides:[dynamic]Foliage_Layer_Interactable,
     overrides_revision:u64,
     registry:u64 `mirai:"transient"`, // version of the prefab files last read for Interactables

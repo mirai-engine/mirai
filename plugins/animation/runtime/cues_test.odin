@@ -154,4 +154,20 @@ marker_cues_play_on_what_plays_a_plain_clip :: proc(t:^testing.T) {
             for b in w.births.items {testing.expectf(t,b.by==c.entity && b.position=={2,3,4},"%s: %v",c.name,b)}
         }
     }
+    // A rollback finds the rows again, though the index stays as the first run left it.
+    stage:=new(Cue_World)
+    defer free(stage)
+    if !test_world_init(t,stage) {return}
+    defer test_world_destroy(stage)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,test_world_info(w),1)) {return}
+    defer core.prediction_destroy(&history)
+    testing.expect(t,core.prediction_save(&history,0,test_world_ref(w)))
+    core.remove(&w.cues,hinge)
+    test_world_settle(w)
+    tick(w,&characters,false)
+    testing.expect_value(t,len(w.index.rows),2)
+    testing.expect(t,core.prediction_restore(&history,0,test_world_ref(w),stage))
+    tick(w,&characters,true)
+    testing.expect_value(t,len(w.index.rows),3)
 }

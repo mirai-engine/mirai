@@ -86,7 +86,7 @@ seal :: proc(requests:^Modular_Requests,port:core.Entity,sealed:bool) {
 }
 
 // The hulls of the world, made again when its modules, its ports or its hierarchy change.
-@(storage)
+@(storage,life="transient")
 Modular_State :: struct {
     seen:[3]core.Seen,        // ports, modules and parents used to build the hulls
     hull:[dynamic]i32,        // by row of Module: the row of the module that names its hull

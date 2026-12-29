@@ -712,7 +712,7 @@ Field_Bound :: struct {
 // what plays or what it is bound to changes.
 @(storage)
 Field_Playback :: struct {
-    fields:[dynamic]Field_Bound,
+    fields:[dynamic]Field_Bound `mirai:"transient"`, // made again when stamp is another
     stamp:u64 `mirai:"transient"`,
     info:^core.World_Info,
 }

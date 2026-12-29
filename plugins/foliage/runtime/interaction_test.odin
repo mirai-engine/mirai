@@ -254,6 +254,8 @@ moving_sources_keep_interactions_until_membership_changes :: proc(t:^testing.T) 
     tracker:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracker,context.temp_allocator)
     defer mem.tracking_allocator_destroy(&tracker)
+    // What follows from the sources is no state a rollback compares.
+    hash:=core.world_state_hash(w,test_world_info(w))
     for c in ([]struct{x:f32,present,rebuild:bool}{
         {1,true,true}, {48,true,false}, {90,true,false}, {180,false,true}, {1,true,true},
     }) {
@@ -273,5 +275,6 @@ moving_sources_keep_interactions_until_membership_changes :: proc(t:^testing.T) 
         _,present:=foliage_interaction_find(core.ref(&w.interactions),e,id)
         testing.expect_value(t,present,c.present)
         testing.expect_value(t,tracker.total_allocation_count>before,c.rebuild)
+        testing.expect_value(t,core.world_state_hash(w,test_world_info(w)),hash)
     }
 }

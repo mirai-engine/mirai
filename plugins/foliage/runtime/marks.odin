@@ -64,7 +64,7 @@ foliage_mark :: proc(requests:^Foliage_Requests,plant:pcg.Pcg_Instance,tint:[3]f
 
 // The marks of each Foliage, by cell, from the entities that hold them: made
 // again when they or the Foliage change.
-@(storage)
+@(storage,life="transient")
 Foliage_Marks :: struct {
     owners:[dynamic]Marked_Row,
     items:core.Pool(Marked),

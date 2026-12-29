@@ -33,7 +33,7 @@ Cue_Ready :: struct {marker,at:u64,channel:core.Birth_Channel}
 // each plays for and the marker, found again when the cues, the parents or the
 // animations change. Rows that pass CUE_ANCESTORS parents, or under no
 // Animation, play nothing.
-@(storage)
+@(storage,life="transient")
 Marker_Cues_Ready :: struct {
     rows:[dynamic]Marker_Cue_Ready,
     seen_cues,seen_parents,seen_animations:core.Seen,

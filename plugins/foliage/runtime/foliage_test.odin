@@ -620,6 +620,23 @@ marks_of_play_are_one_entry_for_each_instance_of_their_cell :: proc(t:^testing.T
     marks,hash:=marked_cell(marked_owner(&w.marks,wood),plant.coord)
     testing.expect(t,len(marks)==1 && hash!=0)
     testing.expect(t,marked_color(marks,plant.id)==wet && marked_color(marks,plant.id+1)==render.BATCH_COLOR_PLAIN,"only the marked one")
+    // A tick run again shows the marks there were then, not those of the first run.
+    stage:Foliage_World
+    if !test_world_init(t,&stage) {return}
+    defer test_world_destroy(&stage)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,test_world_info(&w),1)) {return}
+    defer core.prediction_destroy(&history)
+    testing.expect(t,core.prediction_save(&history,0,test_world_ref(&w)))
+    foliage_mark(&w.requests,plant,{0.3,0.3,0.3},0)
+    marks_step(&w,&problems)
+    marks_step(&w,&problems)
+    marks,_=marked_cell(marked_owner(&w.marks,wood),plant.coord)
+    testing.expect(t,marked_color(marks,plant.id)!=wet)
+    testing.expect(t,core.prediction_restore(&history,0,test_world_ref(&w),&stage))
+    marks_step(&w,&problems)
+    marks,_=marked_cell(marked_owner(&w.marks,wood),plant.coord)
+    testing.expect_value(t,marked_color(marks,plant.id),wet)
     // Without the entity, the cell has no marks.
     core.destroy(&w.entities,core.entity_at(&w.marked,0))
     test_world_settle(&w)

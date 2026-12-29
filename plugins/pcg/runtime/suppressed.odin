@@ -90,7 +90,7 @@ pcg_requests_serve :: proc(suppress:^Pcg_Suppress_Requests,promote:^Pcg_Promote_
 
 // The ids taken out of each graph, by cell, from the entities that name
 // them: made again when they or the graphs change.
-@(storage)
+@(storage,life="transient")
 Pcg_Suppressions :: struct {
     owners:[dynamic]Suppressed_Row,
     items:core.Pool(Suppressed),

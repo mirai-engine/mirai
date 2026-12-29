@@ -115,8 +115,8 @@ Where :: struct {
 // When a table of volumes or splines changes: an unbounded volume with
 // extents was meant to be a box, and without its shape it rules everywhere; an
 // outline without a loop of points holds nothing.
-@(storage)
-Volume_Check :: struct {seen:[2]core.Seen `mirai:"transient,hidden"`}
+@(storage,life="transient")
+Volume_Check :: struct {seen:[2]core.Seen}
 
 @(step="frame")
 volumes_check :: proc(volumes:^core.Table(Volume,.Read),splines:^core.Table(Spline,.Read),check:^Volume_Check,problems:^core.Problems) {
