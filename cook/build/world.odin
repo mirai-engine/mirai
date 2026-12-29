@@ -2332,9 +2332,69 @@ fixed_host_check :: proc(g:^Generator,s:^Step,procs:map[string]Queue_Proc) {
     }
 }
 
+// A cache kept in World storage is copied into every tick of a rollback and
+// compared with that of the first run. What only looks at tables belongs in
+// life="transient": the stamps of the tables tell it of a rollback. A step
+// that also writes what goes back keeps its cursor there, to go back with it.
+@(private="file")
+caches_check :: proc(g:^Generator) {
+    for t in g.types {
+        if t.kind!=.Storage || t.place!=.World || t.transient || t.keep || t.persist || t.queue || t.setting!=.None || t.hooks[.copy]!="" || t.hooks[.diff]!="" {continue}
+        record,ok:=t.value.derived.(^ast.Struct_Type)
+        if !ok || record.fields==nil {continue}
+        cursors,state:=0,0
+        stamp,derived,list:string
+        for f in record.fields.list {
+            tag,_:=serial.field_tag(strings.trim(f.tag.text,"`"))
+            type,lists:=f.type,false
+            for {
+                array:=type.derived.(^ast.Array_Type) or_break
+                lists||=array.len==nil
+                type=array.elem
+            }
+            #partial switch v in type.derived {
+            case ^ast.Dynamic_Array_Type: lists=true
+            case ^ast.Call_Expr:
+                key:=type_key(g,t.file,t.pkg,v.expr)
+                lists||=key=="mirai:core.Pool" || key=="mirai:core.Entity_Map"
+            }
+            name:=len(f.names)>0?ident_name(f.names[0]):""
+            key:=type_key(g,t.file,t.pkg,type)
+            switch {
+            case key=="mirai:core.Seen" || key=="mirai:core.Shape": cursors+=1
+            case .Transient in tag.flags:
+                if lists {derived=name}
+                switch ident_name(f.type) {case "int","u32","u64","i32","i64": stamp=name}
+            case: state+=1;if lists {list=name}
+            }
+        }
+        // What a storage that resets itself counts is for its readers, not what its lists are made from.
+        if stamp!="" && derived=="" && list!="" && t.hooks[.reset]=="" {
+            append(&g.errors,fmt.aprintf("%s: %s says %s is transient and %s is not: a tick run again rebuilds what follows from %s and differs from the first run; say mirai:\"transient\" in each field made from it",t.where_,t.name,stamp,list,stamp))
+        }
+        if cursors==0 && (stamp=="" || state>0) {continue}
+        fixed,rewinds:=false,false
+        for s in g.steps {
+            uses,written,others:=false,false,false
+            for p in s.params {
+                if p.type==t {
+                    uses=true
+                    written||=writes(p)
+                } else {others||=p.kind==.Commands || p.kind==.World_Ref || p.type!=nil && p.type.place==.World && !p.type.transient && (p.kind==.Table_Write || p.kind==.Storage_Write)}
+            }
+            fixed||=uses && s.phases[FIXED_PHASE]
+            rewinds||=written && others
+        }
+        if !rewinds && (state==0 || !fixed) {
+            append(&g.errors,fmt.aprintf("%s: %s is a cache %s, and every tick of a rollback copies it: declare it @(storage,life=\"transient\")",t.where_,t.name,state==0?"that holds only what it last saw":"no fixed step uses"))
+        }
+    }
+}
+
 @(private="file")
 rules_check :: proc(g:^Generator,subset:=false) {
     procs:=package_procs(g)
+    if !subset {caches_check(g)}
     queues_check(g,procs)
     world_read_check(g,procs)
     seen:=make(map[Plain_Visit]bool,context.temp_allocator)

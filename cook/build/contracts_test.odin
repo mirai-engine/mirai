@@ -391,3 +391,38 @@ spawn_actor :: proc() {}
     _,fresh:=world_search(&cache,&p,"spawn enemy",false)
     testing.expect(t,len(fresh)==1 && strings.contains(fresh[0],"spawn_enemy"))
 }
+
+// A cache in World storage is copied into every tick of a rollback and takes
+// part in its comparison: one that only looks at tables is transient, unless
+// what its steps also write goes back with it, and what follows from a
+// transient stamp is transient too.
+@(test)
+a_cache_of_the_world_says_it_is_transient :: proc(t:^testing.T) {
+    p,ok:=contracts_project(t,"caches",`package core
+Seen :: struct {version,gone:u64}
+Shape :: distinct u64
+@(component) Thing :: struct {value:f32}
+`)
+    if !ok {return}
+    LOOK :: "@(step=\"fixed\") look :: proc(cache:^Cache,things:^core.Table(core.Thing,.Read)) {}"
+    FRAME :: "@(step=\"frame\") look :: proc(cache:^Cache,things:^core.Table(core.Thing,.Read)) {}"
+    WRITE :: "@(step=\"fixed\") look :: proc(cache:^Cache,things:^core.Table(core.Thing)) {}"
+    HOLDS,FRAMES,MIXED :: "holds only what it last saw","no fixed step uses","say mirai:\"transient\" in each field"
+    for c in ([]struct{name,storage,step,error:string}{
+        {"cursors alone","@(storage) Cache :: struct {seen:[2]core.Seen,shape:core.Shape}",LOOK,HOLDS},
+        {"a stamp alone","@(storage) Cache :: struct {revision:u64 `mirai:\"transient\"`}",LOOK,HOLDS},
+        {"cursors that go back with the rows they decide","@(storage) Cache :: struct {seen:core.Seen}",WRITE,""},
+        {"cursors declared transient","@(storage,life=\"transient\") Cache :: struct {seen:core.Seen}",LOOK,""},
+        {"a cache of the frame","@(storage) Cache :: struct {seen:core.Seen,rows:[dynamic]i32}",FRAME,FRAMES},
+        {"a cache a tick reads","@(storage) Cache :: struct {seen:core.Seen,rows:[dynamic]i32}",LOOK,""},
+        {"state of the frame","@(storage) Cache :: struct {rows:[dynamic]i32}",FRAME,""},
+        {"a stamp and what is made from it","@(storage) Cache :: struct {revision:u64 `mirai:\"transient\"`,rows:[dynamic]i32}",LOOK,MIXED},
+        {"both transient, beside state","@(storage) Cache :: struct {revision:u64 `mirai:\"transient\"`,rows:[dynamic]i32 `mirai:\"transient\"`,asked:[dynamic]i32}",LOOK,""},
+        {"a version it counts for its readers","@(storage) Cache :: struct {version:u64 `mirai:\"transient\"`,rows:[dynamic]i32}\ncache_reset :: proc(cache:^Cache) {}",LOOK,""},
+        {"a storage that copies itself","@(storage) Cache :: struct {revision:u64 `mirai:\"transient\"`,rows:[dynamic]i32}\ncache_copy :: proc(dst,src:^Cache) -> bool {return true}",LOOK,""},
+    }) {
+        errors:=params_errors(t,&p,fmt.tprintf("package game\nimport \"mirai:core\"\n%s\n%s\n",c.storage,c.step))
+        if c.error=="" {testing.expectf(t,len(errors)==0,"%s: %v",c.name,errors)
+        } else {testing.expectf(t,len(errors)==1 && errors_have(errors,"game.odin(3)","Cache",c.error),"%s: %v",c.name,errors)}
+    }
+}

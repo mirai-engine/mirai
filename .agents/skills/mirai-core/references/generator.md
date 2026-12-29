@@ -86,6 +86,9 @@ that decides when to create rows in ordinary world storage so it rewinds with th
 `Spline_Meshes`. A cursor that must stay live needs to watch both input and output tables.
 Tag derived fields `mirai:"transient"` to omit them from the logical replay comparison. That
 field tag leaves the storage copy unchanged.
+Generation rejects world storage that holds only cursors, or cursors no fixed step uses, when its
+steps write nothing else that rewinds: it belongs in `life="transient"`. It also rejects a
+`transient` integer stamp beside a list that is not: tag what is made from it too.
 
 Components default to authored, saved rows. All three lifetimes copy in Play and rollback.
 A component can hold entity handles. Its nested structs and fixed arrays must also be plain.
