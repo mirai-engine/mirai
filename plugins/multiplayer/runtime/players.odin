@@ -4,6 +4,7 @@ import "core:math"
 import "mirai:core"
 import input "mirai:engine/input"
 import wire "mirai:net"
+import "mirai:std/base"
 
 // The relative look already consumed by this driven body. Rewinding the
 // body also rewinds this counter, so replay applies just the missing motion.
@@ -38,27 +39,29 @@ Net_Seat :: struct {
     player:u64 `mirai:"readonly,hidden"`,              // the hash of the secret its player presents
 }
 
-// What every end knows of the player of another end at a seat: Net_Seat, with
-// its connection and the hash of its secret, stays on the server. The seat of a
-// player who is away is off, and so is its row: a roster that names it reads
-// every row of the table (Table.values), not only those on. Only this library
-// writes it.
-@(component,life="save",replicated,description="The player of another end at this seat, as every end knows it.")
+// What every end knows of the player at a seat, of the server's machine or of a
+// connection: Net_Seat, with its connection and the hash of its secret, stays on
+// the server. The seat of a player who is away is off, and so is its row: a
+// roster that names it reads every row of the table (Table.values), not only
+// those on. Only this library writes it.
+@(component,life="save",replicated,description="The player at this seat of a network session, as every end knows it.")
 Seat_Player :: struct {
     name:[PLAYER_NAME_BYTES]u8 `mirai:"text,readonly"`,
     away:bool `mirai:"readonly"`, // the player left, and the seat waits for it
 }
 
-@(step="fixed",loops="game",stage="begin")
+@(step="fixed",loops="game",stage="begin",stale="Seats") // how many players this machine has, of the tick before
 net_seats :: proc(
     es:core.Commands,seats:^core.Table(input.Seat),nets:^core.Table(Net_Seat),players:^core.Table(Seat_Player),states:^input.Seat_States,absents:^core.Table(Seat_Absent),disabled:^core.Table(core.Disabled),
     objects:^core.Table(Replicate),transforms:^core.Table(core.Transform),keeps:^core.Table(core.Keep),links:^core.Table(Net_Link,.Read),remotes:^core.Table(core.Remote,.Read),
-    bindings:core.Ref(input.Input_Map),connections:core.Ref(Remote_Inputs),network:core.Ref(core.Network),
-    settings:core.Ref(Net_Settings),time:core.Time,
+    bindings:core.Ref(input.Input_Map),seat_state:core.Ref(input.Seats),connections:core.Ref(Remote_Inputs),network:core.Ref(core.Network),
+    session:core.Ref(Net_Session),settings:core.Ref(Net_Settings),time:core.Time,
 ) {
     #partial switch network.role {
     case .Client: client_seats(es,seats,links,remotes)
-    case .Server: server_seats(es,seats,nets,players,states,absents,disabled,objects,transforms,keeps,bindings,connections,settings,time)
+    case .Server:
+        server_seats(es,seats,nets,players,states,absents,disabled,objects,transforms,keeps,bindings,connections,settings,time)
+        local_seats_tell(seats,nets,players,objects,transforms,seat_state.local_count,&session.wanted.guest_name)
     }
 }
 
@@ -103,11 +106,8 @@ server_seats :: proc(
         core.add(nets,seat,Net_Seat{connection=entry.connection,player=entry.player,
                                     profile=entry.profile})
         player_tell(players,seat,false,entry.profile.display_name)
-        // Every client sees the players, and the player of a connection stays when the scene changes.
-        replicate:=REPLICATE_DEFAULT
-        replicate.audience=.Always
-        core.add(objects,seat,replicate)
-        core.add(transforms,seat,core.TRANSFORM_IDENTITY)
+        seat_replicate(objects,transforms,seat)
+        // The player of a connection stays when the scene changes.
         if keeps!=nil {core.add(keeps,seat,core.Keep{})}
     }
     waits:=absent_ticks(settings,time)
@@ -136,6 +136,32 @@ server_seats :: proc(
     }
     for at in 0..<len(absents.entities) {
         if until:=absents.values[at].until;until!=0 && time.tick>=until {core.destroy(es,absents.entities[at])}
+    }
+}
+
+// Every client sees the players.
+@(private)
+seat_replicate :: proc(objects:^core.Table(Replicate),transforms:^core.Table(core.Transform),seat:core.Entity) {
+    replicate:=REPLICATE_DEFAULT
+    replicate.audience=.Always
+    if !core.staged_has(objects,seat) {core.add(objects,seat,replicate)}
+    if !core.staged_has(transforms,seat) {core.add(transforms,seat,core.TRANSFORM_IDENTITY)}
+}
+
+// Server: its own players (count, none on a dedicated one) are players to its
+// clients too. A Net_Seat, even one a save brought without its connection, is of another end.
+@(private)
+local_seats_tell :: proc(
+    seats:^core.Table(input.Seat),nets:^core.Table(Net_Seat),players:^core.Table(Seat_Player),objects:^core.Table(Replicate),transforms:^core.Table(core.Transform),
+    count:int,name:^[PLAYER_NAME_BYTES]u8,
+) {
+    if count==0 {return}
+    shown:=guest_profile(base.text_get(name[:]),0).display_name
+    for row in 0..<core.count(seats) {
+        seat,value:=core.entity_at(seats,row),core.at(seats,row)
+        if !input.seat_local(value) || int(value.slot)>=count || core.staged_has(nets,seat) {continue}
+        seat_replicate(objects,transforms,seat)
+        player_tell(players,seat,false,shown)
     }
 }
 

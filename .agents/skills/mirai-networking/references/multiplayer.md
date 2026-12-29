@@ -81,9 +81,10 @@ their result.
 
 - **Who decides:** a step asks `core.owned`
   ([network](../../mirai-core/references/core.md#network)), or carries `server`.
-- **A player is a seat** (`input.Seat`) that replicates, with a `Net_Seat` that only the server has.
-  The client proves who it is with a secret kept in its profile, and the server stores only its
-  hash. Every end has the name and `away` of that player in `Seat_Player`, on the same seat.
+- **A player is a seat** (`input.Seat`) that replicates; that of a connection has a `Net_Seat`, which
+  only the server has. The client proves who it is with a secret kept in its profile, and the
+  server stores only its hash. Every end has the name and `away` of each player, those at a listen
+  host too, in `Seat_Player`, on the same seat.
 - **Leaving** disables the seat for `absent_seconds`, and the same secret takes it again. The
   network never destroys the body: that is of `spawn` or of the game.
 - **The owner of a body** is the connection of the seat that drives it.

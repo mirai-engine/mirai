@@ -139,7 +139,7 @@ pair_frame :: proc(p:^Pair,ticks:=true,reconcile:=false) {
         core.clock_requests(&client.clock_requests,&client.clock,core.ref(&client.network),&p.problems[1])
     }
     net_seats({entities=&server.entities},&server.seats,&server.nets,&server.players,&server.seat_runtime,&server.absents,&server.disabled,&server.objects,&server.transforms,nil,core.read(&server.links),core.read(&server.remotes),
-        core.ref(&p.bindings),core.ref(&server.remote),core.ref(&server.network),{},server.time)
+        core.ref(&p.bindings),core.ref(&server.seat_state),core.ref(&server.remote),core.ref(&server.network),core.ref(&p.sessions[0]),{},server.time)
     core.settle(&p.info,server,nil)
     if ticks {
         p.tick+=1
@@ -291,6 +291,66 @@ a_scene_change_keeps_the_players_and_replicates_the_new_world_once_the_client_lo
     testing.expect(t,p.sessions[1].client.answered && core.has(&client.links,core.entity_of(&client.entities,3)))
     testing.expect_value(t,p.problems[0].count,0)
     testing.expect_value(t,p.problems[1].count,0)
+}
+
+// The players of a server that plays too, two on a split screen, are players to a
+// client, by the seat of their body, also in the scene that comes after. A seat a save
+// brought of a player of another end keeps the name it had.
+@(test)
+a_client_reads_the_name_of_its_host_through_its_body :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    base.text_set(p.sessions[0].wanted.guest_name[:],"Ada")
+    base.text_set(p.sessions[1].wanted.guest_name[:],"Kim")
+    saved:=core.create(&server.entities)
+    core.add(&server.seats,saved,input.Seat{})
+    core.add(&server.nets,saved,Net_Seat{player=7})
+    core.add(&server.players,saved,Seat_Player{name={0='S'}})
+    seats:[2]core.Entity
+    for &seat,slot in seats {
+        seat=core.create(&server.entities)
+        core.add(&server.seats,seat,input.Seat{slot=u8(slot)})
+    }
+    core.settle(&p.info,server,nil)
+    for _ in 0..<2 {pair_frame(p)} // the saved seat goes off
+    for level,change in ([2]base.Asset_Id{LEVEL_A,LEVEL_B}) {
+        if change>0 {
+            pair_load(p,0,level,30)
+            for _ in 0..<20 {pair_frame(p)}
+            core.queue_clear(&client.scene_requests.queue)
+            pair_load(p,1,level,30)
+        }
+        // As input_seats leaves it.
+        server.seat_state.local_count=len(seats)
+        for slot in 0..<len(seats) {
+            seat:=input.local_seat(&server.seats,slot)
+            body:=pair_thing(server,&p.info,base.Entity_Id(10*(change+1)+slot),true)
+            core.edit(&server.seats,seat).body=body
+        }
+        for _ in 0..<60 {pair_frame(p)}
+        client_seats({entities=&client.entities},&client.seats,core.read(&client.links),core.read(&client.remotes))
+        core.settle(&p.info,client,nil)
+        for slot in 0..<len(seats) {
+            body:=core.entity_of(&client.entities,base.Entity_Id(10*(change+1)+slot))
+            seat:=input.seat_of(core.ref(&client.seat_state),body)
+            player,known:=core.get(&client.players,seat)
+            testing.expectf(t,known && base.text_get(player.name[:])=="Ada" && !player.away,"scene %d, slot %d: body %v, seat %v, %s",change,slot,body,seat,base.text_get(player.name[:]))
+            testing.expect(t,!input.seat_local(core.get(&client.seats,seat) or_else {}),"it plays at another end")
+            testing.expect(t,!core.has(&server.nets,input.local_seat(&server.seats,slot)))
+        }
+        own:=input.local_seat(&client.seats,0)
+        player,_:=core.get(&client.players,own)
+        testing.expect_value(t,base.text_get(player.name[:]),"Kim")
+        for e,row in server.nets.entities {
+            if server.nets.values[row].player!=7 {continue}
+            kept:=(^Seat_Player)(core.raw_find(core.raw(&server.players),type_info_of(Seat_Player),e))
+            testing.expect(t,kept!=nil && kept.away && base.text_get(kept.name[:])=="S")
+        }
+    }
 }
 
 // A client that cannot load the scene of its server leaves, saying which scene

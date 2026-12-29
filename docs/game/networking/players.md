@@ -38,11 +38,11 @@ no `Net_Seat`. A client finds its own connection with `multiplayer.own_connectio
 
 ## Names and who is away
 
-Every end has a `multiplayer.Seat_Player` on the seat of each player who connected: its `name` and
-whether it is `away`. The network keeps it; the connection and the identity of the player stay in
+Every end has a `multiplayer.Seat_Player` on the seat of each player, those of a listen host
+included: its `name` and whether it is `away`. The players of a split screen share the name of
+their machine. The network keeps it; the connection and the identity of the player stay in
 `Net_Seat`, on the server. The seat of a player who is away is off, and so is its row: a roster
-reads `values`, which has every row, and not `core.rows`, which gives only those on. A local seat
-of a listen host does not replicate and has none.
+reads `values`, which has every row, and not `core.rows`, which gives only those on.
 
 ```odin
 // players: ^core.Table(multiplayer.Seat_Player,.Read)

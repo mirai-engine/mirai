@@ -44,7 +44,7 @@ view_net_fixed :: proc(world,shared,editor,application:rawptr) {
     core.settle(sh.info,w,nil)
     core.pose_targets_place(core.read(&w.replicas),&w.transforms,&w.places,nil)
     net_seats({entities=&w.entities},&w.seats,&w.nets,&w.players,&w.seat_runtime,&w.absents,&w.disabled,&w.objects,&w.transforms,nil,core.read(&w.links),core.read(&w.remotes),
-        core.ref(&w.bindings),core.ref(&w.remote),core.ref(&w.network),{},w.time)
+        core.ref(&w.bindings),core.ref(&w.seat_state),core.ref(&w.remote),core.ref(&w.network),{},{},w.time)
     core.settle(sh.info,w,nil)
     inp.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
     net_input_take(sh.session,core.read(&w.seats),&w.seat_runtime,w.time)
