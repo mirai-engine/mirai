@@ -98,7 +98,7 @@ SKY_BAKE_WIDTH :: 2048
 // The constants of a frame (Gpu_Frame).
 VIEW_CAPACITY        :: 4
 NESTED_VIEW_CAPACITY :: 4
-WATER_SURFACES_MAX   :: 16 // surfaces of water a view draws once a pixel (render/water.odin)
+LAYER_SOLIDS_MAX     :: 16 // solids of glass the passes of a view tell apart by the depth of a pixel, the last none (render/water.odin)
 VOLUME_CASCADES_MAX  :: 6
 OCCLUDER_CHANGES_MAX :: 16
 LIGHT_MOVES_MAX      :: 16

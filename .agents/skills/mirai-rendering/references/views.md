@@ -30,11 +30,11 @@ lifetimes cannot share bytes, including uses in the same pass. A direct-light re
 intermediate alive from `Composite`, which writes it: `Direct` leaves only `Light_Points`, and a
 pipeline without either has no direct light. The light a subsurface spreads lives in `Composite`.
 Only a view with Transparency backs the glass layer, on its first visible draw, and the heap keeps
-it. It lives as `Glass` (Lit..Transparency), its depth as `Water_Depth`
-(on to Output). A view with [water](materials.md#water) backs its depth and half-size points; one
-with both also the ends of the intervals between them. Glass z, histories, LDR, reactive coverage
-and highlight belong to the view; the depth of the highlight mask is a transient attachment. Views
-share the scene copy used by refraction and distortion.
+it. The glass and the [water](materials.md#water) each back a linear depth (`Water_Depth`, on to
+Output) and share the half-size points of their light (`Glass_Points`); a view with both also backs
+the ends of the intervals between them. Histories, LDR, reactive coverage and highlight belong to
+the view; the depth of the highlight mask is a transient attachment. Views share the Z of the layers
+and the scene copy used by refraction and distortion.
 
 ## Cameras and layers
 

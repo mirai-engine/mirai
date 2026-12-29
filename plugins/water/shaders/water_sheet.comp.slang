@@ -3,7 +3,7 @@
 // its grid around the camera: each vertex where the water that rests there is
 // on the waves of the plane, and the waves a ring of the grid is too coarse to
 // show fade out; that of a lake ends at its loop. Dry volumes clip the surface
-// per fragment in glass_layer.frag.slang rather than deforming the grid.
+// per fragment in layer_depth.frag.slang rather than deforming the grid.
 #include "common.slang"
 #include "water_waves.slang"
 // The heights of the ripples of the plane (physics.fluid_ripples), row by row from the lowest cell of their

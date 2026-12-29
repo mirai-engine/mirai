@@ -127,7 +127,7 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 	}
 	check(&c, t.glass_zbuffer, .Glass)
 	check(&c, t.water_zbuffer, .Glass)
-	check(&c, t.water_points_z, .Glass)
+	check(&c, t.points_z, .Glass)
 	if view != nil {
 		check(&c, view.glass_dispatch, .Glass_Dispatch)
 		check(&c, view.exposure, .Exposure)

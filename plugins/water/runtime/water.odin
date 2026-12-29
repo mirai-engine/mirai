@@ -980,7 +980,7 @@ rooms_place :: proc(
 }
 
 // A dry room as the frame draws it. It never draws a surface of its own: the surface of the water is clipped
-// against it (glass_layer.frag.slang).
+// against it (layer_depth.frag.slang).
 @(private)
 room_of :: proc(info:phys.Fluid_Info,places:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),time:core.Time,frame:core.Frame_Time) -> (room:Room,ok:bool) {
     desc:=info.desc

@@ -2,17 +2,10 @@
 #define MIRAI_GBUFFER_SLANG
 #include "scene.slang"
 
-// The opaque normal and the glass surface share material flags in bits 0..6.
+// The material flags of the opaque normal are bits 0..6.
 // Relative emission on an opaque surface is visible without lighting the scene
 // or contributing to metering (EMISSION_RELATIVE).
 #define GBUFFER_EMISSION_RELATIVE 128u
-// In a glass layer emission is absolute. The same bit marks an open
-// absorbing surface. Coverage decides whether it owns TAA.
-#define GBUFFER_GLASS_SHEET 128u
-// A layer of glass that is a back face of the solid the camera is in: the view leaves the solid there.
-#define GBUFFER_GLASS_EXIT 256u
-// A surface that displaces or blurs what shows through it requests a scene copy.
-#define GBUFFER_GLASS_THROUGH 512u
 
 uint gbuffer_normal_pack(float3 normal, uint bits) {
     uint2 q = uint2(int2(round(oct_encode(normal) * 2047.0))) & 4095u;

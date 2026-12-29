@@ -40,7 +40,7 @@ forward_blends_share_stages_across_draws :: proc(t:^testing.T) {
     }
     testing.expect_value(t,multiply,1)
     glass,n:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend),transmission=1})
-    testing.expect(t,n==3 && glass[0]==.Glass_Layer && glass[2]==.Translucent_Lit)
+    testing.expect(t,n==5 && glass[0]==.Layer && glass[4]==.Translucent_Lit)
     lit,m:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend)})
     testing.expect(t,m==1 && lit[0]==.Translucent_Lit)
     additive,a:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Additive)})

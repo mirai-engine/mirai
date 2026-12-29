@@ -294,7 +294,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     i(&b,"SUN_MAP_ROWS",abi.SUN_MAP_ROWS)
     u(&b,"MEDIA_BODIES",abi.MEDIA_BODIES)
     u(&b,"MEDIA_CUTS",abi.MEDIA_CUTS)
-    u(&b,"WATER_SURFACES_MAX",abi.WATER_SURFACES_MAX)
+    u(&b,"LAYER_SOLIDS_MAX",abi.LAYER_SOLIDS_MAX)
     u(&b,"MEDIA_ZONES",abi.MEDIA_ZONES)
     u(&b,"MEDIA_MAP_NONE",abi.MEDIA_MAP_NONE)
     u(&b,"MEDIA_PATTERN_PLANES",abi.MEDIA_PATTERN_PLANES)

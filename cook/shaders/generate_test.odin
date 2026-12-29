@@ -1014,49 +1014,6 @@ stage_per_surface_program_is_compiled_for_each_program_and_only_that_program_rea
     testing.expect_value(t,edited.compiled,1)
 }
 
-@(private="file")
-SHADE_LAYERS :: "//! per surface program opaque\n//! variant layers MIRAI_LAYERS\n" + SHADE
-
-// A project none of whose materials draws layers (Options.unlayered) leaves
-// out the variant that writes them of every stage of a program, never that of
-// the materials without one; a material that gains layers brings them back,
-// compiling only them.
-@(test)
-stage_per_surface_program_leaves_out_its_layers_while_no_material_draws_them :: proc(t:^testing.T) {
-    mini:Mini
-    if !mini_make(t,&mini) {return}
-    fixture_write(t,mini.root,"shaders/shade.frag.slang",SHADE_LAYERS)
-    engine_options:=mini.options
-    engine_options.odin=false
-    engine:=mini_generate(t,&mini,engine_options)
-    testing.expect_value(t,engine.error,"")
-    if engine.error!="" {return}
-    host:=HOST_CODE
-    published :: proc(folder,stage,host:string) -> bool {return os.is_file(path_join(folder,strings.concatenate({stage,host},context.temp_allocator),allocator=context.temp_allocator))}
-    project:=path_join(mini.root,"game",allocator=context.temp_allocator)
-    output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
-    fixture_write(t,project,"shaders/tint.slang",tint_program("1.0"))
-    options:=engine_options
-    options.project=project
-    programs:=[?]string{"Grid","Ocean","Pieces","Tint"}
-    Case :: struct {name:string,unlayered:bool,compiled:int}
-    for c in ([]Case{
-        {"no material draws layers",true,1},
-        {"a material gained layers",false,1}, // those of the programs of the engine are its build's
-        {"the last material with layers lost them",true,0},
-    }) {
-        options.unlayered=c.unlayered
-        result:=mini_generate(t,&mini,options)
-        testing.expectf(t,result.error=="" && !result.current,"%s: generated (%s)",c.name,result.error)
-        testing.expectf(t,result.compiled==c.compiled,"%s: %d stages compiled, %d expected",c.name,result.compiled,c.compiled)
-        testing.expectf(t,published(output,"shade_layers.frag",host),"%s: the stage of the materials without a program keeps its layers",c.name)
-        for program in programs {
-            testing.expectf(t,published(output,fmt.tprintf("shade__%s.frag",program),host),"%s: %s has its stage",c.name,program)
-            testing.expectf(t,published(output,fmt.tprintf("shade__%s_layers.frag",program),host)!=c.unlayered,"%s: %s has its layers: %v",c.name,program,!c.unlayered)
-        }
-    }
-}
-
 // A stage of rays traced by software: the source itself of one with the
 // variant hw, whatever that defines.
 @(private="file")
@@ -1578,7 +1535,8 @@ visibility_stages_have_one_layout_per_program :: proc(t:^testing.T) {
 the_layers_of_glass_are_compiled_for_glass_alone :: proc(t:^testing.T) {
     Case :: struct {source:string,uses:abi.Program_Uses}
     for c in ([]Case{
-        {"glass_layer.frag.slang",{.Glass}},
+        {"layer.frag.slang",{.Glass}},
+        {"layer_points.frag.slang",{.Glass}},
         {"glass_filter.frag.slang",{.Glass}},
         {"translucent.frag.slang",{.Blend,.Glass}},
         {"highlight.frag.slang",{.Blend,.Glass}},

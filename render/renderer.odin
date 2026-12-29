@@ -360,9 +360,8 @@ Pipeline_Id :: enum {
 	Decal, Decal_Emissive, // the decals of the scene (decals.odin): their pass without and with the emission target
 	Decal_Tiles, // of the decals projected into a box (projected_decals.odin)
 	Shadow_Receivers, Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // what the receivers of a view read of the maps of the sun, the cull of the maps by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
-	Glass_Layer, Glass_Layer_Layers, Glass_Layer_Dark, Glass_Layer_Layers_Dark, // the glass layer, with the layers of its materials and, dark, without emission (glass_layer_pipeline)
-	Glass_Filter, Glass, Glass_Light, Glass_Mapped, Glass_Points, Glass_Levels,
-	Water_Depth, Water_Points, Water_Light, Water, Water_Mapped, // the surfaces of water (water.odin): where they are, their points and the light of those, and each pixel lit, with rays or with the maps of the sun alone
+	Glass_Filter, Glass, Glass_Levels,
+	Layer_Depth, Layer_Points, Layer_Light, Layer, Layer_Mapped, // the water and the glass layer (water.odin): where they are, their points and the light of those, and each pixel lit, with rays or with the maps of the sun alone
 	Layer_Split, // what of the glass layer lies on a side of the water (layer_split.comp)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
@@ -426,8 +425,8 @@ Frame_Targets :: struct {
 	distortion_source:       rhi.Texture, // while a wet layer still needs the original scene copy
 	subsurface:              [2]rhi.Texture, // of the pixels with a subsurface, the light to spread and that light spread across the view (subsurface.comp); transient targets of a shot that shows one
 	aux_depth:               rhi.Texture, // depth attachment of nested cameras or blends sampling the opaque depth
-	water_zbuffer:           rhi.Texture, // D32: the nearest surface of water at each pixel, which its light tests as equal (water.odin); made while the view draws one
-	water_points_z:          rhi.Texture, // the same at the points of its light
+	glass_zbuffer, water_zbuffer: rhi.Texture, // D32: the nearest surface of each layer at each pixel, which its light tests as equal (water.odin); made while the view draws one
+	points_z:                rhi.Texture, // the same at the points of their light
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	using contact_targets: struct {
 		contact_raw:             rhi.Texture, // RG32 uint: the normal, the bent normal and the share the contact occlusion hides at each point, before the mean around it (contact_ao.comp); only with contact occlusion
@@ -475,17 +474,14 @@ Targets :: struct {
 	highlight_width, highlight_height: u32,
 	gi_given:                rhi.Texture, // what a custom pass writes as Gi in place of the Indirect stage (Render_Resource.Gi); made when one first does
 	needs_clear:             bool,
-	glass:                   Glass_Layer,
+	glass_depth:             rhi.Texture, // R32 float: linear depth of the nearest glass, its tag in the last bits (glass_pass.slang); 0 where there is none
 	glass_backed:            bool, // the view drew glass: its targets are backed (transient_key)
-	glass_materials:         bool, // the glass backs the layers of its materials (Glass_Layer.layers)
-	glass_emission:          bool, // the metadata of the glass holds emission: a blended instance the view drew may emit (glass_emits)
 	glass_wet:               bool, // the view has blended behind an open medium (Pass.wet_blend)
 	glass_effect:            rhi.Texture, // filtered background during blending, then what was blended alone
-	glass_zbuffer:           rhi.Texture,
-	glass_points:            rhi.Texture, // the light of the glass at one point of each 2x2 pixels (glass_points.comp)
+	glass_points:            rhi.Texture, // the light of the glass at one point of each 2x2 pixels, of the water then of the glass (layer_light.comp)
 	water:                   bool, // the view drew water: its targets are backed (transient_key)
-	water_depth:             rhi.Texture, // R32 float: linear depth of the nearest surface of water, its tag in the last bits (water_pass.slang); 0 where there is none
-	water_points:            [3]rhi.Texture, // the surface, the layers and the depth of the water at one point of each 2x2 pixels (water_points.frag), whose light goes to glass_points and glass_probes
+	water_depth:             rhi.Texture, // the same of the nearest surface of water
+	points:                  [4]rhi.Texture, // the surface, the layers, the depth and the ids of a layer at those points (layer_points.frag)
 	layer_near, layer_far:   rhi.Texture, // the ends of the interval of a pass between the water and the glass (layer_split.comp)
 	layer_nearest:           rhi.Texture, // the nearest of the water and the glass, in a view of both
 	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the glass
@@ -718,7 +714,6 @@ Renderer :: struct {
 	dummy_texture:   rhi.Texture,
 	dummy_motion:    rhi.Texture,
 	dummy_marks:     rhi.Texture,
-	dummy_layers:    rhi.Texture, // in place of the layers target (RGBA32 uint) while there is none
 	dummy_uint:      rhi.Texture, // in place of a one-channel uint texture (instance ids, the lists of the lights) while there is none
 	dummy_views:     rhi.Texture, // R8 uint, in place of the views target of a view that has none
 	dummy_rest:      rhi.Texture, // in place of the rest target (RG32 uint) while there is none
@@ -905,7 +900,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.dummy_marks = rhi.texture_create(device, {width = 1, height = 1, format = .R8_Unorm, usage = {.Storage}, name = "unused shadow changes"})
 	r.dummy_motion = rhi.texture_create(device, {width = 1, height = 1, format = .RG16_Float, usage = {.Storage, .Sampled}, name = "unused motion"})
 	r.dummy_texture = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "dummy"})
-	r.dummy_layers = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA32_Uint, usage = {.Sampled, .Color_Target}, name = "dummy layers"})
 	r.dummy_uint = rhi.texture_create(device, {width = 1, height = 1, format = .R32_Uint, usage = {.Sampled, .Storage, .Color_Target}, name = "dummy uint"})
 	r.dummy_views = rhi.texture_create(device, {width = 1, height = 1, format = .R8_Uint, usage = {.Sampled, .Color_Target}, name = "dummy views"})
 	r.dummy_rest = rhi.texture_create(device, {width = 1, height = 1, format = .RG32_Uint, usage = {.Sampled, .Storage}, name = "dummy rest"})
@@ -939,7 +933,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	   r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 ||
 	   r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 ||
 	   r.dummy_buffer == 0 || r.cost.stand_in == 0 || r.dummy_texture == 0 ||
-	   r.dummy_marks == 0 || r.dummy_motion == 0 || r.dummy_layers == 0 ||
+	   r.dummy_marks == 0 || r.dummy_motion == 0 ||
 	   r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_back == 0 ||
 	   r.dummy_decals == 0 || r.dummy_scatter == 0 || r.dummy_direct == 0 ||
 	   r.dummy_output == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 ||
@@ -1041,7 +1035,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_state, r.shadow_receivers}) {if b != 0 {rhi.buffer_destroy(d, b)}}
 	if r.light_changes != 0 {rhi.buffer_destroy(d, r.light_changes)}
 	for t in ([]rhi.Texture{
-		r.dummy_texture, r.dummy_motion, r.dummy_marks, r.dummy_layers, r.dummy_uint,
+		r.dummy_texture, r.dummy_motion, r.dummy_marks, r.dummy_uint,
 		r.dummy_views, r.dummy_rest, r.dummy_back, r.dummy_decals, r.dummy_scatter,
 		r.dummy_direct, r.dummy_output, r.dummy_volume, r.dfg, r.ltc, r.font, r.thumbnails,
 	}) {if t != 0 {rhi.texture_destroy(d, t)}}
@@ -1238,22 +1232,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	})
 	compute(list, r, .Opaque_Copy, .Opaque_Copy_Comp)
 	compute(list, r, .Glass, .Glass_Comp)
-	compute(list, r, .Glass_Mapped, .Glass_Light_Mapped_Comp)
-	traced(list, r, .Glass_Light, .Glass_Light_Comp, .Glass_Light_Hw_Comp)
-	traced(list, r, .Glass_Points, .Glass_Points_Comp, .Glass_Points_Hw_Comp)
-	for layered in ([2]bool{false, true}) {
-		for emission in ([2]bool{true, false}) {
-			layer := rhi.Graphics_Pipeline_Desc{
-				vertex = &r.shader_codes[.Cluster_Draw_Vert],
-				fragment = &r.shader_codes[.Glass_Layer_Layers_Frag if layered else .Glass_Layer_Frag],
-				color_count = GLASS_BASE_TARGETS + int(layered),
-				depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
-				name = "glass layer with layers" if layered else "glass layer",
-			}
-			for target, i in GLASS_TARGETS {layer.color_formats[i] = transient_format({glass_emission = emission}, target)}
-			graphics(list, r, glass_layer_pipeline(layered, emission), layer)
-		}
-	}
 	translucent := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Filter_Frag],
 		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm, 2 = .RG8_Unorm}, color_count = 3,
@@ -1273,8 +1251,8 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	lit.fragment_constants, lit.name = {TRANSLUCENT_FRAG_LIT}, "translucent lit"
 	graphics(list, r, .Translucent_Lit, lit)
 	compute(list, r, .Layer_Split, .Layer_Split_Comp)
-	traced(list, r, .Water_Light, .Water_Light_Comp, .Water_Light_Hw_Comp)
-	water_pipelines_list(r, list)
+	traced(list, r, .Layer_Light, .Layer_Light_Comp, .Layer_Light_Hw_Comp)
+	layer_pipelines_list(r, list)
 	translucent.fragment_constants = {TRANSLUCENT_FRAG_COST}
 	graphics(list, r, .Translucent_Cost, translucent, required = false)
 	decal := rhi.Graphics_Pipeline_Desc{
@@ -1802,8 +1780,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost:
 		return .Debug, true
-	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Layer_Dark, .Glass_Layer_Layers_Dark, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels,
-	     .Water_Depth, .Water_Points, .Water_Light, .Water, .Water_Mapped, .Layer_Split:
+	case .Glass_Filter, .Glass, .Glass_Levels, .Layer_Depth, .Layer_Points, .Layer_Light, .Layer, .Layer_Mapped, .Layer_Split:
 		return .Glass, true
 	case .Decal, .Decal_Emissive, .Decal_Tiles:
 		return .Decals, true
@@ -2276,9 +2253,8 @@ targets_frame :: proc(group: ^$T) -> []rhi.Texture {
 	return ([^]rhi.Texture)(group)[:size_of(T) / size_of(rhi.Texture)]
 }
 
-// The other textures of the targets of a view but the depth of its glass
-// (glass_zbuffer), made or not: its own, which what frees them and what
-// counts their memory read from this one list.
+// The other textures of the targets of a view, made or not: its own, which
+// what frees them and what counts their memory read from this one list.
 @(private)
 TARGET_TEXTURES :: 32
 @(private)
@@ -2362,7 +2338,6 @@ destroy_targets :: proc(r: ^Renderer, t: ^Targets, shadows := false) {
 	for tex in targets_textures(t) {if tex != 0 {rhi.texture_destroy(d, tex)}}
 	transient_release(r, t)
 	shared_targets_release(r, targets_frame(&t.frame))
-	destroy_glass_targets(r, t)
 	out_w, out_h := t.output_width, t.output_height
 	t^ = {}
 	t.output_width, t.output_height = out_w, out_h

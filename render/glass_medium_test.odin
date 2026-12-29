@@ -158,23 +158,6 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 	testing.expect(t, rows_mirrored(mirror) && !rows_mirrored(turned), "a scale of -1 mirrors, a turn does not")
 }
 
-@(test)
-glass_only_stores_private_depth_when_its_pass_can_restart :: proc(t: ^testing.T) {
-	targets := Targets{glass_zbuffer = 17}
-	p := Pass{t = &targets}
-	limit := u32(rhi.MAX_RENDER_PASS_COMMANDS / 3 - asset.MESH_MAX_SLOTS - 1)
-	for c in ([]struct {records: u32, store: rhi.Store_Op}{
-		{6, .Dont_Care}, {limit, .Dont_Care}, {limit + 1, .Store}, {max(u32), .Store},
-	}) {
-		p.draw_cursor = c.records
-		depth := glass_depth_attachment(&p)
-		testing.expect_value(t, depth.texture, targets.glass_zbuffer)
-		testing.expect_value(t, depth.load, rhi.Load_Op.Clear)
-		testing.expect_value(t, depth.clear, f32(0))
-		testing.expect_value(t, depth.store, c.store)
-	}
-}
-
 // The glass layer draws glass, and the forward pass what lets no light through:
 // the lit blends with light and the additive ones by their emission alone. Only
 // glass is Glass for the pipelines a game makes first (abi.material_features).
@@ -247,7 +230,7 @@ only_visible_blends_reserve_draws_and_ask_for_back_lighting :: proc(t: ^testing.
 		append(&r.scene.instances, inst)
 		append(&r.scene.translucent, Translucent{
 			instance = u32(i), slots = 4, multi_program = i == 1,
-			glass = true, layered = i == 1, transmits = i == 1, medium = u32(i),
+			glass = true, transmits = i == 1, medium = u32(i),
 		})
 	}
 	for c in ([]struct {layers: u32, room: int, back: bool}{

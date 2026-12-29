@@ -1432,7 +1432,7 @@ the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 		light := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
 		testing.expectf(t, light.r > 0.1 && abs(light.r - light.b) < 0.05 * light.b, "%v, sky reflection %v", mode, light)
 		// F0, before the view angle and the reflection of the sky.
-		surface := f.renderer.main.targets.water_points[0]
+		surface := f.renderer.main.targets.points[0]
 		COLUMNS, ROWS :: (WIDTH + 1) / 2, (HEIGHT + 1) / 2
 		texels := make([][4]u32, COLUMNS * ROWS, context.temp_allocator)
 		if !testing.expect(t, rhi.texture_read(f.device, surface, slice.to_bytes(texels)),

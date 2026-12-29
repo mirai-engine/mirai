@@ -172,8 +172,7 @@ shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,all
     options.deferred=shaders_deferred(p)-wanted
     options.output=project.shader_generation(p.root,allocator)
     sources,own:=shader_sources(p,allocator)
-    layered:bool
-    options.uses,features,layered,problem=shaders_uses(p,previews,allocator)
+    options.uses,features,problem=shaders_uses(p,previews,allocator)
     if problem!="" {return options,features,.Failed,problem}
     if !own && len(sources)==0 {
         manifest:=project.path(options.output,project.SHADERS_MANIFEST,allocator=context.temp_allocator)
@@ -181,7 +180,7 @@ shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,all
     }
     if p.engine_root=="" {return options,features,.Failed,"the root of the engine is not known"}
     options.root,options.project=strings.clone(p.engine_root,allocator),strings.clone(p.root,allocator)
-    options.sources,options.unlayered=sources,!layered
+    options.sources=sources
     status=.Up_To_Date if check_current && shaders.current(options) else .Running
     return
 }
@@ -189,12 +188,10 @@ shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,all
 // What the generation of a project compiles its Surface programs for: what
 // its assets draw them as (program_uses) and, for the programs named, the
 // previews of the editor, which compiles them when it first shows one.
-// features: what the assets draw of the optional features of the renderer;
-// layered: whether one of their materials draws layers, without which the
-// generation is unlayered (shaders.Options.unlayered).
-shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.allocator) -> (uses:[]shaders.Program_Uses_Of,features:abi.Render_Features,layered:bool,problem:string) {
+// features: what the assets draw of the optional features of the renderer.
+shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.allocator) -> (uses:[]shaders.Program_Uses_Of,features:abi.Render_Features,problem:string) {
     drawn:[]shaders.Program_Uses_Of
-    if drawn,features,layered,problem=program_uses(p,context.temp_allocator);problem!="" {return nil,{},false,strings.clone(problem,allocator)}
+    if drawn,features,problem=program_uses(p,context.temp_allocator);problem!="" {return nil,{},strings.clone(problem,allocator)}
     list:=make([dynamic]shaders.Program_Uses_Of,0,len(drawn)+len(previews),allocator)
     for each in drawn {append(&list,shaders.Program_Uses_Of{strings.clone(each.program,allocator),each.uses})}
     outer: for name in previews {
@@ -202,7 +199,7 @@ shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.all
         append(&list,shaders.Program_Uses_Of{strings.clone(name,allocator),{.Preview}})
     }
     slice.sort_by(list[:],proc(a,b:shaders.Program_Uses_Of) -> bool {return a.program<b.program})
-    return list[:],features,layered,""
+    return list[:],features,""
 }
 
 // What a generation of the project for development leaves without code

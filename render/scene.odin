@@ -193,8 +193,7 @@ Translucent :: struct {
 	medium:          u32,  // the row plus one of a blended material of it with a medium (material_solid), 0 none: the camera can be in it
 	water:           bool, // the surface of a body of water (Instance_Desc.water)
 	single:          bool, // of the view drawing it: the pass of the water draws it (water.odin), not the glass layer
-	layered:         bool, // some glass of it has material layers: the glass layer keeps them in a target
-	transmits:       bool, // some glass of it may transmit diffusely (its own layers or its program's): glass_light lights its back
+	transmits:       bool, // some glass of it may transmit diffusely (its own layers or its program's): layer.frag lights its back
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
 	// Every material of it the glass layer (the forward pass) may draw shows
 	// only its front faces (fragment_blended): the raster leaves their back
@@ -514,7 +513,6 @@ Scene_State :: struct {
 	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
 	programs_used:        u32, // ids with rows there
 	programs_arrived:     bool, // a program got its first row: the next frame asks for its pipelines (programs_ask)
-	water_programs:       [POINTS_PROGRAM_WORDS]u64, // the Surface programs a surface of water has shown: only they have stages of the water (programs_listed)
 	glass_arrived:        bool, // an instance with glass came: the next frame asks ahead for the pipelines of glass left for later (feature_ahead)
 	programmed_rows:      u32, // rows with a Surface program
 	mask_rows:            [POINTS_PROGRAM_CAPACITY]u32, // of program_rows, the masked ones
@@ -1172,7 +1170,6 @@ instance_lists_set :: proc(s: ^Scene_State, index: u32, a: Instance_Alpha) {
 	entry := a.translucent
 	entry.instance, entry.mesh = index, inst.meta.x & INSTANCE_MESH_MASK
 	entry.water = inst.meta.x & INSTANCE_WATER != 0 && entry.slots == 1 && entry.glass && entry.medium != 0 && s.meshes[entry.mesh].flags & MESH_FLAG_CLOSED == 0
-	if shown && entry.water {program_bit_set(&s.water_programs, entry.program)}
 	listed(s, &s.translucent, .Translucent, entry, shown && a.blended)
 	s.glass_arrived ||= shown && a.blended && entry.glass
 }
@@ -1350,7 +1347,6 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                     a.translucent.glass = true
                     a.translucent.glass_front &&= values.thickness > 0
                     if a.translucent.medium == 0 && values.thickness > 0 {a.translucent.medium = row + 1}
-                    a.translucent.layered ||= lit != {}
                     a.translucent.transmits ||= .Diffuse_Transmission in lit
                 } else {
                     a.translucent.forward = true
