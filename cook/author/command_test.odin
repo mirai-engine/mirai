@@ -1322,6 +1322,38 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     testing.expect(t,!os.is_file(project.project_library(root,"editor")))
 }
 
+// A component whose default needs compiled code, stored with an older layout, does not migrate
+// offline: it is read as the file keeps it, and an edit of anything else leaves it there.
+@(test)
+a_component_that_cannot_migrate_offline_stops_only_its_own_edits :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"portable-stored")
+    if !copied {return}
+    context.allocator=context.temp_allocator
+    game:=project.path(root,"game/score.odin")
+    scene:="arena/main.scene"
+    patch :: proc(root,engine,scene,document:string) -> Run_Result {
+        file:=project.path(root,"patch.json")
+        _=os.write_entire_file(file,document)
+        return author_run("--project",root,"--engine",engine,"scene","patch",scene,file)
+    }
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Unresolved :: struct {number:i32}")==nil)
+    made:=patch(root,engine,scene,`{"entities":[{"name":"Proof","components":{"Unresolved":{"number":7}}},{"name":"Other"}]}`)
+    if !testing.expect(t,made.code==0,made.err) {return}
+    testing.expect(t,os.write_entire_file(game,`package game
+@(component) Unresolved :: struct {number:i32,more:i32}
+unresolved_default :: proc() -> Unresolved {return {42,compiled()}}
+compiled :: proc() -> i32 {return 3}
+`)==nil)
+    edited:=patch(root,engine,scene,`{"entities":[{"name":"Other","position":[2,4,8]},{"name":"Proof","components":{"Status":{"hits":17}}}]}`)
+    testing.expect(t,edited.code==0,edited.err)
+    before:=file_bytes_at(root,"assets/arena/main.scene")
+    refused:=patch(root,engine,scene,`{"entities":[{"name":"Proof","components":{"Unresolved":{"number":8}}}]}`)
+    testing.expect(t,refused.code!=0 && strings.contains(refused.err,"Unresolved default offline"),refused.err)
+    testing.expect(t,slice.equal(before,file_bytes_at(root,"assets/arena/main.scene")))
+    got:=author_run("--project",root,"--engine",engine,"scene","read",scene)
+    testing.expect(t,got.code==0 && strings.contains(got.out,`"Unresolved":{"number":7}`) && strings.contains(got.out,`"hits":17`),got.err)
+}
+
 @(test)
 portable_engine_types_match_both_the_library_and_the_name :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator

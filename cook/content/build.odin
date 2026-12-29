@@ -139,7 +139,17 @@ material_write :: proc(w:^Writer,path:string,info:asset.Material_Info,parameters
     if program!="" && !base.text_set(values.program[:],program) {fail(w,loc,fmt.tprintf("%s: the program name %s is too long",path,program));return {}}
     if problem:=asset.material_problem({info=&values,parameters=parameters});problem!="" {fail(w,loc,fmt.tprintf("%s: %s",path,problem));return {}}
     made:=asset_id(w,"mat",path)
-    bytes,error:=asset.material_bytes(&w.types,{id=made,info=values,parameters=parameters},context.temp_allocator)
+    desc:=asset.Material_Desc{id=made,info=values,parameters=parameters}
+    // One an import wrote stays its part, and what is given here is what changed after it.
+    previous:asset.Asset
+    if asset.asset_load(&previous,asset_file(w,path),context.temp_allocator)==.None {
+        defer asset.asset_close(&previous)
+        if held,read:=asset.material_view(&previous,&w.types);read==.None && held.source!=nil {
+            desc.owner,desc.source=previous.blob.header.owner,held.source
+            desc.imported,desc.imported_parameters=held.imported,held.imported_parameters
+        }
+    }
+    bytes,error:=asset.material_bytes(&w.types,desc,context.temp_allocator)
     if error!=.None {fail(w,loc,fmt.tprintf("%s: %s",path,asset.error_text(error)));return {}}
     if !file_write(w,path,asset_file(w,path),bytes,loc) {return {}}
     return made

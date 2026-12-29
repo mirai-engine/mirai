@@ -17,10 +17,12 @@ import "mirai:std/base"
 // unless it is current, in the mode of build_mode_take,
 // taking its turn only then; what that build says goes to stderr. The import
 // program owns the machine's import turn once these builds finish. It loads
-// the project's editor library for its importers and game types: one built
-// from other sources, of the engine or of the project, is built again first,
-// without checking the assets its code names (which the import may be making)
-// or opening the editor.
+// the project's editor library for its importers, its prefab decorators and
+// its types. One built from other sources is built again first, without
+// checking the assets its code names or opening the editor, only when the
+// project declares importers or decorators of its own. Otherwise that of its
+// engine plugins alone stands in (import_project_write): the code of the game
+// is not compiled, so one that waits for its assets imports them.
 // The program runs in the current folder with the other arguments, and its
 // exit code is the command's.
 
@@ -54,8 +56,54 @@ plain_source :: proc(path:string) -> bool {
     return false
 }
 
+// What code declares to take part in imports (editor.Import_Format_Provider,
+// editor.Import_Source_Provider, prefab.Prefab_Decorator).
+@(private="file")
+IMPORT_HOOKS :: [?]string{"Import_Format_Provider","Import_Source_Provider","Prefab_Decorator"}
+
+// Whether the editor packages of a project, or of a plugin of its own, name one of IMPORT_HOOKS.
+@(private="file")
+import_hooked :: proc(p:^project.Project) -> bool {
+    folders:=make([dynamic]string,context.temp_allocator)
+    append(&folders,project.folder_path(p.root,.Editor,context.temp_allocator))
+    parts:=project.PART_NAMES
+    for index in p.active {
+        if p.plugins[index].origin==.Project {append(&folders,project.path(p.plugins[index].folder,parts[.Editor],allocator=context.temp_allocator))}
+    }
+    for folder in folders {
+        w:=os.walker_create(folder)
+        defer os.walker_destroy(&w)
+        for file in base.source_walk(&w) {
+            if file.type!=.Regular || !strings.has_suffix(file.name,".odin") || strings.has_suffix(file.name,"_test.odin") {continue}
+            text,error:=os.read_entire_file(file.fullpath,context.temp_allocator)
+            if error!=nil {return true}
+            for hook in IMPORT_HOOKS {if strings.contains(string(text),hook) {return true}}
+        }
+    }
+    return false
+}
+
+// Writes the project of the engine plugins of p alone (project.import_project). "" when it cannot.
+@(private="file")
+import_project_write :: proc(p:^project.Project) -> string {
+    m:=p.manifest
+    m.plugins,m.sources={},{}
+    count:=0
+    for index in p.active {
+        plugin:=&p.plugins[index]
+        if plugin.origin!=.Engine || plugin.manifest.automatic {continue}
+        if count==len(m.plugins) {return ""}
+        m.plugins[count]=plugin.manifest.name
+        count+=1
+    }
+    folder:=project.import_project(p.root,context.temp_allocator)
+    if error:=os.make_directory_all(folder);error!=nil && !os.is_dir(folder) {return ""}
+    return folder if project.manifest_write(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code==.None else ""
+}
+
 // The projects the import loads editor libraries from, whose libraries a build
-// in mode would compile.
+// in mode would compile. One whose own library is not current, and that
+// declares nothing for imports, gives way to that of its engine plugins.
 import_libraries_stale :: proc(root:string,args:[]string,mode:Build_Mode) -> []string {
     explicit:string
     only:=false
@@ -92,7 +140,19 @@ import_libraries_stale :: proc(root:string,args:[]string,mode:Build_Mode) -> []s
         if folder=="" || slice.contains(stale[:],folder) {continue}
         p,error:=project.open(folder,root,context.temp_allocator)
         if error.code!=.None {continue}
-        if build.target_state(&p,.Editor,"",mode==.Dev,mode)!=.Current {append(&stale,folder)}
+        alone:=project.import_project(folder,context.temp_allocator)
+        if build.target_state(&p,.Editor,"",mode==.Dev,mode)!=.Current {
+            if !import_hooked(&p) {
+                if made:=import_project_write(&p);made!="" {
+                    if p,error=project.open(made,root,context.temp_allocator);error.code==.None {
+                        if build.target_state(&p,.Editor,"",mode==.Dev,mode)!=.Current {append(&stale,made)}
+                        continue
+                    }
+                }
+            }
+            append(&stale,folder)
+        }
+        _=os.remove(project.path(alone,project.PROJECT_FILE,allocator=context.temp_allocator))
     }
     return stale[:]
 }

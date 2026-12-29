@@ -29,6 +29,8 @@ images_write :: proc(folder:string) {
     put(folder,"cutout",proc(x,y:int) -> [4]u8 {return {200,100,50,u8(disc(x,y)*255)}})
     put(folder,"soft",proc(x,y:int) -> [4]u8 {return {200,100,50,u8(x*4)}})
     put(folder,"solid",proc(x,y:int) -> [4]u8 {return {200,100,50,255}})
+    put(folder,"solid_white",proc(x,y:int) -> [4]u8 {return {255,255,255,255}})
+    put(folder,"glassy",proc(x,y:int) -> [4]u8 {return {200,100,50,240}})
     put(folder,"holes",proc(x,y:int) -> [4]u8 {v:=u8(disc(x,y)*255);return {v,v,v,255}})
     put(folder,"ramp",proc(x,y:int) -> [4]u8 {v:=u8(x*4);return {v,v,v,255}})
     put(folder,"rough",proc(x,y:int) -> [4]u8 {return {64,64,64,255}})
@@ -77,8 +79,9 @@ gltf_of :: proc(materials,extensions:string,count:int,images:..string) -> string
     return strings.to_string(b)
 }
 
-// A material its source blends is masked when its alpha only cuts holes and
-// nothing of it is translucent, unless the import is told to keep it.
+// A material its source blends is masked when its alpha only cuts holes, and
+// opaque when it is solid everywhere, if nothing else of it is translucent and
+// the import is not told to keep it.
 @(test)
 a_blended_cutout_is_masked_unless_it_is_kept :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"maps-blend")
@@ -91,7 +94,10 @@ a_blended_cutout_is_masked_unless_it_is_kept :: proc(t:^testing.T) {
         {"cutout",0.5,"",.Auto,.Blend},
         {"cutout",1,`,"extensions":{"KHR_materials_transmission":{"transmissionFactor":0.5}}`,.Auto,.Blend},
         {"soft",1,"",.Auto,.Blend},
-        {"solid",1,"",.Auto,.Blend},
+        {"solid",1,"",.Auto,.Opaque},
+        {"solid",1,"",.Keep,.Blend},
+        {"solid",0.5,"",.Auto,.Blend},
+        {"glassy",1,"",.Auto,.Blend},
     }) {
         material:=fmt.tprintf(`{{"name":"M","alphaMode":"BLEND","pbrMetallicRoughness":{{"baseColorFactor":[1,1,1,%v],"baseColorTexture":{{"index":0}}}}%s}}`,c.opacity,c.more)
         model,ok:=import_ok(t,write_text(folder,fmt.tprintf("case%d.gltf",i),gltf_of(material,"",1,c.image)),{blend=c.blend})
@@ -139,6 +145,8 @@ the_maps_of_an_mtl_go_where_the_engine_reads_them :: proc(t:^testing.T) {
         // At the center of the image, texel 32, 32.
         {"map_Kd solid.png\nmap_d holes.png\n",.Mask,{{.Base_Color,{200,100,50,255}},{.Mask,{255,255,255,255}}},ROUGH,0},
         {"map_Kd solid.png\nmap_d ramp.png\n",.Blend,{{.Base_Color,{200,100,50,128}}},ROUGH,0},
+        // An opacity that is solid everywhere is no map.
+        {"map_Kd soft.png\nmap_d -imfchan r solid_white.png\n",.Opaque,{{.Base_Color,{200,100,50,128}}},ROUGH,0},
         {"map_Kd soft.png\nmap_d soft.png\n",.Blend,{{.Base_Color,{200,100,50,128}}},ROUGH,0},
         {"map_Kd solid.png\nmap_d -imfchan g packed.png\n",.Blend,{{.Base_Color,{200,100,50,80}}},ROUGH,0},
         {"map_d ramp.png\n",.Blend,{{.Base_Color,{255,255,255,128}}},ROUGH,0},

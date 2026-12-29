@@ -11,7 +11,9 @@ import "mirai:std/base"
 // An import is never run with an editor library its project's sources would
 // not build: that of the project of the file is built first while it is missing or built from other sources (the
 // fingerprint of its last build no longer matches, or what the engine
-// generates for it changed). An image, a sound or a font needs no library
+// generates for it changed). Unless its code declares importers or prefab
+// decorators, that of its engine plugins alone is built in its place, so the
+// code of the game need not compile, and the import loads it. An image, a sound or a font needs no library
 // unless --only asks who claims it. What is not in a project, a store and
 // what is not there build nothing.
 @(test)
@@ -51,23 +53,35 @@ an_import_builds_the_editor_library_of_its_project_first_unless_it_is_current ::
         testing.expect(t,os.write_entire_file(project.path(work,"editor.stamp",allocator=context.temp_allocator),"0123456789abcdef")==nil)
         testing.expect(t,os.write_entire_file(project.project_library(folder,"editor",context.temp_allocator),"library")==nil)
     }
-    Case :: struct {name:string,library:Library,args:[]string,stale:bool}
+    Case :: struct {name:string,library:Library,args:[]string,stale:bool,hook:string}
     cases:=[]Case{
-        {"a model of a project never built",.None,{model},true},
-        {"an image, a sound and a font",.None,plain[:],false},
-        {"an image given its project",.None,{"--project",folder,plain[0]},false},
-        {"an image beside a model",.None,{plain[0],model},true},
-        {"one entry of an image",.None,{plain[0],"--only","a/b"},true},
-        {"a store",.None,{"--store",folder},false},
-        {"what is not there",.None,{project.path(folder,"assets","gone.glb",allocator=context.temp_allocator)},false},
-        {"what is in no project",.None,{outside},false},
-        {"a library built from other sources",.Other_Sources,{model},true},
-        {"a library of what an engine of other components generated",.Other_Generation,{model},true},
+        {"a model of a project never built",.None,{model},true,""},
+        {"an image, a sound and a font",.None,plain[:],false,""},
+        {"an image given its project",.None,{"--project",folder,plain[0]},false,""},
+        {"an image beside a model",.None,{plain[0],model},true,""},
+        {"one entry of an image",.None,{plain[0],"--only","a/b"},true,""},
+        {"a store",.None,{"--store",folder},false,""},
+        {"what is not there",.None,{project.path(folder,"assets","gone.glb",allocator=context.temp_allocator)},false,""},
+        {"what is in no project",.None,{outside},false,""},
+        {"a library built from other sources",.Other_Sources,{model},true,""},
+        {"a library of what an engine of other components generated",.Other_Generation,{model},true,""},
+        {"code of the editor that takes no part in imports",.None,{model},true,"Panel"},
+        {"an importer of the project",.None,{model},true,"editor.Import_Source_Provider"},
+        {"a prefab decorator of the project",.None,{model},true,"prefab.Prefab_Decorator"},
     }
+    alone:=project.import_project(project.path_absolute(folder,context.temp_allocator),context.temp_allocator)
+    testing.expect(t,os.make_directory_all(project.path(folder,"editor",allocator=context.temp_allocator))==nil)
     for c in cases {
         stage(t,root,folder,c.library)
+        if c.hook!="" {
+            testing.expect(t,os.write_entire_file(project.path(folder,"editor","hooks.odin",allocator=context.temp_allocator),fmt.tprintf("package hooks\n@(storage) Hook :: struct {{provider:%s}}\n",c.hook))==nil)
+        }
+        own:=c.hook!="" && c.hook!="Panel"
         stale:=import_libraries_stale(root,c.args,.Dev)
-        testing.expectf(t,(len(stale)==1 && stale[0]==project.path_absolute(folder,context.temp_allocator))==c.stale && (c.stale || len(stale)==0),"%s: %v",c.name,stale)
+        wanted:=project.path_absolute(folder,context.temp_allocator) if own else alone
+        testing.expectf(t,(len(stale)==1 && stale[0]==wanted)==c.stale && (c.stale || len(stale)==0),"%s: %v",c.name,stale)
+        // What the import program follows to the library.
+        if c.stale {testing.expectf(t,os.is_file(project.path(alone,project.PROJECT_FILE,allocator=context.temp_allocator))!=own,"%s",c.name)}
     }
     target:=base.test_folder(t,"import-library-target")
     if target=="" {return}
@@ -75,7 +89,7 @@ an_import_builds_the_editor_library_of_its_project_first_unless_it_is_current ::
     if !testing.expect(t,os.write_entire_file(manifest,`{"name":"Target","plugins":[]}`)==nil) {return}
     stale:=import_libraries_stale(root,{model,"--project",target},.Dev)
     if testing.expect_value(t,len(stale),1) {
-        testing.expect_value(t,stale[0],project.path_absolute(target,context.temp_allocator))
+        testing.expect_value(t,stale[0],project.import_project(project.path_absolute(target,context.temp_allocator),context.temp_allocator))
     }
 }
 
