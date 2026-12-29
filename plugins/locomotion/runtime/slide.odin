@@ -24,13 +24,15 @@ Slide :: struct {
     downhill_angle:f32 `mirai:"angle,min=0"`, // ground that falls away along its course steeper than this keeps it sliding past time
     steer_angle:f32 `mirai:"angle,min=0"`,    // most its move turns its course from where it started
     steer_speed:f32 `mirai:"angle,min=0,unit=deg/s"`,
+    cancel_on_sprint:bool, // a new Sprint press returns control to Walk
     cooldown:f32 `mirai:"min=0,unit=s"`,      // after a slide, before crouch starts another
 }
 
-SLIDE_DEFAULT :: Slide{start_speed=4.5,land_speed=1.5,max_speed=12,min_speed=4,buffer=1.5,time=1.25,friction=0,downhill_angle=10*mm.RAD_PER_DEG,steer_angle=20*mm.RAD_PER_DEG,steer_speed=15*mm.RAD_PER_DEG,cooldown=0.5}
+SLIDE_DEFAULT :: Slide{start_speed=4.5,land_speed=1.5,max_speed=12,min_speed=4,buffer=1.5,time=1.25,friction=0,downhill_angle=10*mm.RAD_PER_DEG,steer_angle=20*mm.RAD_PER_DEG,steer_speed=15*mm.RAD_PER_DEG,cooldown=0.5,cancel_on_sprint=true}
 
 @(component,life="save",replicated,description="What the slide of a character carries between ticks.")
 Slide_State :: struct {
+    sprint_held:bool `mirai:"readonly,hidden"`,
     buffer:f32 `mirai:"readonly,hidden,unit=s"`,   // left of a crouch pressed in the air, which slides on landing
     cooldown:f32 `mirai:"readonly,hidden,unit=s"`, // left before crouch starts another slide
     time:f32 `mirai:"readonly,hidden,unit=s"`,     // it has slid
@@ -58,6 +60,7 @@ slide_step :: proc(
         if !core.has(slides,e) || !core.has(locos,e) || !core.has(walks,e) || !phys.character_owner(characters,colliders,e) {core.remove(states,e)}
     }
     if !time.playing || time.dt<=0 {return}
+    sprint:=input.action_bit(input.action_of(walk_actions,.Sprint))
     jump,crouch:=input.action_of(walk_actions,.Jump),input.action_of(walk_actions,.Crouch)
     for row in 0..<core.count(slides) {
         e:=core.entity_at(slides,row)
@@ -74,6 +77,9 @@ slide_step :: proc(
         ground,_:=core.get(found,e)
         motion,_:=core.get(motions,e)
         asked,_:=core.get(inputs,e)
+        sprint_down:=asked.buttons&sprint!=0
+        sprint_pressed:=sprint_down && !s.sprint_held
+        s.sprint_held=sprint_down
         capsule,made:=phys.character_capsule(physics,e)
         frame:=capsule.up_frame if made else mm.QUAT_IDENTITY
         up:=mm.quat_rotate(frame,{0,1,0})
@@ -100,8 +106,7 @@ slide_step :: proc(
         wish:=move_wish(given,frame,walk.max_speed)
         if sliding {
             jumped:=asked.buttons&input.action_bit(jump)!=0 && !loco.jump_held && walk.jump_height>0
-            if jumped || !(crouches && ground.standing) {
-                // Its walk takes the jump, or the fall, this tick.
+            if jumped || slide.cancel_on_sprint && sprint_pressed || !(crouches && ground.standing) {
                 s.cooldown=slide.cooldown
                 set_mode(requests,e,MODE_WALKING if ground.standing else MODE_FALLING)
                 continue

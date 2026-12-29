@@ -104,6 +104,7 @@ tiers:
   it heads, for the animation: do not work it out again. A jump pressed just before landing waits
   for the ground.
 - **Extra, free if unused:** `Slide` and `Mantle`, built on the same extension point a game has.
+  `Slide.cancel_on_sprint` defaults on. A fresh Sprint press hands the slide back to Walk.
 - **Rules of the game:** stamina, sprints with energy, ledge jumps. They are
   [abilities](../../mirai-abilities/references/abilities.md#attributes-and-effects) data and steps
   that read `Locomotion_Events` or ask `ledge_ahead`; locomotion holds no economy.

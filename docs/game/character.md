@@ -59,9 +59,9 @@ sprint without the button, a player setting, a fixed step before `locomotion_pre
 `Sprint` bit (`inp.action_bit`) in `Move_Input.buttons`. Locomotion steers from the seat's actions.
 For a jump pad use `locomotion.launch(requests,e,v)` with
 `requests:^locomotion.Locomotion_Requests`. A fourth argument `.Override` replaces the velocity.
-Flying and swimming are components too (`locomotion.Fly`, `locomotion.Swim`), and so are a slide and
-a climb onto ledges (`locomotion.Slide`, `locomotion.Mantle`). What costs stamina or energy (a
-sprint, a boosted jump) is data of the `abilities` plugin, not of locomotion: windows that raise the
+Other modes use `locomotion.Fly`, `locomotion.Swim`, `locomotion.Slide` and `locomotion.Mantle`.
+With `SLIDE_DEFAULT`, a new Sprint press exits a slide. Holding Sprint into it keeps it going.
+Set `cancel_on_sprint=false` to ignore the press. The `abilities` plugin lets windows raise the
 `speed`, `jump` and `acceleration` attributes of its `Ability_User` (with optional `ramp_in`), a
 `per_second` cost with `regen_delay`, the locomotion modes that pause the cost and end the ability
 (`pause_modes`, `end_modes`, `end_grace`) and a condition on the speed of the body. For a ledge

@@ -189,3 +189,30 @@ every_jump_held_reaches_jump_height :: proc(t:^testing.T) {
         testing.expectf(t,abs(rose-height)<0.02*height,"%v: held it rises %v",from,rose)
     }
 }
+
+@(test)
+a_new_sprint_press_can_hand_a_slide_back_to_walk :: proc(t:^testing.T) {
+    for cancel in ([2]bool{true,false}) {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{}) {return}
+        defer loco_test_destroy(f)
+        slide:=SLIDE_DEFAULT
+        if !cancel {slide.cancel_on_sprint=false}
+        core.add(&f.slides,f.e,slide)
+        loco_test_tick(f,{},20)
+        core.edit(&f.walks,f.e).sprint_speed=8
+        loco_test_tick(f,{0,0,-1},40,SPRINT)
+        loco_test_tick(f,{0,0,-1},4,SPRINT|CROUCH)
+        testing.expect_value(t,loco_state(f).mode,MODE_SLIDING)
+        loco_test_tick(f,{0,0,-1},1,CROUCH)
+        loco_test_tick(f,{0,0,-1},1,SPRINT|CROUCH)
+        testing.expect_value(t,loco_state(f).mode,MODE_WALKING if cancel else MODE_SLIDING)
+        if cancel {
+            testing.expect(t,loco_state(f).crouch_lock)
+            testing.expect_value(t,core.edit(&f.slide_states,f.e).cooldown,slide.cooldown)
+            loco_test_tick(f,{0,0,-1},10,SPRINT|CROUCH)
+            testing.expect(t,abs(flat_speed(f)-8)<.05)
+        }
+    }
+}
