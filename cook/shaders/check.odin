@@ -671,7 +671,7 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
         #partial switch c.domain {
         case .Surface:
             own_file,folder_name=SURFACE_INCLUDE,SURFACE_FOLDER
-            own=surface_program_include(name,name,path,layout,directives.vertex!=nil,true,~abi.Program_Reads{})
+            own=surface_program_include(name,name,path,layout,directives.vertex!=nil,true,true,~abi.Program_Reads{})
         case .Vfx:
             own_file,folder_name=VFX_INCLUDE,VFX_FOLDER
             own,failure=vfx_program_include(name,prelude,path,

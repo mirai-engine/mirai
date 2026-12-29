@@ -486,6 +486,18 @@ uint batch_program_slot(uint index, uint row) {
 }
 bool batch_programmed(uint index, uint row) { return batch_program_slot(index, row) != 0u; }
 
+// The slot, from 1, of the raster bin of a material its Surface program cuts
+// (evaluate().alpha, vis_raster.frag); 0: its mask map does, or nothing.
+uint mask_program_slot(uint alpha_mode, uint program) {
+    if (alpha_mode != ALPHA_MASK || program == 0u) return 0u;
+    for (uint slot = 0u; slot < uint(MASK_PROGRAM_SLOTS); slot++) {
+        uint held = frame.mask_programs[slot >> 2u][slot & 3u];
+        if (held == program) return slot + 1u;
+        if (held == 0u) break;
+    }
+    return 0u;
+}
+
 // Where a transform puts the origin of its mesh.
 float3 instance_pivot(float4 world[3]) { return float3(world[0].w, world[1].w, world[2].w); }
 
@@ -1048,9 +1060,9 @@ float4 material_base_color(Material m, float2 uv0, float2 uv1, float2 lod, float
 
 // The coverage of a masked material at a point: its opacity times the alpha
 // of its mask map, which the row holds as the base color map when the
-// material has no mask of its own. No program runs: visibility, the shadow
-// maps and rays cut by it alike. A stage that has only the uv the map reads
-// (mask_uv_set) gives it as both.
+// material has no mask of its own. No program runs: the rasters cut by it
+// but where a program gives alpha (program_mask.slang), and rays always do. A
+// stage that has only the uv the map reads (mask_uv_set) gives it as both.
 float material_mask(Material m, float2 uv0, float2 uv1, float2 lod, bool ray) {
     float alpha = m.opacity;
     uint texture_index = m.textures[MATERIAL_MAP_MASK];
@@ -1433,11 +1445,11 @@ void material_wet_apply(inout Material_Sample s, Material m, float wet) {
 // the shared maps; the normal supplied by the caller remains its input.
 Material_Sample material_sample_finish(Material_Sample values, Material m, Mirai_Surface_Context ctx) {
     material_wet_apply(values, m, ctx.wet);
-    // A masked material covers by its mask map, whatever its program or standard model give. A
-    // surface resolved from the visibility target (MATERIAL_GRADIENTS) was cut by it there
-    // (vis_raster.frag), and nothing reads its alpha.
+    // A masked material covers by its mask map, unless its program gives alpha. A surface
+    // resolved from the visibility target (MATERIAL_GRADIENTS) was cut there (vis_raster.frag),
+    // and nothing reads its alpha.
 #ifndef MATERIAL_GRADIENTS
-    if (m.alpha_mode == ALPHA_MASK) values.alpha = material_mask(m, ctx.uv0, ctx.uv1, float2(ctx.lod, ctx.lod1), ctx.ray);
+    if (m.alpha_mode == ALPHA_MASK && !(mirai_program_alpha && m.program_id != 0u)) values.alpha = material_mask(m, ctx.uv0, ctx.uv1, float2(ctx.lod, ctx.lod1), ctx.ray);
 #endif
     // The emission of the instance takes the mode of the material's.
     values.emission_relative = m.emission_mode == EMISSION_RELATIVE;

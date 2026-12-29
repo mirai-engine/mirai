@@ -127,7 +127,6 @@ api_diagnostics :: proc(s:^Session,call:^api.Call) {
                 entry.path=strings.clone(host.assets_name(app.assets,known.id,&buffer),call.allocator)
                 entry.message=strings.clone(host.assets_error_text(app.assets,known),call.allocator)
             }
-            if known.problem==.Coverage {entry.message="a masked material is cut by its mask map, never by its program: the program sets alpha; declare the mask as maps.mask and leave alpha out of the program, or make the material blend"}
             append(&errors,entry)
         }
         api_duplicates_list(&app.assets.registry,&errors)

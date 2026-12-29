@@ -9,12 +9,17 @@
 // shadow: of a round of the maps of the shadows (shadow_map.frag), into the
 // square of the atlas of the map of its cluster, kept to it by the clip
 // distances; shadow_tested: of those of masked
-// materials, with the uv of their mask map and their row.
+// materials, with the uv of their mask map and their row. programmed: as
+// tested, of the bin of a Surface program that cuts its masked materials
+// itself, with what it reads there (program_mask.slang).
 //! variant clip MIRAI_CLIP_PLANE=1
 //! variant tested MIRAI_VISIBILITY_TESTED=1
 //! variant tested_clip MIRAI_CLIP_PLANE=1 MIRAI_VISIBILITY_TESTED=1
 //! variant shadow MIRAI_RASTER_SHADOW=1
 //! variant shadow_tested MIRAI_RASTER_SHADOW=1 MIRAI_SHADOW_TESTED=1
+//! variant programmed MIRAI_PROGRAM_MASK=1
+//! variant programmed_clip MIRAI_CLIP_PLANE=1 MIRAI_PROGRAM_MASK=1
+//! variant shadow_programmed MIRAI_RASTER_SHADOW=1 MIRAI_PROGRAM_MASK=1
 #define MIRAI_BATCHES
 #ifndef MIRAI_RASTER_SHADOW
 #define MIRAI_VISIBILITY
@@ -28,7 +33,12 @@
 #ifdef MIRAI_RASTER_SHADOW
 #include "shadow_maps.slang"
 #include "shadow_cull.slang"
+#endif
 
+#ifdef MIRAI_PROGRAM_MASK
+#include "program_mask.slang"
+typedef Program_Mask_Vertex Stage_Vertex;
+#elif defined(MIRAI_RASTER_SHADOW)
 struct Stage_Vertex {
     float4 position : SV_Position;
     float clip[4] : SV_ClipDistance0;
@@ -49,7 +59,29 @@ typedef Visibility_Vertex Stage_Vertex;
 Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_VulkanInstanceID) {
     Stage_Vertex output = (Stage_Vertex)0;
     Raster_Vertex vertex = raster_vertices[vertex_id];
+#ifdef MIRAI_PROGRAM_MASK
+    float3 world = vertex.position;
+    float fade;
+    Visible_Cluster entry = visible[raster_source_entry(vertex.source)];
+    Instance inst = scene_instance(entry.instance);
 #ifdef MIRAI_RASTER_SHADOW
+    Shadow_Map map = sun_level(shadow_level(entry.program));
+    float4 inside;
+    output.position = shadow_atlas_clip(map, float4(vertex.position, 1.0), inside);
+    for (uint i = 0u; i < 4u; i++) output.clip[i] = inside[i];
+    world = shadow_map_world(map, vertex.position);
+    fade = max(material_values_fade(inst.material_values), float(shadow_fade(entry.program)) / 65535.0);
+#else
+    output.position = view_clip(world);
+#ifdef MIRAI_CLIP_PLANE
+    output.clip = dot(frame.clip_plane.xyz, world) + frame.clip_plane.w;
+#endif
+    fade = instance_fade(entry.instance, inst);
+#endif
+    output.first = instance_id;
+    program_mask_vertex(output, entry, inst, raster_source_local(vertex.source), world, fade);
+    return output;
+#elif defined(MIRAI_RASTER_SHADOW)
 #ifdef MIRAI_SHADOW_TESTED
     Visible_Cluster entry = visible[raster_source_entry(vertex.source)];
     uint level = shadow_level(entry.program);

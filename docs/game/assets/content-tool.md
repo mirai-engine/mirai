@@ -109,7 +109,8 @@ hum:=report.assets[0].id // random the first time, kept after
 - A masked material (`info.alpha_mode=.Mask`) is cut by its mask map, `info.maps.mask`: the alpha
   of its texture times `opacity`, against `alpha_cutoff`; without a texture there, the alpha of
   `base_color`. Leaves, grates and fences declare it whether or not a Surface program shades
-  them: a program never cuts a material, and one that sets `s.alpha` on a masked one is an error
-  of that material (`engine.diagnostics` says it).
+  them. A program that sets `s.alpha` cuts its masked materials by it instead, in the view and in
+  the shadows of the sun (a dissolve, a shape made of noise); light that bounces still reads the
+  mask map.
 - An edit made in the editor to a table or scene the tool writes is overwritten the next time the
   tool runs: change the tool instead. An open editor picks up what a run wrote at its next call.

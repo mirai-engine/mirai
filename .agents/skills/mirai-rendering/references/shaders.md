@@ -109,16 +109,16 @@ sets Details card); parameters pack into a fixed reflected block.
 
 - **Domain includes:** Generated per-domain stubs/headers (`surface/<Name>/surface_programs.slang`,
   `postprocess_programs.slang`, `vfx_programs.slang`, `ui_programs.slang`,
-  `sky/<Name>/sky_programs.slang`). `alpha_probe` flags `coverage` so masked materials whose
-  program writes alpha error with `Coverage`.
+  `sky/<Name>/sky_programs.slang`). `alpha_probe` flags `coverage`: the program cuts its
+  [masked materials](materials.md#alpha), and alone keeps the use `mask`.
 - **Dual overloads:** Engine stages import `mirai_dual` only; `PROGRAM_LIBRARY` imports
   `mirai_dual_ops` only in program headers/probes (avoids Slang overload overhead on engine stages).
-- **Stage expansion:** `//! per surface program <uses>` (`opaque`, `blend`, `glass`, `overlay`,
-  `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `glass` is what the glass layers
-  draw, transmissive and blended, with `glass_layer`/`glass_filter` of its own, `blend` additive),
-  `//! per vertex program [only]`, and `//! per sky program`. `Options.unlayered` skips `layers`
-  variants when no project material/program uses layers. Editing one program recompiles only its
-  domain stages.
+- **Stage expansion:** `//! per surface program <uses>` (`opaque`, `mask`, `blend`, `glass`,
+  `overlay`, `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `glass` is what the glass
+  layers draw, transmissive and blended, with `glass_layer`/`glass_filter` of its own, `blend`
+  additive), `//! per vertex program [only]`, and `//! per sky program`. `Options.unlayered` skips
+  `layers` variants when no project material/program uses layers. Editing one program recompiles
+  only its domain stages.
 - **Program uses (`build.program_uses`):** Inferred from project materials, overlays, plugin
   `program_uses` (`mesh` only for an asset that depends on a `.mesh` or has a row that renders as
   `Mesh`), `//! use <uses>`, and editor `preview`. Missing runtime use falls back to plain

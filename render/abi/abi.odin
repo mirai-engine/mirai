@@ -382,10 +382,16 @@ HEAD_WORDS         :: 8
 // The raster bins of the visible clusters (render.Gpu_Cull_State.draws): a
 // cluster of a two-sided material is drawn without leaving its back faces
 // out, and one of a masked material or of an instance that fades is tested
-// by its alpha and its fade before it writes its pixels.
-RASTER_BIN_TWO_SIDED :: 1
-RASTER_BIN_TESTED    :: 2
-RASTER_BINS          :: 4
+// by its alpha and its fade before it writes its pixels. Those are the
+// RASTER_ROW_BINS first ones; past them, one for each Surface program that
+// cuts its masked materials itself (Gpu_Frame.mask_programs): a listed bin
+// keeps the slot of its program, from 1, from bit RASTER_BIN_PROGRAM_SHIFT.
+RASTER_BIN_TWO_SIDED     :: 1
+RASTER_BIN_TESTED        :: 2
+RASTER_BIN_PROGRAM_SHIFT :: 2
+RASTER_ROW_BINS          :: 4
+MASK_PROGRAM_SLOTS       :: 16 // a multiple of 4; a program past them is cut by the mask map of its materials
+RASTER_BINS              :: RASTER_ROW_BINS + MASK_PROGRAM_SLOTS
 // The kinds of what instances draw (render.Draw_Kind), which the counts of
 // the cull and of the raster split their numbers by.
 DRAW_KINDS           :: 6
@@ -402,27 +408,27 @@ RASTER_ROUNDS :: 4
 // The words of render.Gpu_Cull_State.
 CULL_DRAWS              :: 0  // of each round and raster bin, CULL_DRAW_WORDS: indices, instances (1), first index, first vertex (0), first instance (its first triangle)
 CULL_DRAW_WORDS         :: 5
-CULL_CHUNK_DISPATCH     :: 80
-CULL_CHUNK_COUNT        :: 83
-CULL_CANDIDATE_DISPATCH :: 84
-CULL_CANDIDATE_COUNT    :: 87
-CULL_LISTED             :: 88 // of each phase, the clusters the cull listed, past the capacity too
-CULL_BINS_DISPATCH      :: 90 // of each phase, three words: the groups of cull_bins.comp over its clusters
-CULL_BIN_COUNTS         :: 96 // of each phase, the clusters of each raster bin
-CULL_BIN_CURSORS        :: 104
-CULL_RASTER_DISPATCH    :: 112 // three words: the groups of the passes that list the triangles of the round, a group a cluster
-CULL_RASTER_FIRST       :: 115 // the entry of the visible list the first of those groups takes
-CULL_RASTER_COUNT       :: 116 // and how many entries they take
-CULL_RASTER_PENDING     :: 117 // two words: the first entry the next round takes, and one past its last
-CULL_RASTER_VERTICES    :: 119 // the vertices the round wrote, past the capacity too
-CULL_RASTER_TRIANGLES   :: 120 // the triangles it listed, past the capacity too
-CULL_RASTER_COUNTS      :: 121 // the triangles it listed of each raster bin
-CULL_RASTER_CURSORS     :: 125 // where the next triangle of each raster bin goes
-CULL_DROPPED            :: 129 // of each list of the cull (render.Cull_List)
-CULL_RASTER_NEED        :: 137 // two words: the vertices and the triangles the rounds of the view wrote and its last left out
-CULL_SHADOW_GROUPS      :: 139 // of a cull of the maps of the shadows, the groups of instances of batches it listed (shadow_maps.comp)
-CULL_INSTANCE_DISPATCH  :: 140 // three words: the groups of the cull by instance, those of the instances of the scene, then those of the batches listed
-CULL_MOVED_VERTICES     :: 143 // one reservation per visible cluster moved by a batch hook
+CULL_CHUNK_DISPATCH     :: CULL_DRAWS + RASTER_ROUNDS * RASTER_BINS * CULL_DRAW_WORDS
+CULL_CHUNK_COUNT        :: CULL_CHUNK_DISPATCH + 3
+CULL_CANDIDATE_DISPATCH :: CULL_CHUNK_COUNT + 1
+CULL_CANDIDATE_COUNT    :: CULL_CANDIDATE_DISPATCH + 3
+CULL_LISTED             :: CULL_CANDIDATE_COUNT + 1 // of each phase, the clusters the cull listed, past the capacity too
+CULL_BINS_DISPATCH      :: CULL_LISTED + 2 // of each phase, three words: the groups of cull_bins.comp over its clusters
+CULL_BIN_COUNTS         :: CULL_BINS_DISPATCH + 6 // of each phase, the clusters of each raster bin
+CULL_BIN_CURSORS        :: CULL_BIN_COUNTS + 2 * RASTER_BINS
+CULL_RASTER_DISPATCH    :: CULL_BIN_CURSORS + 2 * RASTER_BINS // three words: the groups of the passes that list the triangles of the round, a group a cluster
+CULL_RASTER_FIRST       :: CULL_RASTER_DISPATCH + 3 // the entry of the visible list the first of those groups takes
+CULL_RASTER_COUNT       :: CULL_RASTER_FIRST + 1 // and how many entries they take
+CULL_RASTER_PENDING     :: CULL_RASTER_COUNT + 1 // two words: the first entry the next round takes, and one past its last
+CULL_RASTER_VERTICES    :: CULL_RASTER_PENDING + 2 // the vertices the round wrote, past the capacity too
+CULL_RASTER_TRIANGLES   :: CULL_RASTER_VERTICES + 1 // the triangles it listed, past the capacity too
+CULL_RASTER_COUNTS      :: CULL_RASTER_TRIANGLES + 1 // the triangles it listed of each raster bin
+CULL_RASTER_CURSORS     :: CULL_RASTER_COUNTS + RASTER_BINS // where the next triangle of each raster bin goes
+CULL_DROPPED            :: CULL_RASTER_CURSORS + RASTER_BINS // of each list of the cull (render.Cull_List)
+CULL_RASTER_NEED        :: CULL_DROPPED + 8 // two words: the vertices and the triangles the rounds of the view wrote and its last left out
+CULL_SHADOW_GROUPS      :: CULL_RASTER_NEED + 2 // of a cull of the maps of the shadows, the groups of instances of batches it listed (shadow_maps.comp)
+CULL_INSTANCE_DISPATCH  :: CULL_SHADOW_GROUPS + 1 // three words: the groups of the cull by instance, those of the instances of the scene, then those of the batches listed
+CULL_MOVED_VERTICES     :: CULL_INSTANCE_DISPATCH + 3 // one reservation per visible cluster moved by a batch hook
 MOVED_CLUSTER_WORDS      :: 9   // position stream offset, then the two float4 results of the hook
 // The groups in a row of a dispatch of the cull that takes more of them than a dispatch has across.
 CULL_DISPATCH_X         :: u32(32768)
@@ -633,10 +639,12 @@ Shader_Catalog :: struct {
 // Mesh: the mesh instances a plugin draws directly (the meshes of an effect;
 // the micro layers of a pcg graph are batches of the scene, whose rows draw as
 // Opaque); Preview: the previews and thumbnails of the editor; Impostor: the
-// frames of a far impostor; Decal: the rows of decal materials.
-Program_Use :: enum u8 {Opaque,Blend,Glass,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal}
+// frames of a far impostor; Decal: the rows of decal materials; Mask: the
+// rasters of the view and of the maps of the shadows, of the masked rows of a
+// program that sets alpha (Program.coverage), and of no other.
+Program_Use :: enum u8 {Opaque,Blend,Glass,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal,Mask}
 Program_Uses :: bit_set[Program_Use;u16]
-PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Glass="glass",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}
+PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Glass="glass",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal",.Mask="mask"}
 
 program_use_named :: proc(name:string) -> (use:Program_Use,ok:bool) {
     for text,each in PROGRAM_USE_NAMES {if text==name {return each,true}}
@@ -731,7 +739,7 @@ Program :: struct {
     size:int,
     parameters:[]Program_Parameter,
     layers:asset.Material_Layers, // of a Surface program: those of the OpenPBR model its source writes
-    coverage:bool,                // of a Surface program: it sets alpha, which a masked material may not (its mask map cuts it)
+    coverage:bool,                // of a Surface program: it sets alpha, which cuts its masked materials in place of their mask map
     standard:bool,                // of a Surface program: it builds on the standard model of its material (mirai_surface_standard), whose maps it reads
     gi:bool,                      // of a Surface program: it may override diffuse albedo, emission or transmission for GI probe hits; false when standard and only altering non-GI outputs
     reads:Program_Reads,          // of a Surface program: what its evaluation reads of its context

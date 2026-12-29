@@ -308,8 +308,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
                 InterlockedAdd(stats[0].raster[0], vertices);
                 InterlockedAdd(stats[0].raster[1], triangles);
 #endif
-                InterlockedAdd(cull_state[CULL_RASTER_COUNTS + bin], triangles);
-                if ((bin & RASTER_BIN_TESTED) != 0u) {
+                InterlockedAdd(cull_state[CULL_RASTER_COUNTS + raster_bin_index(bin)], triangles);
+                if (raster_bin_sorted(bin)) {
                     uint bucket = cull_listed_bucket(raster_entries[record + RASTER_ENTRY_BIN]);
                     InterlockedAdd(depth_buckets[raster_depth_word(bin & RASTER_BIN_TWO_SIDED, bucket)], triangles);
                 }

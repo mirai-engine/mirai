@@ -5,6 +5,13 @@
 #ifndef MIRAI_CULL_BINS_SLANG
 #define MIRAI_CULL_BINS_SLANG
 #define CULL_BINS_GROUP 64u
+// The place a listed bin has among those of the raster (RASTER_BINS): one of
+// a program (raster_bin_programmed) after those of the rows.
+uint raster_bin_of_program(uint slot) { return slot << RASTER_BIN_PROGRAM_SHIFT; }
+bool raster_bin_programmed(uint bin) { return bin >= RASTER_ROW_BINS; }
+uint raster_bin_index(uint bin) { return raster_bin_programmed(bin) ? RASTER_ROW_BINS - 1u + (bin >> RASTER_BIN_PROGRAM_SHIFT) : bin; }
+// Whether the clusters of a listed bin draw nearest first, by depth bucket.
+bool raster_bin_sorted(uint bin) { return (bin & RASTER_BIN_TESTED) != 0u && !raster_bin_programmed(bin); }
 // The word of the buckets of a phase and a tested bin (two-sided or not) a
 // bucket counts its clusters in; past those of both phases, the cursor its
 // clusters take their places with.

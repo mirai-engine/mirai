@@ -436,8 +436,8 @@ optional_layers_stay_off_the_materials_that_do_not_ask_for_them :: proc(t:^testi
 
 // A Surface program has coverage when it sets alpha, whatever it reads it
 // from: not when it keeps the alpha of the default material or of the
-// standard model it builds on. A masked material whose program has it is an
-// error of the material. After coverage, the opaque resolve only samples
+// standard model it builds on. It alone is compiled to cut its masked
+// materials. After coverage, the opaque resolve only samples
 // the maps its program needs.
 @(test)
 surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^testing.T) {
@@ -457,13 +457,14 @@ surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^
         {"Unspecular","s.specular_factor = 0.0;",false},
     }
     for c in cases {
-        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\nnamespace %s {{struct Parameters {{float3 tint;uint map;}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,c.name,c.body))
+        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\n//! use opaque mask\nnamespace %s {{struct Parameters {{float3 tint;uint map;}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,c.name,c.body))
     }
     catalog,problem:=programs_of(&f)
     testing.expect_value(t,problem,"")
     for c in cases {
         program,found:=program_named(catalog,c.name)
         testing.expectf(t,found && program.coverage==c.coverage,"%s: coverage %v",c.name,program.coverage)
+        testing.expectf(t,program.uses==(abi.Program_Uses{.Opaque,.Mask} if c.coverage else abi.Program_Uses{.Opaque}),"%s: only a program that sets alpha cuts a masked material: %v",c.name,program.uses)
         testing.expectf(t,program.standard==(c.name=="Built" || c.name=="Rebuilt"),"%s: only a program that names the standard model of its material builds on it",c.name)
         testing.expectf(t,program_reflectance(c.body)==(c.name=="Specular"),"%s: only a program that names a specular field may reflect other than its base color and metallic give",c.name)
         own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)

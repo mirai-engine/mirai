@@ -11,10 +11,10 @@ import "mirai:std/base"
 
 // A masked material with a Surface program is cut by its mask map: its row
 // takes that texture, or its base color map without one, though the program
-// reads neither. A program that sets alpha on a masked material is an error
-// of that material, which a blended one with it is not.
+// reads neither. One whose program sets alpha is cut by the program, and
+// keeps the texture for rays: it is no error.
 @(test)
-a_masked_material_with_a_program_takes_its_mask_map_and_never_its_alpha :: proc(t:^testing.T) {
+a_masked_material_with_a_program_takes_its_mask_map_whether_or_not_the_program_cuts_it :: proc(t:^testing.T) {
     device:=shared_device.take_or_skip(t,hardware_rt=false)
     if device==nil {return}
     r:=new(render.Renderer);defer free(r)
@@ -35,8 +35,8 @@ a_masked_material_with_a_program_takes_its_mask_map_and_never_its_alpha :: proc(
     for id,i in ([2]base.Asset_Id{mask,color}) {
         testing.expect_value(t,asset.texture_save(fmt.tprintf("%s/%d.tex",root,i),&types,{id=id,width=4,height=4,layers=1,format=.RGBA8,mips=[][]u8{pixels[:]}}),asset.Error.None)
     }
-    Case :: struct {program:string,mode:asset.Alpha_Mode,own:bool,error:bool}
-    cases:=[]Case{{"Shade",.Mask,true,false},{"Shade",.Mask,false,false},{"Holes",.Mask,true,true},{"Holes",.Blend,false,false}}
+    Case :: struct {program:string,mode:asset.Alpha_Mode,own:bool}
+    cases:=[]Case{{"Shade",.Mask,true},{"Shade",.Mask,false},{"Holes",.Mask,true},{"Holes",.Mask,false},{"Holes",.Blend,false}}
     for c,i in cases {
         info:=asset.MATERIAL_DEFAULTS
         info.alpha_mode=c.mode
@@ -55,9 +55,8 @@ a_masked_material_with_a_program_takes_its_mask_map_and_never_its_alpha :: proc(
         desc:=a.material_descs[material.row-1]
         masked_by:=assets_texture_image(&a,mask if c.own else color)
         testing.expectf(t,c.mode!=.Mask || masked_by!=nil && desc.textures[.Mask if c.own else .Base_Color]==masked_by.handle,"%d: its row takes the texture of its mask",i)
-        cut:=false
-        for e in a.errors {cut||=e.id==id && e.problem==.Coverage}
-        testing.expectf(t,cut==c.error,"%d: %s on a %v material is an error: %v",i,c.program,c.mode,cut)
+        testing.expectf(t,desc.program_id==(1 if c.program=="Holes" else 2),"%d: its row takes the program %s",i,c.program)
+        for e in a.errors {testing.expectf(t,e.id!=id,"%d: %s on a %v material is no error: %v",i,c.program,c.mode,e.problem)}
     }
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }

@@ -388,13 +388,15 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 		pass := rhi.Render_Pass_Desc{name = "shadow atlas"}
 		pass.depth = {texture = a.depth, load = .Clear if round == 0 else .Load, store = .Store, clear = 0}
 		rhi.cmd_begin_render_pass(cmd, &pass)
-		for pipeline, i in ([2]Pipeline_Id{.Shadow_Map, .Shadow_Map_Tested}) {
-			rhi.cmd_bind_pipeline(cmd, r.pipelines[pipeline])
+		for i in 0 ..< 2 + s.mask_program_count {
+			bin, pipeline := RASTER_BIN_TWO_SIDED, r.pipelines[.Shadow_Map]
+			if i == 1 {bin, pipeline = RASTER_BIN_TWO_SIDED | RASTER_BIN_TESTED, r.pipelines[.Shadow_Map_Tested]}
+			if i > 1 {bin, pipeline = abi.RASTER_ROW_BINS + i - 2, program_graphics(r, &r.pipelines[.Shadow_Map_Tested], s.mask_programs[i - 2])}
+			rhi.cmd_bind_pipeline(cmd, pipeline)
 			set_params(cmd, &params)
 			rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.shadow_entries)
 			rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.raster_vertices)
 			rhi.cmd_bind_index_buffer(cmd, s.raster_indices)
-			bin := RASTER_BIN_TWO_SIDED | (RASTER_BIN_TESTED if i == 1 else 0)
 			draw := round * RASTER_BINS + u32(bin)
 			offset := u64(offset_of(Gpu_Cull_State, draws)) + u64(draw) * size_of(rhi.Draw_Indexed_Indirect)
 			rhi.cmd_draw_indexed_indirect(cmd, r.shadow_state, offset, 1)

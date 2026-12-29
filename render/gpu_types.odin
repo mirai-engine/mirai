@@ -82,6 +82,7 @@ Gpu_Frame :: struct {
 	light_cells:      [4]u32, // xyz grid dimensions, w shadowed table rows before the weights
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
 	vertex_programs:  [abi.VERTEX_PROGRAM_TABLE][4]u32, // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_table); w 0
+	mask_programs:    [abi.MASK_PROGRAM_SLOTS / 4][4]u32, // the ids of the Surface programs that cut their masked materials in raster bins of their own (mask_programs_update), by slot, then 0
 	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none
 	sun_map_rows:     [abi.SUN_MAP_ROWS][4]u32,
 	media:            Gpu_Media, // the bodies of media of the frame (frame_media), relative to the origin
@@ -579,7 +580,7 @@ Gpu_Cull_State :: struct {
 #assert(offset_of(Gpu_Cull_State, dropped) == abi.CULL_DROPPED * size_of(u32))
 RASTER_BINS :: abi.RASTER_BINS
 RASTER_DEPTH_BUCKETS :: abi.RASTER_DEPTH_BUCKETS
-#assert(abi.RASTER_BINS <= 256 && RASTER_DEPTH_BUCKETS <= 256 && abi.RASTER_SLOT_SHIFT == 16, "the bin, the depth bucket and the slot of a program share the word of an entry (raster_listed_word)")
+#assert(abi.RASTER_ROW_BINS == 1 << abi.RASTER_BIN_PROGRAM_SHIFT && (abi.MASK_PROGRAM_SLOTS + 1) << abi.RASTER_BIN_PROGRAM_SHIFT <= 256 && RASTER_DEPTH_BUCKETS <= 256 && abi.RASTER_SLOT_SHIFT == 16, "the bin, the depth bucket and the slot of a program share the word of an entry (raster_listed_word)")
 #assert(abi.VERTEX_PROGRAM_SLOTS < 1 << (32 - abi.RASTER_SLOT_SHIFT) && abi.VERTEX_PROGRAM_TABLE * 64 == POINTS_PROGRAM_CAPACITY)
 DEPTH_PYRAMID_BATCH :: abi.DEPTH_PYRAMID_BATCH
 RASTER_BIN_TWO_SIDED :: abi.RASTER_BIN_TWO_SIDED

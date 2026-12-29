@@ -50,10 +50,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         uint listed = raster_entries[record + RASTER_ENTRY_BIN];
         uint bin = cull_listed_bin(listed);
         uint first;
-        if ((bin & RASTER_BIN_TESTED) != 0u) {
+        if (raster_bin_sorted(bin)) {
             InterlockedAdd(depth_buckets[RASTER_DEPTH_STARTS + raster_depth_word(bin & RASTER_BIN_TWO_SIDED, cull_listed_bucket(listed))], triangles, first);
         } else {
-            InterlockedAdd(cull_state[CULL_RASTER_CURSORS + bin], triangles, first);
+            InterlockedAdd(cull_state[CULL_RASTER_CURSORS + raster_bin_index(bin)], triangles, first);
         }
         first_triangle = first;
     }

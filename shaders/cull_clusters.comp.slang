@@ -100,16 +100,18 @@ void cluster_visible(uint index, Instance inst, Mesh mesh, uint ordinal, Cluster
         return;
     }
     uint bin = (m.two_sided != 0u ? RASTER_BIN_TWO_SIDED : 0u) | (m.alpha_mode == ALPHA_MASK || instance_fade(index, inst) > 0.0 ? RASTER_BIN_TESTED : 0u);
+    bin |= raster_bin_of_program(mask_program_slot(m.alpha_mode, m.program_id));
     // A program past those the renderer has resolves as its row.
     uint program = m.program_id < params.programs ? m.program_id : 0u;
     uint bucket = 0u;
-    if ((bin & RASTER_BIN_TESTED) != 0u) {
+    if (raster_bin_sorted(bin)) {
         bucket = depth_bucket(low, high);
         InterlockedAdd(depth_buckets[cull_depth_word(phase, bin & RASTER_BIN_TWO_SIDED, bucket)], 1u);
     }
     uint word = visible_program_word(program, m, inst.material_values, given);
     listed[base + slot] = uint4(index, mesh_cluster_word(mesh, ordinal), cull_listed_word(bin, bucket), word);
-    for (uint b = 0u; b < RASTER_BINS; b++) {
+    if (raster_bin_programmed(bin)) InterlockedAdd(cull_state[CULL_BIN_COUNTS + phase * RASTER_BINS + raster_bin_index(bin)], 1u);
+    for (uint b = 0u; b < RASTER_ROW_BINS; b++) {
         uint binned = WaveActiveCountBits(bin == b);
         if (WaveIsFirstLane() && binned != 0u) InterlockedAdd(cull_state[CULL_BIN_COUNTS + phase * RASTER_BINS + b], binned);
     }

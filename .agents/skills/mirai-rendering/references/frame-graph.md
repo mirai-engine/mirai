@@ -14,21 +14,21 @@ omit or interleave stages.
    depth-bucketed nearest-first), records surface program IDs and activates glass dispatches.
 3. **visibility:** Per-round compute (`raster_lists.slang`, up to `RASTER_ROUNDS`;
    `raster_programs.comp` + indirect `raster_vertices__<Program>.comp` for vertex programs) ->
-   indexed indirect `visibility.slang` (tested uses fade + [mask map](materials.md#alpha), no
-   programs). An empty ID belongs to the sky. Normal readers request a packed word with two
-   signed 12-bit octahedral coordinates and a flag byte. Simulation uses the high byte for
-   roughness. A normal-only dispatch runs before lighting only for early readers.
-   Shadow change marks need TAA or a temporal resolve reading the reactive mask.
-   RG16F motion requires TAA, a declared reader or motion inspection.
-   The main depth is reversed D32. Only a simultaneous depth attachment and sample, a temporal
-   sheet or a nested view can require separate storage for opaque depth.
-   Ordinary opaque views bin visible pixels by program. `vis_bin.comp` keeps the bin of each 8x8
-   tile while it counts, so the scatter writes complete tiles without reading a pixel and visits
-   only the mixed ones again (indirect). `vis_shade.comp` reconstructs the triangle, evaluates the
-   material and lights it directly into the scene image. TAA, auto exposure, light lists, glass and
-   GI do not require material attachments. Normal readers after lighting need only the packed
-   normal. All bins apply decals and can write subsurface irradiance, radii and diffuse weights
-   during lighting. Program shaders share the view's lighting constants and pipeline key cache.
+   indexed indirect `vis_raster` (tested uses fade + [mask map](materials.md#alpha); only a
+   masked program that writes alpha has a bin and a fragment stage of its own). An empty ID belongs
+   to the sky. Normal readers request a packed word with two signed 12-bit octahedral coordinates
+   and a flag byte. Simulation uses the high byte for roughness. A normal-only dispatch runs before
+   lighting only for early readers. Shadow change marks need TAA or a temporal resolve reading the
+   reactive mask. RG16F motion requires TAA, a declared reader or motion inspection. The main depth
+   is reversed D32. Only a simultaneous depth attachment and sample, a temporal sheet or a nested
+   view can require separate storage for opaque depth. Ordinary opaque views bin visible pixels by
+   program. `vis_bin.comp` keeps the bin of each 8x8 tile while it counts, so the scatter writes
+   complete tiles without reading a pixel and visits only the mixed ones again (indirect).
+   `vis_shade.comp` reconstructs the triangle, evaluates the material and lights it directly into
+   the scene image. TAA, auto exposure, light lists, glass and GI do not require material
+   attachments. Normal readers after lighting need only the packed normal. All bins apply decals and
+   can write subsurface irradiance, radii and diffuse weights during lighting. Program shaders share
+   the view's lighting constants and pipeline key cache.
 4. **occlusion & extension geometry:** Farthest reversed-Z depth pyramid -> phase 1 retest/raster
    -> rebuild pyramid for consumers (`Stats.cull_dropped` grows lists and caches peaks in
    `Capacity_Marks`). The rounds for what finds no room (`visibility rest`, and those of nested

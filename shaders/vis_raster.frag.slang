@@ -8,7 +8,10 @@
 // before they run.
 // tested: those of a masked material or of an instance that fades, whose
 // pixels its fade and the mask map of its material alone decide; no program
-// runs. The material runs once per pixel later (vis_surface.slang).
+// runs. The material runs once per pixel later (vis_surface.slang). That of
+// a Surface program: of its masked materials, which its alpha cuts
+// (program_mask.slang).
+//! per surface program tested=mask
 //! variant tested MIRAI_VISIBILITY_TESTED=1
 #define MIRAI_VISIBILITY
 #ifdef MIRAI_VISIBILITY_TESTED
@@ -18,7 +21,16 @@
 // The word of each triangle listed (visibility_id).
 [[vk::binding(SLOT_PASS2, 0)]] StructuredBuffer<uint> raster_ids : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 
-#ifdef MIRAI_VISIBILITY_TESTED
+#if defined(MIRAI_VISIBILITY_TESTED) && defined(MIRAI_HAS_SURFACE_PROGRAM)
+#include "program_mask.slang"
+
+[shader("fragment")]
+uint main(Program_Mask_Vertex input, uint primitive : SV_PrimitiveID, bool front : SV_IsFrontFace) : SV_Target0 {
+    if (!program_mask_covers(input, front, frame.texturing.x)) discard;
+    if (input.material.z != 0u && fade_pixel_left(uint2(input.position.xy), float(input.material.z) / 65535.0)) discard;
+    return raster_ids[input.first + primitive];
+}
+#elif defined(MIRAI_VISIBILITY_TESTED)
 struct Stage_Input {
     [[vk::location(0)]] nointerpolation uint in_first : TEXCOORD0;
     [[vk::location(1)]] nointerpolation uint2 in_material : TEXCOORD1;

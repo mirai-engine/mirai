@@ -517,6 +517,10 @@ Scene_State :: struct {
 	water_programs:       [POINTS_PROGRAM_WORDS]u64, // the Surface programs a surface of water has shown: only they have stages of the water (programs_listed)
 	glass_arrived:        bool, // an instance with glass came: the next frame asks ahead for the pipelines of glass left for later (feature_ahead)
 	programmed_rows:      u32, // rows with a Surface program
+	mask_rows:            [POINTS_PROGRAM_CAPACITY]u32, // of program_rows, the masked ones
+	mask_programmed:      u32, // how many mask_rows count
+	mask_programs:        [abi.MASK_PROGRAM_SLOTS]u32, // the programs that cut their masked rows, by the slot of their raster bin (mask_programs_update)
+	mask_program_count:   int,
 	materials_dirty:      bool,                      // the whole table goes to the GPU
 	material_ranges:      [dynamic]Pool_Range,       // else the rows that changed since the last upload
 	material_capacity:    int,
@@ -960,6 +964,9 @@ program_rows_count :: proc(s: ^Scene_State, row: Gpu_Material_Row, added: bool) 
 	if added {s.programmed_rows += 1} else {s.programmed_rows -= 1}
 	if program >= POINTS_PROGRAM_CAPACITY {return}
 	if added {s.program_rows[program] += 1} else {s.program_rows[program] -= 1}
+	if row.alpha_mode == u32(asset.Alpha_Mode.Mask) {
+		if added {s.mask_rows[program] += 1;s.mask_programmed += 1} else {s.mask_rows[program] -= 1;s.mask_programmed -= 1}
+	}
 	if s.program_rows[program] == (1 if added else 0) {
 		if added {s.programs_used += 1} else {s.programs_used -= 1}
 		s.programs_arrived ||= added

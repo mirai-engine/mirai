@@ -10,7 +10,8 @@
 // and, of a level of the sun, covers a square of it a receiver of the view
 // reads and casts into the view) goes to the list the lists
 // of the raster draw into the atlas (raster_lists.slang): in the tested
-// raster bin those of masked materials, which their coverage decides, all of
+// raster bin those of masked materials, which their coverage decides, or in
+// that of the program that decides it (mask_program_slot), all of
 // them two-sided, with the slot of the program whose stage places them
 // (batch_program_slot) where the map shows what it moves. One past the room
 // of the list is left out and counted, and the list grows for the frames
@@ -105,7 +106,12 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     float depth = dot(0.5 * (low + high) - m.origin, m.forward);
     float distance = saturate((depth - m.near) / (m.far - m.near));
     uint bucket = tested ? uint(distance * float(RASTER_DEPTH_BUCKETS - 1u)) : 0u;
-    raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(cull_listed_word(RASTER_BIN_TWO_SIDED | (tested ? RASTER_BIN_TESTED : 0u), bucket), programmed);
+    uint bin = RASTER_BIN_TWO_SIDED;
+    if (tested) {
+        Material row = material_row(entry.material, inst.material_values);
+        bin |= RASTER_BIN_TESTED | raster_bin_of_program(mask_program_slot(row.alpha_mode, row.program_id));
+    }
+    raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(cull_listed_word(bin, bucket), programmed);
     raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_ROUND] = 0u;
     // One chunk and sun level per group.
     uint last = WaveActiveMax(slot);

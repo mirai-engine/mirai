@@ -1963,8 +1963,8 @@ placed :: proc(scale: f32, height: f32) -> Mat4 {
 
 // The mask map of a masked material cuts it for the camera and for rays: the
 // alpha of its base color map, or a mask map of its own, read at the uv set
-// the map names, with or without a program that shades it; the program never
-// decides it.
+// the map names, with or without a program that shades it, while the program
+// sets no alpha.
 @(test)
 material_mask_cuts_holes_for_the_camera_and_for_rays :: proc(t: ^testing.T) {
 	f: Fixture
@@ -2007,7 +2007,7 @@ material_mask_cuts_holes_for_the_camera_and_for_rays :: proc(t: ^testing.T) {
 	side := Camera{position = {0, 3, 6}, forward = {0, -3, -6}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	grid := program_find(r, "Grid", .Surface)
 	if !testing.expect(t, grid != nil, "the tests have the Grid program") {return}
-	// The Grid program gives every point the alpha of the default material: it would cover the hole.
+	// The Grid program sets no alpha: were its map not read, the default material would cover the hole.
 	Mask_Case :: struct {name: string, own, programmed: bool, mesh: Mesh_Handle, uv_set: u32}
 	mask_cases := [?]Mask_Case{{"base color UV0", false, false, quad, 0}, {"base color UV1", false, false, secondary, 1}, {"mask map and program UV0", true, true, quad, 0}, {"mask map and program UV1", true, true, secondary, 1}}
 	for provider in ([]Trace_Mode{.Software, .Hardware}) {
@@ -2096,7 +2096,8 @@ material_mask_cuts_holes_for_the_camera_and_for_rays :: proc(t: ^testing.T) {
 
 // The maps of the shadows draw the clusters of an opaque slot of an instance
 // with a masked one as they draw opaque instances, and those of the masked
-// slot with the coverage of its mask map, whatever program shades it.
+// slot with the coverage of its mask map, also under a program that sets no
+// alpha.
 @(test)
 material_mask_draws_only_masked_clusters_with_their_coverage_into_the_maps :: proc(t: ^testing.T) {
 	f: Fixture
@@ -2105,7 +2106,7 @@ material_mask_draws_only_masked_clusters_with_their_coverage_into_the_maps :: pr
 	r := f.renderer
 	grid := program_find(r, "Grid", .Surface)
 	if !testing.expect(t, grid != nil, "the tests have the Grid program") {return}
-	// A clear mask map: the program, which gives the alpha of the default material, would cover it all.
+	// A clear mask map: were it not read, the opacity of the default material would cover it all.
 	clear_texels: [4 * 4 * 4]u8
 	clear, added := texture_add(r, {pixels = clear_texels[:], width = 4, height = 4, name = "clear"})
 	testing.expect(t, added, r.error)
@@ -2155,6 +2156,74 @@ material_mask_draws_only_masked_clusters_with_their_coverage_into_the_maps :: pr
 		lit := screen_color(t, &f, side, {0.5, 0, 0.8})
 		testing.expectf(t, lit.g > shaded.g + 40, "row %d: the opaque half casts and the masked half covers nothing: %v vs %v", row, lit, shaded)
 	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A program that sets alpha cuts its masked material by it, in the view and
+// in the maps of the shadows alike, in a raster bin of its own: a mask map
+// that covers nothing does not show, and what is opaque or cut by its mask
+// map keeps its bins and its look.
+@(test)
+material_program_alpha_cuts_the_view_and_the_maps_in_a_bin_of_its_own :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, material_settings(), programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cutout := program_find(r, "Cutout", .Surface)
+	if !testing.expect(t, cutout != nil && cutout.coverage && .Mask in cutout.uses, "the tests have the Cutout program, compiled to cut") {return}
+	grid := program_find(r, "Grid", .Surface)
+	if !testing.expect(t, grid != nil && .Mask not_in grid.uses, "a program that sets no alpha has no stage to cut with") {return}
+	clear_texels: [4 * 4 * 4]u8
+	clear, added := texture_add(r, {pixels = clear_texels[:], width = 4, height = 4, name = "clear"})
+	testing.expect(t, added, r.error)
+	black := DEFAULT_MATERIAL
+	black.base_color = 0
+	masked := black
+	masked.alpha_mode = .Mask
+	cut := masked
+	cut.program_id, cut.custom_params, cut.textures[.Mask] = cutout.id, program_defaults(cutout), clear
+	testing.expect(t, program_parameter_set(&cut.custom_params, program_parameter(cutout, "edge"), {0.5, 0, 0, 0}))
+	materials_set(r, {black, cut, masked, DEFAULT_MATERIAL})
+	quad := ground_quad(r)
+	mixed := halves_quad(r, 1, 2)
+	sun := Sun_Desc{direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 1 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	side := Camera{position = {0, 3, 6}, forward = {0, -3, -6}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	above := Camera{position = {0, 4, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	apart := placed(1, 1)
+	apart[0, 3] = -2
+	scene_given(r, {
+		{object_id = 1, mesh = quad, transform = scale_matrix(20), material = 4, tint = {1, 1, 1}},
+		{object_id = 2, mesh = mixed, transform = placed(2, 1), tint = {1, 1, 1}},
+		{object_id = 3, mesh = quad, transform = apart, material = 3, tint = {1, 1, 1}},
+	}, nil, sun, {})
+	dark, lit := f32(40), f32(120)
+	for clip in ([2]bool{false, true}) {
+		above := above
+		// It leaves out what is below the ground alone.
+		if clip {above.clip_plane = {0, 1, 0, 1}}
+		opaque, within := screen_color(t, &f, above, {-0.5, 1, 0}), screen_color(t, &f, above, {0.3, 1, 0})
+		hole, static := screen_color(t, &f, above, {0.8, 1, 0}), screen_color(t, &f, above, {-2, 1, 0})
+		testing.expectf(t, opaque.g < dark && within.g < dark && static.g < dark, "clip %v: the opaque half, what the program keeps and the masked card show: %v %v %v", clip, opaque, within, static)
+		testing.expectf(t, hole.g > lit, "clip %v: the view sees the ground through what the program cuts: %v", clip, hole)
+	}
+	opaque, within := screen_color(t, &f, side, {-0.5, 0, 0.8}), screen_color(t, &f, side, {0.25, 0, 0.8})
+	hole, static := screen_color(t, &f, side, {0.75, 0, 0.8}), screen_color(t, &f, side, {-2, 0, 0.3})
+	testing.expectf(t, hole.g > opaque.g + 40 && hole.g > within.g + 40 && hole.g > static.g + 40, "the hole of the program casts no shadow and the rest does: %v against %v %v %v", hole, opaque, within, static)
+	// Of the last frame: each cluster in the bin of what cuts it.
+	states: [2][1]Gpu_Cull_State
+	for buffer, i in ([2]rhi.Buffer{r.scene.cull_state_buffer, r.shadow_state}) {
+		if !testing.expect(t, rhi.buffer_read_slice(f.device, buffer, 0, states[i][:])) {return}
+	}
+	view, maps := &states[0][0], &states[1][0]
+	want: [RASTER_BINS]u32
+	want[0], want[RASTER_BIN_TESTED], want[abi.RASTER_ROW_BINS] = 2, 1, 1
+	testing.expect_value(t, view.bin_counts[0] + view.bin_counts[1], want)
+	for bin in 0 ..< RASTER_BINS {
+		testing.expectf(t, (view.draws[0][bin].index_count + view.draws[1][bin].index_count > 0) == (want[bin] > 0), "the view draws the bin %d that holds clusters: %v", bin, want)
+		drawn := bin == RASTER_BIN_TWO_SIDED || bin == RASTER_BIN_TWO_SIDED | RASTER_BIN_TESTED || bin == abi.RASTER_ROW_BINS
+		testing.expectf(t, (maps.draws[0][bin].index_count > 0) == drawn, "the maps draw the bin %d of what they hold: %v", bin, maps.draws[0][bin])
+	}
+	testing.expect_value(t, r.program_problem, "")
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

@@ -273,6 +273,28 @@ raster_view_open :: proc "contextless" (r: ^Renderer, seen: ^int, count: int, cu
 	return r.frame < r.scene.raster_view_until
 }
 
+// The Surface programs that cut the masked materials of the scene take a slot
+// each, by their place in the catalog, whose raster bin their stages draw
+// (program_mask.slang), or the stage of the mask map until those are made.
+// Past MASK_PROGRAM_SLOTS the mask map cuts them.
+@(private)
+mask_programs_update :: proc(r: ^Renderer) -> (table: [abi.MASK_PROGRAM_SLOTS / 4][4]u32) {
+	s := &r.scene
+	s.mask_program_count = 0
+	if s.mask_programmed == 0 {return}
+	for program in renderer_programs(r) {
+		if program.domain != .Surface || !program.coverage || program.id >= POINTS_PROGRAM_CAPACITY || s.mask_rows[program.id] == 0 {continue}
+		at := s.mask_program_count
+		if at == len(s.mask_programs) {
+			set_error(r, "more than %d Surface programs set the alpha of masked materials: the mask maps of the materials of %s cut them instead. Share one program among materials and vary its Parameters", len(s.mask_programs), program.name)
+			break
+		}
+		s.mask_programs[at], table[at / 4][at % 4] = program.id, program.id
+		s.mask_program_count += 1
+	}
+	return
+}
+
 // The raster of the visibility target of a round into depth, a draw of each
 // raster bin, indexed by the triangles the round listed of its clusters
 // (raster_round_record); a view with a clip plane draws nothing behind it.
@@ -292,8 +314,12 @@ visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_tar
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.raster_ids)
 		rhi.cmd_bind_index_buffer(cmd, s.raster_indices)
 		first := Pipeline_Id.Visibility_Clip if clip && r.pipelines[.Visibility_Clip] != 0 else .Visibility
-		for bin in 0 ..< RASTER_BINS {
-			rhi.cmd_bind_pipeline(cmd, r.pipelines[Pipeline_Id(int(first) + bin)])
+		for bin in 0 ..< abi.RASTER_ROW_BINS + s.mask_program_count {
+			pipeline := r.pipelines[Pipeline_Id(int(first) + min(bin, RASTER_BIN_TESTED | RASTER_BIN_TWO_SIDED))]
+			if bin >= abi.RASTER_ROW_BINS {
+				pipeline = program_graphics(r, &r.pipelines[Pipeline_Id(int(first) + (RASTER_BIN_TESTED | RASTER_BIN_TWO_SIDED))], s.mask_programs[bin - abi.RASTER_ROW_BINS])
+			}
+			rhi.cmd_bind_pipeline(cmd, pipeline)
 			rhi.cmd_draw_indexed_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, draws)) + u64(int(round) * RASTER_BINS + bin) * size_of(rhi.Draw_Indexed_Indirect), 1)
 		}
 	}
@@ -1242,6 +1268,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if t.rest != 0 {f.flags |= FRAME_FLAG_SWAY}
 	// The function vertex of each program of the batches drawn moves them once its stages are made.
 	f.vertex_programs = batch_programs_ready(r)
+	f.mask_programs = mask_programs_update(r)
 	if p.use_probes {ddgi_frame_constants(r, &f)}
 	frame_occluders(&f, &r.frame_occluders)
 	p.constants = rhi.frame_alloc(d, u64(r.frame_layout.size), 256)

@@ -57,9 +57,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID
     uint phase = params.phase;
     uint base = phase == 0u ? 0u : min(cull_state[CULL_LISTED], params.capacity);
     uint count = min(cull_state[CULL_LISTED + phase], params.capacity - base);
-    uint offsets[RASTER_BINS];
+    uint offsets[RASTER_ROW_BINS];
     uint running = base;
-    for (uint bin = 0u; bin < RASTER_BINS; bin++) {
+    for (uint bin = 0u; bin < RASTER_ROW_BINS; bin++) {
         offsets[bin] = running;
         running += cull_state[CULL_BIN_COUNTS + phase * RASTER_BINS + bin];
     }
@@ -92,7 +92,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID
     uint4 entry = valid ? listed[base + i] : uint4(0u);
     uint bin = cull_listed_bin(entry.z);
     uint place = 0u;
-    if (valid && (bin & RASTER_BIN_TESTED) != 0u) {
+    if (valid && raster_bin_programmed(bin)) {
+        uint at = raster_bin_index(bin), taken;
+        for (uint before = RASTER_ROW_BINS; before < at; before++) running += cull_state[CULL_BIN_COUNTS + phase * RASTER_BINS + before];
+        InterlockedAdd(cull_state[CULL_BIN_CURSORS + phase * RASTER_BINS + at], 1u, taken);
+        place = running + taken;
+    } else if (valid && (bin & RASTER_BIN_TESTED) != 0u) {
         uint two_sided = bin & RASTER_BIN_TWO_SIDED, bucket = cull_listed_bucket(entry.z);
         uint taken;
         InterlockedAdd(depth_buckets[CULL_DEPTH_COUNTS + cull_depth_word(phase, two_sided, bucket)], 1u, taken);

@@ -47,6 +47,12 @@ float4 shadow_map_clip(Shadow_Map m, float3 local) {
     return float4(shadow_map_unit(m, local), min((m.far - local.z) / (m.far - m.near), 1.0), 1.0);
 }
 
+// The point of the world a clip position of the map is of, before the near plane flattens it.
+float3 shadow_map_world(Shadow_Map m, float3 clip) {
+    float2 at = 0.5 * (clip.xy * (m.span.zw - m.span.xy) + m.span.xy + m.span.zw);
+    return m.origin + at.x * m.right + at.y * m.up + (m.far - clip.z * (m.far - m.near)) * m.forward;
+}
+
 float shadow_map_distance(Shadow_Map m, float depth) { return m.far - depth * (m.far - m.near); }
 float shadow_map_texel(Shadow_Map m) { return (m.span.z - m.span.x) / float(m.rect.z); }
 

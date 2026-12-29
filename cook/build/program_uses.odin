@@ -14,7 +14,8 @@ import "mirai:std/base"
 // What the assets of a project draw its Surface programs as, which the
 // generation compiles their stages for (shaders.Options.uses): a material
 // that names a program draws it by its alpha mode and transmission (Opaque
-// for opaque and masked, Blend for blended, Glass for transmissive), and one an overlay of another material names
+// for opaque and masked, Mask for masked, which the generation leaves out of
+// a program that sets no alpha, Blend for blended, Glass for transmissive), and one an overlay of another material names
 // as an overlay; an entity of a scene or a prefab draws so the materials it
 // gives overlays and those whose alpha its values change. An asset of a kind whose plugin declares program_uses
 // (project.Asset_Kind) draws so the programs of the materials it depends on,
@@ -211,11 +212,13 @@ Uses_Values :: struct {
 
 // What a material is drawn as by its values: a decal is a decal; one the
 // renderer draws as glass (abi.material_features: transmissive, opaque or
-// blended, and blended) is glass; an additive one is a blend.
+// blended, and blended) is glass; an additive one is a blend; a masked one is
+// an opaque one its program may cut.
 @(private="file")
 drawn_as :: proc(info:asset.Material_Info) -> abi.Program_Uses {
     if info.alpha_mode==.Decal {return {.Decal}}
     if .Glass in abi.material_features(info) {return {.Glass}}
+    if info.alpha_mode==.Mask {return {.Opaque,.Mask}}
     return {.Blend} if asset.alpha_blended(info.alpha_mode) else {.Opaque}
 }
 

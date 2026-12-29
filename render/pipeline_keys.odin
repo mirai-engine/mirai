@@ -277,6 +277,7 @@ pipeline_keys_listed :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynam
 		entry^ = {target = target, program = key.program, code = code}
 		if item.graphics {
 			graphics.fragment, graphics.name = code, code.name
+			graphics.vertex = program_vertex(r, graphics.vertex)
 		} else {
 			compute.shader, compute.name = code, code.name
 		}

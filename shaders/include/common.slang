@@ -167,6 +167,7 @@ struct Frame_Data {
     uint4 light_cells;       // xyz grid dimensions, w number of cells with a shadow table
     uint4 dynamic_lights;    // the lights an extension writes on the GPU (render.frame_dynamic_lights): x the index of their header in lights, 0: none; y the most of them; z the index of the first; w 0 (dynamic_light_count of lighting.slang)
     uint4 vertex_programs[VERTEX_PROGRAM_TABLE]; // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_slot of scene.slang); w 0
+    uint4 mask_programs[MASK_PROGRAM_SLOTS / 4]; // the ids of the Surface programs that cut their masked materials in raster bins of their own (mask_program_slot of scene.slang), by slot, then 0
     uint4 sun_maps;          // x the levels of the sun the view drew this frame, the finest first (sun_shadow_seen of shadow_maps.slang), 0: none
     uint4 sun_map_rows[SUN_MAP_ROWS];
     Media_Frame media;       // the bodies of media of the frame (render.frame_media), relative to the origin

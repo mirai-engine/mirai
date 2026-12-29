@@ -88,9 +88,9 @@ description: Lighting, reflections, glass, water shading, materials, shadows, GI
   `origin.slang` and project via `view_clip`. `render_sync` pushes only changed rows (unchanged
   frames touch zero rows); announce world/scene swaps with `scene_world`.
 - **Opaque visibility and forward shading:** Compute shades visible triangles directly. Masked
-  coverage uses mask maps. Decals modify surfaces before lighting. Opaque extension geometry
-  writes HDR and depth once in Lit, with motion and normals for declared consumers. Prepare
-  layers via `shading_layers`.
+  coverage uses mask maps, or the alpha of the material's program in the view and sun maps. Decals
+  modify surfaces before lighting. Opaque extension geometry writes HDR and depth once in Lit, with
+  motion and normals for declared consumers. Prepare layers via `shading_layers`.
 - **Lights, shadows & glass:** Direct light cost scales with samples, never light count. The shadow
   atlas holds sun levels only (redrawn every frame, only casters over squares this frame's
   receivers read; camera depth marks receivers, never occludes casters); local lights trace rays.

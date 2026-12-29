@@ -132,7 +132,7 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     testing.expect_value(t,problem,"")
     testing.expect_value(t,features,abi.Render_Features{.Glass,.Decals})
     testing.expect(t,!layered,"no material draws layers")
-    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Cube",{.Opaque,.Particle_Sprite,.Mesh}},{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Glass}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Shard",{.Opaque,.Particle_Sprite,.Mesh}},{"Stone",{.Opaque,.Glass}},{"Tile",{.Opaque,.Glass}},{"Vein",{.Opaque,.Particle_Sprite,.Mesh}}}
+    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Cube",{.Opaque,.Particle_Sprite,.Mesh}},{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Glass}},{"Moss",{.Opaque,.Overlay,.Mask}},{"Rune",{.Opaque,.Overlay}},{"Shard",{.Opaque,.Particle_Sprite,.Mesh}},{"Stone",{.Opaque,.Glass}},{"Tile",{.Opaque,.Glass}},{"Vein",{.Opaque,.Particle_Sprite,.Mesh}}}
     testing.expect_value(t,len(uses),len(want))
     for each,i in want {
         if i>=len(uses) {break}

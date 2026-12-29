@@ -70,6 +70,21 @@ Program_Graphics :: struct {
 	code:     ^rhi.Shader_Code, // the program fragment or specialized compute stage
 }
 
+// The vertex stage the stage of a program draws with, for that of the stage
+// itself: one that cuts its masked materials reads more of a vertex
+// (program_mask.slang) than a mask map does.
+@(private)
+program_vertex :: proc(r: ^Renderer, vertex: ^rhi.Shader_Code) -> ^rhi.Shader_Code {
+	for pair in ([3][2]Shader_Id{
+		{.Vis_Raster_Tested_Vert, .Vis_Raster_Programmed_Vert},
+		{.Vis_Raster_Tested_Clip_Vert, .Vis_Raster_Programmed_Clip_Vert},
+		{.Vis_Raster_Shadow_Tested_Vert, .Vis_Raster_Shadow_Programmed_Vert},
+	}) {
+		if vertex == &r.shader_codes[pair[0]] {return &r.shader_codes[pair[1]]}
+	}
+	return vertex
+}
+
 // The entry of a stage and a program in the open table, or the free one
 // where it goes; nil when the table is full.
 @(private)
@@ -101,6 +116,7 @@ program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now 
 		if desc, ok := pipeline_desc_of(r, target); ok && desc.fragment != nil {
 			if entry.code = program_stage(r, desc.fragment, program); entry.code != nil {
 				desc.fragment, desc.name = entry.code, entry.code.name
+				desc.vertex = program_vertex(r, desc.vertex)
 				if !pipeline_make(r, &entry.pipeline, graphics = desc, now = now, early = early, spare = spare) {entry^ = {}}
 			}
 		}
@@ -142,6 +158,8 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			// Not those that count the cost of what a frame draws, which a request asks for.
 			// Dark glass peels serve non-emissive rows alone; any Surface program widens meta (glass_emits).
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
+			// The bin of a program that cuts its masks draws both faces.
+			if item.id == .Visibility_Tested || item.id == .Visibility_Tested_Clip {continue}
 			if item.id == .Glass_Layer_Dark || item.id == .Glass_Layer_Layers_Dark {continue}
 			if water_program_stage(item.id) && !program_bit_has(&r.scene.water_programs, program.id) {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
@@ -151,6 +169,7 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			entry^ = {target = item.target, program = program.id, code = code}
 			desc := item.desc
 			desc.fragment, desc.name = code, code.name
+			desc.vertex = program_vertex(r, desc.vertex)
 			if _, error := append(builds, Pipeline_Build{target = &entry.pipeline, graphics = desc, cost = pipeline_cost(desc, {})}); error != nil {
 				entry^ = {}
 				return false

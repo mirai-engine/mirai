@@ -23,8 +23,8 @@ groupshared uint thread_sums[CULL_BINS_GROUP];
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 lane : SV_GroupThreadID) {
     uint running = 0u;
-    uint starts[RASTER_BINS];
-    for (uint bin = 0u; bin < RASTER_BINS; bin++) {
+    uint starts[RASTER_ROW_BINS];
+    for (uint bin = 0u; bin < RASTER_ROW_BINS; bin++) {
         starts[bin] = running;
         running += cull_state[CULL_RASTER_COUNTS + bin];
     }
@@ -48,14 +48,16 @@ void main(uint3 lane : SV_GroupThreadID) {
         start += counts[k];
     }
     if (t != 0u) return;
+    running = 0u;
     for (uint bin = 0u; bin < RASTER_BINS; bin++) {
         uint triangles = cull_state[CULL_RASTER_COUNTS + bin];
-        cull_state[CULL_RASTER_CURSORS + bin] = starts[bin];
+        cull_state[CULL_RASTER_CURSORS + bin] = running;
         uint draw = CULL_DRAWS + (params.round * RASTER_BINS + bin) * CULL_DRAW_WORDS;
         cull_state[draw] = triangles * 3u;
         cull_state[draw + 1u] = 1u;
-        cull_state[draw + 2u] = starts[bin] * 3u;
+        cull_state[draw + 2u] = running * 3u;
         cull_state[draw + 3u] = 0u;
-        cull_state[draw + 4u] = starts[bin];
+        cull_state[draw + 4u] = running;
+        running += triangles;
     }
 }

@@ -181,10 +181,15 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 ## Alpha
 
 - **Mask (`mask`):** Coverage is `opacity * mask_map.a` (or `base_color.a`) vs `alpha_cutoff`,
-  discarded everywhere (visibility, shadows, outlines, rays). Programs cannot control mask coverage
-  (writing alpha raises `Coverage` error; no visibility/shadow/ray traversal runs a program for
-  coverage). Only `Gpu_Instance.tested` slots pay for mask reads; native BLAS isolates tested
-  slots.
+  discarded everywhere (visibility, shadows, outlines, rays). A program that writes `s.alpha`
+  (`Program.coverage`) replaces it in the view and the sun maps: its clusters take a raster bin of
+  their own (`mask_program_slot`, up to `MASK_PROGRAM_SLOTS` programs in a scene; past them the mask
+  map cuts), drawn by `vis_raster__<Program>_tested` and `shadow_map__<Program>_tested`
+  (`program_mask.slang`). Those give it place, eye, uvs, vertex color, object and the interpolated
+  normal, without the normal map or the mesh tangent. Rays, probes and selection outlines never run
+  it: they cut by the mask map (or opacity alone), so give such a material a mask map that
+  approximates its program where that shows. Only `Gpu_Instance.tested` slots pay for mask reads;
+  native BLAS isolates tested slots.
 - **Blend (`blend`):** Drawn in the [glass](#glass) layers like glass without transmission
   (`translucent_in_layers`): the program evaluates the material into a layer and the shared
   `glass_light.comp` lights it (sun per pixel, local lights and probes at one point of each 2x2)
