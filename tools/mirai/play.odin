@@ -187,7 +187,7 @@ play_audit_run :: proc(port:int,options:Play_Audit_Options,folder:string,timeout
     if !read {return 2}
     preset,_:=api.json_string(api.json_member(graphics,"preset"))
     if preset!="" {fmt.printfln("preset: %s",preset)}
-    if options.preset!="" && preset!=options.preset {
+    if options.preset!="" && !graphics_preset_is(preset,options.preset) {
         fmt.eprintfln("mirai play audit: requested %s but the game ended the audit at %s",options.preset,preset)
         errors+=1
     }

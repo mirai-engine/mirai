@@ -59,6 +59,13 @@ graphics_preset_valid :: proc(preset:string) -> bool {
     return preset=="Low" || preset=="Medium" || preset=="High" || preset=="Ultra"
 }
 
+// Whether label, a preset as the editor reports it, is of that preset: an explicit
+// resolution follows its name, as in "Medium (Native)" (graphics_quality_label).
+graphics_preset_is :: proc(label,preset:string) -> bool {
+    name,_,_:=strings.partition(label," (")
+    return strings.equal_fold(name,preset)
+}
+
 Capture_Request :: struct {
     path,of:string,
     width,height,frames:int,

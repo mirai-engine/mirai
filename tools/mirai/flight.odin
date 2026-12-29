@@ -477,7 +477,7 @@ flight_chunk :: proc(e:^Flight_Editor,run:^Flight_Run,events:[]Flight_Event) -> 
     conditions:struct {device,preset:string,render:[2]int}
     if serial.text_decode(string(summary.conditions),&conditions,skip_unknown=true)!="" ||
        conditions.device=="" || conditions.render!=run.size ||
-       run.preset!="" && !strings.equal_fold(run.preset,conditions.preset) {
+       run.preset!="" && !graphics_preset_is(conditions.preset,run.preset) {
         run.stopped=fmt.aprintf("requested %s %v, measured %s %v on %s",run.preset,run.size,conditions.preset,conditions.render,conditions.device)
         e.code=1
         return false
