@@ -444,7 +444,7 @@ Resident_Owner :: struct {
     changed:[dynamic]u32, // nodes it began or stopped showing since it last published
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
     kept:[dynamic]u32,
-    sides:[SIDES]Owner_Side, // the terrains beside it (adjacency.odin)
+    sides:[dynamic]Owner_Side, // the terrains beside it, by side and offset (adjacency.odin)
     place:Owner_Place, // what they were found from
     entry_at,source_at:u32, // where its source was last among those of the data and of the resident (owner_entry, owner_source)
     material:base.Asset_Id,          // its chunks without holes show, piece_material
@@ -1006,7 +1006,7 @@ resident_pieces_free :: proc(resident:^Terrain_Resident) {
 }
 @(private)
 resident_owner_free :: proc(owner:^Resident_Owner) {
-    slots_free(&owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept)
+    slots_free(&owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept);delete(owner.sides)
 }
 @(private)
 resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source) {

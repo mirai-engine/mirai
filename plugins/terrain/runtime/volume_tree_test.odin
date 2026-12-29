@@ -34,7 +34,7 @@ tree_world :: proc(t:^testing.T,w:^Tree_World,samples:[3]int,cells:int) -> bool 
     grid_settle(&s.field,{},samples-1,s.allocator)
     if !testing.expect(t,data_chunks_allocate(&entry,context.allocator) && coarse_ready(s)) {return false}
     append(&w.data.entries,entry)
-    append(&w.resident.owners,Resident_Owner{source=entry.id,quad=entry.quad,sides={0..<SIDES=OWNER_SIDE_NONE}})
+    append(&w.resident.owners,Resident_Owner{source=entry.id,quad=entry.quad})
     append(&w.resident.sources,Resident_Source{id=entry.id,quad=entry.quad,deep=make([]bool,entry.quad.first[1])})
     held:=&w.resident.sources[0].chunks
     testing.expect(t,slots_init(held,quad_total(&entry.quad),context.allocator))

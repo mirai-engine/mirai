@@ -88,8 +88,8 @@ bench_digs_beside_a_volume :: proc(t:^testing.T) {
             core.add(&w.worlds,e,core.World_Transform{transform={position={f32(k*(N-1)),0,0},rotation=1,scale=1}})
         }
         test_world_settle(&w.w)
-        owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil)
-        testing.expect(t,resident.owners[0].sides[1].owner==1)
+        owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil,nil)
+        testing.expect(t,owner_side(&resident.owners[0],1).owner==1)
         mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
         q:=quad_of(&w.data.entries[0].source)
         total:=quad_total(&q)
@@ -117,7 +117,8 @@ bench_digs_beside_a_volume :: proc(t:^testing.T) {
                     if now[0]!=keys[i][0] {
                         solid+=1
                         start=time.tick_now()
-                        bench_tile(t,&w.data.entries[0].source,&q,i,&mesh,{edges=owner_edges(&resident,&w.data,&resident.owners[0])},0)
+                        edges:[PIECE_EDGES_MAX]Edge_Read
+                        bench_tile(t,&w.data.entries[0].source,&q,i,&mesh,piece_join(&resident,&w.data,&resident.owners[0],&q,i,&edges),0)
                         rebuilt+=time.tick_since(start)
                         free_all(context.temp_allocator)
                     }
@@ -128,7 +129,8 @@ bench_digs_beside_a_volume :: proc(t:^testing.T) {
         }
         digest:u64
         for i in 0..<total {
-            digest=bench_tile(t,&w.data.entries[0].source,&q,i,&mesh,{edges=owner_edges(&resident,&w.data,&resident.owners[0])},digest)
+            edges:[PIECE_EDGES_MAX]Edge_Read
+            digest=bench_tile(t,&w.data.entries[0].source,&q,i,&mesh,piece_join(&resident,&w.data,&resident.owners[0],&q,i,&edges),digest)
             free_all(context.temp_allocator)
         }
         fmt.printfln("BENCH digs beside: digest %x",digest)
@@ -166,10 +168,10 @@ bench_adjacency_of_many_terrains :: proc(t:^testing.T) {
             for round in 0..<ROUNDS {
                 core.edit(&w.worlds,owners[0]).transform.position.y=f32(round%2)
                 start:=time.tick_now()
-                owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil)
+                owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil,nil)
                 moved[round]=time.duration_milliseconds(time.tick_since(start))
                 start=time.tick_now()
-                owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil)
+                owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil,nil)
                 still[round]=time.duration_milliseconds(time.tick_since(start))
                 start=time.tick_now()
                 for &owner,k in resident.owners {
@@ -184,7 +186,7 @@ bench_adjacency_of_many_terrains :: proc(t:^testing.T) {
             digest:u64
             for &owner in resident.owners {for &beside in owner.sides {
                 digest=base.hash_mix(digest,u64(beside.owner+1)<<8|u64(beside.owns))
-                if beside.owner>=0 {digest=base.hash64(mem.ptr_to_bytes(&beside.offset),digest)}
+                digest=base.hash64(mem.ptr_to_bytes(&beside.offset),digest)
             }}
             slice.sort(moved[:]);slice.sort(still[:]);slice.sort(keyed[:])
             fmt.printfln("BENCH adjacency of %d %v | one moved %.3f ms, none moved %.3f ms, keys of every chunk %.3f ms (%v) | digest %x",side*side,kind,moved[ROUNDS/2],still[ROUNDS/2],keyed[ROUNDS/2],key!=1,digest)

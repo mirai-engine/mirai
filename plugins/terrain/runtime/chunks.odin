@@ -164,12 +164,11 @@ node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Borde
         low,high:=quad_region(s,q,index)
         depth,_:=quad_coord(q,index)
         holes:=!grid_none(&s.holes) || len(join.cuts)>0
-        edges:=join.edges
         if tiles!=0 && depth!=1 {return false}
         spacing:=1<<uint(depth)
         if preview && tiles==0 {spacing=max(spacing,min(1<<uint(q.depth),COARSE))}
         if !piece_build(s,{low=low,high=high,level=lod.level,coarse=true,tiles=tiles,
-                           border=border,holes=holes,cuts=join.cuts,spacing=spacing,edges=&edges},mesh) {return false}
+                           border=border,holes=holes,cuts=join.cuts,spacing=spacing,edges=join.edges},mesh) {return false}
     case .Volume:
         if !coarse_ready(s) || !node_volume_surface(s,q,index,mesh,join) || !volume_palette(s,mesh,coarse=true) {return false}
     }
@@ -194,8 +193,8 @@ node_volume_surface :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Ch
         high:=linalg.min(low+TILE,to)
         lod:=geom.Iso_Lod{level=level,edges=level}
         for axis in 0..<3 {
-            shared_low:=low[axis]==from[axis] && (low[axis]>0 || join.edges[axis_side(axis,false)].s!=nil)
-            shared_high:=high[axis]==to[axis] && (region_high[axis]<int(s.samples[axis])-1 || join.edges[axis_side(axis,true)].s!=nil)
+            shared_low:=low[axis]==from[axis] && (low[axis]>0 || axis_side(axis,false) in join.open)
+            shared_high:=high[axis]==to[axis] && (region_high[axis]<int(s.samples[axis])-1 || axis_side(axis,true) in join.open)
             lod.faces[axis*2],lod.faces[axis*2+1]=shared_low?0:level,shared_high?0:level
         }
         grid:geom.Scalar_Grid
@@ -372,24 +371,21 @@ chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_L
     if !valid {return false}
     // Every sample: what is far shows through the nodes above, at the levels the renderer makes of them.
     if s.kind==.Volume {
-        edges:=join.edges
-        return source_region_held(s,low,high) && chunk_volume_surface(s,low,high,mesh,join,beside) && volume_palette(s,mesh,&edges)
+        return source_region_held(s,low,high) && chunk_volume_surface(s,low,high,mesh,join,beside) && volume_palette(s,mesh,join.edges)
     }
     m:=&mesh.geometry
     columns,rows:=high.x-low.x+1,high.z-low.z+1
     mesh.grid=true
     if lod!={} {
         piece_border_of_lod(lod,&mesh.border)
-        edges:=join.edges
-        if !piece_build(s,{low=low.xz,high=high.xz,level=lod.level,border=&mesh.border,holes=!grid_none(&s.holes) || len(join.cuts)>0,cuts=join.cuts,edges=&edges},mesh) {return false}
+        if !piece_build(s,{low=low.xz,high=high.xz,level=lod.level,border=&mesh.border,holes=!grid_none(&s.holes) || len(join.cuts)>0,cuts=join.cuts,edges=join.edges},mesh) {return false}
     } else {
         count:=columns*rows
-        edges:=join.edges
-        if !surface_maps_build(s,low.xz,high.xz,1,false,join.cuts,&mesh.maps,&edges) {return false}
+        if !surface_maps_build(s,low.xz,high.xz,1,false,join.cuts,&mesh.maps,join.edges) {return false}
         if resize(&m.positions,count)!=nil || resize(&m.normals,count)!=nil || resize(&m.uvs,count)!=nil || resize(&mesh.uv1s,count)!=nil || resize(&mesh.locked,count)!=nil || resize(&m.indices,(columns-1)*(rows-1)*6)!=nil {return false}
         for row in 0..<rows {for column in 0..<columns {
             at:=row*columns+column
-            m.positions[at],m.normals[at]=heightfield_vertex(s,low.x+column,low.z+row,1,&edges)
+            m.positions[at],m.normals[at]=heightfield_vertex(s,low.x+column,low.z+row,1,join.edges)
             m.uvs[at],mesh.uv1s[at]={f32(column)/f32(columns),f32(row)/f32(rows)},{}
             mesh.locked[at]=row==0 || column==0 || row==rows-1 || column==columns-1
         }}
@@ -417,15 +413,14 @@ chunk_ground_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,join:=Chunk_J
     columns,rows:=high.x-low.x+1,high.z-low.z+1
     mesh.grid=true
     if resize(&mesh.heights,columns*rows)!=nil {return false}
-    edges:=join.edges
-    for row in 0..<rows {for column in 0..<columns {mesh.heights[row*columns+column]=edge_height(s,&edges,low.x+column,low.z+row)}}
+    for row in 0..<rows {for column in 0..<columns {mesh.heights[row*columns+column]=edge_height(s,join.edges,low.x+column,low.z+row)}}
     if !grid_none(&s.holes) || len(join.cuts)>0 {
         if resize(&mesh.holes,(columns-1)*(rows-1))!=nil {return false}
         for row in 0..<rows-1 {for column in 0..<columns-1 {mesh.holes[row*(columns-1)+column]=u8(cell_hole(s,join.cuts,low.x+column,low.z+row))}}
     }
     mesh.columns,mesh.rows=columns,rows
     mesh.cell={s.cell,1,s.cell}
-    if !chunk_cell_materials(s,low.xz,columns,rows,mesh) || !chunk_heightfield_borders(s,low,high,mesh,join.cuts,&edges) {return false}
+    if !chunk_cell_materials(s,low.xz,columns,rows,mesh) || !chunk_heightfield_borders(s,low,high,mesh,join.cuts,join.edges) {return false}
     mesh.origin=chunk_origin(s,coord)
     return true
 }
@@ -474,7 +469,7 @@ chunk_cell_materials :: proc(s:^Source,low:[2]int,columns,rows:int,mesh:^Chunk_M
 // from the samples step away in the whole source, the slope the triangles of
 // that step span.
 @(private)
-heightfield_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]Edge_Read=nil) -> (position,normal:[3]f32) {
+heightfield_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:[]Edge_Read=nil) -> (position,normal:[3]f32) {
     position=source_point(s,{x,0,z})
     position.y=edge_height(s,edges,x,z)
     return position,heightfield_normal(s,x,z,step,edges)
@@ -483,7 +478,7 @@ heightfield_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]E
 // The weights of the layers a Heightfield sample shows: those painted, under
 // the automatic layers.
 @(private)
-heightfield_weights :: proc "contextless" (s:^Source,x,z:int,height:f32,edges:^[SIDES]Edge_Read=nil) -> Layer_Mix {
+heightfield_weights :: proc "contextless" (s:^Source,x,z:int,height:f32,edges:[]Edge_Read=nil) -> Layer_Mix {
     painted:=grid_get(&s.weights,x,z)
     // On an edge another terrain owns, what it painted there.
     if other,p,owned:=edge_owner(s,edges,{x,0,z});owned {painted=grid_get(&other.weights,p.x,p.z)}
@@ -494,7 +489,7 @@ heightfield_weights :: proc "contextless" (s:^Source,x,z:int,height:f32,edges:^[
 // sample in from it: on the triangle of the collider it falls in, with the
 // normals of its corners blended as its place is.
 @(private)
-detail_vertex :: proc "contextless" (s:^Source,at,step:[2]int,detail:u8,edges:^[SIDES]Edge_Read=nil) -> (position,normal:[3]f32) {
+detail_vertex :: proc "contextless" (s:^Source,at,step:[2]int,detail:u8,edges:[]Edge_Read=nil) -> (position,normal:[3]f32) {
     nx,nz:=int(s.samples.x),int(s.samples.z)
     f:=[2]f32{f32(step.x),f32(step.y)}/f32(int(1)<<detail)
     corners:=[4][2]int{at,{min(at.x+1,nx-1),at.y},{at.x,min(at.y+1,nz-1)},{min(at.x+1,nx-1),min(at.y+1,nz-1)}}
@@ -537,7 +532,7 @@ piece_tangents :: proc "contextless" (normals:[][3]f32,out:[][4]f32) {
 
 // The normal of a Heightfield at a sample, from the samples step away on each
 // side (fewer at the borders of the source).
-heightfield_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]Edge_Read=nil) -> [3]f32 {
+heightfield_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:[]Edge_Read=nil) -> [3]f32 {
     nx,nz:=int(s.samples.x),int(s.samples.z)
     x0,x1,z0,z1:=max(x-step,0),min(x+step,nx-1),max(z-step,0),min(z+step,nz-1)
     // Across a side with a terrain beside it, its samples.
@@ -568,8 +563,8 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
     first,last:[3]int
     grid^={cell=f32(step)}
     for axis in 0..<3 {
-        before:=join.edges[axis_side(axis,false)].s!=nil?VOLUME_HALO:0
-        after:=join.edges[axis_side(axis,true)].s!=nil?VOLUME_HALO:0
+        before:=axis_side(axis,false) in join.open?VOLUME_HALO:0
+        after:=axis_side(axis,true) in join.open?VOLUME_HALO:0
         first[axis],last[axis]=max(low[axis]-halo,-before),min(high[axis]+halo,count[axis]-1+after)
         shift[axis]=before
         grid.samples[axis],grid.origin[axis]=before+count[axis]+after,-f32(before*step)
@@ -578,11 +573,10 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
     from,to:=linalg.max(first,0),linalg.min(last,count-1)
     if grid_region_absent(field,from,to) {return}
     closed:=join.ground==nil
-    edges:=join.edges
     sign:=volume_region_sign(field,from,to,closed)
     surface=sign==0
-    for &e,side in edges {
-        a,b:=edge_region(s,&e,side,from,to,coarse) or_continue
+    for &e in join.edges {
+        a,b:=edge_region(s,&e,from,to,coarse) or_continue
         surface||=volume_region_sign(volume_field(e.s,coarse),a,b,true)!=sign
     }
     // The ground the band of a joined Volume reads may cross it anywhere.
@@ -604,8 +598,8 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
             if q:=linalg.clamp(p,from,to);q!=p {grid.values[at(p,first,extent)]=grid.values[at(q,first,extent)]}
         }}}
     }
-    for &e,side in edges {
-        a,b:=edge_region(s,&e,side,from,to,coarse) or_continue
+    for &e in join.edges {
+        a,b:=edge_region(s,&e,from,to,coarse) or_continue
         offset,beside:=edge_offset(&e,coarse),volume_field(e.s,coarse)
         a,b=linalg.max(a,first-offset),linalg.min(b,last-offset)
         if a.x>b.x || a.y>b.y || a.z>b.z || grid_region_absent(beside,a,b) {continue}
@@ -613,10 +607,10 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
     }
     // Around a corner several Volumes share the points of their sides, each with
     // distances past the band of its samples found from its own: within it they are one.
-    if coarse {for &e,side in edges {
+    if coarse {for side in join.open {
         axis:=side_axis(side)
         face:=side&1==0?0:count[axis]-1
-        if e.s==nil || from[axis]>face || to[axis]<face {continue}
+        if from[axis]>face || to[axis]<face {continue}
         a,b:=first,last
         a[axis],b[axis]=face,face
         band:=field_limit(s.info)
@@ -629,16 +623,24 @@ chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid
         axis:=side_axis(side)
         face:=side&1==0?0:count[axis]-1
         if from[axis]>face || to[axis]<face {continue}
-        open_low,open_high:=edge_cover(s,&edges[side],side,coarse)
-        open_low[axis],open_high[axis]=face,face
+        u,v:=side_along(side)
         a,b:=from,to
         a[axis],b[axis]=face,face
-        for z in a.z..=b.z {for y in a.y..=b.y {for x in a.x..=b.x {
-            p:=[3]int{x,y,z}
-            if edges[side].s!=nil && linalg.clamp(p,open_low,open_high)==p {continue}
-            value:=&grid.values[at(p,first,extent)]
-            value^=max(value^,s.cell)
-        }}}
+        // By rectangles of the side what is around does not change over.
+        for p:=a;p[v]<=b[v]; {
+            covered:bool
+            last:[3]int
+            for p[u]=a[u];p[u]<=b[u];p[u]=last[u]+1 {
+                covered,last=edges_cover(count,join.edges,p,coarse)
+                last=linalg.min(last,b)
+                if covered {continue}
+                for z in p.z..=last.z {for y in p.y..=last.y {for x in p.x..=last.x {
+                    value:=&grid.values[at({x,y,z},first,extent)]
+                    value^=max(value^,s.cell)
+                }}}
+            }
+            p[v]=last[v]+1
+        }
     }}
     if banded {join_blend(s,join,grid.values,first,extent,coarse)}
     return shift,true,true
@@ -673,12 +675,12 @@ volume_read :: proc "contextless" (g:^Grid($T),low,high:[3]int,values:[]T,extent
 }
 
 @(private)
-chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cuts:[]Join_Cut=nil,edges:^[SIDES]Edge_Read=nil) -> bool {
+chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cuts:[]Join_Cut=nil,edges:[]Edge_Read=nil) -> bool {
     rows,columns:=mesh.rows-1,mesh.columns-1
     if resize(&mesh.disabled_borders,2*(rows+columns))!=nil {return false}
     for &mask in mesh.disabled_borders {mask=0}
     origin:=source_origin(s)
-    source_point :: proc "contextless" (s:^Source,edges:^[SIDES]Edge_Read,origin:[3]f32,p:[3]int) -> [3]f32 {
+    source_point :: proc "contextless" (s:^Source,edges:[]Edge_Read,origin:[3]f32,p:[3]int) -> [3]f32 {
         return origin+[3]f32{f32(p.x)*s.cell,edge_height(s,edges,p.x,p.z),f32(p.z)*s.cell}
     }
     for side in 0..<4 {
@@ -686,7 +688,7 @@ chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cut
         maximum:=side&1!=0
         cut:=maximum?high[axis]:low[axis]
         // The edge of the source stays a border, but where a terrain is beside it.
-        if (cut==0 || cut==int(s.samples[axis])-1) && (edges==nil || edges[side].s==nil) {continue}
+        if (cut==0 || cut==int(s.samples[axis])-1) && edge_side(edges,side)==nil {continue}
         count:=axis==0?rows:columns
         offset:=side<2?side*rows:2*rows+(side-2)*columns
         for i in 0..<count {
@@ -704,7 +706,7 @@ chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cut
             }
             // Next to a hole the edge is a border; across a side, the hole or the end of the terrain there.
             if beyond:=edge_beyond(s,across.x,across.y);beyond>=0 {
-                e:=edges[beyond]
+                e:=edge_side(edges,beyond)
                 at:=across-e.offset.xz
                 if at.x<0 || at.y<0 || at.x>=int(e.s.samples.x)-1 || at.y>=int(e.s.samples.z)-1 || source_hole(e.s,at.x,at.y) {continue}
             } else if cell_hole(s,cuts,across.x,across.y) {continue}

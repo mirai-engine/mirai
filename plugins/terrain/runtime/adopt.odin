@@ -208,6 +208,8 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         owner:=from
         e2,e3,e4:runtime.Allocator_Error
         owner.nodes={}
+        // Found again, by the order of these owners.
+        owner.sides=make([dynamic]Owner_Side,lists)
         owner.changed,e2=make([dynamic]u32,0,len(from.visit),lists)
         owner.visit,e3=make([dynamic]u32,len(from.visit),lists)
         owner.kept,e4=make([dynamic]u32,0,len(from.kept),lists)
@@ -218,8 +220,6 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         adopted:=&resident.owners[len(resident.owners)-1]
         copy(adopted.visit[:],from.visit[:])
         adopted.full=true
-        // The sides are found again, by the order of these owners.
-        for &side in adopted.sides {side=OWNER_SIDE_NONE}
     }
     resident.pass,resident.lod_pass,resident.group=donor.pass,donor.lod_pass,donor.group
     resident.marks=donor.marks+1

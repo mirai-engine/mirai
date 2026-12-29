@@ -62,7 +62,7 @@ normal_bytes :: #force_inline proc "contextless" (n:[3]f32) -> [4]u8 {
 // spacing of them. A chunk (coarse false) reads its samples; a node, the
 // coarse grid, as its vertices do.
 @(private)
-surface_maps_build :: proc(s:^Source,low,high:[2]int,spacing:int,coarse:bool,cuts:[]Join_Cut,m:^Surface_Maps,edges:^[SIDES]Edge_Read=nil,tiles:u64=0) -> bool {
+surface_maps_build :: proc(s:^Source,low,high:[2]int,spacing:int,coarse:bool,cuts:[]Join_Cut,m:^Surface_Maps,edges:[]Edge_Read=nil,tiles:u64=0) -> bool {
     surface_maps_clear(m)
     size:=[2]int{(high.x-low.x+spacing-1)/spacing+1,(high.y-low.y+spacing-1)/spacing+1}
     count:=size.x*size.y
@@ -155,16 +155,13 @@ piece_triangle_holes :: proc(s:^Source,p:Piece,mesh:^Chunk_Mesh,low,high:[2]int)
 // Volume beside it owns, what that one painted there. coarse: of a node, the
 // weights of the coarse grid.
 @(private)
-volume_palette :: proc(s:^Source,mesh:^Chunk_Mesh,edges:^[SIDES]Edge_Read=nil,coarse:=false) -> bool {
+volume_palette :: proc(s:^Source,mesh:^Chunk_Mesh,edges:[]Edge_Read=nil,coarse:=false) -> bool {
     m:=&mesh.geometry
     if resize(&m.uvs,len(m.positions))!=nil || resize(&mesh.uv1s,len(m.positions))!=nil {return false}
-    // Most pieces have no Volume beside them: their samples look for none.
-    beside:^[SIDES]Edge_Read
-    if edges!=nil {for e in edges {if e.s!=nil {beside=edges}}}
     mixes:=make([]Layer_Mix,len(m.positions),context.temp_allocator)
     total:Layer_Mix
     for position,i in m.positions {
-        mixes[i]=layers_vertex(s,coarse?coarse_volume_weights(s,position):source_weights_at(s,position,beside),i<len(m.normals)?m.normals[i]:{0,1,0},position.y)
+        mixes[i]=layers_vertex(s,coarse?coarse_volume_weights(s,position):source_weights_at(s,position,edges),i<len(m.normals)?m.normals[i]:{0,1,0},position.y)
         total+=mixes[i]
     }
     palette:[4]int

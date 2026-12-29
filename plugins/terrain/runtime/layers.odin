@@ -261,7 +261,7 @@ weights_init :: proc(s:^Source) -> bool {return grid_init(&s.weights,weights_siz
 // The painted weights at a local point: trilinear between the samples of a
 // Volume, bilinear over x and z otherwise. edges: with those of the terrains
 // that own its sides.
-source_weights_at :: proc "contextless" (s:^Source,p:[3]f32,edges:^[SIDES]Edge_Read=nil) -> (w:Layer_Mix) {
+source_weights_at :: proc "contextless" (s:^Source,p:[3]f32,edges:[]Edge_Read=nil) -> (w:Layer_Mix) {
     g:=&s.weights
     at:=(p-source_origin(s))/s.cell
     first:[3]int

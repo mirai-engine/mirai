@@ -180,4 +180,7 @@ keeps its far nodes without collision: of a Volume, its root, built from memory 
 
 - No overhangs in a Heightfield: join a Volume.
 - Heightfields side by side with the same grid join by themselves; rotated ones do not.
+- Volumes with the same grid, turn and scale join by themselves too, on each side with as many as
+  touch it, when they stand a whole number of chunks along it from each other. Otherwise both stay
+  closed there and `terrain.side_shifted` says so.
 - Limits are in `source.odin` (`SAMPLES_MAX`, `CHUNKS_MAX`).

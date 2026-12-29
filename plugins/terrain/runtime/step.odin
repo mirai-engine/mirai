@@ -303,7 +303,7 @@ levels_follow :: proc "contextless" (resident:^Terrain_Resident,kind:Source_Kind
 // Whether a piece of another terrain is built from the pages of Heightfield id: one beside it, or one it joins.
 @(private)
 pages_shared :: proc "contextless" (resident:^Terrain_Resident,id:base.Asset_Id) -> bool {
-    for &owner in resident.owners {for side in owner.sides {if side.owner>=0 && side.source==id {return true}}}
+    for &owner in resident.owners {for side in owner.sides {if side.side<SIDES && side.source==id {return true}}}
     for &source in resident.sources {if source.join.ground==id {return true}}
     return false
 }
@@ -376,7 +376,7 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
         if !field && owner!=nil && len(source.staged)>0 {
             waiting=volume_waits(resident,data,owner)
             // An edit over a side writes both Volumes.
-            for side in owner.sides {if side.owner>=0 && side.owner<len(resident.owners) {waiting||=volume_waits(resident,data,&resident.owners[side.owner])}}
+            for side in owner.sides {if side.side<SIDES && side.owner<len(resident.owners) {waiting||=volume_waits(resident,data,&resident.owners[side.owner])}}
         }
         for index in source.staged {
             i:=int(index)
@@ -459,14 +459,14 @@ group_gather :: proc(resident:^Terrain_Resident,data:^Terrain_Data,first:Draw_Me
             if x<0 || x>=counts.x || z<0 || z>=counts.y {
                 if !edited {continue}
                 side_index:=x<0?0:x>=counts.x?1:z<0?2:3
-                side:=m.owner.sides[side_index]
-                if side.owner<0 || side.owner>=len(resident.owners) {continue}
+                side:=owner_side(m.owner,side_index)
+                if side==nil || side.owner>=len(resident.owners) {continue}
                 next.owner=&resident.owners[side.owner]
                 if next.owner.source!=side.source {continue}
                 next.source=resident_source_find(resident,side.source,next.owner.entity)
                 next.entry=data_find(data,side.source)
                 if next.source==nil || next.entry==nil || next.source.chunks.count!=len(next.entry.dirty) || next.owner.nodes.count!=next.source.chunks.count {continue}
-                p-=side_origin(side,side_index,counts,next.source.quad.counts[0])
+                p-=side_origin(side^,counts,next.source.quad.counts[0])
             }
             neighbor:=&next.source.quad
             beside:=chunk_index(&next.entry.source,{i32(p.x),i32(y),i32(p.y)})
@@ -973,9 +973,14 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
             if s.kind==.Volume && !empty && !(room && free[int(covers)] && builds[int(covers)]) {keep=true;waiting.slots+=1;break build}
             asked=room && s.kind==.Heightfield
             border:^Piece_Border
-            edges:[SIDES]Edge_Read
+            edges:[PIECE_EDGES_MAX]Edge_Read
+            beside:=0
+            open:Side_Set
             owner:=resident_owner_find(resident,source.owner,source.id)
-            if owner!=nil && (s.kind==.Heightfield || chunk.wanted.join!=0) {edges=owner_edges(resident,data,owner)}
+            if owner!=nil && (s.kind==.Heightfield || chunk.wanted.join!=0) {
+                edges,beside=owner_edges_for(resident,data,owner,quad_region3(s,q,i))
+                open=owner_open(owner)
+            }
             if s.kind==.Volume {
                 if empty {
                     if chunk.mesh!={} && chunk.visible && chunk.revision!=data_version(entry,i) {
@@ -1038,7 +1043,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
                     break build
                 }
             }
-            if !work_build(data,slot,entry,source.owner,i,chunk.wanted,covers,urgent,phase,host.assets_limits(resident.assets),border,&source.join,edges,waited) {
+            if !work_build(data,slot,entry,source.owner,i,chunk.wanted,covers,urgent,phase,host.assets_limits(resident.assets),border,&source.join,edges[:beside],open,waited) {
                 name:[base.ASSET_ID_TEXT]u8
                 core.report(problems,source.owner,"terrain.memory","out of memory for what a piece of terrain source %s is built from; it is built in a later frame: free memory, or make the source smaller",host.assets_name(resident.assets,entry.id,&name))
                 keep=true
@@ -1564,7 +1569,7 @@ terrain_update :: proc(
             }
         } else {data_pending_spread(data,resident)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
-        owners_sides(resident,data,terrains,worlds,ids)
+        owners_sides(resident,data,terrains,worlds,ids,problems)
         if !time.playing {
             resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,problems,changed,focus)
             resident_cut(resident,data)
@@ -1684,8 +1689,7 @@ resident_owner :: proc(resident:^Terrain_Resident,e:core.Entity,entry:^Data_Sour
     allocator:=resident.assets.allocator
     count:=quad_total(&entry.quad)
     owner:=Resident_Owner{entity=e,source=entry.id,quad=entry.quad,kind=entry.source.kind,full=true}
-    for &side in owner.sides {side=OWNER_SIDE_NONE}
-    owner.changed=make([dynamic]u32,allocator)
+    owner.changed,owner.sides=make([dynamic]u32,allocator),make([dynamic]Owner_Side,allocator)
     owner.visit,owner.kept=make([dynamic]u32,allocator),make([dynamic]u32,allocator)
     reserved:=reserve(&resident.places,len(resident.owners)+1)==nil
     if !slots_init(&owner.nodes,count,allocator) || !reserved || append(&resident.owners,owner)!=1 {

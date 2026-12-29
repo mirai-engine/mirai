@@ -779,7 +779,8 @@ pieces_that_wait_for_pages_that_do_not_fit_cost_nothing_while_nothing_changes ::
 // leaves none.
 @(test)
 jobs_that_can_wait_find_room_while_half_of_the_slots_are_free :: proc(t:^testing.T) {
-    slots:[4]Work_Slot
+    slots:=new([4]Work_Slot)
+    defer free(slots)
     held:[4]^Work_Slot
     for &slot,i in held {slot=&slots[i]}
     data:=Terrain_Data{work=held[:]}

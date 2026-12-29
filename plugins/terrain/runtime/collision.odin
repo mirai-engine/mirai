@@ -489,24 +489,22 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
     s:=&entry.source
     slot:=ground_slot(data)
     if slot==nil && !now {return nil}
-    edges:=owner_edges(resident,data,owner)
     low,high,valid:=chunk_region(s,chunk_coord(s,i))
     if !valid {return nil}
+    edges,beside:=owner_edges_for(resident,data,owner,low,high)
     // A collider reads the layer rules and its borders, never a visual LOD's normals.
     halo:=max(1,LAYER_RULE_SAMPLES)
-    regions:[1+len(edges)]Ground_Region
+    regions:[1+PIECE_READS_MAX]Ground_Region
     regions[0]={entry,{max(low.x-halo,0),0,max(low.z-halo,0)},{min(high.x+halo,int(s.samples.x)-1),0,min(high.z+halo,int(s.samples.z)-1)}}
     count:=1
-    for edge,k in edges {
-        if edge.s==nil {continue}
-        side:=k%2==0?low:high
-        if !edge_on(s,k,side) {continue}
+    for edge in edges[:beside] {
+        if !edge_on(s,int(edge.side),edge.side%2==0?low:high) {continue}
         // edge_read checks the whole cell at the sample. On the far side that includes
         // the previous sample, and on the near side the one after it.
         first,last:=low.xz-edge.offset.xz,high.xz-edge.offset.xz
         end:=[2]int{int(edge.s.samples.x)-1,int(edge.s.samples.z)-1}
         if last.x<0 || last.y<0 || first.x>end.x || first.y>end.y {continue}
-        other:=data_find(data,owner.sides[k].source)
+        other:=data_find(data,edge.id)
         regions[count]={other,{max(first.x-1,0),0,max(first.y-1,0)},{min(last.x+2,end.x),0,min(last.y+2,end.y)}}
         // They go once what is built from them is.
         if other!=nil {pages_let_go(other,regions[count].low,regions[count].high)}
@@ -529,7 +527,7 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         }
     }
     if slot==nil {return nil}
-    work_ground(data,slot,entry,source.owner,i,slot_at(&source.grounds,i).wanted,phase,&source.join,edges)
+    work_ground(data,slot,entry,source.owner,i,slot_at(&source.grounds,i).wanted,phase,&source.join,edges[:beside])
     slot.asked=resident.pass
     return slot
 }
@@ -929,9 +927,10 @@ volume_start :: proc(data:^Terrain_Data,resident:^Terrain_Resident,at:^Ground_At
     if slot==nil {
         if room {slot=ground_slot(data)}
         if slot==nil {return}
-        edges:[SIDES]Edge_Read
-        if ground.wanted!=0 {edges=owner_edges(resident,data,at.owner)}
-        if !work_volume(data,slot,at.entry,at.owner.entity,i,ground.wanted,phase,&at.source.join,edges,volume_ground_region(&at.entry.source,&at.owner.quad,i),due) {return nil,false}
+        edges:[PIECE_EDGES_MAX]Edge_Read
+        count:=0
+        if ground.wanted!=0 {edges,count=owner_edges_for(resident,data,at.owner,quad_region3(&at.entry.source,&at.owner.quad,i))}
+        if !work_volume(data,slot,at.entry,at.owner.entity,i,ground.wanted,phase,&at.source.join,edges[:count],owner_open(at.owner),volume_ground_region(&at.entry.source,&at.owner.quad,i),due) {return nil,false}
         started=true
     }
     slot.asked=resident.pass

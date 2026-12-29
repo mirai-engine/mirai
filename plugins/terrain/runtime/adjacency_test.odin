@@ -38,8 +38,8 @@ chunks_on_a_shared_edge_read_the_terrain_beside_them :: proc(t:^testing.T) {
     a,b:Source;defer source_destroy(&a);defer source_destroy(&b)
     edge_sources(t,&a,&b)
     n:=int(a.samples.x)-1
-    into_a:=Chunk_Join{edges={1={s=&b,offset={n,0,0}}}}
-    into_b:=Chunk_Join{edges={0={s=&a,offset={-n,0,0},owns=true}}}
+    into_a:=Chunk_Join{edges={{s=&b,side=1,offset={n,0,0}}}}
+    into_b:=Chunk_Join{edges={{s=&a,side=0,offset={-n,0,0},owns=true}}}
     ma,mb:Chunk_Mesh
     chunk_mesh_init(&ma);defer chunk_mesh_destroy(&ma)
     chunk_mesh_init(&mb);defer chunk_mesh_destroy(&mb)
@@ -73,9 +73,9 @@ chunks_on_a_shared_edge_read_the_terrain_beside_them :: proc(t:^testing.T) {
     for i in 0..<rows {if ga.disabled_borders[rows+i]!=0 {disabled+=1}}
     testing.expect_value(t,disabled,rows)
     // The normal of the edge is that of the slope, not one of a side alone.
-    testing.expect(t,ma.maps.normal[16]==normal_bytes(heightfield_normal(&a,n,0,1,&into_a.edges)))
+    testing.expect(t,ma.maps.normal[16]==normal_bytes(heightfield_normal(&a,n,0,1,into_a.edges)))
     alone:=heightfield_normal(&a,n,8,1)
-    across:=heightfield_normal(&a,n,8,1,&into_a.edges)
+    across:=heightfield_normal(&a,n,8,1,into_a.edges)
     testing.expect(t,abs(across.x+f32(0.128)/math.sqrt(f32(1+0.128*0.128)))<0.01 && linalg.length(alone-across)>1e-4)
 }
 
@@ -120,8 +120,9 @@ heightfields_edge_to_edge_meet_and_a_brush_over_their_edge_writes_both :: proc(t
     if !testing.expect_value(t,len(resident.owners),2) {return}
     oa,ob:=&resident.owners[0],&resident.owners[1]
     if oa.entity!=owners[0] {oa,ob=ob,oa}
-    testing.expect(t,oa.sides[1].owner>=0 && ob.sides[0].owner>=0,"each finds the other beside it")
-    testing.expect(t,!oa.sides[1].owns && ob.sides[0].owns,"the edge is of the terrain of the lower Id")
+    past_a,past_b:=owner_side(oa,1),owner_side(ob,0)
+    if !testing.expect(t,past_a!=nil && past_b!=nil,"each finds the other beside it") {return}
+    testing.expect(t,!past_a.owns && past_b.owns,"the edge is of the terrain of the lower Id")
     // The segments of the shared line, from each side.
     sa,sb:=resident_source_find(&resident,oa.source,oa.entity),resident_source_find(&resident,ob.source,ob.entity)
     ba,bb:=resident_border(&resident,resident_owner_find(&resident,sa.owner,sa.id),sa),resident_border(&resident,resident_owner_find(&resident,sb.owner,sb.id),sb)
@@ -176,30 +177,31 @@ volumes_meet_over_their_six_sides :: proc(t:^testing.T) {
         name:string,
         at:[3]f32,          // where the first sample of the second is, in samples of the first
         chunks:[3]int,      // of the second: the first has 3, 2 and 4
-        side:int,           // -1: they do not meet
+        side:int,           // that it touches; SIDES: an edge or a corner alone; -1: none
         turn:quaternion128, // of the second alone; 0: none
         scale:f32,          // of the second alone, 0: that of the first
         cell:f32,           // of the second, 0: that of the first
         cells:int,          // of a chunk of the second, 0: those of the first
+        meets:bool,
     }
     for c in ([]Case{
-        {"-X",{-16,0,0},{2,2,4},0,0,0,0,0},{"+X",{24,0,0},{2,2,4},1,0,0,0,0},
-        {"-Z",{0,0,-8},{3,2,1},2,0,0,0,0},{"+Z",{0,0,32},{3,2,1},3,0,0,0,0},
-        {"-Y",{0,-24,0},{3,3,4},4,0,0,0,0},{"+Y",{0,16,0},{3,3,4},5,0,0,0,0},
-        {"shifted by whole chunks along both ways of a side",{24,-8,16},{1,2,4},1,0,0,0,0},
-        {"a hair off a sample",{24.0004,0,0},{2,2,4},1,0,0,0,0},
-        {"apart",{25,0,0},{2,2,4},-1,0,0,0,0},
-        {"one in the other",{23,0,0},{2,2,4},-1,0,0,0,0},
-        {"an edge alone",{24,16,0},{2,2,4},-1,0,0,0,0},
-        {"a corner alone",{24,16,32},{2,2,4},-1,0,0,0,0},
-        {"shifted by a part of a chunk",{24,4,0},{2,2,4},-1,0,0,0,0},
-        {"past the end of the side",{24,16,8},{2,2,4},-1,0,0,0,0},
-        {"off the lattice",{24,0,0.3},{2,2,4},-1,0,0,0,0},
-        {"off the lattice up",{24,0.3,0},{2,2,4},-1,0,0,0,0},
-        {"turned",{24,0,0},{2,2,4},-1,turned,0,0,0},
-        {"of another scale",{24,0,0},{2,2,4},-1,0,1.5,0,0},
-        {"of another cell",{24,0,0},{2,2,4},-1,0,0,0.25,0},
-        {"of other chunks",{24,0,0},{2,2,4},-1,0,0,0,16},
+        {"-X",{-16,0,0},{2,2,4},0,0,0,0,0,true},{"+X",{24,0,0},{2,2,4},1,0,0,0,0,true},
+        {"-Z",{0,0,-8},{3,2,1},2,0,0,0,0,true},{"+Z",{0,0,32},{3,2,1},3,0,0,0,0,true},
+        {"-Y",{0,-24,0},{3,3,4},4,0,0,0,0,true},{"+Y",{0,16,0},{3,3,4},5,0,0,0,0,true},
+        {"shifted by whole chunks along both ways of a side",{24,-8,16},{1,2,4},1,0,0,0,0,true},
+        {"a hair off a sample",{24.0004,0,0},{2,2,4},1,0,0,0,0,true},
+        {"apart",{25,0,0},{2,2,4},-1,0,0,0,0,false},
+        {"one in the other",{23,0,0},{2,2,4},-1,0,0,0,0,false},
+        {"an edge alone",{24,16,0},{2,2,4},6,0,0,0,0,false},
+        {"a corner alone",{24,16,32},{2,2,4},6,0,0,0,0,false},
+        {"shifted by a part of a chunk",{24,4,0},{2,2,4},1,0,0,0,0,false},
+        {"past the end of the side",{24,16,8},{2,2,4},6,0,0,0,0,false},
+        {"off the lattice",{24,0,0.3},{2,2,4},-1,0,0,0,0,false},
+        {"off the lattice up",{24,0.3,0},{2,2,4},-1,0,0,0,0,false},
+        {"turned",{24,0,0},{2,2,4},-1,turned,0,0,0,false},
+        {"of another scale",{24,0,0},{2,2,4},-1,0,1.5,0,0,false},
+        {"of another cell",{24,0,0},{2,2,4},-1,0,0,0.25,0,false},
+        {"of other chunks",{24,0,0},{2,2,4},-1,0,0,0,16,false},
     }) {
         // Turned and scaled as one, which keeps them side by side.
         place:=mm.Transform{position={40,-7,12},rotation=turned,scale=2}
@@ -209,8 +211,8 @@ volumes_meet_over_their_six_sides :: proc(t:^testing.T) {
         if c.turn!=0 {beside.rotation=place.rotation*c.turn}
         if c.scale>0 {beside.scale=c.scale}
         side,offset,_,meets:=side_of(&a,place,&b,beside)
-        if !testing.expectf(t,meets==(c.side>=0),"%s: meets %v",c.name,meets) || !meets {continue}
-        testing.expectf(t,side==c.side && offset=={int(math.round(c.at.x)),int(math.round(c.at.y)),int(math.round(c.at.z))},"%s: side %d at %v",c.name,side,offset)
+        if !testing.expectf(t,meets==c.meets && side==c.side,"%s: meets %v by side %d",c.name,meets,side) || !meets {continue}
+        testing.expectf(t,offset=={int(math.round(c.at.x)),int(math.round(c.at.y)),int(math.round(c.at.z))},"%s: side %d at %v",c.name,side,offset)
         // Seen from the other it is the side across, at the way back.
         back,way,_,met:=side_of(&b,beside,&a,place)
         testing.expectf(t,met && back==c.side~1 && way==-offset,"%s: back by side %d at %v",c.name,back,way)
@@ -232,6 +234,14 @@ box_info :: proc(chunks:[3]int,cell:f32,cells:int) -> (s:Source) {
 cave_field :: proc(p:[3]int,wide:=f32(1)) -> f32 {
     x,y,z:=f32(p.x)/wide*0.61+0.3,f32(p.y)/wide*0.57+0.2,f32(p.z)/wide*0.53+0.7
     return clamp((3*(math.sin(x)*math.cos(y)+math.sin(y)*math.cos(z)+math.sin(z)*math.cos(x))+0.4)*wide,-4,4)
+}
+
+// What piece i of an owner is built with, its reads in edges.
+@(private)
+piece_join :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,q:^Quad,i:int,edges:^[PIECE_EDGES_MAX]Edge_Read) -> Chunk_Join {
+    count:int
+    edges^,count=owner_edges_for(resident,data,owner,quad_region3(&owner_entry(data,owner).source,q,i))
+    return {edges=edges[:count],open=owner_open(owner)}
 }
 
 // Whether a place on a side of a box is within some cells of its end along the side.
@@ -262,9 +272,15 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
         {"four around an edge",{{{0,0,0},{1,2,1}},{{8,0,0},{2,2,1}},{{0,0,8},{1,2,2}},{{8,0,8},{2,2,2}}},8,0},
         {"three around an edge",{{{0,0,0},{2,2,2}},{{16,0,0},{2,2,2}},{{0,16,0},{2,2,2}}},4,0},
         {"eight around a corner",{{{0,0,0},{1,1,1}},{{8,0,0},{1,1,1}},{{0,8,0},{1,1,1}},{{8,8,0},{1,1,1}},{{0,0,8},{1,1,1}},{{8,0,8},{1,1,1}},{{0,8,8},{1,1,1}},{{8,8,8},{1,1,1}}},24,0},
-        // One side goes on in one other: the lowest. The one above it stays closed.
-        {"two against one side",{{{0,0,0},{1,2,1}},{{8,8,0},{1,1,1}},{{8,0,0},{1,1,1}}},4,0},
+        {"two against one side",{{{0,0,0},{1,2,1}},{{8,8,0},{1,1,1}},{{8,0,0},{1,1,1}}},6,0},
+        {"a long one beside two",{{{0,0,0},{2,2,4}},{{16,0,0},{2,2,2}},{{16,0,16},{2,2,2}}},6,0},
+        {"a long one of the highest Id beside two",{{{16,0,16},{2,2,2}},{{16,0,0},{2,2,2}},{{0,0,0},{2,2,4}}},6,0},
+        {"two beside a long one that end apart",{{{0,0,0},{2,3,4}},{{16,0,0},{2,2,2}},{{16,8,16},{1,2,3}}},6,0},
+        {"two apart beside a long one",{{{0,0,0},{2,2,5}},{{16,0,0},{2,2,2}},{{16,0,24},{2,2,2}}},4,0},
+        {"four on one side",{{{0,0,0},{1,2,2}},{{8,0,0},{1,1,1}},{{8,8,0},{1,1,1}},{{8,0,8},{1,1,1}},{{8,8,8},{1,1,1}}},16,0},
+        {"three of four on one side",{{{0,0,0},{1,2,2}},{{8,0,0},{1,1,1}},{{8,8,0},{1,1,1}},{{8,0,8},{1,1,1}}},10,0},
         {"large ones along x",{{{0,0,0},{8,8,8}},{{64,0,0},{8,8,8}}},2,7},
+        {"a large long one beside two",{{{0,0,0},{4,8,12}},{{32,0,0},{4,8,6}},{{32,0,48},{4,8,6}}},6,7},
         {"large ones around an edge",{{{0,0,0},{4,8,8}},{{32,0,0},{4,8,8}},{{0,0,64},{4,8,8}},{{32,0,64},{4,8,8}}},8,7},
     }) {
         w:Terrain_Test_World
@@ -281,7 +297,7 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
                 p:=[3]int{x,y,z}
                 value:=cave_field(p+box.at,max(c.wide,1))
                 // What a side holds that another owns is not read.
-                if len(c.boxes)==2 && k==1 {for side in 0..<SIDES {if edge_on(s,side,p) {value=clamp(value*0.3-0.5,-4,4)}}}
+                if len(c.boxes)<=3 && k>0 {for side in 0..<SIDES {if edge_on(s,side,p) {value=clamp(value*0.3-0.5,-4,4)}}}
                 testing.expect(t,source_set(s,p,value))
             }}}
             e:=core.create(&w.entities)
@@ -296,9 +312,9 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
             core.add(&w.worlds,e,core.World_Transform{transform={position=[3]f32{f32(box.at.x),f32(box.at.y),f32(box.at.z)}-source_origin(s),rotation=1,scale=1}})
         }
         test_world_settle(&w.w)
-        owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil)
+        owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil,nil)
         shared:=0
-        for owner in resident.owners {for side in owner.sides {if side.owner>=0 {shared+=1}}}
+        for owner in resident.owners {for side in owner.sides {if side.side<SIDES {shared+=1}}}
         testing.expectf(t,shared==c.sides,"%s: %d sides go on, not %d",c.name,shared,c.sides)
         // As chunks, as nodes, and every other box as nodes.
         for shown in 0..<3 {
@@ -313,10 +329,11 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
             for &owner,k in resident.owners {
                 s:=&w.data.entries[k].source
                 q:=quad_of(s)
-                join:=Chunk_Join{edges=owner_edges(&resident,&w.data,&owner)}
                 nodes:=shown==1 || shown==2 && k%2==1
                 from,to:=nodes?q.first[q.depth]:0,nodes?quad_total(&q):q.first[1]
                 for i in from..<to {
+                    edges:[PIECE_EDGES_MAX]Edge_Read
+                    join:=piece_join(&resident,&w.data,&owner,&q,i,&edges)
                     built:=nodes?node_build(s,&q,i,{},nil,&mesh,join):chunk_build(s,chunk_coord(s,i),&mesh,{},join,volume_beside(&resident,&w.data,&owner,linalg.to_int(chunk_coord(s,i))))
                     if !testing.expectf(t,built && len(mesh.locked)==len(mesh.geometry.positions),"%s: box %d, piece %d",c.name,k,i) {return}
                     first:=u32(len(whole.positions))
@@ -324,9 +341,9 @@ volumes_side_by_side_close_as_one_surface :: proc(t:^testing.T) {
                     for p,v in mesh.geometry.positions {
                         place,normal:=p+at,mesh.geometry.normals[v]
                         append(&whole.positions,place)
-                        for side,which in owner.sides {
+                        for which in owner_open(&owner) {
                             axis:=side_axis(which)
-                            if side.owner<0 || place[axis]!=f32(c.boxes[k].at[axis]+(which&1==0?0:c.boxes[k].chunks[axis]*BOX_CELLS)) {continue}
+                            if place[axis]!=f32(c.boxes[k].at[axis]+(which&1==0?0:c.boxes[k].chunks[axis]*BOX_CELLS)) {continue}
                             testing.expectf(t,mesh.locked[v],"%s: the vertex at %v of a side is locked",c.name,place)
                             for seen in seams {
                                 if seen.box==k || linalg.length(seen.place-place)>SAME {continue}
@@ -530,23 +547,27 @@ sides_world :: proc(t:^testing.T,w:^Terrain_Test_World,resident:^Terrain_Residen
 
 // The sides of every owner by looking at every pair in order: what owners_sides finds.
 @(private="file")
-sides_by_pairs :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,out:[][SIDES]Owner_Side) {
-    for &sides in out {for &side in sides {side=OWNER_SIDE_NONE}}
+sides_by_pairs :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,out:[][]Owner_Side) {
     place :: proc(w:^Terrain_Test_World,e:core.Entity) -> mm.Transform {world,_:=core.get(core.read(&w.worlds),e);return world.transform}
-    for a,i in resident.owners {for b,j in resident.owners {
-        if i==j {continue}
-        sa:=&data_find(&w.data,a.source).source
-        side,d,dy,meets:=side_of(sa,place(w,a.entity),&data_find(&w.data,b.source).source,place(w,b.entity))
-        if !meets {continue}
-        held:=&out[i][side]
-        before:=d.x!=held.offset.x?d.x<held.offset.x:d.y!=held.offset.y?d.y<held.offset.y:d.z<held.offset.z
-        if held.owner>=0 && (sa.kind==.Heightfield || !before) {continue}
-        held^={owner=j,source=b.source,offset=d,dy=dy,owns=u64(b.entity)<u64(a.entity)}
-        if sa.kind==.Heightfield {held.shift=d[side<2?2:0]/int(sa.chunk_cells)}
-    }}
     for a,i in resident.owners {
-        if data_find(&w.data,a.source).source.kind!=.Volume {continue}
-        for &side,k in out[i] {if side.owner>=0 && out[side.owner][k~1].owner!=i {side=OWNER_SIDE_NONE}}
+        found:=make([dynamic]Owner_Side,context.temp_allocator)
+        taken:Side_Set
+        for b,j in resident.owners {
+            if i==j {continue}
+            sa:=&data_find(&w.data,a.source).source
+            side,d,dy,meets:=side_of(sa,place(w,a.entity),&data_find(&w.data,b.source).source,place(w,b.entity))
+            if !meets && side!=SIDES || meets && side in taken && sa.kind==.Heightfield {continue}
+            if meets {taken+={side}}
+            append(&found,Owner_Side{side=u8(side),owner=j,source=b.source,offset=d,dy=dy,owns=u64(b.entity)<u64(a.entity),shift=sa.kind==.Heightfield?d[side<2?2:0]/int(sa.chunk_cells):0})
+        }
+        context.user_ptr=resident
+        slice.sort_by(found[:],proc(a,b:Owner_Side) -> bool {
+            owners:=(^Terrain_Resident)(context.user_ptr).owners[:]
+            x,y:=[5]int{int(a.side),a.offset.x,a.offset.y,a.offset.z,int(owners[a.owner].entity)},[5]int{int(b.side),b.offset.x,b.offset.y,b.offset.z,int(owners[b.owner].entity)}
+            for v,k in x {if v!=y[k] {return v<y[k]}}
+            return false
+        })
+        out[i]=found[:]
     }
 }
 
@@ -581,7 +602,7 @@ terrains_beside_each_other_are_those_of_every_pair :: proc(t:^testing.T) {
             places[k]={position=[3]f32{f32(at.x),f32(at.y),f32(at.z)}-source_origin(&sources[k])*{1,volume?1:0,1},rotation=turn,scale=next(&state,14)==0?2:1}
         }
         sides_world(t,&w,&resident,places[:],sources)
-        expected:[COUNT][SIDES]Owner_Side
+        expected:[COUNT][]Owner_Side
         found:=0
         for step in 0..<4 {
             switch step {
@@ -589,25 +610,60 @@ terrains_beside_each_other_are_those_of_every_pair :: proc(t:^testing.T) {
                 other,_:=core.get(core.read(&w.worlds),resident.owners[4].entity)
                 core.edit(&w.worlds,resident.owners[3].entity).transform=other.transform
             case 2: core.edit(&w.worlds,resident.owners[7].entity).transform.position.x+=0.4
-            case 3: unordered_remove(&resident.owners,5)
+            case 3: resident_owner_free(&resident.owners[5]);unordered_remove(&resident.owners,5)
             }
             count:=len(resident.owners)
-            owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil)
+            owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil,nil)
             sides_by_pairs(&w,&resident,expected[:count])
             for &owner,i in resident.owners {
-                for side in owner.sides {found+=int(side.owner>=0)}
-                testing.expectf(t,owner.sides==expected[i],"round %d, step %d, owner %d: %v and not %v",round,step,i,owner.sides,expected[i])
+                for side in owner.sides {found+=int(side.side<SIDES)}
+                testing.expectf(t,slice.equal(owner.sides[:],expected[i]),"round %d, step %d, owner %d: %v and not %v",round,step,i,owner.sides,expected[i])
             }
             // Nothing changed: what was found stays, whatever it is asked with.
             tracked:mem.Tracking_Allocator;mem.tracking_allocator_init(&tracked,context.allocator);defer mem.tracking_allocator_destroy(&tracked)
             context.allocator=mem.tracking_allocator(&tracked)
-            marked:=resident.owners[0].sides[0]
-            resident.owners[0].sides[0].shift+=1
-            owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil)
-            testing.expect(t,resident.owners[0].sides[0].shift==marked.shift+1 && tracked.total_allocation_count==0,"it does not look again")
-            resident.owners[0].sides[0]=marked
+            marked:^Owner_Side
+            for &owner in resident.owners {if len(owner.sides)>0 {marked=&owner.sides[0];break}}
+            if !testing.expect(t,marked!=nil) {return}
+            marked.shift+=1000
+            owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil,nil)
+            testing.expect(t,marked.shift>=500 && tracked.total_allocation_count==0,"it does not look again")
+            marked.shift-=1000
         }
         testing.expectf(t,found>40,"round %d: %d sides",round,found)
+    }
+}
+
+// Volumes that touch by a part of a chunk, or more of them than a piece reads, say so.
+@(test)
+volumes_that_touch_and_cannot_meet_are_reported :: proc(t:^testing.T) {
+    row:[PIECE_READS_MAX+2]Box
+    row[0]={{0,0,0},{1,1,PIECE_READS_MAX+1}}
+    for &box,k in row[1:] {box={{BOX_CELLS,0,k*BOX_CELLS},{1,1,1}}}
+    for c in ([]struct {name:string,boxes:[]Box,meet:int,problem:string}{
+        {"side by side",{{{0,0,0},{2,2,2}},{{16,0,0},{2,2,2}}},1,""},
+        {"along an edge",{{{0,0,0},{2,2,2}},{{16,16,0},{2,2,2}}},0,""},
+        {"shifted by a part of a chunk",{{{0,0,0},{2,2,2}},{{16,4,0},{2,2,2}}},0,"terrain.side_shifted"},
+        {"more than a piece reads",row[:],PIECE_READS_MAX+1,"terrain.beside"},
+    }) {
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer {delete(w.data.entries);w.data.entries={}}
+        resident:Terrain_Resident;defer resident_pieces_free(&resident)
+        places:=make([]mm.Transform,len(c.boxes),context.temp_allocator)
+        sources:=make([]Source,len(c.boxes),context.temp_allocator)
+        for box,k in c.boxes {
+            sources[k]=box_info(box.chunks,1,BOX_CELLS)
+            places[k]={position=[3]f32{f32(box.at.x),f32(box.at.y),f32(box.at.z)}-source_origin(&sources[k]),rotation=1,scale=1}
+        }
+        sides_world(t,&w,&resident,places,sources)
+        owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil,&w.problems)
+        meet:=0
+        for side in resident.owners[0].sides {meet+=int(side.side<SIDES)}
+        testing.expectf(t,meet==c.meet,"%s: %d meet it, not %d",c.name,meet,c.meet)
+        if c.problem=="" {testing.expectf(t,w.problems.count==0,"%s: %d problems",c.name,w.problems.count)
+        } else {testing.expectf(t,core.problem_find(&w.problems,resident.owners[0].entity,c.problem)!=nil,"%s: not reported",c.name)}
     }
 }
 
@@ -617,7 +673,8 @@ terrains_beside_each_other_are_those_of_every_pair :: proc(t:^testing.T) {
 @(private="file")
 beside_digest :: proc(t:^testing.T,data:^Terrain_Data,resident:^Terrain_Resident,q:^Quad,i:int,mesh:^Chunk_Mesh) -> (h:u64) {
     s:=&data.entries[0].source
-    join:=Chunk_Join{edges=owner_edges(resident,data,&resident.owners[0])}
+    edges:[PIECE_EDGES_MAX]Edge_Read
+    join:=piece_join(resident,data,&resident.owners[0],q,i<quad_total(q)?i:i-quad_total(q)+q.first[ground_depth(s,q)],&edges)
     if s.kind==.Heightfield {
         testing.expect(t,chunk_ground_build(s,chunk_coord(s,i),mesh,join))
         return base.hash64(mesh.holes[:],base.hash64(mesh.disabled_borders[:],base.hash64(slice.to_bytes(mesh.heights[:]),1)))
@@ -639,27 +696,29 @@ beside_digest :: proc(t:^testing.T,data:^Terrain_Data,resident:^Terrain_Resident
 // the pieces that face it.
 @(test)
 an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
-    Case :: struct {name:string,kind:Source_Kind,chunks:[2][3]int,at:[3]int,side:int}
+    Case :: struct {name:string,kind:Source_Kind,boxes:[]Box,side:int} // it edits the second, on a side of the first
     for c in ([]Case{
-        {"along x",.Volume,{{2,2,2},{2,2,2}},{16,0,0},1},
-        {"below y",.Volume,{{2,2,2},{2,2,2}},{0,-16,0},4},
-        {"shifted by a chunk along z",.Volume,{{2,3,2},{3,2,1}},{-8,8,16},3},
-        {"a ground along x",.Heightfield,{{2,1,3},{2,1,3}},{16,0,8},1},
+        {"along x",.Volume,{{{0,0,0},{2,2,2}},{{16,0,0},{2,2,2}}},1},
+        {"below y",.Volume,{{{0,0,0},{2,2,2}},{{0,-16,0},{2,2,2}}},4},
+        {"shifted by a chunk along z",.Volume,{{{0,0,0},{2,3,2}},{{-8,8,16},{3,2,1}}},3},
+        {"one of two along x",.Volume,{{{0,0,0},{2,2,4}},{{16,0,0},{2,2,2}},{{16,0,16},{2,2,2}}},1},
+        {"the other of them",.Volume,{{{0,0,0},{2,2,4}},{{16,0,16},{2,2,2}},{{16,0,0},{2,2,2}}},1},
+        {"a ground along x",.Heightfield,{{{0,0,0},{2,1,3}},{{16,0,8},{2,1,3}}},1},
     }) {
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
         defer {for &entry in w.data.entries {data_entry_free(&entry)};delete(w.data.entries);w.data.entries={}}
         resident:Terrain_Resident;defer resident_pieces_free(&resident)
-        for k in 0..<2 {
+        for box,k in c.boxes {
             entry:=Data_Source{id={504,u64(k+1)},change=1}
             s:=&entry.source
-            samples:=c.chunks[k]*BOX_CELLS+1
+            samples:=box.chunks*BOX_CELLS+1
             if c.kind==.Heightfield {samples.y=1}
             if !testing.expect(t,source_make(s,c.kind,samples,1,BOX_CELLS)) {return}
             s.layer_count,s.layers[1]=2,LAYER_DEFAULT
             for z in 0..<samples.z {for y in 0..<samples.y {for x in 0..<samples.x {
-                p:=[3]int{x,y,z}+(k==1?c.at:0)
+                p:=[3]int{x,y,z}+box.at
                 source_set(s,{x,y,z},c.kind==.Volume?cave_field(p):slope_height(p.x,p.z))
             }}}
             if !testing.expect(t,data_chunks_allocate(&entry,context.allocator)) {return}
@@ -667,14 +726,18 @@ an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
             append(&w.data.entries,entry)
             append(&resident.owners,Resident_Owner{entity=e,source=entry.id})
             core.add(&w.terrains,e,Terrain{source=entry.id})
-            place:=k==1?[3]f32{f32(c.at.x),f32(c.at.y),f32(c.at.z)}:{}
+            place:=[3]f32{f32(box.at.x),f32(box.at.y),f32(box.at.z)}
             core.add(&w.worlds,e,core.World_Transform{transform={position=place-source_origin(s),rotation=1,scale=1}})
         }
         test_world_settle(&w.w)
-        owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil)
-        if !testing.expectf(t,resident.owners[0].sides[c.side].owner==1,"%s: they meet",c.name) {return}
-        // The other owns the side, so what it writes there is read too.
-        resident.owners[0].sides[c.side].owns,resident.owners[1].sides[c.side~1].owns=true,false
+        owners_sides(&resident,&w.data,core.read(&w.terrains),core.read(&w.worlds),nil,nil)
+        meets:=0
+        for &side in resident.owners[0].sides {
+            // The others own the side, so what they write there is read too.
+            if int(side.side)==c.side {side.owns=true;meets+=int(side.owner==1)}
+        }
+        owner_side(&resident.owners[1],c.side~1).owns=false
+        if !testing.expectf(t,meets==1,"%s: they meet",c.name) {return}
         mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
         s,entry:=&w.data.entries[0].source,&w.data.entries[1]
         o:=&entry.source
@@ -730,7 +793,7 @@ an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
         testing.expectf(t,changed>5 && kept>4*again,"%s: %d changed, %d again, %d kept",c.name,changed,again,kept)
         // In the middle of what a chunk faces: that chunk, and the nodes over it.
         middle:[3]int
-        for a in 0..<3 {middle[a]=min(BOX_CELLS/2+max(-c.at[a],0),int(o.samples[a])-1)}
+        for a in 0..<3 {middle[a]=min(BOX_CELLS/2+max(-c.boxes[1].at[a],0),int(o.samples[a])-1)}
         middle[axis]=c.side&1==1?1:int(o.samples[axis])-2
         data_mark(entry,{changed=true,low=middle,high=middle})
         facing:=0
@@ -739,7 +802,7 @@ an_edit_builds_again_only_what_reads_it_across_a_side :: proc(t:^testing.T) {
             facing+=1
             low,high:=quad_region3(s,&q,i<quad_total(&q)?i:i-quad_total(&q)+q.first[depth])
             for a in 0..<3 {
-                at:=middle[a]+c.at[a]
+                at:=middle[a]+c.boxes[1].at[a]
                 testing.expectf(t,a==axis || c.kind==.Heightfield && a==1 || low[a]<=at && at<=high[a],"%s: piece %d does not face it",c.name,i)
             }
         }
@@ -761,7 +824,7 @@ a_tile_holds_the_samples_of_what_is_beside_it :: proc(t:^testing.T) {
         }}}
     }
     s:=&boxes[0]
-    join:=Chunk_Join{edges={1={s=&boxes[1],offset={SIZE.x-1,0,0},owns=true,open={0}}}}
+    join:=Chunk_Join{edges={{s=&boxes[1],side=1,offset={SIZE.x-1,0,0},size=SIZE,owns=true}},open={1}}
     q:=quad_of(s)
     depth:=ground_depth(s,&q)
     testing.expect(t,BOX_CELLS<<uint(depth)==VOLUME_TILE_CELLS)

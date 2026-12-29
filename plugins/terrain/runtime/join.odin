@@ -41,7 +41,8 @@ Chunk_Join :: struct {
     offset:[2]int,
     lift:f32,
     cuts:[]Join_Cut, // Heightfield
-    edges:[SIDES]Edge_Read, // the terrains beside it (adjacency.odin); none beside a Volume that joins a ground
+    edges:[]Edge_Read, // the terrains beside it (owner_edges_for); none beside a Volume that joins a ground
+    open:Side_Set,     // of a Volume: the sides another goes on from, whether the piece reaches it or not
 }
 
 // Whether a cell of a Heightfield is a hole: of the source, or one a Volume takes.

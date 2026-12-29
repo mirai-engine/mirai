@@ -86,7 +86,8 @@ the_slots_build_again_in_the_room_they_had_within_one_budget :: proc(t:^testing.
     defer mem.tracking_allocator_destroy(&track)
     q:=quad_of(&s)
     testing.expect(t,source_coarse_build(&s))
-    slots:[3]Work_Slot
+    slots:=new([3]Work_Slot)
+    defer free(slots)
     work:[3]^Work_Slot
     for &slot,i in slots {
         chunk_mesh_init(&slot.mesh,mem.tracking_allocator(&track))

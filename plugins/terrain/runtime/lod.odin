@@ -59,7 +59,7 @@ Piece :: struct {
     detail:u8,
     fine:[4]u8,
     spacing:int,
-    edges:^[SIDES]Edge_Read, // the terrains beside it (adjacency.odin); nil: none
+    edges:[]Edge_Read, // the terrains beside it (adjacency.odin); nil: none
 }
 
 // A node one level above the chunks spans at most eight pages on either axis.

@@ -245,7 +245,7 @@ coarse_hole_cell :: proc "contextless" (s:^Source,i,j:int) -> u8 {
 }
 
 // As heightfield_normal, over the coarse grid.
-coarse_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]Edge_Read=nil) -> [3]f32 {
+coarse_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:[]Edge_Read=nil) -> [3]f32 {
     nx,nz:=int(s.samples.x),int(s.samples.z)
     x0,x1,z0,z1:=max(x-step,0),min(x+step,nx-1),max(z-step,0),min(z+step,nz-1)
     if edge_has(s,edges,x-step,z) {x0=x-step}
@@ -259,26 +259,24 @@ coarse_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]Edge_R
 
 // As edge_height, over the coarse grids.
 @(private)
-coarse_edge_height :: proc "contextless" (s:^Source,edges:^[SIDES]Edge_Read,x,z:int) -> f32 {
-    if edges!=nil {
-        read :: proc "contextless" (e:Edge_Read,x,z:int) -> (h:f32,ok:bool) {
-            if e.s==nil {return}
-            p:=[2]int{x,z}-e.offset.xz
-            if p.x<0 || p.y<0 || p.x>=int(e.s.samples.x) || p.y>=int(e.s.samples.z) {return}
-            return coarse_height(e.s,p.x,p.y)+e.dy,true
-        }
-        if side:=edge_beyond(s,x,z);side>=0 {
-            if h,ok:=read(edges[side],x,z);ok {return h}
-        } else {
-            for e,i in edges {if e.owns && edge_on(s,i,{x,0,z}) {if h,ok:=read(e,x,z);ok {return h}}}
-        }
+coarse_edge_height :: proc "contextless" (s:^Source,edges:[]Edge_Read,x,z:int) -> f32 {
+    read :: proc "contextless" (e:^Edge_Read,x,z:int) -> (h:f32,ok:bool) {
+        if e==nil {return}
+        p:=[2]int{x,z}-e.offset.xz
+        if p.x<0 || p.y<0 || p.x>=int(e.s.samples.x) || p.y>=int(e.s.samples.z) {return}
+        return coarse_height(e.s,p.x,p.y)+e.dy,true
+    }
+    if side:=edge_beyond(s,x,z);side>=0 {
+        if h,ok:=read(edge_side(edges,side),x,z);ok {return h}
+    } else {
+        for &e in edges {if e.owns && edge_on(s,int(e.side),{x,0,z}) {if h,ok:=read(&e,x,z);ok {return h}}}
     }
     return coarse_height(s,clamp(x,0,int(s.samples.x)-1),clamp(z,0,int(s.samples.z)-1))
 }
 
 // As heightfield_vertex, over the coarse grid.
 @(private)
-coarse_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]Edge_Read=nil) -> (position,normal:[3]f32) {
+coarse_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:[]Edge_Read=nil) -> (position,normal:[3]f32) {
     position=source_origin(s)+[3]f32{f32(x),0,f32(z)}*s.cell
     position.y=coarse_edge_height(s,edges,x,z)
     return position,coarse_normal(s,x,z,step,edges)

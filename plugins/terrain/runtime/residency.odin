@@ -92,7 +92,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     pass:=resident.lod_pass
     clear(&resident.splits)
     roots:=0
-    owners_sides(resident,data,terrains,worlds,c.ids)
+    owners_sides(resident,data,terrains,worlds,c.ids,problems)
     defer clear(&resident.places)
     if !lod_places(resident,data,worlds,terrains,views,sources,simulated,settings.resident_distance,stream) {return}
     // What each terrain held a state of is looked at again, with what is above it.
@@ -244,8 +244,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         border:Border_Levels
         if s.kind==.Heightfield {border=resident_border(resident,&owner,source)}
         // A Volume that meets no other terrain builds each piece from its own samples alone.
-        alone:=s.kind==.Volume && source.join.ground=={}
-        for &side in owner.sides {alone&&=side.owner<0}
+        alone:=s.kind==.Volume && source.join.ground=={} && len(owner.sides)==0
         for at in owner.visit {
             i:=int(at)
             chunk:=slot_at(&source.chunks,i)
@@ -406,10 +405,7 @@ piece_shows :: proc "contextless" (owner:^Resident_Owner,entry:^Data_Source,sour
 piece_shared :: proc "contextless" (owner:^Resident_Owner,s:^Source,source:^Resident_Source,i:int) -> bool {
     if source.join.ground!={} {return true}
     low,high:=quad_region3(s,&source.quad,i)
-    for side,k in owner.sides {
-        axis:=side_axis(k)
-        if side.owner>=0 && (k&1==0?low[axis]<=VOLUME_HALO:high[axis]>=int(s.samples[axis])-1-VOLUME_HALO) {return true}
-    }
+    for side in owner_open(owner) {if side_reached(grid_size(s,.Field),side,low,high,VOLUME_HALO) {return true}}
     return false
 }
 

@@ -782,17 +782,17 @@ a_heightfield_page_that_returns_preserves_simulation_versions_and_samples :: pro
     other:Source
     if !testing.expect(t,source_make(&other,.Heightfield,{257,1,257},1,32)) {return}
     defer source_destroy(&other)
-    edges:=[SIDES]Edge_Read{0={s=&entry.source,offset={-256,0,0},owns=true}}
+    edges:=[]Edge_Read{{s=&entry.source,side=0,offset={-256,0,0},owns=true}}
     testing.expect(t,ground_pages(&c,&w.data,&resident,entry,{255,0,96},seam,true,true,.Fixed,w.settings,&w.problems,&w.terrains))
-    expected:=edge_height(&other,&edges,0,96)
+    expected:=edge_height(&other,edges,0,96)
     testing.expect(t,abs(expected-cover_height(256,96))<0.02)
     edge:=chunk_index(&entry.source,{7,0,3})
     old:=data_version(entry,edge)
     testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:]))
     testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:]))
-    testing.expect_value(t,edge_height(&other,&edges,0,96),f32(0))
+    testing.expect_value(t,edge_height(&other,edges,0,96),f32(0))
     testing.expect(t,ground_pages(&c,&w.data,&resident,entry,{255,0,96},seam,true,false,.Fixed,w.settings,&w.problems,&w.terrains))
-    testing.expect(t,data_version(entry,edge)==old && edge_height(&other,&edges,0,96)==expected)
+    testing.expect(t,data_version(entry,edge)==old && edge_height(&other,edges,0,96)==expected)
     testing.expect_value(t,w.problems.count,0)
     // Four full pages cannot fit even when the border and its neighbor leave.
     // The same call fails with that border cached and with an empty cache.
