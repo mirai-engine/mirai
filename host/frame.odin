@@ -663,14 +663,10 @@ app_frame_end :: proc(app:^App,on_demand:=false) {
     app_gpu_failure_check(app)
     capacities_frame(app)
     base.profile_end(zone)
-    app.extras.layer_count,app.extras.panel_count,app.extras.debug_count=0,0,0
-    clear(&app.extras.instances)
-    app.extras.ui_texture_count,app.extras.effect_view_count,app.extras.probe_count,app.extras.texture_write_count=0,0,0,0
+    frame_reset(app)
     app.camera_cut=false
     app.camera_carried={}
     app.inspection={}
-    app.view_count=0
-    app.extras.texture_view_count=0
     app.stats.frames+=1
     images:=u32(2) if drawn && app.renderer!=nil && render.renderer_stats(app.renderer).generated else 1
     // Counting an overlay by itself would make the FPS label trigger its own frames.
@@ -727,6 +723,26 @@ app_resize :: proc(app:^App,window:platform.Window_Frame) {
 }
 
 @(private)
+Frame_Views :: [render.VIEW_CAPACITY+TEXTURE_VIEW_CAPACITY]render.Frame_View
+
+@(private)
+frame_views :: proc(app:^App,views:^Frame_Views) -> []render.Frame_View {
+    extras:=&app.extras
+    count:=copy(views[:],app.views[:app.view_count])
+    count+=copy(views[count:],extras.texture_views[:extras.texture_view_count])
+    return views[:count]
+}
+
+@(private)
+frame_reset :: proc(app:^App) {
+    extras:=&app.extras
+    app.view_count,extras.texture_view_count=0,0
+    extras.layer_count,extras.panel_count,extras.debug_count=0,0,0
+    clear(&extras.instances)
+    extras.ui_texture_count,extras.effect_view_count,extras.probe_count,extras.texture_write_count=0,0,0,0
+}
+
+@(private)
 app_draw :: proc(app:^App,window:platform.Window_Frame,on_demand:bool) -> bool {
     r:=app.renderer
     if r==nil {return false}
@@ -752,13 +768,10 @@ app_draw :: proc(app:^App,window:platform.Window_Frame,on_demand:bool) -> bool {
         app.view_count=1
     }
     started:=time.tick_now()
-    // The views of the window and, after them, those drawn into a texture.
-    views:[render.VIEW_CAPACITY+TEXTURE_VIEW_CAPACITY]render.Frame_View
-    count:=copy(views[:],app.views[:app.view_count])
-    count+=copy(views[count:],extras.texture_views[:extras.texture_view_count])
+    views:Frame_Views
     drawn:=render.renderer_frame(r,{
         camera=app.camera,detail=app.detail,ui=extras.layers[:extras.layer_count],camera_cut=app.camera_cut,carried=app.camera_carried,inspection=app.inspection,time=app.time,
-        views=views[:count],
+        views=frame_views(app,&views),
         panels=extras.panels[:extras.panel_count],debug=extras.debug[:extras.debug_count],
         ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
         probes=extras.probes[:extras.probe_count],texture_writes=extras.texture_writes[:extras.texture_write_count],
@@ -1122,9 +1135,10 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
         offscreen_origin(app,ref)
         run_phase(app,loop,.Render,{.Render},world,editor)
         if !alone {for lines in debug {extras_debug_lines_add(extras,lines)}}
+        views:Frame_Views
         desc:=render.Frame_Desc{
             camera=app.camera,ui=extras.layers[:extras.layer_count],camera_cut=frame==0,inspection=app.inspection,time=app.time,
-            views=app.views[:app.view_count],panels=extras.panels[:extras.panel_count],debug=extras.debug[:extras.debug_count],
+            views=frame_views(app,&views),panels=extras.panels[:extras.panel_count],debug=extras.debug[:extras.debug_count],
             ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
             texture_writes=extras.texture_writes[:extras.texture_write_count],
             offscreen=true,streamed=wait>0,settle_gi=wait>0,detail=app.detail,
@@ -1133,12 +1147,9 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
         seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=frame==0,rect={0,0,size.x,size.y},texture=texture,inspection=app.inspection,wide=wide!=nil?.Scene:.None}}
         if alone {desc.ui,desc.views,desc.panels,desc.debug=nil,seen[:],nil,debug}
         drawn=render.renderer_frame(r,desc)
-        extras.layer_count,extras.panel_count,extras.debug_count=0,0,0
-        clear(&extras.instances)
-        extras.ui_texture_count,extras.effect_view_count,extras.probe_count,extras.texture_write_count=0,0,0,0
+        frame_reset(app)
         app.camera_cut=false
         app.inspection={}
-        app.view_count=0
         if !drawn {break}
         if wait>0 {
             pending:=render.textures_update(r)+pending_assets(app)+app.building
@@ -1230,7 +1241,6 @@ app_world_draw :: proc(app:^App,world,editor:rawptr,texture:render.Texture_Handl
     defer {
         app.camera=camera
         app.camera_cut,app.camera_carried,app.inspection,app.time,app.ui_only=camera_cut,carried,inspection,shown,ui_only
-        app.view_count,app.extras.texture_view_count=0,0
     }
     app.ui_only=false
     extras:=&app.extras
@@ -1246,9 +1256,7 @@ app_world_draw :: proc(app:^App,world,editor:rawptr,texture:render.Texture_Handl
         seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=cut && frame==0,rect={0,0,size.x,size.y},texture=texture}}
         drawn=render.renderer_frame(r,{camera=app.camera,camera_cut=cut && frame==0,time=app.time+f32(frame)*max(dt,0),views=seen[:],texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,
             urgent_geometry=assets_load_urgent(app.assets)})
-        extras.layer_count,extras.panel_count,extras.debug_count=0,0,0
-        clear(&extras.instances)
-        extras.ui_texture_count,extras.effect_view_count,extras.probe_count,extras.texture_write_count=0,0,0,0
+        frame_reset(app)
         if !drawn {return}
     }
     return
