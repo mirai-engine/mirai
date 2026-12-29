@@ -116,6 +116,9 @@ Play_Stub :: struct {
     announced,renewed,claims,missing:int,
     revoked,closed,stop,expire,refused:bool,
     outage,down:bool,
+    invited:wire.Play_Invite, // the last one taken
+    asked:int,                // for friends, and answered
+    unfriendly:bool,          // it fails what is asked of friends
 }
 
 @(private="file")
@@ -162,7 +165,7 @@ stub_play :: proc(f:^Play_Stub,q:^wire.Play_Frame,asker:transport.Key) -> bool {
     switch q.msg {
     case .Inspect: return false
     case .Announce,.Renew,.Close:
-        if !wire.play_lease_verify(q.msg,&q.lease) || asker!=q.lease.host_key ||
+        if !wire.play_lease_verify(q.msg,&q.lease) || asker!=q.lease.host_key && asker!=f.account ||
            q.lease.match_id==l.match_id && q.lease.seq<=l.seq {return false}
         q.leased.expires_at=expires
         #partial switch q.msg {
@@ -196,8 +199,57 @@ stub_play :: proc(f:^Play_Stub,q:^wire.Play_Frame,asker:transport.Key) -> bool {
         q.admission={test_sign(&f.private,ticket),l.host_dh}
         f.admitted[f.claims]=q.join.guest_dh
         f.claims+=1
+    case .Friends,.Invite:
+        if sync.atomic_load(&f.unfriendly) {q.status=.Failed;return true}
+        if asker!=f.account {q.status=.Unauthorized;return true}
+        if q.msg==.Invite {
+            if q.invite.match_id!=l.match_id || q.invite.user_id!={0=7} {q.status=.Unauthorized;return true}
+            f.invited=q.invite
+            return true
+        }
+        f.asked+=1
+        q.friends.online=1
+        q.friends.list[0].user_id={0=7}
+        base.text_set(q.friends.list[0].handle[:],"bob")
     }
     return true
+}
+
+// Starts it on loopback, with the key of an account in a file at path.
+@(private="file")
+stub_open :: proc(t:^testing.T,f:^Play_Stub) -> (path:string,worker:^thread.Thread) {
+    if !testing.expect(t,transport.udp_open(&f.udp,transport.address_ip4(127,0,0,1,0))) {return}
+    if !testing.expect(t,ed25519.private_key_generate(&f.private)) {return}
+    ed25519.private_key_public_bytes(&f.private,f.hub[:])
+    hub_seed:transport.Key
+    ed25519.private_key_bytes(&f.private,hub_seed[:])
+    seed:=transport.Key{0=42}
+    account:ed25519.Private_Key
+    if !testing.expect(t,ed25519.private_key_set_bytes(&account,seed[:])) {return}
+    defer ed25519.private_key_clear(&account)
+    ed25519.private_key_public_bytes(&account,f.account[:])
+    path=fmt.tprintf("bin/play-test-%d.key",f.udp.address.port)
+    if !testing.expect(t,os.write_entire_file(path,seed[:])==nil) {return}
+    if !testing.expect(t,transport.endpoint_init(&f.endpoint,{
+        transport=transport.udp_transport(&f.udp),protocol=wire.PLAY_PROTOCOL,identity=transport.identity_pair(hub_seed),
+        authorize={f,stub_admits},coordinator=true,max_connections=16,max_streams=1,stream_bytes=4<<10,
+    })) {return}
+    return path,thread.create_and_start_with_poly_data(f,stub_run)
+}
+
+@(private="file")
+stub_close :: proc(f:^Play_Stub,path:string,worker:^thread.Thread) {
+    if worker!=nil {
+        sync.atomic_store(&f.stop,true)
+        transport.udp_wake(&f.udp)
+        thread.join(worker)
+        thread.destroy(worker)
+    }
+    if path!="" {os.remove(path)}
+    if len(f.endpoint.slots)>0 {transport.endpoint_destroy(&f.endpoint)}
+    delete(f.asks)
+    ed25519.private_key_clear(&f.private)
+    transport.udp_close(&f.udp)
 }
 
 // Until the service answered what a session asked it.
@@ -228,34 +280,11 @@ play_loopback :: proc(t:^testing.T,outage:bool) {
     f:=new(Play_Stub)
     defer free(f)
     f.outage=outage
-    if !testing.expect(t,transport.udp_open(&f.udp,transport.address_ip4(127,0,0,1,0))) {return}
-    defer transport.udp_close(&f.udp)
+    path,worker:=stub_open(t,f)
     address:=f.udp.address
-    if !testing.expect(t,ed25519.private_key_generate(&f.private)) {return}
-    defer ed25519.private_key_clear(&f.private)
-    ed25519.private_key_public_bytes(&f.private,f.hub[:])
-    hub_seed:transport.Key
-    ed25519.private_key_bytes(&f.private,hub_seed[:])
-    seed:=transport.Key{0=42}
-    account:ed25519.Private_Key
-    if !testing.expect(t,ed25519.private_key_set_bytes(&account,seed[:])) {return}
-    defer ed25519.private_key_clear(&account)
-    ed25519.private_key_public_bytes(&account,f.account[:])
-    path:=fmt.tprintf("bin/play-test-%d.key",address.port)
-    if !testing.expect(t,os.write_entire_file(path,seed[:])==nil) {return}
-    defer os.remove(path)
-    if !testing.expect(t,transport.endpoint_init(&f.endpoint,{
-        transport=transport.udp_transport(&f.udp),protocol=wire.PLAY_PROTOCOL,identity=transport.identity_pair(hub_seed),
-        authorize={f,stub_admits},coordinator=true,max_connections=16,max_streams=1,stream_bytes=4<<10,
-    })) {return}
-    defer transport.endpoint_destroy(&f.endpoint)
-    defer delete(f.asks)
-    worker:=thread.create_and_start_with_poly_data(f,stub_run)
+    if worker==nil {stub_close(f,path,worker);return}
     defer {
-        sync.atomic_store(&f.stop,true)
-        transport.udp_wake(&f.udp)
-        thread.join(worker)
-        thread.destroy(worker)
+        stub_close(f,path,worker)
         testing.expect_value(t,f.announced,3)
         testing.expect(t,f.closed)
         if outage {testing.expect(t,f.claims==1 && f.missing==1)}
@@ -405,6 +434,84 @@ play_loopback :: proc(t:^testing.T,outage:bool) {
     testing.expect(t,server.online.epoch==3 && join_code(core.ref(server))!="")
     close(server)
     testing.expect(t,server.online==nil && server.status==.Offline)
+}
+
+// The account that hosts a match reads who of its friends is online and invites one to it; one without an
+// account, a guest and who is in no match learn at once that they may not, and the lease goes on.
+@(test)
+a_host_reads_its_online_friends_and_invites_one :: proc(t:^testing.T) {
+    f:=new(Play_Stub)
+    defer free(f)
+    path,worker:=stub_open(t,f)
+    defer stub_close(f,path,worker)
+    if worker==nil {return}
+    info,ok:=net_test_info(t)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    s:=new(Net_Session)
+    defer free(s)
+    world:=new(Net_Test_World)
+    defer free(world)
+    if !testing.expect(t,net_test_init(world,&info)) {return}
+    defer core.world_destroy(&info,.World,world)
+    defer net_session_free(s)
+    app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
+    s.mode,s.info,s.allocator,s.opened,s.invite_lan=.Server,&info,context.allocator,true,true
+    s.desc=settings_resolve({max_clients=4,max_objects=16},app.tick_dt)
+    state_of :: proc(s:^Net_Session) -> Friends_State {
+        friends,state,online:=friends_online(core.ref(s))
+        return len(friends)==0 && online==0?state:.Ready
+    }
+    bob:=[16]u8{0=7}
+    testing.expect(t,state_of(s)==.Offline && !friends_refresh(s) && !friend_invite(s,bob) && !friends_refresh(nil))
+    // Without an account, and with one.
+    for account in ([2]bool{false,true}) {
+        s.wanted={server=true,host_online=true,game_id={0=2},release_id={0=3}}
+        base.text_set(s.wanted.play_service[:],fmt.tprintf("127.0.0.1:%d#%s",f.udp.address.port,hex_text(f.hub)))
+        if account {base.text_set(s.wanted.account_identity[:],path)}
+        err,_:=session_open(s,core.world_ref(world,&info),&app,0)
+        if !testing.expect_value(t,err,Open_Error.None) {return}
+        if !account {
+            testing.expect(t,state_of(s)==.Guest && !friends_refresh(s) && !friend_invite(s,bob))
+            if !testing.expect(t,play_drain(s)) {return}
+            testing.expect(t,state_of(s)==.Guest && !friend_invite(s,bob))
+            close(s)
+            continue
+        }
+        testing.expect(t,state_of(s)==.Idle && !friend_invite(s,bob),"no code is ready yet")
+        testing.expect(t,friends_refresh(s) && state_of(s)==.Asking)
+        if !testing.expect(t,play_drain(s) && join_code(core.ref(s))!="") {return}
+        friends,state,online:=friends_online(core.ref(s))
+        if !testing.expect(t,state==.Ready && online==1 && len(friends)==1) {return}
+        testing.expect(t,friends[0].user_id==bob && base.text_get(friends[0].handle[:])=="bob")
+        invite :: proc(t:^testing.T,s:^Net_Session,friend:[16]u8) -> Friends_State {
+            if !testing.expect(t,friend_invite(s,friend)) {return .Offline}
+            testing.expect(t,!friend_invite(s,friend),"one at a time")
+            testing.expect(t,play_drain(s))
+            who,state:=friend_invited(core.ref(s))
+            testing.expect_value(t,who,friend)
+            return state
+        }
+        testing.expect_value(t,invite(t,s,bob),Friends_State.Ready)
+        testing.expect_value(t,f.invited,wire.Play_Invite{bob,s.online.match_id})
+        testing.expect_value(t,invite(t,s,{0=8}),Friends_State.Failed)
+        host_joining_set(s,false)
+        testing.expect(t,!friend_invite(s,bob),"nobody may come")
+        host_joining_set(s,true)
+        // A failure empties the list and leaves the match as it was.
+        sync.atomic_store(&f.unfriendly,true)
+        testing.expect(t,friends_refresh(s) && play_drain(s) && state_of(s)==.Failed)
+        testing.expect(t,match_invite(s)==.Ready && s.online.lease_until>s.now)
+        testing.expect(t,friends_refresh(s) && host_revoke_invite(s) && state_of(s)==.Offline)
+        if !testing.expect(t,play_drain(s) && s.online.closed && host_invite_create(s) && play_drain(s)) {return}
+        testing.expect_value(t,state_of(s),Friends_State.Idle)
+        testing.expect_value(t,f.asked,1)
+        s.mode=.Client
+        testing.expect(t,state_of(s)==.Not_Host && !friends_refresh(s) && !friend_invite(s,bob))
+        s.mode=.Server
+        close(s)
+        testing.expect_value(t,state_of(s),Friends_State.Offline)
+    }
 }
 
 @(test)

@@ -411,7 +411,7 @@ account_execute :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
         if !vcs.hex_parse(p.match_id,match[:]) || p.expires<0 || p.expires>86400 {
             return .Invalid_Argument
         }
-        return online.friend_match_invite(l,user,match,p.expires==0?600:p.expires)
+        return online.friend_match_invite(l,user,match,p.expires==0?online.FRIEND_INVITE_SECONDS:p.expires)
     case "account.me","friends.list","friends.invites":
         if q.method=="account.me" {
             u:=remote.user_read(l,a) or_return

@@ -33,6 +33,7 @@ Online_Match :: struct {
     code:[1024]u8,
     revoked,closed,announcing,joined:bool,
     next_renew,retry:f64,
+    friends:Online_Friends,
 
     worker:^thread.Thread,
     wake:sync.Sema,
@@ -46,6 +47,7 @@ Online_Match :: struct {
 Play_Job :: struct {
     msg:wire.Play_Msg,
     lease:wire.Play_Lease,
+    invite:wire.Play_Invite,
     dual:bool,
     service:transport.Address, // that answered
     result:wire.Play_Frame,
@@ -123,6 +125,8 @@ play_request :: proc(m:^Online_Match,j:^Play_Job,seed:transport.Key) -> bool {
     switch j.msg {
     case .Inspect: return false
     case .Join: out.join={m.token,m.host_dh}
+    case .Friends:
+    case .Invite: out.invite=j.invite
     case .Announce,.Renew,.Close:
         out.lease=j.lease
         if !wire.play_lease_sign(j.msg,&out.lease,&m.signing) {return false}
@@ -144,7 +148,7 @@ play_request :: proc(m:^Online_Match,j:^Play_Job,seed:transport.Key) -> bool {
     case .Announce:
         text:=wire.play_code_encode({m.service,m.hub_key,out.leased.invite_token},context.temp_allocator)
         if text=="" || !base.text_set(j.code[:],text) {return false}
-    case .Inspect,.Close,.Renew:
+    case .Inspect,.Close,.Renew,.Friends,.Invite:
     }
     return true
 }
@@ -215,7 +219,10 @@ online_start :: proc(s:^Net_Session,code:wire.Play_Join_Code,desc:^wire.Host_Des
 play_snapshot :: proc(s:^Net_Session,msg:wire.Play_Msg) -> (j:Play_Job) {
     m:=s.online
     j.msg,j.dual=msg,s.udp.dual
-    if msg==.Join {return}
+    #partial switch msg {
+    case .Invite: j.invite={m.friends.invited,m.match_id};return
+    case .Join,.Friends: return
+    }
     m.seq+=1
     j.lease={
         match_id=m.match_id,game_id=m.game_id,release_id=m.release_id,
@@ -238,7 +245,7 @@ play_submit :: proc(s:^Net_Session,msg:wire.Play_Msg) {
 @(private)
 play_closed :: proc(m:^Online_Match,status:=wire.Play_Status.Ok) {
     m.closed,m.code,m.invite_status=true,{},status
-    m.expires_at,m.lease_until,m.announcing=0,0,false
+    m.expires_at,m.lease_until,m.announcing,m.friends=0,0,false,{}
 }
 
 // The service introduces the ends of a match, which stay connected to it for that: the host while the
@@ -266,6 +273,10 @@ play_apply :: proc(s:^Net_Session,j:^Play_Job) -> bool {
         play_advertise(s)
         m.joined=play_meet(s,j.service) && wire.host_connect_identity(&s.host,a.host_dh,claim[:])==.None
         return m.joined
+    }
+    if j.msg==.Friends || j.msg==.Invite {
+        friends_apply(&m.friends,j.msg,status,&reply.friends)
+        return true
     }
     if status==.Expired || status==.Gone || j.msg==.Close && (status==.Ok || status==.Missing) {
         play_closed(m,status)
@@ -330,6 +341,8 @@ online_poll :: proc(s:^Net_Session) {
     if s.mode==.Client {play_submit(s,.Join)}
     else if m.lease_until==0 || m.announcing {play_submit(s,.Announce)}
     else if s.now>=m.next_renew {play_submit(s,.Renew)}
+    else if m.friends.invite==.Asking {play_submit(s,.Invite)}
+    else if m.friends.state==.Asking {play_submit(s,.Friends)}
 }
 
 host_revoke_invite :: proc(s:^Net_Session) -> bool {

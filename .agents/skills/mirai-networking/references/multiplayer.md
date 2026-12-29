@@ -81,8 +81,8 @@ their result.
 
 - **Who decides:** a step asks `core.owned`
   ([network](../../mirai-core/references/core.md#network)), or carries `server`.
-- **A player is a seat** (`input.Seat`) that replicates; that of a connection has a `Net_Seat`, which
-  only the server has. The client proves who it is with a secret kept in its profile, and the
+- **A player is a seat** (`input.Seat`) that replicates; that of a connection has a `Net_Seat`,
+  which only the server has. The client proves who it is with a secret kept in its profile, and the
   server stores only its hash. Every end has the name and `away` of each player, those at a listen
   host too, in `Seat_Player`, on the same seat.
 - **Leaving** disables the seat for `absent_seconds`, and the same secret takes it again. The
@@ -114,6 +114,11 @@ match before downloading its release and checks again when joining. `Match_Menu`
 their data and runs in pause; the key of a player in its lists is the whole connection, so an old
 click never kicks whoever took its slot ([screens](../../../../docs/game/networking/matches.md),
 [deployment](../../mirai-kai/references/server.md#deployment)).
+
+The worker of an online match ([online.odin](../../../../plugins/multiplayer/runtime/online.odin))
+takes one request at a time, the lease first. What a host asks about its friends
+([friends.odin](../../../../plugins/multiplayer/runtime/friends.odin)) waits its turn there, and its
+failure never touches the lease.
 
 ## Scene change
 

@@ -23,6 +23,7 @@ Friend :: struct {
     status:Friend_Status,
     online:bool,
 }
+FRIEND_INVITE_SECONDS :: 600 // an invitation holds, unless it says how long
 Friend_Invite :: struct {
     invite_id:[16]u8,
     from_user:kai.Principal_Id,

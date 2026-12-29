@@ -1,5 +1,6 @@
 package service
 
+import "base:runtime"
 import "core:net"
 import "core:sync"
 import "core:thread"
@@ -8,6 +9,8 @@ import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:kai/hub"
 import wire "mirai:net"
+import "mirai:online"
+import "mirai:std/base"
 import "mirai:transport"
 
 PLAY_JOBS :: 64
@@ -29,7 +32,7 @@ Play_Network :: struct {
     links:map[transport.Connection]Play_Link, // of the first of them
     lock:sync.Mutex,
     asked:sync.Cond,
-    jobs:[PLAY_JOBS]Play_Job,
+    jobs:[]Play_Job, // PLAY_JOBS
 }
 
 @(private)
@@ -58,13 +61,20 @@ play_start :: proc(sv:^Service,address:net.Address,port:int) -> bool {
     if !transport.udp_open(&p.udp,transport.address_from_endpoint({address,port})) {return false}
     p.port=int(p.udp.address.port)
     p.links=make(map[transport.Connection]Play_Link,sv.allocator)
-    ok:=transport.endpoint_init(&p.endpoint,{
+    memory:runtime.Allocator_Error
+    p.jobs,memory=make([]Play_Job,PLAY_JOBS,sv.allocator)
+    ok:=memory==nil && transport.endpoint_init(&p.endpoint,{
         transport=transport.udp_transport(&p.udp),protocol=wire.PLAY_PROTOCOL,
         identity=transport.identity_pair(transport.Key(sv.identity.seed)),
         authorize={sv,play_admits},coordinator=true,introduce={sv,match_introduces},
         max_connections=PLAY_CONNECTIONS,max_streams=1,stream_bytes=4<<10,allocator=sv.allocator,
     })
-    if !ok {transport.udp_close(&p.udp);return false}
+    if !ok {
+        delete(p.jobs,sv.allocator)
+        transport.udp_close(&p.udp)
+        p.jobs,p.port=nil,0
+        return false
+    }
     for &t,i in p.threads {
         t=thread.create_and_start_with_poly_data(sv,i==0?play_run:play_work,hub.server_context(sv))
         if t==nil {
@@ -89,7 +99,8 @@ play_stop :: proc(sv:^Service) {
     transport.endpoint_destroy(&p.endpoint)
     transport.udp_close(&p.udp)
     delete(p.links)
-    p.links,p.port=nil,0
+    delete(p.jobs,sv.allocator)
+    p.links,p.jobs,p.port=nil,nil,0
 }
 
 // Whoever signs with the key of a device may ask, and the ends of a match may be introduced.
@@ -233,6 +244,25 @@ play_dispatch :: proc(sv:^Service,f:^wire.Play_Frame,device:kai.Key,ip:kai.Ip) -
         return e
     case .Announce,.Renew,.Close:
         f.leased=match_host(sv,f.msg,&f.lease,device,ip) or_return
+    case .Friends:
+        user:=authority.user_of(sv.backing,device)
+        if user=={} {return .Unauthorized}
+        for x in friend_list(sv,user) or_return {
+            if !x.online {continue}
+            if n:=int(f.friends.online);n<len(f.friends.list) {
+                friend:=&f.friends.list[n]
+                friend.user_id=([16]u8)(x.user)
+                base.text_set(friend.handle[:],x.handle)
+            }
+            if f.friends.online<max(u16le) {f.friends.online+=1}
+        }
+    case .Invite:
+        // As the account asks it on a connection of its own to the server.
+        ask,answer:=kai.writer_make(context.temp_allocator),kai.writer_make(context.temp_allocator)
+        kai.write_value(&ask,f.invite)
+        kai.write_value(&ask,u32le(online.FRIEND_INVITE_SECONDS))
+        if ask.failed {return .Out_Of_Memory}
+        return account_request(sv,device,.Friend_Match_Invite,&kai.Reader{data=ask.data[:]},&answer)
     }
     return .None
 }

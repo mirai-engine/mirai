@@ -119,7 +119,7 @@ friend_list :: proc(l:^remote.Session) -> (friends:[]Friend,e:kai.Error) {
 }
 
 friend_match_invite :: proc(l:^remote.Session,to_user:kai.Principal_Id,match:Match_Id,
-                            seconds:int=600) -> kai.Error {
+                            seconds:int=FRIEND_INVITE_SECONDS) -> kai.Error {
     if to_user=={} || match=={} || seconds<1 || seconds>86400 {return .Invalid_Argument}
     w:=kai.writer_make(context.temp_allocator)
     kai.write_value(&w,to_user)

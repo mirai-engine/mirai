@@ -1,6 +1,7 @@
 package mirai_net
 
 import "core:crypto/ed25519"
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -54,6 +55,16 @@ play_signed_lease :: proc(t:^testing.T) {
     }
 }
 
+@(private="file")
+friends_of :: proc(online:int) -> (f:Play_Friends) {
+    f.online=u16le(online)
+    for &x,i in play_friends(&f) {
+        x.user_id={0=u8(i+1)}
+        base.text_set(x.handle[:],"Bob_the-2nd")
+    }
+    return
+}
+
 // Every message reads back as written, and no other length nor a field out of its range is taken.
 @(test)
 play_frames_round_trip_and_refuse_what_is_not_theirs :: proc(t:^testing.T) {
@@ -67,6 +78,9 @@ play_frames_round_trip_and_refuse_what_is_not_theirs :: proc(t:^testing.T) {
         {{msg=.Join,join={{0=1},{0=2}}},false},{{msg=.Join,admission={ticket,{0=6}}},true},
         {{msg=.Inspect,join={invite_token={0=1}}},false},{{msg=.Inspect,preview={{0=1},{0=2},{0=3}}},true},
         {{msg=.Join,status=.Expired},true},
+        {{msg=.Friends},false},{{msg=.Friends},true},{{msg=.Friends,friends=friends_of(3)},true},
+        {{msg=.Friends,friends=friends_of(PLAY_FRIENDS+9)},true},{{msg=.Friends,status=.Unauthorized},true},
+        {{msg=.Invite,invite={{0=1},{0=2}}},false},{{msg=.Invite},true},
     }) {
         frame,read:=c.frame,Play_Frame{}
         buffer:[PLAY_FRAME_BYTES]u8
@@ -74,12 +88,36 @@ play_frames_round_trip_and_refuse_what_is_not_theirs :: proc(t:^testing.T) {
         if !testing.expectf(t,data!=nil,"%v is written",frame.msg) {continue}
         testing.expectf(t,play_decode(&read,c.reply,data) && read==frame,"%v reads back",frame.msg)
         for n in 0..<len(data) {testing.expect(t,!play_decode(&read,c.reply,data[:n]))}
-        testing.expect(t,!play_decode(&read,c.reply,buffer[:len(data)+1]))
+        longer:[PLAY_FRAME_BYTES+1]u8
+        copy(longer[:],data)
+        testing.expect(t,!play_decode(&read,c.reply,longer[:len(data)+1]))
         testing.expect(t,frame.status==.Ok || !play_decode(&read,false,data),"a request has no status")
     }
     for bad in ([][]u8{{255,0},{u8(Play_Msg.Close),255},{0},{}}) {
         read:Play_Frame
         testing.expect(t,!play_decode(&read,true,bad))
+    }
+    // What a service that lies may say of friends, and who names nobody or no match.
+    for i in 0..<8 {
+        f:=Play_Frame{msg=.Friends,friends=friends_of(2)}
+        list:=&f.friends.list
+        switch i {
+        case 0: f.friends.online=3
+        case 1: f.friends.online=1
+        case 2: list[1].user_id={}
+        case 3: list[1].handle={}
+        case 4: list[1].handle[1]=0x1b
+        case 5: list[1].handle[1]=0xc3
+        case 6: for &c in list[1].handle {c='a'}
+        case 7: list[1].handle[PLAY_HANDLE_BYTES-1]='a'
+        }
+        data,read:=[PLAY_FRAME_BYTES]u8{0=u8(Play_Msg.Friends)},Play_Frame{}
+        copy(data[2:],mem.ptr_to_bytes(&f.friends))
+        testing.expectf(t,!play_decode(&read,true,data[:]),"friends %d are refused",i)
+    }
+    for invite in ([]Play_Invite{{},{user_id={0=1}},{match_id={0=1}}}) {
+        data:[PLAY_FRAME_BYTES]u8
+        testing.expect(t,play_encode(&{msg=.Invite,invite=invite},false,&data)==nil)
     }
     closed:=lease
     closed.revoke=1

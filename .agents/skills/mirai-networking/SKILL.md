@@ -25,9 +25,10 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   both stay connected to: a Kai server for live sessions, the Play service for matches.
   [Invitations](../../../net/invite.odin) carry LAN and public IPv4 alongside direct IPv6.
 - A shipped game asks the Play service with `Play_Client` ([play.odin](../../../net/play.odin)).
-  Keep HTTP, `kai` and `cook` out of it. Gameplay goes directly, never by a relay. A signed
-  [Match_Ticket](../../../net/ticket.odin) binds one guest session key to the host, game,
-  release, match, epoch and expiry. Verify and consume it once during admission. Keep
+  Keep HTTP, `kai`, `online` and `cook` out of it: what it asks of an account (`Friends`, `Invite`)
+  is decided by `online/service`, with the rules of the launcher. Gameplay goes directly, never by
+  a relay. A signed [Match_Ticket](../../../net/ticket.odin) binds one guest session key to the
+  host, game, release, match, epoch and expiry. Verify and consume it once during admission. Keep
   direct invite secrets separate.
 
 ## Map

@@ -11,17 +11,21 @@ import "mirai:transport"
 
 // What a game says to the Play service, which keeps the matches that take players by a code. A host
 // announces its match under a lease it signs and renews; a guest gives the code of one and gets a ticket
-// for it. The service is an endpoint of the transport, known by its Ed25519 key. A request is one message
-// of a stream, its answer the next one the other way (Play_Client), and who asks signs with its device's
-// key. The host that carries the match connects to it too, as its coordinator (host_coordinate) and with
-// PLAY_MATCH as its claim, and the service introduces the host of a match to the guests it admitted.
+// for it. A device of an account also asks which of its friends are online, and invites them to the match
+// it hosts; who is a friend and who may invite is for the service to say. The service is an endpoint of
+// the transport, known by its Ed25519 key. A request is one message of a stream, its answer the next one
+// the other way (Play_Client), and who asks signs with its device's key. The host that carries the match
+// connects to it too, as its coordinator (host_coordinate) and with PLAY_MATCH as its claim, and the
+// service introduces the host of a match to the guests it admitted.
 
-PLAY_PROTOCOL :: "mirai-play/3"
+PLAY_PROTOCOL :: "mirai-play/4"
 PLAY_MATCH :: "match"
 PLAY_PENDING :: 16 // guests admitted to a match at once
 PLAY_TIMEOUT :: 3*time.Second
+PLAY_FRIENDS :: 64 // online friends an answer names
+PLAY_HANDLE_BYTES :: 25 // with its terminator
 
-Play_Msg :: enum u8 {Announce,Renew,Close,Join,Inspect}
+Play_Msg :: enum u8 {Announce,Renew,Close,Join,Inspect,Friends,Invite}
 Play_Status :: enum u8 {Ok,Invalid,Unauthorized,Full,Busy,Missing,Expired,Gone,Stale,Failed}
 
 play_problem :: proc(status:Play_Status) -> string {
@@ -50,6 +54,14 @@ Play_Join :: struct #packed {invite_token,guest_dh:transport.Key}
 Play_Admission :: struct #packed {ticket:Match_Ticket,host_dh:transport.Key}
 // Read-only resolution for launchers. No ticket before admission.
 Play_Preview :: struct #packed {game_id,release_id,match_id:[16]u8}
+Play_Friend :: struct #packed {
+    user_id:[16]u8,
+    handle:[PLAY_HANDLE_BYTES]u8, // ASCII letters, digits, '-' and '_', then zeros
+}
+// The accepted friends that are online of the account of who asks, by handle: the first PLAY_FRIENDS of
+// online.
+Play_Friends :: struct #packed {online:u16le,list:[PLAY_FRIENDS]Play_Friend}
+Play_Invite :: struct #packed {user_id,match_id:[16]u8} // a friend, to the match the account of who asks hosts
 
 // A request or its answer: the message, the status and one record. The service verifies the signature of
 // a lease, and that its seq grows, before it applies it.
@@ -61,8 +73,10 @@ Play_Frame :: struct {
     leased:Play_Leased,
     admission:Play_Admission,
     preview:Play_Preview,
+    friends:Play_Friends,
+    invite:Play_Invite,
 }
-PLAY_FRAME_BYTES :: 512
+PLAY_FRAME_BYTES :: 2+size_of(Play_Friends) // the largest record
 
 @(private)
 play_record :: proc(f:^Play_Frame,reply:bool) -> (record:[]u8,valid:bool) {
@@ -79,6 +93,12 @@ play_record :: proc(f:^Play_Frame,reply:bool) -> (record:[]u8,valid:bool) {
     case .Inspect:
         if !reply {return f.join.invite_token[:],f.join.invite_token!={}}
         return mem.ptr_to_bytes(&f.preview),f.preview.game_id!={} && f.preview.release_id!={} && f.preview.match_id!={}
+    case .Friends:
+        if !reply {return nil,true}
+        return mem.ptr_to_bytes(&f.friends),play_friends_valid(&f.friends)
+    case .Invite:
+        if reply {return nil,true}
+        return mem.ptr_to_bytes(&f.invite),f.invite.user_id!={} && f.invite.match_id!={}
     }
     return
 }
@@ -98,6 +118,26 @@ play_decode :: proc(f:^Play_Frame,reply:bool,data:[]u8) -> bool {
     valid:bool
     _,valid=play_record(f,reply)
     return valid
+}
+
+// The friends an answer names.
+play_friends :: proc(f:^Play_Friends) -> []Play_Friend {return f.list[:min(int(f.online),PLAY_FRIENDS)]}
+@(private)
+play_friends_valid :: proc(f:^Play_Friends) -> bool {
+    named:=play_friends(f)
+    for &x in named {
+        handle:=base.text_get(x.handle[:])
+        if x.user_id=={} || handle=="" || len(handle)==PLAY_HANDLE_BYTES {return false}
+        for c in transmute([]u8)handle {
+            switch c {
+            case 'a'..='z','A'..='Z','0'..='9','-','_':
+            case: return false
+            }
+        }
+        for c in x.handle[len(handle):] {if c!=0 {return false}}
+    }
+    for x in f.list[len(named):] {if x!={} {return false}}
+    return true
 }
 
 @(private)

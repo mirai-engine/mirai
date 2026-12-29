@@ -237,6 +237,68 @@ a_match_is_announced_found_and_joined_by_its_code :: proc(t:^testing.T) {
     play_call(t,joined,join,.Busy)
 }
 
+// A game asks over Play what its launcher asks over the connection of the account, with the same answers:
+// a device of no account has no friends, presence is of who shows it, and a friend is invited to a match the
+// account hosts.
+@(test)
+the_account_of_a_game_reads_its_online_friends_and_invites_one :: proc(t:^testing.T) {
+    sv:Rig
+    if !rig_start(t,&sv,base.test_folder(t,"play-friends"),{play_port=-1}) {return}
+    defer rig_stop(&sv)
+    a,b,c:remote.Session
+    for l in ([3]^remote.Session{&a,&b,&c}) {
+        if !testing.expect_value(t,remote.session_open_guest(l,rig_name(&sv)),kai.Error.None) {return}
+    }
+    defer {remote.session_close(&a);remote.session_close(&b);remote.session_close(&c)}
+    alice,bob,carol:=rig_join(t,&sv,&a,"alice"),rig_join(t,&sv,&b,"Bob-1"),rig_join(t,&sv,&c,"carol")
+    testing.expect_value(t,online.friend_request(&a,"bob-1"),kai.Error.None)
+    testing.expect_value(t,online.friend_respond(&b,alice,true),kai.Error.None)
+    if !testing.expect_value(t,online.account_watch(&b),kai.Error.None) {return}
+    studio,host:=kai.identity_make(),kai.identity_make()
+    m:=online.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+        publisher=docs_user(t,sv.backing,studio.key,"studio"),
+        engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
+    m.artifacts[0]={entry={0='a'},size=1,revision={0=1},tree={0=3}}
+    testing.expect_value(t,online.release_manifest_sign(&m,&studio),kai.Error.None)
+    testing.expect_value(t,release_publish(sv.backing,studio.key,&m),authority.Error.None)
+
+    invite :: proc(user:kai.Principal_Id,match:[16]u8) -> wire.Play_Frame {
+        return {msg=.Invite,invite={([16]u8)(user),match}}
+    }
+    match:=[16]u8{0=4}
+    game,other:=new(wire.Play_Client),new(wire.Play_Client)
+    defer {free(game);free(other)}
+    if !play_dial(t,&sv,other,play_local(&sv),{0=70}) {return}
+    play_call(t,other,{msg=.Friends},.Unauthorized)
+    play_call(t,other,invite(bob,match),.Unauthorized)
+    wire.play_close(other)
+
+    if !play_dial(t,&sv,game,play_local(&sv),transport.Key(a.identity.seed)) {return}
+    defer wire.play_close(game)
+    testing.expect_value(t,play_call(t,game,{msg=.Friends}).friends,wire.Play_Friends{})
+    testing.expect_value(t,online.account_presence_set(&b,true),kai.Error.None)
+    reply:=play_call(t,game,{msg=.Friends})
+    friends:=wire.play_friends(&reply.friends)
+    if testing.expect_value(t,len(friends),1) {
+        testing.expect(t,friends[0].user_id==([16]u8)(bob) && base.text_get(friends[0].handle[:])=="Bob-1")
+    }
+    play_call(t,game,invite(bob,match),.Unauthorized) // it hosts none
+    l:=online.Match_Lease{match_id=match,game_id={0=1},release_id={0=1},host_dh={0=1},epoch=1,max_players=2,joining_open=1}
+    online.match_lease_sign(.Announce,&l,&host)
+    _,e:=match_host(&sv,.Announce,&l,a.identity.key,kai.ip_of(net.IP4_Loopback))
+    if !testing.expect_value(t,e,authority.Error.None) {return}
+    play_call(t,game,invite(bob,match))
+    play_call(t,game,invite(carol,match),.Unauthorized) // no friend
+    play_call(t,game,invite(alice,match),.Invalid)
+    rows,polled:=online.friend_invites_poll(&b)
+    testing.expect(t,polled==.None && len(rows)==1 && rows[0].from_user==alice && rows[0].match_id==online.Match_Id(match))
+
+    // The match of a friend is not one's own to invite to.
+    if !play_dial(t,&sv,other,play_local(&sv),transport.Key(b.identity.seed)) {return}
+    defer wire.play_close(other)
+    play_call(t,other,invite(alice,match),.Unauthorized)
+}
+
 @(test)
 an_address_has_two_connections_of_eight_requests_and_ten_seconds :: proc(t:^testing.T) {
     sv:Rig

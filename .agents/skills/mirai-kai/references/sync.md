@@ -47,7 +47,8 @@ A watch refused as `Busy` leaves the session usable: read without it and subscri
 closed to joining. Only the host account can send `friends.invite` with `user_id` and `match_id`.
 The server supplies the token to the addressed friend through `friends.invites`, and drops the
 invitations of a match, telling those friends, when it closes or its lease expires. The CLI takes
-`mirai friends invite USER_ID --match MATCH_ID`.
+`mirai friends invite USER_ID --match MATCH_ID`. A game that runs asks both over Play
+([net/play.odin](../../../../net/play.odin)), which answers with the same code.
 
 ## Uploads
 

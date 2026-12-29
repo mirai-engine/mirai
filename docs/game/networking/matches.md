@@ -52,5 +52,35 @@ A game can choose to open its own menu when `Match_Menu.auto_open` becomes true 
 or disconnection. Acknowledge it with `"set":{"Match_Menu.auto_open":false}`. The template
 leaves navigation to the player and acknowledges the flag on entry.
 
+### Online friends
+
+A game that hosts with an account can list the friends who are online and invite one, from a frame
+step with `session:^multiplayer.Net_Session`. Nothing waits: ask, and read the answer in a later
+frame.
+
+```odin
+if opened {multiplayer.friends_refresh(session)}
+friends,state,online:=multiplayer.friends_online(core.ref(session))
+for &friend in friends {
+    if invite_row(menu,base.text_get(friend.handle[:])) {
+        multiplayer.friend_invite(session,friend.user_id)
+    }
+}
+invited,sent:=multiplayer.friend_invited(core.ref(session))
+```
+
+`friends` has at most 64 of the `online` ones, by handle, and points into the session: read it each
+frame. A friend is online while their launcher is connected and they show their presence. The
+invitation appears in their launcher and lasts ten minutes. `friend_invite` returns false until the
+join code is Ready, while joining is closed and while the one before is `Asking`.
+
+| `Friends_State` | Meaning |
+| --- | --- |
+| `Offline` | in no published match, or its invitation ended |
+| `Not_Host` | joined the match of another player, who is the one that invites |
+| `Guest` | hosting without an account |
+| `Idle`, `Asking`, `Ready` | nothing asked yet, waiting, answered (an invitation: sent) |
+| `Failed` | refused or no answer: ask again |
+
 For a solo menu remove the multiplayer import from the `use` list, its page and its button
 in `menu/shell.ui`, then delete the widget file. The shell needs no Odin changes.

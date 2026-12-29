@@ -33,7 +33,15 @@ account_request :: proc(sv:^Service,key:kai.Key,kind:online.Msg,r:^kai.Reader,w:
     if user=={} {return .Unauthorized}
     if kind==.Friend_List {
         if !hub.whole(r) {return .Invalid_Argument}
-        return friend_list(sv,user,w)
+        for &x in friend_list(sv,user) or_return {
+            kai.write_value(w,x.user)
+            kai.write_sized(w,x.handle)
+            kai.write_sized(w,x.display_name)
+            kai.write_value(w,x.status)
+            kai.write_value(w,u8(x.online))
+            if len(w.data)>=kai.FRAME_MAX-5 {return .Too_Large}
+        }
+        return w.failed?.Out_Of_Memory:.None
     }
     other:kai.Principal_Id
     #partial switch kind {
@@ -117,10 +125,10 @@ blocked :: proc(db:^sqlite.Db,a,b:kai.Principal_Id) -> (yes:bool,e:authority.Err
     return n!=0,.None
 }
 
-// The friends of user, by handle. One whose user is gone is left out.
+// The friends of user, by handle, in the temp allocator. One whose user is gone is left out.
 @(private)
-friend_list :: proc(sv:^Service,user:kai.Principal_Id,w:^kai.Writer) -> authority.Error {
-    Row :: struct {status:online.Friend_Status,presence:bool,user:authority.User_Public,sort:string}
+friend_list :: proc(sv:^Service,user:kai.Principal_Id) -> (friends:[]online.Friend,e:authority.Error) {
+    Row :: struct {using friend:online.Friend,sort:string}
     list:=make([dynamic]Row,context.temp_allocator)
     ids:=make([dynamic]kai.Principal_Id,context.temp_allocator)
     {
@@ -135,10 +143,11 @@ friend_list :: proc(sv:^Service,user:kai.Principal_Id,w:^kai.Writer) -> authorit
         defer sqlite.finalize(rows)
         for sql_row(rows) or_return {
             id:=sql_blob(rows,0,kai.Principal_Id) or_return
-            _,e:=append(&ids,id)
-            _,le:=append(&list,Row{status=online.Friend_Status(sqlite.column_int64(rows,1)),
-                                   presence=sqlite.column_int64(rows,2)==1})
-            if e!=nil || le!=nil {return .Out_Of_Memory}
+            row:=Row{friend={user=id,status=online.Friend_Status(sqlite.column_int64(rows,1)),
+                             online=sqlite.column_int64(rows,2)==1}}
+            _,ie:=append(&ids,id)
+            _,le:=append(&list,row)
+            if ie!=nil || le!=nil {return nil,.Out_Of_Memory}
         }
     }
     users:=authority.users_read(sv.backing,ids[:]) or_return
@@ -147,18 +156,16 @@ friend_list :: proc(sv:^Service,user:kai.Principal_Id,w:^kai.Writer) -> authorit
         sync.mutex_guard(&sv.lock)
         for &x in sv.slots {if x.watching && x.watch_user!={} {present[x.watch_user]=true}}
     }
-    for &x,i in list {x.user,x.sort=users[i],strings.to_lower(users[i].handle,context.temp_allocator)}
-    slice.sort_by(list[:],proc(a,b:Row) -> bool {return a.sort<b.sort})
-    for &x in list {
-        if x.user.id=={} {continue}
-        kai.write_value(w,x.user.id)
-        kai.write_sized(w,x.user.handle)
-        kai.write_sized(w,x.user.name)
-        kai.write_value(w,x.status)
-        kai.write_value(w,u8(x.status==.Accepted && x.presence && present[x.user.id]))
-        if len(w.data)>=kai.FRAME_MAX-5 {return .Too_Large}
+    for &x,i in list {
+        x.online&&=x.status==.Accepted && present[x.user]
+        x.user,x.handle,x.display_name=users[i].id,users[i].handle,users[i].name
+        x.sort=strings.to_lower(x.handle,context.temp_allocator)
     }
-    return w.failed?.Out_Of_Memory:.None
+    slice.sort_by(list[:],proc(a,b:Row) -> bool {return a.sort<b.sort})
+    named,me:=make([dynamic]online.Friend,0,len(list),context.temp_allocator)
+    if me!=nil {return nil,.Out_Of_Memory}
+    for x in list {if x.user!={} {append(&named,x.friend)}}
+    return named[:],.None
 }
 
 // In a transaction, with both locks it needs held. other: whom it names, in
