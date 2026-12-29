@@ -418,3 +418,17 @@ fmt_pid :: proc() -> string {
     buffer:=make([]u8,20,context.temp_allocator)
     return strconv.write_int(buffer,i64(os.get_pid()),10)
 }
+
+@(test)
+generated_settings_reject_booleans_for_enums :: proc(t:^testing.T) {
+    Saving :: enum u8 {Auto,On,Off}
+    Water :: struct {caustics_sharp:Saving}
+    schema:serial.Schema
+    serial.schema_init(&schema,context.temp_allocator)
+    index,_:=serial.schema_add_type_info(&schema,type_info_of(Water))
+    layouts:=Setting_Layouts{&schema,make(map[string]serial.Type_Index,context.temp_allocator)}
+    layouts.types["Water"]=index
+    testing.expect(t,settings_parse(`{"Water":{"caustics_sharp":"On"}}`,nil,true,layouts).code==.None)
+    bad:=settings_parse(`{"Water":{"caustics_sharp":true}}`,nil,true,layouts)
+    testing.expect(t,bad.code==.Text && strings.contains(bad.detail,"caustics_sharp"),bad.detail)
+}

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
+import "core:strings"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
@@ -582,4 +583,19 @@ a_mesh_along_a_curve_collides_bent :: proc(t:^testing.T) {
         held,has:=core.get(&w.colliders,e)
         testing.expectf(t,has && held.kind==c.now && held.friction==0.2,"%s: %v",c.name,held.kind)
     }
+}
+
+@(test)
+scene_check_reports_a_crossed_outline :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types,context.temp_allocator)
+    s:asset.Scene
+    asset.scene_init(&s,&types,{1,1},context.temp_allocator)
+    asset.scene_entity_add(&s,1,0,"Bow")
+    shape:=shapes.SHAPE_DEFAULT
+    shape.points[1],shape.points[2]=shape.points[2],shape.points[1]
+    asset.scene_set(&s,1,"Shape",&shape)
+    said:=strings.builder_make(context.temp_allocator)
+    testing.expect_value(t,check_shapes(&s,nil,"level",&said),1)
+    testing.expect(t,strings.contains(strings.to_string(said),"shapes.self_intersecting"))
 }

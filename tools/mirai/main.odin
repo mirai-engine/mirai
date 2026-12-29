@@ -10,6 +10,8 @@ import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:kai/cli"
 import "mirai:project"
+import "mirai:core"
+import "mirai:std/serial"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 
@@ -278,6 +280,7 @@ check_project :: proc(root,folder:string) -> int {
         if len(job.result.diagnostics)==0 {fmt.eprintln(job.result.text)}
         return 1
     }
+    if !check_settings(folder) {clean=false}
     game:=join(folder,project.FOLDER_NAMES[.Game])
     clean=lints_run(package_parse(game),alloc_lint_applies(root,game),true) && clean
     // Its content tool, as mirai content builds it; what fails there does not stop the editor building.
@@ -296,4 +299,28 @@ check_project :: proc(root,folder:string) -> int {
 cmd_deps :: proc(root:string,args:[]string) -> int {
     if len(args)>0 {return argument_unknown("deps",args[0])}
     return ensure_runtime_dependencies(root)?0:1
+}
+
+// The check just wrote these layouts from the active project sources.
+check_settings :: proc(folder:string) -> bool {
+    path:=join(folder,project.SETTINGS_FILE)
+    text,error:=serial.file_read(path,context.temp_allocator)
+    if error==.Not_Found {return true}
+    file:=join(build.generated_root(folder,context.temp_allocator),build.WORLD_SCHEMA_FILE)
+    bytes,read:=serial.file_read(file,context.temp_allocator)
+    schema:serial.Schema
+    entries,_,problem:=core.world_schema_read(bytes,&schema,context.temp_allocator)
+    if error!=.None || read!=.None || problem!=.None {
+        fmt.eprintfln("mirai check: cannot read %s or its layouts in %s",path,file)
+        return false
+    }
+    layouts:=project.Setting_Layouts{&schema,make(map[string]serial.Type_Index,context.temp_allocator)}
+    for e in entries {
+        if e.storage && e.place==.World && e.type!=serial.TYPE_NONE {layouts.types[e.name]=e.type}
+    }
+    if why:=project.settings_parse(string(text),nil,true,layouts);why.code!=.None {
+        fmt.eprintfln("%s(%d:%d): %s",path,why.line,why.column,why.detail)
+        return false
+    }
+    return true
 }

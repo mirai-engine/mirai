@@ -407,7 +407,9 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     testing.expect(t,os.make_directory_all(build_folder)==nil)
     keys:=project.path(build_folder,SCENE_KEYS_FILE,allocator=context.temp_allocator)
     on(&p,.Scene,"check")
-    types:=scene_types_key(&p)
+    data,_:=serial.file_read(project.settings_file(.Project,p.root,"",context.temp_allocator),context.temp_allocator)
+    types:=scene_types_key(&p,data)
+    testing.expect(t,types!=scene_types_key(&p,[]u8{1}),"settings affect cached scene checks")
     said:=make([dynamic]Scene_Checked,context.temp_allocator)
     recipes:=0
     for shown,entry in scene_keys_read(keys,types,context.temp_allocator) {
@@ -485,7 +487,7 @@ a_section_written_without_extents_takes_those_of_its_scene :: proc(t:^testing.T)
     }
     advice :: proc(p:^Project) -> string {
         said:=strings.builder_make(context.temp_allocator)
-        sections_advise(p.assets,"arena/world.scene",&said,"arena/world.scene")
+        scene_advise(p,"arena/world.scene",&said,"arena/world.scene",nil,{})
         return strings.to_string(said)
     }
     room :: `{{"entities":[{{"name":"Floor","position":[%d,0,0],"components":{{"Mesh_Renderer":{{"shape":"Cube"}}}},"children":[{{"name":"Lamp","position":[0,3,0]}}]}}]}}`
