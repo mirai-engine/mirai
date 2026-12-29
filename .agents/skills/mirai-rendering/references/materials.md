@@ -96,6 +96,9 @@ Separable screen-space diffusion (Jimenez et al. 2015) on opaque surfaces (`subs
   can use diffusion. `Graphics_Settings.subsurface` selects full taps (High), half the taps over
   the same width (Low), or no diffusion (Off). Gameplay and inspected views skip the pass and
   request no diffusion targets. Nested cameras use the parent shot settings.
+- Without diffusion, opaque subsurface pixels use a normalized wrapped cosine for direct diffuse
+  light. The radius and its RGB shares control how far the sun reaches past the terminator.
+  Specular and indirect lobes keep their original response.
 - `gpu_material_values` uses the reflected Surface program. A nonzero row weight counts for
   ordinary materials and `Program.standard`. A program starting at `mirai_surface_default` needs
   `Subsurface` in `Program.layers` to request diffusion. Reflection checks `subsurface_weight`

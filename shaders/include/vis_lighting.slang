@@ -80,10 +80,16 @@ float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float3 plane, float dept
     Light_Points points = light_points(p, pixel.position, g, plane, depth, int(params.scale), gathered);
     Shading s = gbuffer_shading(g, pixel);
     mhalf occlusion = mhalf(saturate(g.occlusion));
-    bool scatters = !MIRAI_VIS_SINGLE_WALK && visibility_scatter() &&
-        (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
+    bool subsurface = !MIRAI_VIS_SINGLE_WALK && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
+    bool scatters = subsurface && visibility_scatter();
     mhalf3 diffuse = s.diffuse;
     if (scatters) s.diffuse *= mhalf(1.0 - g.layers.subsurface);
+    else if (subsurface) {
+        // The default radius wraps a quarter cosine in the longest channel.
+        float r = g.layers.subsurface_radius;
+        float width = 0.5 * r / (r + MATERIAL_DEFAULT_SUBSURFACE_RADIUS);
+        s.wrap = mhalf4(float4(width * saturate(g.layers.subsurface_color), g.layers.subsurface));
+    }
     float3 lambert;
     float visible = 0.0;
     float3 direct;

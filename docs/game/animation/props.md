@@ -68,8 +68,8 @@ machine) or `Seat` (`Cinematic.seat`). A marker on another actor plays the actio
 until a span ends, or the clip for a moment, driven by the clip: paused, sought or scrubbed, the
 actor shows the pose of that time.
 
-Screen-space subsurface scattering runs only in shots, including the editor's Shot view.
-`Graphics_Settings.subsurface` selects High, Low (half the samples) or Off.
+Only shots and Shot view use screen-space diffusion (`Graphics_Settings.subsurface` High, Low
+at half the samples, or Off). Otherwise subsurface materials wrap direct light by channel.
 
 "The camera moves from A to B, then cuts to C while the character waves" is a timeline entity
 (`Animation` + `Cinematic`), the cameras `Cam` and `C` and the character `Hero` as actors, and one

@@ -115,6 +115,7 @@ public struct Shading {
     // that reaches its other side, as a Lambert reflector facing that side
     // would (shading_back), the layers over it included.
     public mhalf3 transmit;
+    public mhalf4 wrap; // RGB cosine widths and diffuse share outside screen-space diffusion
     // A stylized point (MATERIAL_LAYER_STYLIZED), diffuse alone: the width of
     // its terminator in the cosine, and what it takes of the light around.
     public mhalf softness;
@@ -523,6 +524,13 @@ public float3 subsurface_kept(Shading s) {
     return kept;
 }
 
+// Integrating max(cosine + width, 0) over the sphere gives pi * (1 + width)^2.
+public float3 subsurface_cosine(Shading s, float cosine) {
+    float3 width = float3(s.wrap.xyz);
+    float3 inv = rcp(1.0 + width);
+    return lerp(float3(max(cosine, 0.0)), max(cosine + width, 0.0) * inv * inv, float(s.wrap.w));
+}
+
 // Energy-bounded wrapped cosine and forward-scattering lobe for thin-surface
 // transmission (Lambert-normalized units: the GGX distribution is multiplied
 // by pi). Wrap 0.5 keeps the spherical integral equal to Lambert's while
@@ -669,6 +677,15 @@ public void shading_lobes<let AREA : bool>(Shading s, float3 light, Highlight ba
     if ((s.layers & MATERIAL_LAYER_STYLIZED) != 0u) {
         diffuse *= stylized_terminator(s, light);
         return;
+    }
+    if (s.wrap.w > 0.0) {
+        // The incident irradiance already includes the cosine.
+        float cosine = dot(s.normal, light);
+        if (cosine > 0.0) {
+            float3 gain = subsurface_cosine(s, cosine) / cosine;
+            // Extended lights can have finite irradiance at a grazing centre.
+            diffuse *= AREA || base.keep < 1.0 ? min(gain, 4.0) : gain;
+        }
     }
     if (s.glossy) {
         diffuse *= base_diffuse_share(s);

@@ -85,7 +85,8 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     bool sun_on = frame.sun_direction.w > 0.5;
     float3 sunlight = sun_on ? sun_light(pixel.position) : float3(0.0);
     bool through = !MIRAI_VIS_SINGLE_WALK && shading_transmits(s);
-    bool facing = sun_on && cosine > 0.0 && luminance(sunlight) > 0.0;
+    bool wrapped = !MIRAI_VIS_SINGLE_WALK && cosine <= 0.0 && any(float3(s.wrap.xyz) > -cosine);
+    bool facing = sun_on && (cosine > 0.0 || wrapped) && luminance(sunlight) > 0.0;
     float sun = 1.0;
     bool shadows = sun_on && frame.sun_direction.w < SUN_UNSHADOWED;
 #ifdef MIRAI_VIS_UNSHADOWED
@@ -120,7 +121,11 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     float3 down = sunlight * (max(frame.sun_direction.y, 0.0) * through_media.down);
     light += s.diffuse * down;
     lambert += down;
-    if (facing) {
+    if (facing && wrapped) {
+        // Past the terminator only diffuse light can reach the viewer.
+        light += sunlight * through_media.beam * visible * subsurface_cosine(s, cosine)
+               * s.diffuse * subsurface_kept(s);
+    } else if (facing) {
         float3 irradiance = sunlight * through_media.beam * cosine;
         if (luminance(irradiance) > 0.0) {
             irradiance *= visible;

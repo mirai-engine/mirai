@@ -3786,7 +3786,9 @@ material_subsurface_spreads_light_over_the_terminator :: proc(t: ^testing.T) {
 	skin, none := plain, plain
 	skin.subsurface = {weight = 1, color = {1, 1, 1}, radius = 0.005}
 	none.subsurface = {weight = 0, color = {1, 0.5, 0.25}, radius = 0.005}
-	materials_set(r, {plain, skin, none})
+	warm := skin
+	warm.subsurface.color = {1, 0.5, 0.25}
+	materials_set(r, {plain, skin, none, warm})
 	sphere := unit_sphere(r)
 	RADIUS :: f32(0.03)
 	camera := Camera{position = {0, 0, 0.12}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 30, near = 0.01, far = 10, exposure = UNIT_EXPOSURE}
@@ -3810,6 +3812,15 @@ material_subsurface_spreads_light_over_the_terminator :: proc(t: ^testing.T) {
 	across := f32(0.0015)
 	dark := Vec3{-across, 0, math.sqrt(RADIUS * RADIUS - across * across)}
 	lit := Vec3{across, 0, dark.z}
+	game := camera
+	game.cinematic = false
+	wrapped := seen(t, &f, sphere, 4, game, sun)
+	p := target_pixel(r, game, dark)
+	i := (p.y * int(r.targets.width) + p.x) * 4
+	rgb := Vec3{f32(wrapped[i]), f32(wrapped[i+1]), f32(wrapped[i+2])}
+	testing.expectf(t, rgb.r > rgb.g && rgb.g > rgb.b && rgb.b >= 0,
+		"longer scattering radii carry more light past the terminator: %v", rgb)
+	testing.expect(t, r.targets.subsurface == {}, "the wrapped lobe needs no screen targets")
 	without := seen(t, &f, sphere, 1, camera, sun)
 	with := seen(t, &f, sphere, 2, camera, sun)
 	testing.expect(t, r.targets.subsurface[0] != 0, "the subsurface passes ran")
