@@ -553,6 +553,35 @@ a_zone_of_a_lake_keeps_the_sky_out :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+@(test)
+shore_foam_covers_only_shallow_contacts :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	shoal := gpu.Instance_Desc{object_id = 10, mesh = f.cube,
+		transform = mm.transform_matrix({{0, 3.49, 0}, mm.QUAT_IDENTITY, {2, 1, 2}})}
+	look := WATER_DEFAULT
+	testing.expect_value(t, look.shore_foam, f32(0))
+	samples: [2][2][3]i32
+	for width, i in ([2]f32{look.shore_foam, 0.5}) {
+		look.shore_foam = width
+		core.add(&w.waters, sea, look)
+		pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, {shoal})
+		if !ok {return}
+		samples[i] = {pixel_at(pixels, WIDTH / 2, HEIGHT / 2), pixel_at(pixels, WIDTH / 4, HEIGHT / 2)}
+		delete(pixels)
+	}
+	testing.expectf(t, differs(samples[0][0], samples[1][0]), "over the shoal %v", samples)
+	testing.expectf(t, !differs(samples[0][1], samples[1][1]), "in deep water %v", samples)
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // Water.opacity hides the seabed from above and nothing of the sky from below: the window of the view up
 // through the surface is as bright as that of clear water.
 @(test)

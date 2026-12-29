@@ -7,13 +7,14 @@
 //! parameter foam_roughness {"default":0.6,"min":0,"max":1}
 //! parameter ripple_map {"default":4294967295}
 //! parameter ripple_corner {"default":4294967295}
+//! parameter shore_foam {"default":0,"min":0}
 #include "water.slang"
 #include "water_ripple_surface.slang"
 namespace Water_Surface {
 // ripple_map, ripple_corner: the ripples the bodies make (water_ripple_surface.slang). They tilt a river, whose
 // ribbon is made once; the vertices of a sheet take them. Both have foam, as rough as foam_roughness, on the
 // way of the bodies.
-struct Parameters {float3 tint;float roughness;float detail;float foam_roughness;uint ripple_map;uint ripple_corner;};
+struct Parameters {float3 tint;float roughness;float detail;float foam_roughness;uint ripple_map;uint ripple_corner;float shore_foam;};
 // The surface of the water of the plugin water: a glass the small waves bend
 // (water.slang, in the same bands as the caustics). tint filters what is seen
 // through it. On a river the waves drift with its flow, which the blue of
@@ -63,6 +64,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         foam=saturate(80.0*(0.055*ripple.z-length(small)));
     }
     s.base_color=p.tint;
+    foam=max(foam,water_shore_foam(ctx,p.shore_foam));
     s.fuzz_weight=foam;
     s.fuzz_color=float3(1.0);
     s.fuzz_roughness=1.0;

@@ -61,6 +61,7 @@ Water :: struct {
     foam_bias:f32 `mirai:"section=Foam,min=-1,max=1"`, // of a spectral ocean: foam gathers where the Jacobian of its surface is under it; 0 where the crests fold over (Tessendorf eq. 45)
     foam_rate:f32 `mirai:"min=0"`,                   // how fast it gathers, a second, for each unit the Jacobian is under foam_bias
     foam_decay:f32 `mirai:"min=0,unit=s"`,           // it, and the wake of a body on any water, fades by 1/e in this long
+    shore_foam:f32 `mirai:"min=0,unit=m"`,           // depth of contact foam against opaque surfaces (0 disables it)
     sun_scale:f32 `mirai:"section=Zone,min=0,max=4"`, // of a zone: what the light of the sun is times in its water, 0 in a cave it does not reach; an Add zone dims it over what is below
     ambient_scale:f32 `mirai:"min=0"`,              // the same of the light around of the sky, which reaches what no GI probes light; the light of the probes and the lamps stay
     zone:volume.Zone,                                // of a Water with a Volume and no Fluid: how it meets the water around, over its blend, and other zones
@@ -423,6 +424,9 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
         base.text_set(desc.program[:],name)
         if parameter:=render.program_parameter(program,"roughness");parameter!=nil {
             render.program_parameter_set(&desc.custom_params,parameter,{f64(roughness),0,0,0})
+        }
+        if parameter:=render.program_parameter(program,"shore_foam");parameter!=nil {
+            render.program_parameter_set(&desc.custom_params,parameter,{f64(max(look.shore_foam,0)),0,0,0})
         }
         if transmission<1 {
             if parameter:=render.program_parameter(program,"tint");parameter!=nil {

@@ -7,6 +7,16 @@
 
 static const int WATER_RIPPLE_SIDE = 64; // physics.RIPPLE_CELLS
 
+// Contact with the opaque scene, in metres along the view. Break up the
+// outer edge in world space while keeping the contact itself covered.
+float water_shore_foam(Mirai_Surface_Context ctx, float width) {
+    float gap = ctx.scene_depth - ctx.depth;
+    if (gap < 0.0 || gap >= width) return 0.0;
+    float3 drift = float3(0.04, 0.12, -0.03) * ctx.time;
+    float noise = mirai_noise_at(ctx.origin, ctx.world_position + drift, 0.18);
+    return 1.0 - smoothstep(0.0, 0.25 + 0.75 * noise, gap / width);
+}
+
 // The covariance of unresolved slopes (xx, zz, xz) gives the principal
 // axes of the lobe. The GGX model keeps the mean of its two squared alphas.
 void water_lobe(inout Mirai_Surface s, float roughness, float3 covariance) {

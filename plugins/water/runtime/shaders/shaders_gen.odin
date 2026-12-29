@@ -142,8 +142,9 @@ Water_Ocean_Parameters :: struct {
     foam_grid:[4]f32,
     ripple_map:u32,
     ripple_corner:u32,
+    shore_foam:f32,
 }
-WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, moments={4294967295,4294967295,4294967295,4294967295}, foam_map=4294967295, foam_corner=4294967295, foam_grid={128.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295}
+WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, moments={4294967295,4294967295,4294967295,4294967295}, foam_map=4294967295, foam_corner=4294967295, foam_grid={128.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295, shore_foam=0.0}
 WATER_OCEAN_TINT :: u64(0x1e4984ef2e958a4c) // name_hash("tint")
 WATER_OCEAN_ROUGHNESS :: u64(0xc65b493a4e9d7f55) // name_hash("roughness")
 WATER_OCEAN_FOAM :: u64(0xdcf00f790c082dfc) // name_hash("foam")
@@ -156,6 +157,7 @@ WATER_OCEAN_FOAM_CORNER :: u64(0xb7bce4039c1d609c) // name_hash("foam_corner")
 WATER_OCEAN_FOAM_GRID :: u64(0xe2acc25ee2f45785) // name_hash("foam_grid")
 WATER_OCEAN_RIPPLE_MAP :: u64(0x9dd8826123581c4e) // name_hash("ripple_map")
 WATER_OCEAN_RIPPLE_CORNER :: u64(0x2b4884f15b7f7385) // name_hash("ripple_corner")
+WATER_OCEAN_SHORE_FOAM :: u64(0xf82a81ccbba91016) // name_hash("shore_foam")
 water_ocean_set_tint :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_TINT,{value[0],value[1],value[2],0},slot)}
 water_ocean_set_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ROUGHNESS,{value,0,0,0},slot)}
 water_ocean_set_foam :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_FOAM,{value,0,0,0},slot)}
@@ -168,6 +170,7 @@ water_ocean_set_foam_corner :: proc "contextless" (values:^$T,value:u32,slot:=0)
 water_ocean_set_foam_grid :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_FOAM_GRID,{value[0],value[1],value[2],value[3]},slot)}
 water_ocean_set_ripple_map :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_RIPPLE_MAP,{f32(value),0,0,0},slot)}
 water_ocean_set_ripple_corner :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_RIPPLE_CORNER,{f32(value),0,0,0},slot)}
+water_ocean_set_shore_foam :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_SHORE_FOAM,{value,0,0,0},slot)}
 water_ocean_set :: proc "contextless" (values:^$T,parameters:Water_Ocean_Parameters,slot:=0) -> (ok:bool) {
     ok=true
     ok&&=water_ocean_set_tint(values,parameters.tint,slot)
@@ -182,6 +185,7 @@ water_ocean_set :: proc "contextless" (values:^$T,parameters:Water_Ocean_Paramet
     ok&&=water_ocean_set_foam_grid(values,parameters.foam_grid,slot)
     ok&&=water_ocean_set_ripple_map(values,parameters.ripple_map,slot)
     ok&&=water_ocean_set_ripple_corner(values,parameters.ripple_corner,slot)
+    ok&&=water_ocean_set_shore_foam(values,parameters.shore_foam,slot)
     return
 }
 
@@ -193,20 +197,23 @@ Water_Surface_Parameters :: struct {
     foam_roughness:f32,
     ripple_map:u32,
     ripple_corner:u32,
+    shore_foam:f32,
 }
-WATER_SURFACE_DEFAULTS :: Water_Surface_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, detail=1.0, foam_roughness=0.6, ripple_map=4294967295, ripple_corner=4294967295}
+WATER_SURFACE_DEFAULTS :: Water_Surface_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, detail=1.0, foam_roughness=0.6, ripple_map=4294967295, ripple_corner=4294967295, shore_foam=0.0}
 WATER_SURFACE_TINT :: u64(0x1e4984ef2e958a4c) // name_hash("tint")
 WATER_SURFACE_ROUGHNESS :: u64(0xc65b493a4e9d7f55) // name_hash("roughness")
 WATER_SURFACE_DETAIL :: u64(0xa8a74aa141250df4) // name_hash("detail")
 WATER_SURFACE_FOAM_ROUGHNESS :: u64(0xbd61a5887d324cb9) // name_hash("foam_roughness")
 WATER_SURFACE_RIPPLE_MAP :: u64(0x9dd8826123581c4e) // name_hash("ripple_map")
 WATER_SURFACE_RIPPLE_CORNER :: u64(0x2b4884f15b7f7385) // name_hash("ripple_corner")
+WATER_SURFACE_SHORE_FOAM :: u64(0xf82a81ccbba91016) // name_hash("shore_foam")
 water_surface_set_tint :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_TINT,{value[0],value[1],value[2],0},slot)}
 water_surface_set_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_ROUGHNESS,{value,0,0,0},slot)}
 water_surface_set_detail :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_DETAIL,{value,0,0,0},slot)}
 water_surface_set_foam_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_FOAM_ROUGHNESS,{value,0,0,0},slot)}
 water_surface_set_ripple_map :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_RIPPLE_MAP,{f32(value),0,0,0},slot)}
 water_surface_set_ripple_corner :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_RIPPLE_CORNER,{f32(value),0,0,0},slot)}
+water_surface_set_shore_foam :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_SHORE_FOAM,{value,0,0,0},slot)}
 water_surface_set :: proc "contextless" (values:^$T,parameters:Water_Surface_Parameters,slot:=0) -> (ok:bool) {
     ok=true
     ok&&=water_surface_set_tint(values,parameters.tint,slot)
@@ -215,6 +222,7 @@ water_surface_set :: proc "contextless" (values:^$T,parameters:Water_Surface_Par
     ok&&=water_surface_set_foam_roughness(values,parameters.foam_roughness,slot)
     ok&&=water_surface_set_ripple_map(values,parameters.ripple_map,slot)
     ok&&=water_surface_set_ripple_corner(values,parameters.ripple_corner,slot)
+    ok&&=water_surface_set_shore_foam(values,parameters.shore_foam,slot)
     return
 }
 

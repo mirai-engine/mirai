@@ -56,6 +56,8 @@ $P scene.write '{"entities":[
   pool, 2 by default, 3 or 4 on ground 15 m deep or more. `caustics_speed` is how fast they move,
   which the waves of `Fluid_Waves` do not change; a spectral ocean makes and moves its own. Through
   the API, `{}` adds it at its starting value, `water.WATER_DEFAULT`.
+- Set `Water.shore_foam` to the depth in metres where you want foam against opaque ground
+  and objects. The default is zero. The built-in glass surfaces measure depth along the view.
 - Spectral oceans show foam on folding crests. High and Ultra Detail also keep foam trails
   around the camera. Underwater views skip the foam simulation on a single screen.
   At Low and Medium volumetric fog, Auto keeps the shafts of sunlight and the caustics on the
