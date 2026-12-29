@@ -67,7 +67,14 @@ float wet_length(Wet_Path path, float at, float3 origin, float3 ray) {
 }
 
 // ray: of length 1. Of a water that varies (media_taken), by each wet stretch.
-float3 wet_depth(Wet_Path path, float at, float3 origin, float3 ray) {
+float3 wet_depth(Wet_Path path, float near, float at, float3 origin, float3 ray) {
+    path.start = max(path.start, near);
+    if (path.start >= min(at, path.end)) return float3(0.0);
+    // Clip the cached first dry room. Beyond it only disjoint rooms can remain.
+    if (path.gap.more && path.start >= path.gap.span.y)
+        path.gap = fog_gap(fog_volumes[path.volume], origin, ray, path.start, min(at, path.end));
+    else
+        path.gap.span.x = max(path.gap.span.x, path.start);
     if (!media_varies()) return path.loss * wet_length(path, at, origin, ray);
     float3 depth = float3(0.0);
     float from = path.start, end = min(at, path.end);
@@ -119,15 +126,14 @@ Fog_Ray fog_ray(float2 uv) {
     return ray;
 }
 
-// What the glass of those volumes stops of each colour along the ray, to
-// `at` metres from its origin.
-float3 glass_depth_to(Fog_Ray ray, float at) {
+// Optical depth between two distances along the ray, in metres.
+float3 glass_depth(Fog_Ray ray, float near, float far) {
     float3 depth = float3(0.0);
     Wet_Path path = ray.first;
     uint2 set = ray.others;
     [loop]
     for (uint i = 0u; i <= fog.grid.w; i++) {
-        depth += wet_depth(path, at, ray.origin, ray.direction);
+        depth += wet_depth(path, near, far, ray.origin, ray.direction);
         if (!fog_set_any(set)) break;
         path = wet_path(fog_set_first(set), ray.origin, ray.direction);
         set = fog_set_rest(set);

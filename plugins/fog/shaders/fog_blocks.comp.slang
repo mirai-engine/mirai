@@ -50,14 +50,6 @@ void fog_list_add(uint list, uint3 block) {
     blocks[fog_list_at(list, at)] = fog_block_index(block);
 }
 
-// What the glass of the volumes stops to `at` metres along the ray, of the
-// colour it stops least of.
-float fog_glass_least(Fog_Ray ray, float at) {
-    if (!fog_set_any(fog.glass)) return 0.0;
-    float3 depth = glass_depth_to(ray, at);
-    return min(depth.x, min(depth.y, depth.z));
-}
-
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
@@ -75,16 +67,21 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         float stretch = length(view_ray(uv));
         Fog_Ray ray = fog_ray(uv);
         float depth = 0.0;
-        float near = 0.0;
+        float near = 0.0, front = 0.0;
+        float3 glass = float3(0.0);
+        fog_fronts[index][0] = 0.0;
         for (uint z = 0u; z < fog.grid.z; z++) {
-            if (z % FOG_BLOCK == 0u) {
-                fog_fronts[index][min(z / FOG_BLOCK, FOG_SEEN_FRONTS - 1u)] = depth + fog_glass_least(ray, near * stretch);
-            }
             float far = fog_slice_depth(float(z + 1u));
             depth += medium_now.Load(int4(column, int(z), 0)).a * (far - near) * stretch;
+            if ((z + 1u) % FOG_BLOCK == 0u || z + 1u == fog.grid.z) {
+                if (fog_set_any(fog.glass)) glass += glass_depth(ray, front, far * stretch);
+                front = far * stretch;
+                // The least absorbed colour can change from one block to the next.
+                float least = min(glass.x, min(glass.y, glass.z));
+                fog_fronts[index][min(z / FOG_BLOCK + 1u, FOG_SEEN_FRONTS - 1u)] = depth + least;
+            }
             near = far;
         }
-        fog_fronts[index][min(grid_blocks, FOG_SEEN_FRONTS - 1u)] = depth + fog_glass_least(ray, near * stretch);
     }
     GroupMemoryBarrierWithGroupSync();
     for (uint k = index; k < places * (grid_blocks + far_blocks); k += threads) {

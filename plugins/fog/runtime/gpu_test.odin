@@ -860,6 +860,50 @@ glass_shaft_density_covers_only_the_wet_part_of_a_slice :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// A two-metre stripe absorbs light in otherwise clear water. Moving the end of
+// the ray past it must never lose that depth, even across non-scattering cells.
+@(test)
+fog_keeps_the_depth_of_a_water_stripe_before_a_glow :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	camera := gpu.Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 30, near = 0.1, far = 200}
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
+	w, h := int(grid.cells.x), int(grid.cells.y)
+	for loss, i in ([2][4]f16{{1, 0, 0, 1}, {10, 10, 10, 1}}) {
+		texels: [16][4]f16
+		texels[12], texels[13] = loss, loss
+		texture, ok := gpu.texture_add_dynamic(r, 1, 16, .RGBA16F, false, "water stripe",
+			mem.slice_data_cast([]u8, texels[:]))
+		if !testing.expect(t, ok, r.error) {return}
+		defer gpu.texture_remove(r, texture)
+		render.frame_media(r, {{shape = .Plane, still = 50, ior = 1.33,
+			optics = {loss = texture, low = {-8, -16}, size = {16, 16}}}})
+		fog_clear(&f.state)
+		testing.expect(t, medium_gpu(&f.state, {box = {{0, 0, -40}, 1, 100}, glass = true, shade = 0.01}))
+		volume_gpu(&f.state, {density = 0.05, glow = 1}, volume.box({50, 50, 10}), {{0, 0, -40}, 1, 1}, nil)
+		fog_submit(&f.state, &f.app)
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, camera_cut = true}), r.error)
+		if i == 0 {
+			seen := fog_grid_read(t, f, of = .Media)
+			if seen == nil {return}
+			c := seen[((int(grid.cells.z) - 1) * h + h / 2) * w + w / 2]
+			testing.expectf(t, c.g > 0 && abs(c.r / c.g - math.exp(f32(-2))) < 0.01,
+				"red crosses two optical depths before the glow: %v", c)
+		} else {
+			light := fog_grid_read(t, f)
+			if light == nil {return}
+			for cell in light[:w * h * int(grid.cells.z)] {
+				if !testing.expect(t, cell.a == 0, "the opaque stripe hides the glow") {break}
+			}
+		}
+	}
+	expect_clean(t, f.device)
+}
+
 // The cells of a grid as the last frame left them, as floats; nil without it.
 @(private = "file")
 fog_grid_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, name := "fog light", of := render.Render_Resource.None) -> [][4]f32 {
