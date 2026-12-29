@@ -257,8 +257,13 @@ original game declaration: never infer ordinals from reordered members.
   binds RGBA bytes or linear floats.
 - `Image.vector` takes SVG path commands in either case, a `view` as [w,h] or [x,y,w,h], a stroke
   width and a fill flag. It is flattened once at load.
-- Grid takes `tracks`, `row_tracks`, `span`, `row_span` and `auto_fit_min`; a track can be
-  `{"minmax":[80,"grow"]}`. Auto-fit keeps at least one column.
+- Grid takes `tracks`, `row_tracks` and `auto_fit_min`; a track can be `{"minmax":[80,"grow"]}`.
+  Auto-fit keeps at least one column.
+- **Cells.** A child of a Grid takes `col_span` by `row_span` cells, at `col` and `row` (from 0;
+  `grid_at` in Odin) or where the flow has room. The flow goes around the placed ones, which may
+  overlap. Columns clamp to the grid keeping the span; rows follow `row_tracks`, then fit.
+  `bind_col`, `bind_row`, `bind_col_span` and `bind_row_span` take numbers or expressions; a
+  negative column or row flows. A `List` whose element says its cell builds every element.
 - The assets-only `ui_controls` plugin mounts `tabs`, `collapsible`, `table` and `tree_view`. The
   game orders rows and supplies visible tree rows with depth and open state. See
   [controls](../../../../docs/game/ui/controls.md#reusable-widgets).

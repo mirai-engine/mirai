@@ -181,6 +181,7 @@ Node_Bound :: struct {
     radio:f64,
     options_first,options_count:int,
     value,visible,selected,disabled,image,tint,variant,action,watch,options,target,position:Bound,
+    col,row,col_span,row_span:Bound,
 }
 // The array a List builds its node for.
 @(private)
@@ -430,6 +431,7 @@ bind_kind :: proc "contextless" (binding:Binding,node:Node_Kind) -> Bind_Kind {
     case .Target: return .Entity
     case .Position: return .Position
     case .Watch:                        return .Number
+    case .Col,.Row,.Col_Span,.Row_Span: return .Numeric
     }
     return .Shown
 }

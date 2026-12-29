@@ -252,7 +252,9 @@ properties :: proc(s:^editor.Session,u:^Ui_Inspector,a:^host.Assets,width:f32) {
         field(&p,"width","Width",typed=true,hint="fit, grow, 50%, 120")
         field(&p,"height","Height",typed=true,hint="fit, grow, 50%, 120")
         field(&p,"z_order","Z order",typed=true)
-        field(&p,"span","Column span",typed=true)
+        field(&p,"col","Grid column",typed=true)
+        field(&p,"row","Grid row",typed=true)
+        field(&p,"col_span","Column span",typed=true)
         field(&p,"row_span","Row span",typed=true)
         field(&p,"responsive","Responsive",typed=true,hint="Array of rules")
         if ui.node_kind_holds(kind) {

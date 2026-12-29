@@ -188,6 +188,10 @@ inspect_bindings :: proc(tree:^Widget_Tree,inst:^Tree_Instance,index:int,values:
         case .Variant: value=expr_eval(inst,values,p.variant,copy).text
         case .Action: value=bound_name(values,local_at(p.action,copy))
         case .Watch: field=p.watch
+        case .Col: field=p.col
+        case .Row: field=p.row
+        case .Col_Span: field=p.col_span
+        case .Row_Span: field=p.row_span
         case .Target: value=fmt.tprintf("%x",u64(bound_entity(values,p.target)))
         case .Position: value=fmt.tprint(bound_position(values,p.position))
         case .Items:
@@ -231,6 +235,24 @@ inspect_scalar :: proc(inst:^Tree_Instance,values:rawptr,field:Bound,copy:int) -
     if field.text || v.text!="" {return v.text}
     if field.kind==.Bool {return fmt.tprint(v.number!=0)}
     return fmt.tprint(v.number)
+}
+
+// Whether a node says a cell its parent has no Grid for: nothing would read it.
+// The root of a widget says the one it takes where it is used.
+tree_cell_ignored :: proc(tree:^Widget_Tree,index:int) -> bool {
+    node:=&tree.nodes[index]
+    l:=&node.layout
+    says:=l.col!=0 || l.row!=0 || l.col_span>1 || l.row_span>1
+    for key in CELL_BINDINGS {says||=node.binds[key].length>0}
+    if !says {return false}
+    if node.parent<0 {return true}
+    parent:=&tree.nodes[node.parent]
+    for run in parent.responsive {
+        for &rule in tree.responsive[run.first:][:run.count] {
+            if .Direction in rule.keys && rule.layout.direction==.Grid {return false}
+        }
+    }
+    return parent.layout.direction!=.Grid
 }
 
 // Static checks on a loaded tree, after imports, tokens and inheritance resolve.

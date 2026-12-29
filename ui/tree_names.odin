@@ -19,14 +19,14 @@ Style_Key :: enum u8 {
     Move_X, Move_Y, Scale,
     Text_Align_X, Text_Align_Y, Text_Wrap, Ellipsis, Line_Height,
     Fill_Mode, Program, Program_Values, Sounds, Transition, Layout_Transition, Blur,
-    Width, Height, Direction, Padding, Gap, Align_X, Align_Y, Columns, Span, Self_X, Self_Y, Aspect,
+    Width, Height, Direction, Padding, Gap, Align_X, Align_Y, Columns, Col_Span, Self_X, Self_Y, Aspect,
     Italic, Gradient, Bar, Rotate, Skew, Color2, Cursor, Arc_Start, Arc_Sweep,
     Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing, Row_Span, Justify, Z_Order, Auto_Fit_Min,
-    Chamfer, Segments,
+    Chamfer, Segments, Col, Row,
 }
 Style_Keys :: bit_set[Style_Key;u128]
 
-LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Span,.Row_Span,.Self_X,.Self_Y,.Aspect,.Justify,.Z_Order,.Auto_Fit_Min}
+LAYOUT_KEYS :: Style_Keys{.Width,.Height,.Direction,.Padding,.Gap,.Align_X,.Align_Y,.Columns,.Col,.Row,.Col_Span,.Row_Span,.Self_X,.Self_Y,.Aspect,.Justify,.Z_Order,.Auto_Fit_Min}
 
 // What a value is to whoever reads or writes it by its key.
 Style_Key_Kind :: enum u8 {
@@ -36,6 +36,7 @@ Style_Key_Kind :: enum u8 {
     Flag,    // a bool
     Signed,  // i16
     Count,   // a whole number, as wide as size
+    Cell,    // Grid_At: a column or a row of a Grid, from 0
     Corners, // [4]f32: one number for the four, or each
     Sides,   // [4]f32: one number for the four, one for each axis, or each
     Size,
@@ -113,7 +114,9 @@ STYLE_KEYS := [Style_Key]Style_Key_Info{
     .Auto_Fit_Min={name="auto_fit_min",kind=.Number,place=.Layout,offset=u16(offset_of(Layout,auto_fit_min)),size=size_of(f32)},
     .Columns={name="columns",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,columns)),size=size_of(u16)},
     .Row_Span={name="row_span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,row_span)),size=size_of(u8)},
-    .Span={name="span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,span)),size=size_of(u8)},
+    .Col_Span={name="col_span",kind=.Count,place=.Layout,offset=u16(offset_of(Layout,col_span)),size=size_of(u8)},
+    .Col={name="col",kind=.Cell,place=.Layout,offset=u16(offset_of(Layout,col)),size=size_of(Grid_At)},
+    .Row={name="row",kind=.Cell,place=.Layout,offset=u16(offset_of(Layout,row)),size=size_of(Grid_At)},
     .Self_X={name="self_x",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,self_x)),size=size_of(Self_Align),type=Self_Align},
     .Self_Y={name="self_y",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,self_y)),size=size_of(Self_Align),type=Self_Align},
     .Aspect={name="aspect",kind=.Number,place=.Layout,offset=u16(offset_of(Layout,aspect)),size=size_of(f32)},

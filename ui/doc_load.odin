@@ -35,6 +35,7 @@ DOC_PARAM_FIELDS :: [Tree_Param_Field]string{
     .Bind_Items="bind_items",.Bind_Key="bind_key",.Bind_Image="bind_image",.Bind_Tint="bind_tint",
     .Bind_Variant="bind_variant",.Bind_Action="bind_action",.Bind_Watch="bind_watch",
     .Bind_Target="bind_target",.Bind_Position="bind_position",
+    .Bind_Col="bind_col",.Bind_Row="bind_row",.Bind_Col_Span="bind_col_span",.Bind_Row_Span="bind_row_span",
     .Variant="variant",.Action="action",.Tag="tag",.Accepts="accepts",
 }
 
@@ -699,6 +700,10 @@ doc_param_slot :: proc(n:^Tree_Node,field:Tree_Param_Field) -> ^Tree_String {
     case .Bind_Watch:    return &n.bind_watch
     case .Bind_Target:   return &n.bind_target
     case .Bind_Position: return &n.bind_position
+    case .Bind_Col:      return &n.bind_col
+    case .Bind_Row:      return &n.bind_row
+    case .Bind_Col_Span: return &n.bind_col_span
+    case .Bind_Row_Span: return &n.bind_row_span
     case .Variant:       return &n.variant
     case .Action:        return &n.action
     case .Tag:           return &n.tag
@@ -1124,6 +1129,10 @@ doc_key_read :: proc(args:^Doc_Args,r:^Doc_Buffers,key:Style_Key,what,text:strin
         number,is_number:=doc_number(trimmed)
         if !is_number || number<0 || number>most || number!=f32(int(number)) {return "",doc_failed(reading,"%s must be a whole number from 0 to %g",what,most)}
         if k.size==size_of(u16) {(^u16)(p)^=u16(number)} else {(^u8)(p)^=u8(number)}
+    case .Cell:
+        number,valid:=strconv.parse_int(trimmed,10)
+        if !valid || number<0 || number>=int(max(Grid_At)) {return "",doc_failed(reading,"%s must be a whole number from 0, the first one, to %d",what,int(max(Grid_At))-1)}
+        (^Grid_At)(p)^=grid_at(number)
     case .Corners:
         corners:=(^[4]f32)(p)
         if number,is_number:=doc_number(trimmed);is_number {
@@ -1377,7 +1386,8 @@ doc_instance_field :: proc(key:string) -> (field:Node_Field,ok:bool) {
     case "nav","order","flags": return .Focus,true
     case "tag","accepts","ghost","drop_mode": return .Drag,true
     case "bind_value","bind_visible","bind_selected","bind_disabled","bind_items","bind_key",
-         "bind_image","bind_tint","bind_variant","bind_action","bind_watch","bind_target","bind_position","data":
+         "bind_image","bind_tint","bind_variant","bind_action","bind_watch","bind_target","bind_position",
+         "bind_col","bind_row","bind_col_span","bind_row_span","data":
         return .Bindings,true
     }
     if _,is_layout:=doc_layout_key(key);is_layout {return .Layout,true}

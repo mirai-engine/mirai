@@ -155,6 +155,7 @@ preview_node :: proc(n:^ui.Tree_Node,texts:[]u8,shown:^[dynamic]u8,sampled:bool,
     n.bind_items,n.bind_key,n.bind_image,n.bind_tint,n.bind_variant={},{},{},{},{}
     n.bind_action,n.bind_watch={},{}
     n.bind_target,n.bind_position,n.signal={},{},{}
+    n.bind_col,n.bind_row,n.bind_col_span,n.bind_row_span={},{},{},{}
     if n.kind==.WorldMarker {n.kind,n.marker=.Text,{}}
 }
 

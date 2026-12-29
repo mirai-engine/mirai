@@ -685,8 +685,8 @@ id_derive :: proc(ctx:^Context,scope:Id,name:string,index:int=0) -> Id {
 // ---------------------------------------------------------------- panels and dialogs
 
 Panel_Float :: struct {
-    using layout:Layout, // direction is Column unless row is set
-    row:bool,
+    using layout:Layout, // direction is Column unless across is set
+    across:bool,
     anchor,pivot:Anchor, // where on the surface, and which of its points goes there
     offset:[2]f32,
     layer:i16,           // LAYER_PANEL when 0
@@ -705,7 +705,7 @@ panel :: proc(ctx:^Context,id:Id,p:Panel_Float) -> bool {
     layer:=p.layer if p.layer!=0 else LAYER_PANEL
     if p.backdrop {layer=0}
     b:=Box{id=id,layout=p.layout,float={to=.Safe if p.safe else .Surface,anchor=p.anchor,pivot=p.pivot,offset=p.offset,layer=layer},block=true}
-    b.direction=.Row if p.row else .Column
+    b.direction=.Row if p.across else .Column
     switch {
     case p.bare:
     case p.docked: b.fill,b.corners=tone(ctx,"panel"),p.corners

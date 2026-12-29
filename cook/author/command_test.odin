@@ -387,6 +387,14 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     checked_theme:=on(&p,.Ui,"check","hud/theme.ui")
     testing.expect(t,checked_theme.code==0 && strings.contains(checked_theme.err,
         "hud/theme.ui: style 'tab': warning: focus overrides selected"),checked_theme.err)
+    // A cell is of a grid: anywhere else nothing reads it.
+    for direction in ([]string{"grid","row"}) {
+        put:=on(&p,.Ui,"write","hud/score.ui",fmt.tprintf(
+            `{{"nodes":[{{"name":"bag","kind":"Box","direction":"%s","children":[{{"name":"item","kind":"Box","col":1,"row":2}}]}}]}}`,direction))
+        testing.expect(t,put.code==0,put.err)
+        result:=on(&p,.Ui,"check","hud/score.ui")
+        testing.expectf(t,result.code==0 && strings.contains(result.err,"node 'item': warning: col, row")==(direction=="row"),"%s: %v",direction,result)
+    }
     // A check reports what the game would not load and exits non-zero.
     testing.expect(t,os.remove(project.path(root,"assets/menu/theme.ui",allocator=context.temp_allocator))==nil)
     testing.expect_value(t,asset.registry_refresh(&p.registry,{"menu/theme.ui"}),asset.Error.None)

@@ -50,6 +50,7 @@ binding_slots :: proc "contextless" (n:^Tree_Node) -> [Binding]^Tree_String {
         .Disabled=&n.bind_disabled,.Items=&n.bind_items,.Key=&n.bind_key,
         .Image=&n.bind_image,.Tint=&n.bind_tint,.Variant=&n.bind_variant,
         .Action=&n.bind_action,.Watch=&n.bind_watch,.Target=&n.bind_target,.Position=&n.bind_position,
+        .Col=&n.bind_col,.Row=&n.bind_row,.Col_Span=&n.bind_col_span,.Row_Span=&n.bind_row_span,
     }
 }
 

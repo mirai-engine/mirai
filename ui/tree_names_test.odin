@@ -249,7 +249,7 @@ grid_source_sizes_both_axes_and_rejects_conflicting_or_invalid_input :: proc(t:^
         "row_tracks":[20,40],"children":[
         {"kind":"Box","name":"label","width":"grow","height":"grow","row_span":2},
         {"kind":"Box","name":"cell","width":"grow","height":"grow"},
-        {"kind":"Box","name":"wide","width":"grow","height":"grow","span":11},
+        {"kind":"Box","name":"wide","width":"grow","height":"grow","col_span":11},
         {"kind":"Box","name":"next","width":"grow","height":"grow"}]}]}`}
     data,_,ok:=tree_source_read(&reading)
     if !testing.expectf(t,ok,"%s",reading.problem) {return}
