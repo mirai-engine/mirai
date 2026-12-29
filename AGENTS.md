@@ -81,7 +81,8 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   inside engine internals) instead of adding game-side workarounds. Separate large engine refactors
   from game ports. Read and update the project root `AGENTS.md`. Never hand a playable build to the
   user on CPU tests alone: run a live check (`mirai play audit`/`play.audit` + captures at
-  `Medium`, or `playtester`/`play.explore`).
+  `Medium`, or `playtester`/`play.explore`) and gate visual passes with a fresh adversarial
+  reviewer ([mirai-visual-qa](.agents/skills/mirai-visual-qa/SKILL.md)).
 - **Less code, faster.** One piece of data, one place, one writer; compute on change, not per
   frame/pixel; optional features live in plugins. Judge simplifications by net surface simplicity
   and total code removed across engine and games (`git diff --shortstat main...HEAD -- '*.odin'
