@@ -2,7 +2,7 @@
 // even: no water the view can meet changes from place to place.
 //! constant even MIRAI_MEDIA_EVEN
 // Integrate the eye path after front Lit, or prepare the scene behind a
-// peel before refraction. Alpha on a snapshot gives glass_levels coverage.
+// layer before refraction. Alpha on a snapshot gives glass_levels coverage.
 #include "glass_pass.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -10,9 +10,9 @@
 [[vk::binding(SLOT_GLASS_DEPTH, 0)]] Texture2D<float4> deeper_depth : register(MIRAI_REGISTER(t, SLOT_GLASS_DEPTH), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> water_layer : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 
-// The next layer behind this one, 0 none.
+// What is next behind the layer: the glass behind the water, or the water behind the glass; 0 none.
 float deeper_at(int2 p) {
-    bool some = params.water_pass != 0u ? params.panes != 0u : params.side != 0u || params.layer + 1u < params.layers;
+    bool some = params.water_pass != 0u ? params.layered != 0u : params.side != 0u;
     return some ? deeper_depth.Load(int3(p, 0)).r : 0.0;
 }
 
@@ -22,7 +22,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int2 p = int2(dispatch_id.xy);
     if (any(p >= int2(frame.resolution))) return;
     bool water = params.water_pass != 0u;
-    float depth = params.layers != 0u || water ? layer_depth.Load(int3(p, 0)).r : 0.0;
+    float depth = params.layered != 0u || water ? layer_depth.Load(int3(p, 0)).r : 0.0;
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     if (params.snapshot == 0u) {
         bool leaving = false;

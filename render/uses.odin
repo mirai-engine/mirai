@@ -26,7 +26,7 @@ Binding_Sizes :: struct {
 	current, previous: [Render_Resource]u64,
 }
 
-// Visit the bindings directly. A full set of extension histories and glass layers
+// Visit the bindings directly. A full set of extension histories and glass
 // must never truncate the set of targets checked.
 @(private)
 uses_check_end :: proc(p: ^Pass, pass: ^Plan_Pass) -> bool {

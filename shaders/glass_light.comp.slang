@@ -6,11 +6,10 @@
 //! constant dry MIRAI_DRY_VIEW
 // even: no water the view can meet changes from place to place.
 //! constant even MIRAI_MEDIA_EVEN
-//! constant blend MIRAI_GLASS_BLEND
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
 // panes: while the view is in no solid and sees no open one, without exits or sheets.
 //! constant panes MIRAI_GLASS_PANES
-// Shade a peel once. Only the sun can cast a per-pixel shadow here.
+// Shade the glass layer once. Only the sun can cast a per-pixel shadow here.
 // Local and extension lights come from the half-resolution points.
 #define GLASS_LIGHT
 #define MIRAI_LIGHT_MAPS
@@ -155,7 +154,7 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     Material m = material_row(meta.x, material_values_of(instance));
     Glass g = glass_of(p, uv, depth, surface, meta);
     float covered = saturate(g.alpha);
-    bool leaving = !MIRAI_GLASS_BLEND && !MIRAI_GLASS_PANES && (bits & GBUFFER_GLASS_EXIT) != 0u;
+    bool leaving = !MIRAI_GLASS_PANES && (bits & GBUFFER_GLASS_EXIT) != 0u;
     bool sheet = !MIRAI_GLASS_PANES && !leaving && (bits & GBUFFER_GLASS_SHEET) != 0u;
     Shading s = glass_shading(m, g);
     bool matched = m.transmission == 1.0 && g.f90 == 0.0 && all(g.f0 == 0.0) && g.layers.bits == 0u;
@@ -187,11 +186,6 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     float3 own = g.emission * covered;
     if (lit) own = glass_lit(g, s, seen, indirect_compose(s, light), covered);
     Air_Between air = air_between(uv, length(g.position - frame.camera_position.xyz));
-    // Lit blends outside a medium need no scene copy.
-    if (MIRAI_GLASS_BLEND || (!(m.transmission > 0.0) && !layer_in_medium())) {
-        glass_coverage(p, covered);
-        return own * air.kept + (1.0 - covered) * out_color[p].rgb + covered * air.sent;
-    }
     // Without a request of the layer there may be no copy, and the pixel still holds what is behind it.
     bool copied = layer_in_medium() || (bits & GBUFFER_GLASS_THROUGH) != 0u;
     float3 sharp = copied ? scene.Load(int3(p, 0)).rgb : finite_or_zero(out_color[p].rgb);
@@ -207,8 +201,7 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     if (!material_solid(m)) {
         float3 passed = (1.0 - covered) + through;
         glass_coverage(p, 1.0 - luminance(saturate(passed)));
-        float roughness = m.transmission > 0.0 ? g.roughness : 0.0;
-        return own * air.kept + behind + scene_through(uv, depth, roughness, sharp, opaque_depth(uv)) * through
+        return own * air.kept + behind + scene_through(uv, depth, g.roughness, sharp, opaque_depth(uv)) * through
             + saturate(1.0 - passed) * air.sent;
     }
     float3 radiance;
@@ -237,13 +230,10 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint local : SV_GroupIndex) {
-    uint2 tile = group.xy;
-    if (params.tile_list != 0u) {
-        uint listed = group.y * 65535u + group.x;
-        if (listed >= layer_tiles[params.tile_word + 3u]) return;
-        uint word = layer_tiles[params.tile_list + listed];
-        tile = uint2(word & 0xffffu, word >> 16u);
-    }
+    uint listed = group.y * 65535u + group.x;
+    if (listed >= layer_tiles[params.tile_word + 3u]) return;
+    uint word = layer_tiles[params.tile_list + listed];
+    uint2 tile = uint2(word & 0xffffu, word >> 16u);
     int2 corner = int2(tile * uint2(MIRAI_GROUP_X, MIRAI_GROUP_Y));
     if (params.points != 0u) {
         if (local < HELD * HELD) glass_point_hold(corner / 2, local);

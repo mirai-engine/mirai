@@ -58,12 +58,10 @@ static const uint BLUR = 1u;
 static const uint WET_SHEET = 2u;
 static const uint CHANGED = 4u;
 
-void mark_copy(uint word, uint2 groups, bool start, bool extend) {
-    if (start) {
-        InterlockedMax(layer_through[word], groups.x);
-        InterlockedMax(layer_through[word + 2u], 1u);
-    }
-    if (start || extend) InterlockedMax(layer_through[word + 1u], groups.y);
+void mark_copy(uint word, uint2 groups) {
+    InterlockedMax(layer_through[word], groups.x);
+    InterlockedMax(layer_through[word + 1u], groups.y);
+    InterlockedMax(layer_through[word + 2u], 1u);
 }
 
 void glass_dispatch(uint rows, uint needs) {
@@ -72,37 +70,26 @@ void glass_dispatch(uint rows, uint needs) {
     if (rows != 0u) InterlockedMax(layer_through[through + 1u], rows, previous);
     if (needs != 0u) InterlockedOr(layer_through[through + 3u], needs, marked);
     bool start = rows != 0u && previous == 0u;
-    bool wet = (needs & ~marked & WET_SHEET) != 0u;
+    bool wet = (needs & ~marked & WET_SHEET) != 0u && params.wet_blend != 0u;
     // The rough and changed pixels may belong to different waves.
     uint both = BLUR | CHANGED;
     bool blur = ((needs | marked) & both) == both && (marked & both) != both;
-    bool deeper = params.medium != 0u && params.layer + 1u < params.layers;
-    if (!start && !wet && !blur && !(deeper && rows > previous)) return;
-
     uint2 extent = uint2(frame.resolution);
     uint2 groups = (extent + 7u) / 8u;
+    uint word = params.copy_word;
     if (start) {
         InterlockedMax(layer_through[through], groups.x);
         InterlockedMax(layer_through[through + 2u], 1u);
+        mark_copy(word, groups);
     }
-    // Beyond the occupied rows the deeper copy is still exact, but its
-    // mips exist only if the deeper layer itself needed blur. Grow Y
-    // independently of X/Z so the last row may be smooth.
-    bool reuse = deeper && layer_through[through + 5u] != 0u;
-    bool grow = reuse && rows > previous;
-    if (reuse) groups.y = rows;
-    uint word = params.copy_word;
-    mark_copy(word, groups, start, grow);
-    if (params.wet_blend != 0u) mark_copy(word + 4u, groups, wet, grow);
-    reuse = reuse && (layer_through[through + 7u] & BLUR) != 0u;
-    if (!blur && !wet && !(reuse && grow)) return;
+    if (wet) mark_copy(word + 4u, groups);
+    if (!blur && !wet) return;
     for (uint level = 1u; level < params.copy_levels; level += DEPTH_PYRAMID_BATCH) {
         word += 8u;
         // The last full 8x8 tile folds in any partial tile at the edge.
         groups = max(extent >> (level + 3u), uint2(1u));
-        if (reuse) groups.y = min(groups.y, ((rows - 1u) >> level) + 1u);
-        mark_copy(word, groups, blur, reuse && grow);
-        if (params.wet_blend != 0u) mark_copy(word + 4u, groups, wet, reuse && grow);
+        if (blur) mark_copy(word, groups);
+        if (wet) mark_copy(word + 4u, groups);
     }
 }
 
@@ -139,7 +126,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
             depth = d;
             surface = candidate;
         }
-        if (params.copy_levels == 0u) break;
         bool through = (bits & GBUFFER_GLASS_THROUGH) != 0u;
         copy = copy || layer_in_medium() || through;
         // A sheet can scatter even below the mirror cutoff. Exits use
@@ -151,11 +137,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         if (place != 0u && (needs & BLUR) != 0u &&
             (params.wet_blend == 0u || (needs & (WET_SHEET | CHANGED)) == (WET_SHEET | CHANGED))) break;
     }
-    if (params.copy_levels != 0u) {
-        uint rows = WaveActiveMax(copy ? dispatch_id.y / 4u + 1u : 0u);
-        uint flags = WaveActiveBitOr(needs);
-        if ((rows | flags) != 0u && WaveIsFirstLane()) glass_dispatch(rows, flags);
-    }
+    uint rows = WaveActiveMax(copy ? dispatch_id.y / 4u + 1u : 0u);
+    uint flags = WaveActiveBitOr(needs);
+    if ((rows | flags) != 0u && WaveIsFirstLane()) glass_dispatch(rows, flags);
     covered[local] = occupied ? 1u : 0u;
     GroupMemoryBarrierWithGroupSync();
     if (local == 0u) tiles_append(group.xy);

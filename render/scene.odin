@@ -188,15 +188,15 @@ Translucent :: struct {
 	slots:           u8,  // mesh slots, capped at MESH_MAX_SLOTS, for render-pass command budget
 	multi_program:   bool, // more than one blended Surface program across its slots
 	forward, glass:  bool, // a blended material of it lets no light through (lit or additive); one does (refracts)
-	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend: the glass layers draw it (translucent_in_layers)
-	before:          bool, // of the view drawing it: nearer than every glass where it covers, so in front of the nearest layer
+	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend: the forward pass lights it
+	before:          bool, // of the view drawing it: nearer than every glass where it covers
 	medium:          u32,  // the row plus one of a blended material of it with a medium (material_solid), 0 none: the camera can be in it
 	water:           bool, // the surface of a body of water (Instance_Desc.water)
-	single:          bool, // of the view drawing it: the pass of the water draws it (water.odin), not the glass layers
-	layered:         bool, // a material of it the glass layers may draw has layers: they keep them in a target
-	transmits:       bool, // a material of it the glass layers may draw may transmit diffusely (its own layers or its program's): glass_light lights its back
+	single:          bool, // of the view drawing it: the pass of the water draws it (water.odin), not the glass layer
+	layered:         bool, // some glass of it has material layers: the glass layer keeps them in a target
+	transmits:       bool, // some glass of it may transmit diffusely (its own layers or its program's): glass_light lights its back
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
-	// Every material of it the glass layers (the forward pass) may draw shows
+	// Every material of it the glass layer (the forward pass) may draw shows
 	// only its front faces (fragment_blended): the raster leaves their back
 	// faces out (translucent_cull).
 	glass_front, forward_front: bool,
@@ -1356,12 +1356,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                     a.translucent.forward = true
                     a.translucent.forward_front &&= values.two_sided == 0
                     a.translucent.additive ||= m == .Additive
-                    if m == .Blend {
-                        a.translucent.lit_blend = true
-                        a.translucent.glass_front &&= values.two_sided == 0
-                        a.translucent.layered ||= lit != {}
-                        a.translucent.transmits ||= .Diffuse_Transmission in lit
-                    }
+                    a.translucent.lit_blend ||= m == .Blend
                 }
             } else if decal {
                 a.decals |= 1 << u32(k)
@@ -1397,12 +1392,11 @@ alpha_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
 	return (INSTANCE_FLAG_ALPHA_TESTED if a.tested != 0 else 0) | (INSTANCE_FLAG_TRANSLUCENT if a.blended else 0) | (INSTANCE_FLAG_BLENDED if a.glass else 0)
 }
 
-// The flags of Gpu_Instance.meta.x its materials give an instance: the glass
-// layers may draw one of them (glass or a lit blend), whose sight turns on
-// their passes (cull.comp); one of them is a decal.
+// The flags of Gpu_Instance.meta.x its materials give an instance: one of
+// them is glass, whose sight turns on its passes (cull.comp); one is a decal.
 @(private)
 instance_word_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
-	return (INSTANCE_FLAG_GLASS if a.translucent.glass || a.translucent.lit_blend else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
+	return (INSTANCE_FLAG_GLASS if a.translucent.glass else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
 }
 
 // Whether an instance whose mesh box is low to high is small under a

@@ -2328,9 +2328,6 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 		if run == 3 {gpu.scene_update(r,0,{wall, pane},true)}
 		if run == 4 {
 			near.material, pane.material = 3, 3
-			settings := r.settings
-			settings.glass_layers = 2
-			if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
 			gpu.scene_update(r, 0, {wall, sea, near}, true)
 		}
 		if run == 5 {gpu.scene_update(r, 0, {wall, sea, near, pane}, true)}
@@ -2377,7 +2374,7 @@ particle_absorption_ends_at_the_sprite :: proc(t: ^testing.T) {
 	                           opacity = 1, thickness = 1, ior = 1.333, attenuation_color = {0.1, 1, 1}, attenuation_distance = 3}
 	gpu.materials_set(r, {ocean,
 	                     {base_color = 1, alpha_mode = .Blend, opacity = 0.056, roughness = 0.1, ior = 1.5},
-	                     {base_color = 0.01, alpha_mode = .Blend, opacity = 1, roughness = 1}})
+	                     {base_color = 0.01, alpha_mode = .Blend, transmission = 1, opacity = 1, roughness = 1, ior = 1.5}})
 	gpu.scene_set_environment(r, {}, {sky = {0.01, 0.01, 0.01}})
 	camera := test_camera({})
 	SPARK :: [3]f32{0, 0, -3}
@@ -2426,10 +2423,7 @@ particle_absorption_ends_at_the_sprite :: proc(t: ^testing.T) {
 	testing.expectf(t, seen[1].r > wet.r && seen[1].r < air.r && abs(seen[0].r - seen[1].r) < 5,
 	                "spark through cabin glass with the wall at 4 and 20 m: %v vs %v, wet %v, air %v", seen[0], seen[1], wet, air)
 
-	// A second pane can stop the spark behind it, but not one between the panes.
-	settings := r.settings
-	settings.glass_layers = 2
-	if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
+	// Dark glass past the pane can stop the spark behind it, but not one between the two.
 	shutter := pane
 	shutter.object_id, shutter.material = 4, 3
 	shutters: [4][3]f32
@@ -2451,7 +2445,7 @@ particle_absorption_ends_at_the_sprite :: proc(t: ^testing.T) {
 	}
 	for first in ([2]int{0, 2}) {
 		behind, between := shutters[first], shutters[first + 1]
-		testing.expectf(t, behind.g < 12 && between.g > 60, "spark behind and before a second pane: %v %v", behind, between)
+		testing.expectf(t, behind.g < 12 && between.g > 60, "spark behind and before dark glass: %v %v", behind, between)
 	}
 
 	// The eye is above the sea both times. Crossing the near-medium margin
@@ -2789,36 +2783,45 @@ mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(solid[0] - solid[1]) < 12 && abs(solid[0] - wall[0]) > 8, "the opaque cube %v is drawn as a gray surface, not as the wall %v", solid, wall)
 }
 
-// Smoke behind a blended pane stays behind it, pixel by pixel: the glass
-// layers hold the pane, the Blend stage draws the smoke on the side of it the
-// smoke is on, and the pane covers the smoke by its opacity where it lies in
-// front of it, as it does not where it ends.
+// Smoke behind a pane of glass stays behind it, pixel by pixel: the glass layer
+// holds the pane, the Blend stage draws the smoke on the side of it the smoke is
+// on, and the pane filters the smoke where it lies in front of it, as it does not
+// where it ends. A blend that lets no light through has no layer: the Blend stage
+// comes after all of them.
 @(test)
-particle_sprites_behind_a_blended_mesh_stay_behind_it :: proc(t: ^testing.T) {
+particle_sprites_behind_glass_stay_behind_it :: proc(t: ^testing.T) {
 	f, initialized := gpu_fixture(t, 96, 64, taa = false)
 	if !initialized {return}
 	r := &f.renderer
-	pane := gpu.DEFAULT_MATERIAL
-	pane.base_color, pane.opacity, pane.alpha_mode, pane.unlit = {1, 0, 0}, 0.6, .Blend, true
-	pane.emission, pane.emission_mode = {1, 0, 0}, .Relative
-	gpu.materials_set(r, {pane})
+	glass := gpu.DEFAULT_MATERIAL
+	glass.base_color, glass.opacity, glass.alpha_mode, glass.transmission = {1, 0, 0}, 0.6, .Blend, 1
+	blend := glass
+	blend.transmission, blend.unlit = 0, true
+	blend.emission, blend.emission_mode = {1, 0, 0}, .Relative
+	gpu.materials_set(r, {glass, blend})
 	gpu.scene_set_environment(r, {}, {sky = {0.02, 0.02, 0.02}})
-	gpu.scene_update(r, 0, {
-		{object_id = 1, mesh = f.cube, transform = trs({0, 0, -2}, {12, 12, 0.2}), tint = {0.05, 0.05, 0.05}},
-		{object_id = 2, mesh = f.cube, transform = trs({-0.75, 0, 1}, {1.5, 3, 0.05}), material = 1},
-	}, true)
 	smoke := test_emitter(1, {0, 0, 0})
 	smoke.info.blend, smoke.info.lifetime, smoke.info.size, smoke.info.soft = .Alpha, {10, 10}, {2, 2}, 0
 	smoke.info.colors, smoke.info.intensity, smoke.info.emission_mode = {{0.5, 0.5, 0.5, 1}, {0.5, 0.5, 0.5, 1}}, 1, .Relative
 	emitters := [1]Emitter_Desc{smoke}
-	frames_of_one(t, f, emitters[:], 6, FRONT)
-	pixels, w, ok := capture_pixels(t, r)
-	if !ok {return}
-	behind := pixel(pixels, w, project(r, FRONT, {-0.4, 0, 0}))
-	alone := pixel(pixels, w, project(r, FRONT, {0.4, 0, 0}))
-	testing.expectf(t, alone[1] > 40, "the smoke shows where the pane ends: %v", alone)
-	testing.expectf(t, behind[0] > behind[1] + 30, "the pane is drawn over the smoke behind it: %v", behind)
-	testing.expectf(t, behind[1] < 0.85 * alone[1] && behind[1] > 10, "and covers it by its opacity: %v behind it, %v beside it", behind, alone)
+	for filters, i in ([2]bool{true, false}) {
+		gpu.scene_update(r, 0, {
+			{object_id = 1, mesh = f.cube, transform = trs({0, 0, -2}, {12, 12, 0.2}), tint = {0.05, 0.05, 0.05}},
+			{object_id = 2, mesh = f.cube, transform = trs({-0.75, 0, 1}, {1.5, 3, 0.05}), material = gpu.Material_Handle(i + 1), tint = 1},
+		}, true)
+		frames_of_one(t, f, emitters[:], 6, FRONT)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
+		behind := pixel(pixels, w, project(r, FRONT, {-0.4, 0, 0}))
+		alone := pixel(pixels, w, project(r, FRONT, {0.4, 0, 0}))
+		testing.expectf(t, alone[1] > 40, "the smoke shows where the pane ends: %v", alone)
+		if filters {
+			testing.expectf(t, behind[0] > behind[1] + 30, "the pane is drawn over the smoke behind it: %v", behind)
+			testing.expectf(t, behind[1] < 0.85 * alone[1] && behind[1] > 10, "and filters it by its opacity: %v behind it, %v beside it", behind, alone)
+		} else {
+			testing.expectf(t, abs(behind[1] - alone[1]) < 0.1 * alone[1], "the smoke goes over the blend: %v, %v beside it", behind, alone)
+		}
+	}
 }
 
 // A sprite that multiplies darkens what is behind it by its color and adds nothing.

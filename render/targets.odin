@@ -11,7 +11,6 @@ Transient_Target :: enum u8 {
 	Contact_Raw, Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Subsurface, Subsurface_Spread,
 	Glass_Surface, Glass_Meta, Glass_Depth, Glass_Layers,
-	Glass_Surface_2, Glass_Meta_2, Glass_Depth_2, Glass_Layers_2,
 	Water_Depth, Water_Surface, Water_Layers, Water_Points, Layer_Near, Layer_Far, Layer_Nearest,
 }
 
@@ -19,10 +18,7 @@ Transient_Target :: enum u8 {
 @(private)
 GLASS_BASE_TARGETS :: 3
 @(private)
-GLASS_TARGETS :: [GLASS_LAYERS_MAX][GLASS_BASE_TARGETS + 1]Transient_Target{
-	{.Glass_Surface, .Glass_Meta, .Glass_Depth, .Glass_Layers},
-	{.Glass_Surface_2, .Glass_Meta_2, .Glass_Depth_2, .Glass_Layers_2},
-}
+GLASS_TARGETS :: [GLASS_BASE_TARGETS + 1]Transient_Target{.Glass_Surface, .Glass_Meta, .Glass_Depth, .Glass_Layers}
 
 // What a transient target is as large as: the scene, the points of the direct
 // light (a point for each scale x scale pixels),
@@ -66,10 +62,6 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Glass_Meta        = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass metadata"},
 	.Glass_Depth       = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth"},
 	.Glass_Layers      = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers"},
-	.Glass_Surface_2   = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass surface 2"},
-	.Glass_Meta_2      = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass metadata 2"},
-	.Glass_Depth_2     = {.Glass, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth 2"},
-	.Glass_Layers_2    = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers 2"},
 	.Water_Depth       = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_DRAWN, "water depth"},
 	.Water_Surface     = {.Glass_Points, .Half, .RGBA32_Uint, TRANSIENT_DRAWN, "water points surface"},
 	.Water_Layers      = {.Glass_Points, .Half, .RGBA32_Uint, TRANSIENT_DRAWN, "water points layers"},
@@ -79,7 +71,6 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Layer_Nearest     = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_WRITTEN, "nearest layer"},
 }
 #assert(len(Transient_Target) <= rhi.HEAP_TEXTURES)
-#assert(GLASS_LAYERS_MAX == 2)
 
 // What the transient targets of a view are made for: its sizes and the
 // pixels across a point of the direct light.
@@ -129,10 +120,10 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Post_Ldr:          return &t.post_ldr
 	case .Subsurface:        return &t.subsurface[0]
 	case .Subsurface_Spread: return &t.subsurface[1]
-	case .Glass_Surface, .Glass_Surface_2:   return &t.glass[int(target == .Glass_Surface_2)].surface
-	case .Glass_Meta, .Glass_Meta_2:         return &t.glass[int(target == .Glass_Meta_2)].meta
-	case .Glass_Depth, .Glass_Depth_2:       return &t.glass[int(target == .Glass_Depth_2)].depth
-	case .Glass_Layers, .Glass_Layers_2:     return &t.glass[int(target == .Glass_Layers_2)].layers
+	case .Glass_Surface:     return &t.glass.surface
+	case .Glass_Meta:        return &t.glass.meta
+	case .Glass_Depth:       return &t.glass.depth
+	case .Glass_Layers:      return &t.glass.layers
 	case .Water_Depth:       return &t.water_depth
 	case .Water_Surface:     return &t.water_points[0]
 	case .Water_Layers:      return &t.water_points[1]
@@ -177,20 +168,19 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 			active += {.Contact_Back}
 		}
 	}
-	// Only Transparency draws glass, even when Lit starts its layers early.
+	// Only Transparency draws glass, even when Lit starts its layer early.
 	// Keep the peak capacity when panes leave sight so the heap stays in use.
 	if .Transparency in plan.stages {
-		glass := GLASS_TARGETS
-		count := GLASS_BASE_TARGETS + int(t.glass_materials)
-		for &layer in glass[:t.glass_count] {
-			for target in layer[:count] {active += {target}}
+		if t.glass_backed {
+			for target in GLASS_TARGETS {active += {target}}
+			if !t.glass_materials {active -= {.Glass_Layers}}
 		}
-		key.glass_emission = t.glass_emission && t.glass_count > 0
-		if t.glass_count > 0 || t.water {active += {.Glass_Points, .Glass_Probes}}
+		key.glass_emission = t.glass_emission && t.glass_backed
+		if t.glass_backed || t.water {active += {.Glass_Points, .Glass_Probes}}
 		if t.water {active += {.Water_Depth, .Water_Surface, .Water_Layers, .Water_Points}}
-		if t.water && t.glass_count > 0 {active += {.Layer_Near, .Layer_Far, .Layer_Nearest}}
+		if t.water && t.glass_backed {active += {.Layer_Near, .Layer_Far, .Layer_Nearest}}
 		if t.glass_wet {active += {.Glass_Effect}}
-		if t.glass_count > 0 || t.water || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
+		if t.glass_backed || t.water || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
 	}
 	if postprocess_active(p, false) || .Image_Next in r.node_uses {active += {.Post_Hdr, .Post_Hdr_2}}
 	if postprocess_active(p, true) {active += {.Post_Ldr}}
@@ -218,7 +208,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 // The decal layers widen for the emission of a decal (decal_format).
 @(private)
 transient_format :: proc "contextless" (key: Transient_Key, target: Transient_Target) -> rhi.Format {
-	if key.glass_emission && (target == .Glass_Meta || target == .Glass_Meta_2) {return .RGBA32_Uint}
+	if key.glass_emission && target == .Glass_Meta {return .RGBA32_Uint}
 	if target == .Decals {return decal_format(key.decal_layers == 4)}
 	descs := TRANSIENT_TARGETS
 	return descs[target].format

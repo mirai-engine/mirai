@@ -1,11 +1,10 @@
 #include "native.slang"
 //! per surface program blend glass
-// The blends the glass layers do not draw, in front of and between them, and
-// what of those they draw lies past them (overflow). The layers draw the lit
-// blends, so this stage draws the additive ones, which send their emission
-// alone; lit (Glass_Overflow): it lights what lies past the layers, with the
-// sun from the view's levels and the local lights without shadows. It traces
-// no ray.
+// The blends that let no light through, on each side of the glass layer and
+// the water, and the glass past that layer (overflow). By itself this stage
+// draws the additive ones, which send their emission alone; lit
+// (Translucent_Lit): it lights the others, with the sun from the view's levels
+// and the local lights without shadows. It traces no ray.
 // [earlydepthstencil] lets hardware reject fragments hidden behind the opaque
 // depth buffer before running lighting or storage-buffer atomics.
 // The target blends premultiplied: an additive surface gives its light with an
@@ -14,8 +13,8 @@
 // (media_grid.slang, fog) and then the air (aerial.slang) between the eye and
 // the surface keep a share of its light and, where it covers, send their own:
 // the scene behind holds those in front of it, as the opaque scene does. Behind
-// the glass the media go from its nearest layer, as fog_apply lays those from
-// the eye to it over it all later.
+// the glass the media go from the nearest of it, as fog_apply lays those from
+// the eye to it over it all later, and water from what the interval starts at.
 // cost: counts the fragments by mesh and material (cost.slang), in the frame
 // of a request alone.
 //! constant cost MIRAI_COST
@@ -36,7 +35,8 @@
 #define COST_SLOT SLOT_PASS7
 #include "cost.slang"
 
-struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; Media_Grid media; };
+// sheet: the interval starts at the surface of the water.
+struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; uint sheet; uint3 pad; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> near_layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
@@ -51,6 +51,23 @@ struct Stage_Output {
     [[vk::location(1)]] float out_reactive : SV_Target1;
     [[vk::location(2)]] float4 out_composition : SV_Target2;
 };
+
+// The light the water between the start of the interval and a surface that covers scatters towards the
+// eye. What lies behind holds that of its own whole way, but behind the sheet of the water, which adds
+// it later over all: there the surface takes back what it hides.
+float3 water_in_front(int2 p, float3 position, float depth, float near) {
+    if (frame.media.counts.x == 0u) return float3(0.0);
+    float3 eye = -to_eye(position);
+    float path = eye_distance(position), stretch = path / max(depth, 1e-6);
+    float3 origin = position - eye * path;
+    float start = max(near * stretch, media_clear());
+    float3 sent = medium_scattered(origin, eye, start, path);
+    if (params.sheet == 0u) return sent;
+    float raw = opaque_depth_at(g_depth, p), pane = params.far_layer != 0u ? far_layer_depth.Load(int3(p, 0)).r : 0.0;
+    float end = depth_empty(raw) ? frame.camera_forward.w : depth_distance(raw);
+    if (pane > 0.0) end = min(end, pane);
+    return sent - medium_scattered(origin, eye, start, end * stretch);
+}
 
 // The light a surface sends over what is behind it where it covers, through
 // the media and the air in front of it: an additive surface hides nothing, so
@@ -71,21 +88,23 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     input = raster_facing(input, front_facing);
     int2 p = int2(pixel_position.xy);
     float depth = fragment_depth(input);
-    if (params.near_layer != 0u && !behind_layer(depth, near_layer_depth.Load(int3(p, 0)).r)) discard;
-    if (params.far_layer != 0u && behind_layer(depth, far_layer_depth.Load(int3(p, 0)).r)) discard;
+    float near = params.near_layer != 0u ? near_layer_depth.Load(int3(p, 0)).r : 0.0;
+    if (params.near_layer != 0u && !behind_layer(depth, near)) discard;
     bool overflow = params.overflow != 0u;
+    if (params.far_layer != 0u && !before_layer(depth, far_layer_depth.Load(int3(p, 0)).r, overflow)) discard;
     Instance inst = scene_instance(input.in_instance);
     Material material = material_row(input.in_material, inst.material_values);
     if (!fragment_forward(input, material, overflow)) discard;
     Air_Between air = air_between(pixel_position.xy * frame.inv_resolution, length(input.in_world - frame.camera_position.xyz));
     Media_Between medium = media_over(view_media, params.media, input.in_world,
-        params.near_layer != 0u ? glass_depth.Load(int3(p, 0)).r : 0.0);
+        params.near_layer != 0u ? glass_depth.Load(int3(p, 0)).r : 0.0, near);
+    if (MIRAI_TRANSLUCENT_LIT && !overflow && material.alpha_mode != ALPHA_ADDITIVE) medium.sent += water_in_front(p, input.in_world, depth, near);
     if (MIRAI_COST && !IsHelperLane()) {
         uint mesh = cost_instance_mesh(input.in_instance);
         cost_add(mesh, input.in_material, COST_TRANSLUCENT_FRAGMENTS, 1u);
     }
     // Unlit non-program forward blends need no normal map, PBR, lights, shadows or probes.
-    bool emissive = !MIRAI_TRANSLUCENT_LIT;
+    bool emissive = !MIRAI_TRANSLUCENT_LIT || material.alpha_mode == ALPHA_ADDITIVE && !overflow;
     if (!overflow && material.program_id == 0u && (emissive || (material.layers & MATERIAL_LAYER_UNLIT) != 0u)) {
         float2 bias = float2(frame.texturing.x);
         float covered = saturate(material_base_color(material, input.in_uv, input.in_uv1, bias, input.in_color, false).a);

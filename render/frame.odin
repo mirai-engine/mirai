@@ -94,30 +94,28 @@ Pass :: struct {
 	instance_count: u32,
 	batch_slots:    u32, // instance slots of the batches drawn, after the instances
 
-	draw, draw_forward, draw_glass, draw_water, draw_overlays: bool, // draw_water: the surfaces of water (water.odin); draw_glass: the glass layers, of glass and lit blends (translucent_in_layers)
-	glass_refracts: bool, // a visible entry of the layers lets light through (Translucent.glass): the layers read the scene from a copy
+	draw, draw_forward, draw_glass, draw_water, draw_overlays: bool, // draw_water: the surfaces of water (water.odin); draw_glass: the glass layer (translucent_in_layer)
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
 	draw_cursor, cluster_cursor: u32, // the draws and the clusters the passes of the view took so far of the lists of cluster_draws.odin
 	blend_draw_room: int, // upper bound on Surface programs across the visible blended instances
-	glass_transmits: bool, // a visible layer may take diffuse light from behind
+	glass_transmits: bool, // some visible glass may take diffuse light from behind
 	glass_material_layers: bool,
-	glass_sheets: bool, // a visible layer may be an open solid, as the surface of water (GBUFFER_GLASS_SHEET)
-	glass_layers: int,          // the layers of glass it draws
+	glass_sheets: bool, // the glass layer may hold an open solid, as the surface of water (GBUFFER_GLASS_SHEET)
 	blend:   bool,       // the view runs the Blend stage of extensions
 	depth_copied: bool, // the first blend testing against a sampled attachment copied it
-	blended: bool,       // a pass of it drew in reactive (Blend stage, additive forward blends): TAA reads the coverage drawn
+	blended: bool,       // a pass of it drew in reactive (Blend stage, forward blends): TAA reads the coverage drawn
 	composed: bool,      // this view wrote Composition in a translucent pass
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
 	layer_near, layer_limit: rhi.Texture, // the ends of the interval of a Lit or Blend pass: the layer it is behind or in front of, and the one its interval ends at (blend_depth.slang)
 	waters: [WATER_SURFACES_MAX]u32, // of translucent, the surfaces of water the view draws once a pixel, nearest first
 	water_count: int,
-	glass_under: bool, // some of the glass layers may lie behind the water
-	wet_blend: bool, // effects may draw between an open medium and the scene
+	glass_under: bool, // some glass may lie behind the water
+	wet_blend: bool, // something is blended between an open medium and the scene (blends_wet)
 	media_fields: Media_Fields, // offered in Mask and consumed by the media of this view
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
 	distortion_drawn: bool, // and that of some side of this frame
-	glass_layered: bool, // the layers of glass were drawn before the Lit stage, which runs on each side of them
-	glass_medium: u32, // instance plus one of the solid of glass the camera may be in (glass_layers), 0 none
+	glass_layered: bool, // the glass layer was drawn before the Lit stage, which runs on each side of it
+	glass_medium: u32, // instance plus one of the solid of glass the camera may be in (glass_layer), 0 none
 	glass_medium_row: u32, // the row of the material of its medium
 	glass_medium_top: f32, // the height of its surface over the camera: the top of its box, or what frame_solid_top said
 	glass_cuts: Solid_Cuts, // from the frame's origin into the air spaces around the camera
@@ -618,7 +616,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // What the extensions asked of this frame lasts for it alone.
     defer {
         r.node_count=0;r.node_stages={};r.node_uses={};r.lit_writes={}
-        r.blend_reads_depth=false
         r.blend_reads_opaque=false
         r.main_pipeline=0;r.decal_emission_asked=false;r.eye_medium_count=0;r.solid_top_count=0
         clear(&r.projected_decals)
@@ -1097,7 +1094,7 @@ media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) {
 			f.detail_footprint.zw = {v.loss, v.reach}
 		}
 		// A displaced sample can read a different ray behind a refractor.
-		if p.glass_refracts || p.draw_water || p.glass_medium != 0 || !(v.opaque > 0) {continue}
+		if p.draw_glass || p.draw_water || p.glass_medium != 0 || !(v.opaque > 0) {continue}
 		if far := media_opaque_depth(v.opaque, r.settings.media); far > f.camera_position.w && far < f.camera_forward.w {
 			axis := f.camera_forward.xyz
 			f.frustum[4] = {-axis.x, -axis.y, -axis.z, linalg.dot(axis, eye) + far}
@@ -1225,8 +1222,6 @@ view_begin :: proc(p: ^Pass) -> bool {
 		shared_target_release(r, t.aux_depth)
 		t.aux_depth = 0
 	}
-	p.wet_blend &&= (p.draw_glass || p.draw_water) && r.blend_reads_depth && f.media.counts.x != 0 &&
-	                (p.glass_refracts || p.draw_water || p.glass_medium != 0)
 	t.glass_wet ||= p.wet_blend
 	if p.draw {media_visibility(p, &f)}
 	scale := s.light_scale if s.light_scale > 0 else 1
@@ -1859,7 +1854,7 @@ frame_rays_needed :: proc(r: ^Renderer, frame: Frame_Desc) -> bool {
 	if .Indirect in stages && r.settings.gi_enabled && r.settings.contact_occlusion && r.settings.detail_rays {return true}
 	if .Transparency in stages {
 		if r.scene.overlay_count > 0 {return true}
-		for entry in r.scene.translucent {if translucent_in_layers(entry) {return true}}
+		for entry in r.scene.translucent {if translucent_in_layer(entry) {return true}}
 	}
 	return false
 }
@@ -2113,9 +2108,9 @@ inspect_opaque :: proc(p: ^Pass) {
 }
 
 // The Lit stage of extensions over the lit opaque scene. With glass in view
-// the layers of glass are drawn first, and the stage runs on each side of the
-// nearest one as Blend does: behind it here, before the glass reads what it
-// has behind, and in front of it over the lit glass (pass_transparent).
+// the glass layer is drawn first, and the stage runs on each side of it as
+// Blend does: behind it here, before the glass reads what it has behind, and
+// in front of it over the lit glass (pass_transparent).
 @(private)
 lit_run :: proc(p: ^Pass) -> bool {
 	if .Depth in p.r.lit_writes {
@@ -2127,7 +2122,7 @@ lit_run :: proc(p: ^Pass) -> bool {
 	inspect_opaque(p)
 	if view_inspected(p.inspection) || !stage_asked(p.r, .Lit) {return true}
 	if p.draw_glass || p.draw_water {
-		glass_layers(p)
+		glass_layer(p)
 		p.glass_layered = p.draw_glass || p.draw_water
 	}
 	if p.glass_layered {side_run(p, .Lit, .Behind, layer_nearest(p))} else {stage_run(p, .Lit)}
@@ -2148,14 +2143,13 @@ blend_depth :: proc(p: ^Pass, sampled: rhi.Texture) -> rhi.Texture {
 }
 
 // What is drawn over the lit opaque scene: overlays, glass and the Blend
-// stage of extensions. Each glass layer reads what was blended between it
-// and the next one. The rest goes over the nearest layer, after the
-// Lit stage in front of the glass and what the solid the camera is in takes.
+// stage of extensions. The glass and the water read what was blended behind
+// them. The rest goes over the nearest of them, after the Lit stage in front of the glass and what the solid the camera is in takes.
 @(private)
 pass_transparent :: proc(p: ^Pass) -> bool {
 	if p.draw_overlays {overlay_pass(p)}
 	distortion_targets_settle(p.r, p.t)
-	if (p.draw_glass || p.draw_water) && !p.glass_layered {glass_layers(p)}
+	if (p.draw_glass || p.draw_water) && !p.glass_layered {glass_layer(p)}
 	if p.draw_glass || p.draw_water {
 		if p.draw_water {
 			if p.draw_glass && p.glass_under && !glass_shade(p, .Under) {return false}
@@ -2199,7 +2193,7 @@ side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side, near: rhi.Textu
 temporal_inputs :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	uses := p.plan.resolve_inputs
-	if (p.draw_glass && p.glass_refracts || p.draw_water) && (.Depth in uses || .Motion in uses) {
+	if (p.draw_glass || p.draw_water) && (.Depth in uses || .Motion in uses) {
 		rhi.cmd_timestamp(cmd, "temporal sheet")
 		// The sheet replaces hardware Z. Post and readback still need the opaque
 		// surface behind it. Blends have finished with their read-only copy.

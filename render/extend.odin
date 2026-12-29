@@ -29,12 +29,12 @@ Frame_Stage :: enum u8 {
 	Blended,  // each view, after what is blended and before the temporal resolve: dispatches over the image at the size it is drawn (Image, read and written in place), which the resolve and what takes its place read
 }
 
-// Lit splits the view at the nearest glass. Blend runs behind each peel
-// before it reads the scene, then over the nearest one. In a view without
+// Lit splits the view at the nearest glass. Blend runs behind the glass layer
+// and the water before they read the scene, then over the nearest. In a view without
 // glass each runs once. Water_Depth bounds each interval (blend_depth.slang).
 Glass_Side :: enum u8 {
 	All,    // no glass in view
-	Behind, // behind this layer, up to the next one when drawing between panes
+	Behind, // behind this layer, up to what is next behind it
 	Front,  // in front of it
 }
 
@@ -120,6 +120,7 @@ Node_Desc :: struct {
 	user:   rawptr,
 	visibility: Media_Visibility_Proc,
 	post_after: Post_After_Proc,
+	box:    Maybe(mm.Aabb), // Blend with Water_Depth: where in the world it draws; nil: anywhere. What the water takes of its background costs a pass only while it may lie behind some
 }
 
 @(private)
@@ -129,6 +130,7 @@ Frame_Node :: struct {
 	user:      rawptr,
 	visibility: Media_Visibility_Proc,
 	post_after: Post_After_Proc,
+	box:       Maybe(mm.Aabb),
 	uses:      [RENDER_USE_CAPACITY]Render_Use,
 	use_count: u8,
 	name:      [NODE_NAME_CAPACITY]u8,
@@ -181,14 +183,16 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 			return false
 		}
 	}
-	for node in r.nodes[:r.node_count] {
-		if node.stage == desc.stage && node.record == desc.record && node.user == desc.user {return true}
+	for &node in r.nodes[:r.node_count] {
+		if node.stage != desc.stage || node.record != desc.record || node.user != desc.user {continue}
+		if node.box != desc.box {node.box = nil}
+		return true
 	}
 	if r.node_count >= len(r.nodes) {return false}
 	node := &r.nodes[r.node_count]
 	node^ = {
 		stage = desc.stage, record = desc.record, user = desc.user, use_count = u8(len(desc.uses)),
-		visibility = desc.visibility, post_after = desc.post_after,
+		visibility = desc.visibility, post_after = desc.post_after, box = desc.box,
 	}
 	copy(node.uses[:], desc.uses)
 	node.name_size = u8(copy(node.name[:NODE_NAME_CAPACITY - 1], desc.name))
@@ -197,7 +201,6 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 	for use in desc.uses {
 		r.node_uses += {use.resource}
 		if desc.stage == .Lit && use.access == .Write {r.lit_writes += {use.resource}}
-		if desc.stage == .Blend && use.resource == .Water_Depth {r.blend_reads_depth = true}
 		if desc.stage == .Blend && (use.resource == .Opaque_Depth || use.resource == .Depth) {
 			r.blend_reads_opaque = true
 		}

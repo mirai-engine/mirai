@@ -5,33 +5,32 @@ import "mirai:rhi"
 import mm "mirai:std/math"
 
 // The surfaces of water (Instance_Desc.water). A pixel shows the nearest one
-// alone, so they take no peel nor the targets of one: a first pass finds
+// alone, so they are not in the glass layer: a first pass finds
 // where the nearest lies (water_depth.frag), a second draws one point of each
 // 2x2 pixels (water_points.frag), which the lamps and the probe volume light
 // (water_light.comp), and the last shades each pixel once, straight into the image, where its depth
 // equals that of the first (water.frag). The optics are those of a sheet of
 // glass (glass_pass.slang).
 //
-// What else blends is ordered with it at each pixel. The glass layers behind
-// the water go into the image before the water copies it, with the wet way
-// behind them already taken; those in front of it go over it after. Between
-// them the intervals of the additive blends and of the Blend stage of
-// extensions are those layer_split.comp cuts.
+// What else blends is ordered with it at each pixel. Glass behind the water
+// goes into the image before the water copies it, with the wet way behind it
+// already taken; glass in front of it goes over it after. Between them the
+// intervals of the blends and of the Blend stage of extensions are those
+// layer_split.comp cuts.
 
 WATER_SURFACES_MAX :: abi.WATER_SURFACES_MAX
 
-// What layer_split.comp gives of the glass layers of a view with water.
+// What layer_split.comp gives of the glass layer of a view with water.
 Layer_Split :: enum u32 {
-	Nearest, // the nearest of the water and the layers
-	Under,   // layer k where it lies behind the water, and the layer behind it
-	Over,    // layer k where nothing of the water is in front of it, and what is next behind it
-	Water,   // the water, and the first layer behind it
-	Past,    // where what the layers left out behind the water starts
+	Nearest, // the nearest of the water and the glass
+	Under,   // the glass where it lies behind the water
+	Over,    // the glass where nothing of the water is in front of it, and the water behind it
+	Water,   // the water, and the glass behind it
 }
 
-// A side of the water: which of the glass layers a pass shades.
+// A side of the water: where a pass shades the glass layer.
 Water_Side :: enum u32 {
-	None,  // the view draws no water: all of them
+	None,  // the view draws no water: everywhere
 	Under,
 	Over,
 }
@@ -70,7 +69,7 @@ water_pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 @(private)
 WATER_POINT_TARGETS :: [3]Transient_Target{.Water_Surface, .Water_Layers, .Water_Points}
 
-// Takes the nearest surfaces of water of the view out of the glass layers.
+// Takes the nearest surfaces of water of the view out of the glass layer.
 @(private)
 water_in_frustum :: proc(p: ^Pass) {
 	p.water_count = 0
@@ -82,7 +81,7 @@ water_in_frustum :: proc(p: ^Pass) {
 	}
 }
 
-// Whether a box of glass may lie behind a surface of water of the view: not
+// Whether a box may lie behind a surface of water of the view: not
 // while the eye and the box are on one side of the box around the surface.
 @(private)
 water_may_cover :: proc(p: ^Pass, box: mm.Aabb, eye: Vec3) -> bool {
@@ -148,16 +147,12 @@ water_depth :: proc(p: ^Pass) {
 
 // The interval of a pass (Layer_Split) into the ends of the view.
 @(private)
-layer_split :: proc(p: ^Pass, split: Layer_Split, k := 0) {
+layer_split :: proc(p: ^Pass, split: Layer_Split) {
 	r, cmd, t := p.r, p.cmd, p.t
-	Params :: struct {split, deeper, pad0, pad1: u32}
-	deeper := k + 1 < p.glass_layers
-	params := Params{split = u32(split), deeper = u32(deeper)}
-	if split == .Past {params.deeper = 0}
+	params := [4]u32{0 = u32(split)}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Layer_Split])
 	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass[k].depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.glass[k + 1].depth if deeper else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass.depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.water_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.layer_nearest if split == .Nearest else t.layer_near)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, r.dummy_back if split == .Nearest else t.layer_far)
@@ -175,22 +170,21 @@ water_shade :: proc(p: ^Pass) -> bool {
 		layer_split(p, .Water)
 		far, limit = t.layer_far, t.layer_far
 	}
-	translucent_forward(p, near, far)
 	params, media := glass_params(p)
 	params.copy_levels = glass_scene_levels(t)
-	params.panes, params.water_pass, params.can_exit = u32(p.draw_glass), 1, u32(glass_can_exit(p))
+	params.water_pass, params.can_exit = 1, u32(glass_can_exit(p))
 	params.points = u32(p.use_gi || lights_listed(p.frame) || direct_local_points_needed(r, p))
 	effect := t.glass_effect if p.wet_blend else r.dummy_texture
-	if p.blend {
-		if p.wet_blend {
-			params.snapshot = 3
-			water_copy(p, &params, media, effect, t.display, t.scene_copy)
-			rhi.cmd_timestamp(cmd, "water background")
-			params.snapshot = 2
-			water_copy(p, &params, media, effect, t.scene_copy, t.display)
-		}
-		side_run(p, .Blend, .Behind, near, limit)
+	if p.wet_blend {
+		params.snapshot = 3
+		water_copy(p, &params, media, effect, t.display, t.scene_copy)
+		rhi.cmd_timestamp(cmd, "water background")
+		params.snapshot = 2
+		water_copy(p, &params, media, effect, t.scene_copy, t.display)
 	}
+	// Under a layer in front of the water all other glass behind it is overflow.
+	translucent_forward(p, near, far, p.draw_glass && p.glass_under, sheet = true)
+	if p.blend {side_run(p, .Blend, .Behind, near, limit)}
 	params.snapshot = 1
 	water_copy(p, &params, media, effect, t.display, t.scene_copy)
 	if params.points != 0 {water_points(p, &params)}
@@ -252,7 +246,7 @@ water_copy :: proc(p: ^Pass, params: ^Glass_Params, media, effect, source, outpu
 	// The groups of the view, zero until the culling shows the water.
 	rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0)
 	// The copy before the effects keeps what the water refracts: the levels are of that one.
-	copied := params.snapshot == 3 || params.snapshot == 1 && !(p.blend && p.wet_blend)
+	copied := params.snapshot == 3 || params.snapshot == 1 && !p.wet_blend
 	if copied && params.copy_levels > 1 {glass_scene_levels_record(p, 0, params.copy_levels, whole = true)}
 }
 

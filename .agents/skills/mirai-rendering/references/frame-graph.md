@@ -57,19 +57,19 @@ omit or interleave stages.
    any requested motion or packed normal. The other Lit nodes run on each side of glass.
 9. **overlay:** Up to 4 Surface materials/instance over opaque/masked (depth-equal, no write, out
    of BVH/TLAS).
-10. **translucent:** Each glass or lit blend peel clears private reverse Z. Its fragment
-    rejects a depth at or behind opaque D32 before texture feedback. Only a split peel
+10. **translucent:** The glass layer clears private reverse Z. Its fragment
+    rejects a depth at or behind opaque D32 before texture feedback. Only a split pass
     stores and reloads private Z, which is otherwise a transient target (`glass_depth_target`).
-    Additive blends and overflow draw back-to-front past the layers. Additive draws feed
-    `Targets.reactive`. The first forward pass clears Composition independently of Reactive. Without
-    draws only an explicit custom reader needs a clear. Temporal passes ignore retained coverage
-    from earlier frames. A surface of [water](materials.md#water) takes no peel. Its depth pass
-    comes first.
-11. Shade [glass](materials.md#glass) layers back-to-front, those behind the water, the water and
-    then those in front of it. Pixels without a layer belong
-    to front `Blend`. Each layer runs rear `Blend` over its interval before its snapshot.
-    With effects in water, first attenuate the background behind the pane or sea surface.
-    Each effect travels its own wet path to that layer. Fog starts at the nearest pane.
+    Lit and additive blends and the glass past the layer draw back-to-front, forward, on each side
+    of it. Additive draws feed `Targets.reactive`. The first forward pass clears Composition
+    independently of Reactive. Without draws only an explicit custom reader needs a clear. Temporal
+    passes ignore retained coverage from earlier frames. A surface of [water](materials.md#water)
+    is not in the layer. Its depth pass comes first.
+11. Shade the [glass](materials.md#glass) layer where it is behind the water, the water, and the
+    layer where it is in front of it. Pixels without glass belong
+    to front `Blend`. Each side runs its forward blends and rear `Blend` before its snapshot.
+    With blends in water (`blends_wet`), first attenuate the background behind the pane or sea
+    surface. Each blend travels its own wet path to that layer. Fog starts at the nearest pane.
     The point pass bounds transmission by the last group row needing the scene. In a medium this
     includes exits. It also lists the 8x8 tiles to light. Refraction can reach outside that
     rectangle, so a requested copy covers the whole view at every required mip. Run front `Lit`,
@@ -80,7 +80,7 @@ omit or interleave stages.
     field), in place, so TAA and a pipeline's own resolve (FSR) read it.
 13. **taa:** Upscales to resolved size (10% moving, <= 64-frame still average, 3x3 YCoCg clamp,
     `Targets.reactive` + shadow-change marks, depth in alpha, disocclusion reset). A thick open
-    sheet in the nearest glass layer reprojects at its world position and depth. Thin panes
+    sheet in the glass layer reprojects at its world position and depth. Thin panes
     retain the opaque motion beneath them.
 14. **exposure & HDR post:** Pre-TAA [exposure](display.md#exposure) meter (end of the last of
     `Transparency`, `Lit`, `Composite`), `Post` stage, ordered

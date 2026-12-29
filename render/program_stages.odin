@@ -156,7 +156,7 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 		for item in list.items[:list.count] {
 			if !stages {break}
 			// Not those that count the cost of what a frame draws, which a request asks for.
-			// Dark glass peels serve non-emissive rows alone; any Surface program widens meta (glass_emits).
+			// Dark glass layers serve non-emissive rows alone; any Surface program widens meta (glass_emits).
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
 			// The bin of a program that cuts its masks draws both faces.
 			if item.id == .Visibility_Tested || item.id == .Visibility_Tested_Clip {continue}
@@ -195,12 +195,12 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 }
 
 // The stages the materials of a row are drawn with on the camera: count of
-// ids. Glass and the lit blends are drawn in the glass layers.
+// ids.
 @(private)
 row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id, count: int) {
 	switch {
-	case alpha_blended(row.alpha_mode) && (row.transmission > 0 || row.alpha_mode == u32(asset.Alpha_Mode.Blend)):
-		return {.Glass_Layer, .Glass_Filter, .Glass_Overflow}, 3
+	case alpha_blended(row.alpha_mode) && row.transmission > 0: return {.Glass_Layer, .Glass_Filter, .Translucent_Lit}, 3
+	case row.alpha_mode == u32(asset.Alpha_Mode.Blend):         return {0 = .Translucent_Lit}, 1
 	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
 	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
 	}

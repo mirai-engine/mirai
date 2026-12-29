@@ -81,7 +81,6 @@ Graphics_Settings :: struct {
     ray_tracing:Ray_Tracing `mirai:"graphics=Ray tracing"`,
     light_samples:u32 `mirai:"min=1,max=31,graphics=Light samples,choices=7|15|31"`, // samples of the direct light of a pixel, spread over its lights by what each gives it (GRAPHICS_LIGHT_SAMPLES_MAX)
     light_half_resolution:bool `mirai:"graphics=Light resolution,choices=Full|Half"`, // the samples of the direct light are taken at one pixel of each 2x2, and the others take theirs by their surfaces
-    glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
     subsurface:Subsurface `mirai:"graphics=Subsurface"`,
     fog:bool `mirai:"graphics=Fog"`, // off, no fog is drawn and the water hides nothing from an eye under it; its light, its surface and its caustics stay. No preset changes it
     volumetric_fog:Volumetric_Fog `mirai:"graphics=Volumetric fog"`,
@@ -103,7 +102,7 @@ Graphics_Settings :: struct {
 // span (Auto at its render scale), on any display, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
     render_scale=83,dynamic_resolution=true,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
-    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,fog=true,volumetric_fog=.High,shadows=.High,contact_shadows=true,
+    light_samples=15,light_half_resolution=true,subsurface=.High,fog=true,volumetric_fog=.High,shadows=.High,contact_shadows=true,
     textures=.High,detail=.High,foliage=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
@@ -123,10 +122,10 @@ Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 // keeps the antialiasing chosen: without it the lines its scale draws under
 // Auto, or dynamic resolution, are stretched to the size they are shown at.
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
-    .Low   ={render_scale=50,indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Off,light_samples=1,light_half_resolution=true,glass_layers=1,subsurface=.Off,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
-    .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
-    .High  ={render_scale=83,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
-    .Ultra ={render_scale=100,indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,volumetric_fog=.Ultra,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
+    .Low   ={render_scale=50,indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Off,light_samples=1,light_half_resolution=true,subsurface=.Off,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
+    .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
+    .High  ={render_scale=83,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
+    .Ultra ={render_scale=100,indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,subsurface=.High,volumetric_fog=.Ultra,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
 }
 
 // Under dynamic resolution, of each side of what the render scale of the
@@ -199,7 +198,7 @@ graphics_preset_apply :: proc(g:^Graphics_Settings,preset:Graphics_Quality) {
     presets:=GRAPHICS_PRESETS
     p:=presets[preset]
     g.indirect_light,g.light_probes,g.contact_occlusion=p.indirect_light,p.light_probes,p.contact_occlusion
-    g.light_samples,g.glass_layers=p.light_samples,p.glass_layers
+    g.light_samples=p.light_samples
     g.light_half_resolution,g.subsurface,g.volumetric_fog=p.light_half_resolution,p.subsurface,p.volumetric_fog
     g.render_scale=p.render_scale
     g.shadows,g.contact_shadows=p.shadows,p.contact_shadows
@@ -393,7 +392,6 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.subsurface,s.subsurface_coarse=quality.subsurface!=.Off,quality.subsurface==.Low
     s.direct_samples=clamp(quality.light_samples,1,GRAPHICS_LIGHT_SAMPLES_MAX)
     s.direct_half_resolution=quality.light_half_resolution
-    s.glass_layers=clamp(quality.glass_layers,1,gpu.GLASS_LAYERS_MAX)
     s.texture_max_size=sizes[quality.textures]
     s.lod_error_pixels=pixels[quality.detail]
     s.deformation_distance,s.wind=winds[quality.detail],quality.wind

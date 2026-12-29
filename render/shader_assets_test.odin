@@ -34,15 +34,15 @@ forward_blends_share_stages_across_draws :: proc(t:^testing.T) {
             testing.expect(t,item.rays==.Any && item.shaders[1]==.Overlay_Multiply_Frag)
             testing.expect(t,item.desc.blend[0]==.Multiply)
         }
-        if item.id==.Translucent || item.id==.Translucent_Cost || item.id==.Glass_Overflow {
+        if item.id==.Translucent || item.id==.Translucent_Cost || item.id==.Translucent_Lit {
             testing.expect(t,item.desc.blend[0]==.Premultiplied && item.desc.blend[1]==.Additive)
         }
     }
     testing.expect_value(t,multiply,1)
     glass,n:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend),transmission=1})
-    testing.expect(t,n==3 && glass[0]==.Glass_Layer && glass[2]==.Glass_Overflow)
+    testing.expect(t,n==3 && glass[0]==.Glass_Layer && glass[2]==.Translucent_Lit)
     lit,m:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend)})
-    testing.expect(t,m==3 && lit[0]==.Glass_Layer && lit[2]==.Glass_Overflow)
+    testing.expect(t,m==1 && lit[0]==.Translucent_Lit)
     additive,a:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Additive)})
     testing.expect(t,a==1 && additive[0]==.Translucent)
     _,count:=row_stages({})

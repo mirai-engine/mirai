@@ -88,7 +88,7 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 }
 
 // The raster of the blends leaves out in hardware the back faces fragment_blended
-// would discard: of an instance whose every material the layers (the forward
+// would discard: of an instance whose every material the glass layer (the forward
 // pass) may draw shows only its front, turned for one that mirrors its mesh. A
 // thin sheet, a two-sided blend, a slot of either beside one-sided ones and the
 // solid the camera may be in keep both faces.
@@ -112,8 +112,8 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 		{"thin sheet", sheet, sheet, false, true},
 		{"solid beside a sheet", solid, sheet, false, true},
 		{"one-sided blend", blend, blend, true, true},
-		{"two-sided blend", sided_blend, sided_blend, false, false},
-		{"one-sided beside a two-sided blend", blend, sided_blend, false, false},
+		{"two-sided blend", sided_blend, sided_blend, true, false},
+		{"one-sided beside a two-sided blend", blend, sided_blend, true, false},
 		{"solid glass beside a one-sided blend", solid, blend, true, true},
 	}
 	vertices, indices := edit_grid(2, 1)
@@ -159,7 +159,7 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 }
 
 @(test)
-glass_only_stores_private_depth_when_the_peel_can_restart :: proc(t: ^testing.T) {
+glass_only_stores_private_depth_when_its_pass_can_restart :: proc(t: ^testing.T) {
 	targets := Targets{glass_zbuffer = 17}
 	p := Pass{t = &targets}
 	limit := u32(rhi.MAX_RENDER_PASS_COMMANDS / 3 - asset.MESH_MAX_SLOTS - 1)
@@ -175,11 +175,11 @@ glass_only_stores_private_depth_when_the_peel_can_restart :: proc(t: ^testing.T)
 	}
 }
 
-// The glass layers draw glass and the lit blends, the forward pass the
-// additive ones, which send their emission alone. A lit blend is Glass for the pipelines a game makes first
-// (abi.material_features), an additive one is not.
+// The glass layer draws glass, and the forward pass what lets no light through:
+// the lit blends with light and the additive ones by their emission alone. Only
+// glass is Glass for the pipelines a game makes first (abi.material_features).
 @(test)
-the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
+the_glass_layer_draws_glass_and_the_forward_pass_the_other_blends :: proc(t: ^testing.T) {
 	glass := DEFAULT_MATERIAL
 	glass.alpha_mode, glass.transmission = .Blend, 1
 	blend := DEFAULT_MATERIAL
@@ -190,16 +190,16 @@ the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
 	Case :: struct {
 		name:             string,
 		a, b:             Material_Desc,
-		layers, forward:  bool,
-		refracts:         bool,
+		glass, forward:   bool,
+		lit:              bool,
 	}
 	cases := []Case{
-		{"glass", glass, glass, true, false, true},
-		{"lit blend", blend, blend, true, false, false},
+		{"glass", glass, glass, true, false, false},
+		{"lit blend", blend, blend, false, true, true},
 		{"additive", additive, additive, false, true, false},
-		{"lit blend beside an additive one", blend, additive, true, true, false},
-		{"glass beside a lit blend", glass, blend, true, false, true},
-		{"opaque beside a lit blend", opaque, blend, true, false, false},
+		{"lit blend beside an additive one", blend, additive, false, true, true},
+		{"glass beside a lit blend", glass, blend, true, true, true},
+		{"opaque beside a lit blend", opaque, blend, false, true, true},
 	}
 	vertices, indices := edit_grid(2, 1)
 	defer delete(vertices)
@@ -214,15 +214,16 @@ the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
 		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
 		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
 		entry := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE).translucent
-		testing.expectf(t, entry.glass == c.refracts, "%s: refracts %v", c.name, entry.glass)
-		layers, drawn := translucent_in_layers(entry), translucent_in_forward(entry)
-		testing.expectf(t, layers == c.layers && drawn == c.forward, "%s: in the layers %v, forward %v", c.name, layers, drawn)
+		testing.expectf(t, translucent_in_layer(entry) == c.glass && entry.forward == c.forward && entry.lit_blend == c.lit,
+			"%s: glass %v, forward %v, lit %v", c.name, translucent_in_layer(entry), entry.forward, entry.lit_blend)
 	}
 	for mode in asset.Alpha_Mode {
 		info := asset.MATERIAL_DEFAULTS
 		info.alpha_mode = mode
-		wanted := abi.Render_Features{.Decals} if mode == .Decal else {.Glass} if mode == .Blend else {}
-		testing.expectf(t, abi.material_features(info) == wanted, "%v: features %v", mode, abi.material_features(info))
+		testing.expectf(t, abi.material_features(info) == ({.Decals} if mode == .Decal else {}), "%v: features %v", mode, abi.material_features(info))
+		info.transmission = 1
+		wanted := abi.Render_Features{.Decals} if mode == .Decal else {.Glass} if mode == .Blend || mode == .Opaque else {}
+		testing.expectf(t, abi.material_features(info) == wanted, "%v that transmits: features %v", mode, abi.material_features(info))
 	}
 }
 
@@ -275,19 +276,18 @@ the_sun_maps_answer_for_a_glass_front_on_either_side_of_a_medium :: proc(t: ^tes
 		name: string,
 		maps, medium: u32,
 		height: f32,
-		refracts, transmits, mapped, exit: bool,
+		transmits, mapped, exit: bool,
 	}
 	for c in ([]Case{
-		{"sheet", 1, 0, 0, true, false, true, false},
-		{"unmapped", 0, 0, 0, true, false, false, false},
-		{"back light", 3, 0, 0, true, true, false, false},
-		{"crossing", 3, 1, 0, true, false, true, true},
-		{"at the limit", 3, 1, GLASS_MEDIUM_NEAR, true, false, true, true},
-		{"above dry cuts", 3, 1, GLASS_MEDIUM_NEAR + 0.01, true, false, true, false},
-		{"blends alone", 3, 0, 0, false, false, true, false},
-		{"back under water", 3, 1, -1, true, true, false, true},
+		{"sheet", 1, 0, 0, false, true, false},
+		{"unmapped", 0, 0, 0, false, false, false},
+		{"back light", 3, 0, 0, true, false, false},
+		{"crossing", 3, 1, 0, false, true, true},
+		{"at the limit", 3, 1, GLASS_MEDIUM_NEAR, false, true, true},
+		{"above dry cuts", 3, 1, GLASS_MEDIUM_NEAR + 0.01, false, true, false},
+		{"back under water", 3, 1, -1, true, false, true},
 	}) {
-		p := Pass{glass_medium = c.medium, glass_refracts = c.refracts, glass_transmits = c.transmits}
+		p := Pass{glass_medium = c.medium, glass_transmits = c.transmits}
 		p.frame.sun_maps.x = c.maps
 		p.glass_medium_top = 5
 		p.frame.camera_position.y = p.glass_medium_top + c.height

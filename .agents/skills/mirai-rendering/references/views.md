@@ -29,8 +29,8 @@ in a heap shared by views of the same dimensions and requirements. Targets with 
 lifetimes cannot share bytes, including uses in the same pass. A direct-light reader keeps the
 intermediate alive from `Composite`, which writes it: `Direct` leaves only `Light_Points`, and a
 pipeline without either has no direct light. The light a subsurface spreads lives in `Composite`.
-Only a view with Transparency backs glass layers, on its first visible draw. The heap keeps the most
-layers the view drew. They live as `Glass` (Lit..Transparency), the nearest depth as `Water_Depth`
+Only a view with Transparency backs the glass layer, on its first visible draw, and the heap keeps
+it. It lives as `Glass` (Lit..Transparency), its depth as `Water_Depth`
 (on to Output). A view with [water](materials.md#water) backs its depth and half-size points; one
 with both also the ends of the intervals between them. Glass z, histories, LDR, reactive coverage
 and highlight belong to the view; the depth of the highlight mask is a transient attachment. Views
@@ -158,11 +158,12 @@ rooms and clearings bound the fog estimate. Wisps alone never discard an instanc
 coverage and nearest sheet contribution for temporal providers) and
 `Extension0`..`Extension31` from `resource_declare(renderer, name)` (idempotent by name,
 renderer-wide: the same name is the same texture for every plugin, which is how one plugin reads
-another's). `Water_Depth` is read-only. `Lit` splits at the nearest glass or lit blend.
-`Blend` runs behind each layer up to the next layer, then in front of the nearest.
-`blend_depth.slang` uses the bound layer depth and, in `SLOT_GLASS_DEPTH`, the other peel (with
-water, the end of the interval in red and the nearest layer in green) to place each fragment in one
-interval. `Effect` has no glass.
+another's). `Water_Depth` is read-only. `Lit` splits at the nearest glass.
+`Blend` runs behind the glass layer and the water, then in front of the nearest. A node that reads
+`Water_Depth` gives the box of what it draws (`Node_Desc.box`): without one under the water no view
+takes the background of the water apart. `blend_depth.slang` uses the bound layer depth and, in
+`SLOT_GLASS_DEPTH`, the end of the interval in red and the nearest layer in green to place each
+fragment in one interval. `Effect` has no glass.
 `Opaque_Depth` normally aliases the reversed-Z hardware depth buffer. Bind it as
 `Texture2D<float4>` and call `opaque_depth_at(source, pixel)` or `opaque_depth_uv(source, uv)`
 from `scene.slang` to recover signed metres, zero for sky. Decode each texel before filtering.

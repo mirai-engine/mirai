@@ -72,7 +72,6 @@ Settings :: struct {
 	local_shadows:         bool, // local lights trace shadows. Off puts them in the shadowless lists.
 	contact_shadows:       bool, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (vis_light.slang)
 	sun_distance:          f32,  // metres from the eye, across its light, the shadows of the sun reach in a view with its levels (shadow_sun_levels): every level is drawn again each frame, so what they hold is what a frame costs, and the atlas of a view holds as many as reach it (shadow_atlas_shape); past them the sun reaches a point whole. 0: as far as the scene and the camera
-	glass_layers:          u32,  // nearest blended surfaces of a pixel lit once per pixel with refraction (1 to GLASS_LAYERS_MAX); the ones behind are drawn forward
 	sun_radius:           f32, // angular radius of the sun, radians
 	ground_chunks:        u32, // chunks of terrain that keep the color of their ground at once (ground.odin), up to GROUND_CHUNKS_MAX: GROUND_CHUNK_BYTES each
 	deformation_distance: f32, // metres from an eye for skin updates and timed vertex programs
@@ -115,7 +114,6 @@ DEFAULT_SETTINGS :: Settings{
 	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
 	texture_max_size = 2048,
 	texture_pool_megabytes = 1024, page_pool_bytes = 256 << 20,
-	glass_layers = 1,
 	sun_radius = SUN_RADIUS,
 	ground_chunks = 16,
 	deformation_distance = 120, wind = true,
@@ -135,7 +133,6 @@ CPU_DEVICE_SETTINGS :: Settings{
 	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
 	texture_max_size = 1024,
 	texture_pool_megabytes = 256, page_pool_bytes = 128 << 20,
-	glass_layers = 1,
 	sun_radius = SUN_RADIUS,
 	ground_chunks = 4,
 	deformation_distance = 30, wind = true,
@@ -359,15 +356,14 @@ Pipeline_Id :: enum {
 	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact_Ao, Contact, Subsurface, Temporal_Sheet, Temporal_Sheet_Still, Temporal_Mask, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
-	Translucent,
+	Translucent, Translucent_Lit, // the forward blends (translucent.frag): by their emission alone, and lit, with the glass past the glass layer
 	Decal, Decal_Emissive, // the decals of the scene (decals.odin): their pass without and with the emission target
 	Decal_Tiles, // of the decals projected into a box (projected_decals.odin)
 	Shadow_Receivers, Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // what the receivers of a view read of the maps of the sun, the cull of the maps by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
-	Glass_Layer, Glass_Layer_Layers, Glass_Layer_Dark, Glass_Layer_Layers_Dark, // the peel, with the layers of its materials and, dark, without emission (glass_layer_pipeline)
+	Glass_Layer, Glass_Layer_Layers, Glass_Layer_Dark, Glass_Layer_Layers_Dark, // the glass layer, with the layers of its materials and, dark, without emission (glass_layer_pipeline)
 	Glass_Filter, Glass, Glass_Light, Glass_Mapped, Glass_Points, Glass_Levels,
 	Water_Depth, Water_Points, Water_Light, Water, Water_Mapped, // the surfaces of water (water.odin): where they are, their points and the light of those, and each pixel lit, with rays or with the maps of the sun alone
-	Layer_Split, // what of the glass layers lies on a side of the water (layer_split.comp)
-	Glass_Overflow, // what lies past the glass layers, lit, where the layers draw the lit blends (translucent.frag with lit)
+	Layer_Split, // what of the glass layer lies on a side of the water (layer_split.comp)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
 	Visibility, Visibility_Two_Sided, Visibility_Tested, Visibility_Tested_Two_Sided,
@@ -479,20 +475,20 @@ Targets :: struct {
 	highlight_width, highlight_height: u32,
 	gi_given:                rhi.Texture, // what a custom pass writes as Gi in place of the Indirect stage (Render_Resource.Gi); made when one first does
 	needs_clear:             bool,
-	glass:                   [GLASS_LAYERS_MAX]Glass_Layer,
-	glass_count:             int,  // of those, the ones backed (transient_key): the most the view drew
-	glass_materials:         bool, // the layers back the material layers of blended instances (Glass_Layer.layers)
-	glass_emission:          bool, // the metadata of the layers holds emission: a blended instance the view drew may emit (glass_emits)
-	glass_wet:               bool, // the view has composited effects behind a water surface
-	glass_effect:            rhi.Texture, // filtered background during blending, then the effect alone
+	glass:                   Glass_Layer,
+	glass_backed:            bool, // the view drew glass: its targets are backed (transient_key)
+	glass_materials:         bool, // the glass backs the layers of its materials (Glass_Layer.layers)
+	glass_emission:          bool, // the metadata of the glass holds emission: a blended instance the view drew may emit (glass_emits)
+	glass_wet:               bool, // the view has blended behind an open medium (Pass.wet_blend)
+	glass_effect:            rhi.Texture, // filtered background during blending, then what was blended alone
 	glass_zbuffer:           rhi.Texture,
-	glass_points:            rhi.Texture, // the light of a layer of glass at one point of each 2x2 pixels (glass_points.comp)
+	glass_points:            rhi.Texture, // the light of the glass at one point of each 2x2 pixels (glass_points.comp)
 	water:                   bool, // the view drew water: its targets are backed (transient_key)
 	water_depth:             rhi.Texture, // R32 float: linear depth of the nearest surface of water, its tag in the last bits (water_pass.slang); 0 where there is none
 	water_points:            [3]rhi.Texture, // the surface, the layers and the depth of the water at one point of each 2x2 pixels (water_points.frag), whose light goes to glass_points and glass_probes
-	layer_near, layer_far:   rhi.Texture, // the ends of the interval of a pass between the water and the glass layers (layer_split.comp)
-	layer_nearest:           rhi.Texture, // the nearest of the water and the glass layers, in a view of both
-	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the layers
+	layer_near, layer_far:   rhi.Texture, // the ends of the interval of a pass between the water and the glass (layer_split.comp)
+	layer_nearest:           rhi.Texture, // the nearest of the water and the glass, in a view of both
+	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the glass
 	distorted:               bool, // the frame before of the view drew distortion: it keeps its targets
 	direct_scale:            u32, // the pixels across a point of the direct targets
 	reactive:                rhi.Texture, // the share of each pixel the Blend stage and additive materials drew over: TAA keeps less of its history there
@@ -806,7 +802,6 @@ Renderer :: struct {
 	node_stages:     bit_set[Frame_Stage],
 	node_uses:       bit_set[Render_Resource],
 	lit_writes:      bit_set[Render_Resource],
-	blend_reads_depth: bool, // some Blend node can draw behind a glass layer
 	blend_reads_opaque: bool, // some blend samples opaque depth while testing against the depth attachment
 	use_log:         rhi.Access_Log, // what the stage of a view being recorded reaches (uses.odin)
 	resource_names:  [EXTENSION_RESOURCE_CAPACITY]u64, // of resource_declare, by Extension0 on: the hash of each name; 0: free
@@ -1248,15 +1243,15 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Glass_Points, .Glass_Points_Comp, .Glass_Points_Hw_Comp)
 	for layered in ([2]bool{false, true}) {
 		for emission in ([2]bool{true, false}) {
-			peel := rhi.Graphics_Pipeline_Desc{
+			layer := rhi.Graphics_Pipeline_Desc{
 				vertex = &r.shader_codes[.Cluster_Draw_Vert],
 				fragment = &r.shader_codes[.Glass_Layer_Layers_Frag if layered else .Glass_Layer_Frag],
 				color_count = GLASS_BASE_TARGETS + int(layered),
 				depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 				name = "glass layer with layers" if layered else "glass layer",
 			}
-			for target, i in GLASS_TARGETS[0] {peel.color_formats[i] = transient_format({glass_emission = emission}, target)}
-			graphics(list, r, glass_layer_pipeline(layered, emission), peel)
+			for target, i in GLASS_TARGETS {layer.color_formats[i] = transient_format({glass_emission = emission}, target)}
+			graphics(list, r, glass_layer_pipeline(layered, emission), layer)
 		}
 	}
 	translucent := rhi.Graphics_Pipeline_Desc{
@@ -1268,16 +1263,15 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	}
 	graphics(list, r, .Glass_Filter, translucent)
 	translucent.vertex = &r.shader_codes[.Cluster_Draw_Vert]
-	// The stage itself sends emission alone (the additive blends), and what
-	// lies past the layers is lit with the glass (Glass_Overflow): a program
-	// compiles no lighting for its additive blends. Overflow glass emits zero
-	// alpha, so the target adds its light too.
+	// The stage itself sends emission alone (the additive blends): a program
+	// compiles no lighting for those. Lit, it draws the lit blends and the glass
+	// past the layer, which emits zero alpha, so the target adds its light too.
 	translucent.fragment = &r.shader_codes[.Translucent_Frag]
 	translucent.blend = {0 = .Premultiplied, 1 = .Additive, 2 = .Premultiplied}
 	graphics(list, r, .Translucent, translucent)
-	overflow := translucent
-	overflow.fragment_constants, overflow.name = {TRANSLUCENT_FRAG_LIT}, "glass overflow"
-	graphics(list, r, .Glass_Overflow, overflow)
+	lit := translucent
+	lit.fragment_constants, lit.name = {TRANSLUCENT_FRAG_LIT}, "translucent lit"
+	graphics(list, r, .Translucent_Lit, lit)
 	compute(list, r, .Layer_Split, .Layer_Split_Comp)
 	traced(list, r, .Water_Light, .Water_Light_Comp, .Water_Light_Hw_Comp)
 	water_pipelines_list(r, list)
@@ -1808,7 +1802,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost:
 		return .Debug, true
-	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Layer_Dark, .Glass_Layer_Layers_Dark, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels, .Glass_Overflow,
+	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Layer_Dark, .Glass_Layer_Layers_Dark, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels,
 	     .Water_Depth, .Water_Points, .Water_Light, .Water, .Water_Mapped, .Layer_Split:
 		return .Glass, true
 	case .Decal, .Decal_Emissive, .Decal_Tiles:
@@ -2164,7 +2158,7 @@ renderer_set_thumbnails :: proc(r: ^Renderer, pixels: []u8, width, height: int, 
 renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if settings.probe_spacing <= 0 {return false}
 	if settings.probe_grid < 4 || settings.probe_grid > PROBE_GRID_MAX || settings.probe_grid % 2 != 0 || settings.probe_cascades < 1 || settings.probe_cascades > VOLUME_CASCADES_MAX {return false}
-	if settings.light_budget > LIGHT_CUT_MAX || settings.glass_layers < 1 || settings.glass_layers > GLASS_LAYERS_MAX {return false}
+	if settings.light_budget > LIGHT_CUT_MAX {return false}
 	if !(settings.deformation_distance >= 0) || !(settings.sun_distance >= 0) {return false}
 	hardware, made := tracer_settle(r, settings, retry = settings.trace_mode != r.settings.trace_mode)
 	if !made {return false}
@@ -2184,18 +2178,16 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	// The worlds not shown kept light gathered with the settings before.
 	if volume || gathered {world_light_destroy(r)}
 	traced := old.sun_shadows != settings.sun_shadows || local
-	layers := old.glass_layers != settings.glass_layers
 	resolution := old.resolution != settings.resolution || old.render_scale != settings.render_scale
 	// The levels of the sun lie in the squares of an atlas of their count: another shape is another texture.
 	columns, rows := shadow_atlas_shape(shadow_sun_level_count(settings.sun_distance))
 	old_columns, old_rows := shadow_atlas_shape(shadow_sun_level_count(old.sun_distance))
 	reshaped := columns != old_columns || rows != old_rows
 	// Targets a frame in flight may still read.
-	if layers || resolution {rhi.device_wait_idle(r.device)}
+	if resolution {rhi.device_wait_idle(r.device)}
 	for view in views_all(r) {
 		t := &view.targets
 		if traced {t.taa_valid = false}
-		if layers {destroy_glass_targets(r, t)}
 		if reshaped && t.shadow_atlas.depth != 0 {
 			rhi.texture_destroy(r.device, t.shadow_atlas.depth)
 			t.shadow_atlas = {}

@@ -1156,7 +1156,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach + reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), widest}},
 		prev_world = basis,
 		// Rays meet the instances of a batch in the cut its mesh always has.
-		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT) | (INSTANCE_FLAG_GLASS if a.translucent.lit_blend else 0), material, u32(desc.object_id), flags},
+		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT), material, u32(desc.object_id), flags},
 		bounds_min = low,
 		tested = a.tested,
 		bounds_max = {high.x, high.y, high.z, bits(u32(desc.kind))},

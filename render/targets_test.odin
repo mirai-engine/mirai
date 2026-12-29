@@ -63,7 +63,7 @@ opaque_normal_keeps_both_signed_axes_and_all_material_flags :: proc(t: ^testing.
 Glass_Case :: struct {
 	name:      string,
 	passes:    []Render_Pass_Desc,
-	layers:    int,
+	glass:     bool,
 	materials: bool,
 	emission:  bool,
 }
@@ -72,15 +72,14 @@ Glass_Case :: struct {
 glass_cases :: proc() -> []Glass_Case {
 	@(static, rodata) drawless := [?]Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}, {stage = .Resolve}, {stage = .Output}}
 	@(static, rodata) lit := [?]Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}, {stage = .Lit}, {stage = .Resolve}, {stage = .Output}}
-	@(static) cases: [7]Glass_Case
+	@(static) cases: [6]Glass_Case
 	cases = {
-		{"full without glass", standard_pipeline_passes(.Full), 0, false, true},
-		{"full, one layer", standard_pipeline_passes(.Full), 1, false, false},
-		{"full, two layers with materials that emit", standard_pipeline_passes(.Full), 2, true, true},
-		{"light, one layer with materials", standard_pipeline_passes(.Light), 1, true, false},
-		{"light, two layers that emit", standard_pipeline_passes(.Light), 2, false, true},
-		{"Lit without Transparency", lit[:], 2, true, true},
-		{"no stage draws glass", drawless[:], 2, true, true},
+		{"full without glass", standard_pipeline_passes(.Full), false, false, true},
+		{"full", standard_pipeline_passes(.Full), true, false, false},
+		{"full, with materials that emit", standard_pipeline_passes(.Full), true, true, true},
+		{"light, with materials", standard_pipeline_passes(.Light), true, true, false},
+		{"Lit without Transparency", lit[:], true, true, true},
+		{"no stage draws glass", drawless[:], true, true, true},
 	}
 	return cases[:]
 }
@@ -88,16 +87,16 @@ glass_cases :: proc() -> []Glass_Case {
 @(private = "file")
 glass_pass :: proc(r: ^Renderer, t: ^Targets, plan: ^Render_Plan, c: Glass_Case) -> Pass {
 	t^ = {full_width = 965, full_height = 603, resolved_width = 1440, resolved_height = 900, output_width = 1440, output_height = 900}
-	t.glass_count, t.glass_materials, t.glass_emission = c.layers, c.materials, c.emission
+	t.glass_backed, t.glass_materials, t.glass_emission = c.glass, c.materials, c.emission
 	return Pass{r = r, t = t, plan = plan, use_gi = true}
 }
 
-// The glass layers a view drew take the heap of its transient targets for
+// The glass layer a view drew takes the heap of its transient targets for
 // the passes that declare them: Glass from the Lit to the Transparency stage,
-// the nearest depth as Water_Depth on to Output. A pipeline without a stage
+// its depth as Water_Depth on to Output. A pipeline without a stage
 // that draws glass backs none of it, though later stages may read Water_Depth.
 @(test)
-glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
+the_glass_layer_lives_where_the_plan_declares_it :: proc(t: ^testing.T) {
 	r := new(Renderer)
 	defer free(r)
 	r.settings.contact_occlusion = true
@@ -121,28 +120,26 @@ glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
 		}
 		drawn := .Transparency in plan.stages
 		for target in ([]Transient_Target{.Glass_Points, .Glass_Probes, .Composition}) {
-			testing.expectf(t, (key.lives[target].first >= 0) == (drawn && c.layers > 0), "%s: %v", c.name, target)
+			testing.expectf(t, (key.lives[target].first >= 0) == (drawn && c.glass), "%s: %v", c.name, target)
 		}
-		emits := drawn && c.layers > 0 && c.emission
+		emits := drawn && c.glass && c.emission
 		testing.expect(t, key.glass_emission == emits, c.name)
 		// Without emission the ids are alone in the metadata.
 		formats := [?]rhi.Format{.RGBA32_Uint, .RGBA32_Uint if emits else .RG32_Uint, .R32_Float, .RGBA32_Uint}
-		for layer, k in GLASS_TARGETS {
-			bytes := 0
-			for target, i in layer {
-				backed := drawn && k < c.layers && (i < 3 || c.materials)
-				want := Lifetime{-1, -1}
-				if backed {want = plan.lifetime[.Water_Depth] if target == .Glass_Depth else plan.lifetime[.Glass]}
-				testing.expectf(t, key.lives[target] == want, "%s: %v lives %v, not %v", c.name, target, key.lives[target], want)
-				resource := Render_Resource.Water_Depth if target == .Glass_Depth else .Glass
-				testing.expectf(t, descs[target].resource == resource, "%v is of %v", target, descs[target].resource)
-				testing.expect_value(t, transient_format(key, target), formats[i])
-				if i < GLASS_BASE_TARGETS {bytes += int(rhi.format_size(formats[i]))}
-			}
-			testing.expect_value(t, bytes, 36 if emits else 28)
+		bytes := 0
+		for target, i in GLASS_TARGETS {
+			backed := drawn && c.glass && (i < 3 || c.materials)
+			want := Lifetime{-1, -1}
+			if backed {want = plan.lifetime[.Water_Depth] if target == .Glass_Depth else plan.lifetime[.Glass]}
+			testing.expectf(t, key.lives[target] == want, "%s: %v lives %v, not %v", c.name, target, key.lives[target], want)
+			resource := Render_Resource.Water_Depth if target == .Glass_Depth else .Glass
+			testing.expectf(t, descs[target].resource == resource, "%v is of %v", target, descs[target].resource)
+			testing.expect_value(t, transient_format(key, target), formats[i])
+			if i < GLASS_BASE_TARGETS {bytes += int(rhi.format_size(formats[i]))}
 		}
+		testing.expect_value(t, bytes, 36 if emits else 28)
 		testing.expect(t, key.lives[.Glass_Effect].first < 0, c.name)
-		if !drawn || c.layers == 0 {continue}
+		if !drawn || !c.glass {continue}
 		targets.glass_wet = true
 		wet := transient_key(&p)
 		testing.expect(t, wet.lives[.Glass_Effect] == plan.lifetime[.Glass_Points], c.name)
@@ -158,9 +155,9 @@ glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
 	}
 }
 
-// The metadata of the layers widens the first time a blended surface in sight
-// may emit, by any of the ways the shaders add emission, and stays so until
-// the layers go. What the layers do not draw never widens it.
+// The metadata of the glass widens the first time glass in sight may emit, by
+// any of the ways the shaders add emission, and stays so until the glass goes.
+// What the glass layer does not draw never widens it.
 @(test)
 the_glass_holds_emission_once_a_surface_of_it_may_emit :: proc(t: ^testing.T) {
 	pane := DEFAULT_MATERIAL
@@ -187,7 +184,7 @@ the_glass_holds_emission_once_a_surface_of_it_may_emit :: proc(t: ^testing.T) {
 		{name = "beside an opaque lamp", other = opaque},
 		{name = "beside an additive blend", other = additive},
 		{name = "a pane that emits", other = lamp, emits = true},
-		{name = "a lit blend that emits", other = blend, emits = true},
+		{name = "beside a lit blend that emits", other = blend},
 		{name = "a program", other = programmed, emits = true},
 		{name = "an instance that emits", other = pane, emission = {0, 1, 0}, emits = true},
 		{name = "a row of one instance", other = pane, given = true, emits = true},
@@ -206,14 +203,14 @@ the_glass_holds_emission_once_a_surface_of_it_may_emit :: proc(t: ^testing.T) {
 		desc := Instance_Desc{object_id = 1, mesh = mesh, transform = Mat4(1), tint = {1, 1, 1}, emission = c.emission}
 		if c.given {instance_material_values_hold(r, &desc.material_values, 1, pane, lamp)}
 		testing.expect(t, scene_given(r, {desc}, nil, {}, {}), r.error)
-		targets := Targets{glass_zbuffer = 1} // stands for the one a device makes
-		p := Pass{r = r, t = &targets, translucent = r.scene.translucent[:], glass_layers = 1}
+		targets := Targets{glass_zbuffer = 1, scene_copy = 1} // stand for those a device makes
+		p := Pass{r = r, t = &targets, translucent = r.scene.translucent[:]}
 		testing.expect_value(t, len(p.translucent), 1)
 		testing.expect(t, ensure_glass_targets(&p), r.error)
 		testing.expectf(t, targets.glass_emission == c.emits, "%s: emission %v", c.name, targets.glass_emission)
 		p.translucent = {}
 		testing.expect(t, ensure_glass_targets(&p) && targets.glass_emission == c.emits, "it keeps the heap out of sight")
-		targets.glass_zbuffer = 0
+		targets.glass_zbuffer, targets.scene_copy = 0, 0
 		destroy_glass_targets(r, &targets)
 		testing.expect(t, !targets.glass_emission, c.name)
 	}
@@ -253,7 +250,7 @@ subsurface_and_direct_light_share_the_bytes_of_other_stages :: proc(t: ^testing.
 	ok, error := plan_compile(&plan, {passes = standard_pipeline_passes(.Full)}, buffer[:])
 	if !testing.expect(t, ok, error) {return}
 	targets: Targets
-	p := glass_pass(r, &targets, &plan, {layers = 2, materials = true})
+	p := glass_pass(r, &targets, &plan, {glass = true, materials = true})
 	p.camera.cinematic, p.direct_points = true, true
 	targets.direct_points = 1
 	r.scene.light_tree = make([dynamic]Gpu_Light_Node, 1, context.temp_allocator)
@@ -263,7 +260,7 @@ subsurface_and_direct_light_share_the_bytes_of_other_stages :: proc(t: ^testing.
 	warm := transient_key(&p)
 	life := warm.lives[.Subsurface]
 	testing.expect(t, life.first >= 0 && life.first == life.last && life == warm.lives[.Subsurface_Spread])
-	for other in ([]Transient_Target{.Glass_Surface, .Glass_Layers_2, .Contact_Raw}) {
+	for other in ([]Transient_Target{.Glass_Surface, .Glass_Layers, .Contact_Raw}) {
 		testing.expectf(t, warm.lives[other].first >= 0 && !overlap(life, warm.lives[other]), "%v", other)
 	}
 	targets.subsurface[0], p.surface_needs = 1, {}
@@ -382,7 +379,7 @@ transient_placement_shares_only_disjoint_lifetimes :: proc(t: ^testing.T) {
 		if glass == 0 {continue}
 		// The same view with its layers as targets of their own.
 		without := key
-		for layer in GLASS_TARGETS {for each in layer {without.lives[each] = {-1, -1}}}
+		for each in GLASS_TARGETS {without.lives[each] = {-1, -1}}
 		l, a := bytes_of(without)
 		_, before := transient_place(without.lives, l, a)
 		testing.expectf(t, size < before + glass, "%s: %d bytes in the heap, %d before", c.name, size, before + glass)
@@ -403,7 +400,7 @@ transient_placement_shares_only_disjoint_lifetimes :: proc(t: ^testing.T) {
 }
 
 // A view finds the heap of its key among those of other views and takes its
-// glass layers from it, every frame; without a free heap it says so and holds none.
+// glass from it, every frame; without a free heap it says so and holds none.
 @(test)
 transient_heaps_are_shared_by_key_and_refused_past_capacity :: proc(t: ^testing.T) {
 	r := new(Renderer)
@@ -413,7 +410,7 @@ transient_heaps_are_shared_by_key_and_refused_past_capacity :: proc(t: ^testing.
 	ok, error := plan_compile(&plan, {passes = standard_pipeline_passes(.Full)}, buffer[:])
 	if !testing.expect(t, ok, error) {return}
 	targets: Targets
-	p := glass_pass(r, &targets, &plan, {layers = 2, materials = true})
+	p := glass_pass(r, &targets, &plan, {glass = true, materials = true})
 	key := transient_key(&p)
 	for &entry, i in r.transients {
 		entry.heap, entry.users, entry.key = rhi.Heap(i + 1), 1, key
@@ -422,7 +419,7 @@ transient_heaps_are_shared_by_key_and_refused_past_capacity :: proc(t: ^testing.
 	testing.expect(t, !transient_targets(&p))
 	testing.expectf(t, strings.contains(r.error, "heaps the views share are in use"), "the error says %q", r.error)
 	testing.expect_value(t, targets.transient, 0)
-	testing.expect(t, targets.glass[0].surface == 0 && targets.glass[1].layers == 0)
+	testing.expect(t, targets.glass == {})
 
 	shared := &r.transients[3]
 	shared.key = key
@@ -433,23 +430,18 @@ transient_heaps_are_shared_by_key_and_refused_past_capacity :: proc(t: ^testing.
 	testing.expect(t, transient_targets(&p), r.error)
 	testing.expect_value(t, targets.transient, 4)
 	testing.expect_value(t, shared.users, 2)
-	for layer, k in GLASS_TARGETS {
-		for target in layer {testing.expect_value(t, transient_slot(&targets, target)^, rhi.Texture(100 + int(target)))}
-		testing.expect_value(t, targets.glass[k].surface, shared.textures[layer[0]])
-		testing.expect_value(t, targets.glass[k].meta, shared.textures[layer[1]])
-		testing.expect_value(t, targets.glass[k].depth, shared.textures[layer[2]])
-		testing.expect_value(t, targets.glass[k].layers, shared.textures[layer[3]])
-	}
-	// The layers went with a change of settings; the heap that holds them gives them back.
+	held := Glass_Layer{shared.textures[.Glass_Surface], shared.textures[.Glass_Meta], shared.textures[.Glass_Depth], shared.textures[.Glass_Layers]}
+	testing.expect(t, targets.glass == held && held.layers == rhi.Texture(100 + int(Transient_Target.Glass_Layers)))
+	// The glass went (destroy_glass_targets); the heap that holds its targets gives them back.
 	targets.glass = {}
 	testing.expect(t, transient_targets(&p), r.error)
 	testing.expect_value(t, shared.users, 2)
-	testing.expect_value(t, targets.glass[0].depth, shared.textures[.Glass_Depth])
+	testing.expect(t, targets.glass == held)
 }
 
 // Each glass target is checked as the resource the stage contracts name: a
-// stage that does not declare Glass reaches no layer, and Water_Depth, the
-// nearest depth, is read on to Output.
+// stage that does not declare Glass reaches none of it but Water_Depth, its
+// depth, which is read on to Output.
 @(test)
 glass_layer_accesses_are_checked_against_the_stage_contracts :: proc(t: ^testing.T) {
 	when !USES_CHECKED {return}
@@ -458,13 +450,13 @@ glass_layer_accesses_are_checked_against_the_stage_contracts :: proc(t: ^testing
 	cmd := new(rhi.Command_List)
 	defer free(cmd)
 	p := Pass{r = r, cmd = cmd, view = &r.main, t = &r.main.targets, previous = 1}
-	surface, near, far := rhi.Texture(11), rhi.Texture(12), rhi.Texture(13)
-	p.t.glass[0].surface, p.t.glass[0].depth, p.t.glass[1].depth = surface, near, far
+	surface, near, meta := rhi.Texture(11), rhi.Texture(12), rhi.Texture(13)
+	p.t.glass.surface, p.t.glass.depth, p.t.glass.meta = surface, near, meta
 	Case :: struct {stage: Render_Stage, texture: rhi.Texture, write, valid: bool}
 	for c in ([]Case{
 		{.Lit, surface, true, true}, {.Transparency, surface, false, true},
-		{.Transparency, far, true, true},
-		{.Resolve, surface, false, false}, {.Output, far, false, false}, {.Composite, near, false, false},
+		{.Transparency, meta, true, true},
+		{.Resolve, surface, false, false}, {.Output, meta, false, false}, {.Composite, near, false, false},
 		{.Resolve, near, false, true}, {.Output, near, false, true}, {.Output, near, true, false},
 	}) {
 		stage := Plan_Pass{stage = c.stage}

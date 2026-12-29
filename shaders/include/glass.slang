@@ -155,6 +155,31 @@ float3 solid_scatter(Material m, uint instance, float3 around, float3 origin, fl
     return solid_scattered(around, materials[m.row].volume.scatter * loss, loss, loss * max(solid_top(instance, top) - origin.y, 0.0), direction, path);
 }
 
+// What the waters of the frame between two places along a ray send towards the first, as solid_way of
+// their surface: what a surface that covers them has in front of it, or hides behind it.
+float3 medium_scattered(float3 origin, float3 direction, float from, float to) {
+    float3 sent = float3(0.0), through = float3(1.0);
+    if (frame.media.counts.x == 0u) return sent;
+    float3 around = solid_around();
+    [loop]
+    for (uint step = 0u; step <= MEDIA_STEPS && from < to; step++) {
+        float end = to;
+        bool left;
+        int body = media_next(origin, direction, from, end, left);
+        if (body >= 0) {
+            float4 loss = frame.media.bodies[body].loss;
+            Media_Water w = media_water(loss.rgb, loss.w);
+            w.scatter = loss.rgb * frame.media.bodies[body].albedo.rgb;
+            w = media_zoned(media_mapped_at(w, body, origin + direction * (0.5 * (from + end))), origin, direction, from, end);
+            float depth = max(frame.media.bodies[body].surface.x - origin.y - direction.y * from, 0.0);
+            sent += through * solid_scattered(around * w.light.y, w.scatter, w.loss, w.loss * depth, direction, end - from);
+            through *= exp(-w.loss * (end - from));
+        }
+        from = end;
+    }
+    return sent;
+}
+
 // What `path` of a solid along a ray lets through of what lies behind it, and
 // what it sends towards the eye. The sheet of a water takes its maps and the zones over it
 // in a few stretches, each dimming what the ones past it send; a closed solid is of one matter. along: metres to where half of what it sends comes from.

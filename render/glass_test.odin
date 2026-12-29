@@ -163,17 +163,19 @@ glass_filters_the_scene_where_a_coat_covers_it :: proc(t: ^testing.T) {
 	// 60% of the sheet is a red surface lit by the sun and 40% of the floor shows.
 	testing.expectf(t, abs(covered.g - 0.4 * open.g) < 0.03 && covered.r > open.r * 0.9, "a coat covers the floor with its own color: %v over %v", covered, open)
 
-	for layers in ([]u32{1, 2}) {
-		settings := r.settings
-		settings.glass_layers = layers
-		testing.expect(t, renderer_apply_settings(r, settings))
-		scene_given(r, {floor, {object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 2, tint = {1, 1, 1}}}, nil, SUN, {})
+	// Glass diffuses nothing: the floor comes whole through the 40% the
+	// sheet does not cover, and through the rest by its filter, which
+	// takes what is not red and the little the surface reflects. A second
+	// pane, past the glass layer, filters it again.
+	kept := Vec3{0.4 + 0.6 * 0.96, 0.4, 0.4}
+	passed := open
+	panes := [3]Instance_Desc{floor, {object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 2, tint = {1, 1, 1}}, {object_id = 3, mesh = sheet, transform = placed({0, 0.5, 0}, {2, 1, 2}), material = 2, tint = {1, 1, 1}}}
+	for count in 2 ..= 3 {
+		scene_given(r, panes[:count], nil, SUN, {})
 		through := shown(t, &f, above, {0, 1, 0})
-		// Glass diffuses nothing: the floor comes whole through the 40% the
-		// sheet does not cover, and through the rest by its filter, which
-		// takes what is not red and the little the surface reflects.
-		testing.expectf(t, abs(through.r - (0.4 + 0.6 * 0.96) * open.r) < 0.03 && abs(through.g - 0.4 * open.g) < 0.02 && abs(through.g - through.b) < 0.01,
-			"%d layers: glass filters the floor behind it: %v over %v", layers, through, open)
+		passed *= kept
+		testing.expectf(t, abs(through.r - passed.r) < 0.03 && abs(through.g - passed.g) < 0.02 && abs(through.g - through.b) < 0.01,
+			"%d panes filter the floor behind them: %v over %v", count - 1, through, open)
 		testing.expect(t, r.scene.instances[1].meta.w & INSTANCE_FLAG_BLENDED != 0 && r.scene.instances[0].meta.w & INSTANCE_FLAG_BLENDED == 0, "only the glass is its own class of ray")
 	}
 	scene_given(r, {floor, {object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 3, tint = {1, 1, 1}}}, nil, SUN, {})
@@ -216,7 +218,7 @@ glass_filters_the_scene_where_a_coat_covers_it :: proc(t: ^testing.T) {
 	// as a weaker glass, and grazing whole whatever the factor).
 	scaled := (gleams[4].x - 0.96 * empty.x) / full.x
 	testing.expectf(t, abs(scaled - 0.3 * exact) < 0.1 * 0.3 * exact + 0.01, "a specular factor of 0.3 scales the reflectance: %v of a black coat, %v unscaled (%v)", scaled, exact, gleams[4])
-	testing.expect_value(t, rhi.texture_desc(r.device, r.targets.glass[0].meta).format, rhi.Format.RG32_Uint)
+	testing.expect_value(t, rhi.texture_desc(r.device, r.targets.glass.meta).format, rhi.Format.RG32_Uint)
 	// In darkness only the pane's emission reaches the eye. An overbright channel
 	// saturates at the largest finite half without losing the other two channels.
 	glow := Instance_Desc{
@@ -225,7 +227,7 @@ glass_filters_the_scene_where_a_coat_covers_it :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, scene_given(r, {glow}, nil, {}, {}), r.error)
 	testing.expect_value(t, shown(t, &f, above, {}), Vec3{1.25, 23.5, 65504})
-	testing.expect_value(t, rhi.texture_desc(r.device, r.targets.glass[0].meta).format, rhi.Format.RGBA32_Uint)
+	testing.expect_value(t, rhi.texture_desc(r.device, r.targets.glass.meta).format, rhi.Format.RGBA32_Uint)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -685,7 +687,7 @@ glass_solid_filters_once_and_absorbs :: proc(t: ^testing.T) {
 		testing.expectf(t, abs(through.g - 0.96 * open.g) < 0.04 && abs(through.r - 0.2 * 0.96 * open.r) < 0.03, "mirrored %v: the two faces of a solid are one filter: %v over %v", mirrored, through, open)
 		rhi.device_wait_idle(f.device)
 		depths := make([]f32, int(r.targets.width * r.targets.height), context.temp_allocator)
-		testing.expect(t, golden_read_texture(f.device, r.targets.glass[0].depth, mem.slice_data_cast([]u8, depths)), rhi.device_error(f.device))
+		testing.expect(t, golden_read_texture(f.device, r.targets.glass.depth, mem.slice_data_cast([]u8, depths)), rhi.device_error(f.device))
 		center := glass_pixel(r, above, {0, 1, 0})
 		depth := depths[center.y * int(r.targets.width) + center.x]
 		testing.expectf(t, abs(depth - 3.75) < 0.02, "mirrored %v: the layer is the face where the view enters the solid: depth %v", mirrored, depth)
@@ -862,7 +864,7 @@ glass_takes_its_local_light_from_points_on_its_surface :: proc(t: ^testing.T) {
 		view.position.x += f32(shift) * step
 		seen := image(t, &f, view)
 		meta := make([][2]u32, W * H, context.temp_allocator)
-		testing.expect(t, golden_read_texture(f.device, r.targets.glass[0].meta,
+		testing.expect(t, golden_read_texture(f.device, r.targets.glass.meta,
 			mem.slice_data_cast([]u8, meta)), rhi.device_error(f.device))
 		edges := 0
 		for y in 8 ..< H - 8 {
@@ -1193,7 +1195,6 @@ the_passes_of_instances_drawn_by_themselves_list_the_clusters_that_show :: proc(
 glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := glass_settings()
-	settings.glass_layers = 2
 	if !fixture_init(t, &f, 32, 24, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
@@ -1231,22 +1232,22 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 		if !testing.expect(t, fixture_frame(f, {camera = camera}), r.error) {return {}, {}}
 		if rhi.device_info(d).features.timestamps {
 			timings, measured := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
-			peels, overflow, shades := u32(0), u32(0), u32(0)
+			layers, overflow, shades := u32(0), u32(0), u32(0)
 			for timing in timings {
-				if timing.name == "glass layers" {peels += timing.commands.render_passes}
+				if timing.name == "glass layer" {layers += timing.commands.render_passes}
 				if timing.name == "glass shade" {shades += timing.commands.indirect_dispatches}
 				if timing.name == "translucent" {overflow += timing.commands.render_passes}
 			}
-			testing.expect_value(t, shades, u32(2))
-			testing.expectf(t, measured && (peels > 2 && overflow > 1 if split else peels == 2 && overflow == 1),
-				"split %v: %d peel passes, %d overflow passes", split, peels, overflow)
+			testing.expect_value(t, shades, u32(1))
+			testing.expectf(t, measured && (layers > 1 && overflow > 1 if split else layers == 1 && overflow == 1),
+				"split %v: %d layer passes, %d overflow passes", split, layers, overflow)
 		}
 		at := glass_pixel(r, camera, {})
 		color := read_halves(t, f, r.targets.display, at)
 		mask: [32 * 24][2]u8
 		testing.expect(t, golden_read_texture(d, r.targets.composition, mem.slice_data_cast([]u8, mask[:])))
 		depth: [32 * 24]f32
-		testing.expect(t, golden_read_texture(d, r.targets.glass[0].depth, mem.slice_data_cast([]u8, depth[:])))
+		testing.expect(t, golden_read_texture(d, r.targets.glass.depth, mem.slice_data_cast([]u8, depth[:])))
 		testing.expect(t, abs(depth[at.y * 32 + at.x] - 3) < 0.001, "the nearest sheet survives")
 		return color, mask[at.y * 32 + at.x]
 	}
@@ -1271,7 +1272,6 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 glass_cost_counts_only_forward_fragments_by_mesh_and_material :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := glass_settings()
-	settings.glass_layers = 2
 	if !fixture_init(t, &f, 32, 24, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
@@ -1299,16 +1299,16 @@ glass_cost_counts_only_forward_fragments_by_mesh_and_material :: proc(t: ^testin
 	pixels := r.targets.width * r.targets.height
 	for row, i in cost.materials[1:5] {
 		testing.expect_value(t, row.pixels, 0)
-		testing.expect_value(t, row.translucent_fragments, pixels if i >= 2 else 0)
+		testing.expect_value(t, row.translucent_fragments, pixels if i >= 1 else 0)
 	}
-	testing.expect_value(t, cost.meshes[sheet].translucent_fragments, 2 * pixels)
+	testing.expect_value(t, cost.meshes[sheet].translucent_fragments, 3 * pixels)
 }
 
-// The private Z of the peel lives in tile memory while no pass of it can
+// The private Z of the glass layer lives in tile memory while no pass of it can
 // split. With panes enough to split one it takes memory of its own, and they
 // make the same sheet as one pane of their size.
 @(test)
-glass_private_depth_takes_memory_only_when_the_peel_can_split :: proc(t: ^testing.T) {
+glass_private_depth_takes_memory_only_when_its_pass_can_split :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := glass_settings()
 	settings.sun_shadows = false
@@ -1358,8 +1358,8 @@ glass_targets_follow_the_first_draw_of_each_view :: proc(t: ^testing.T) {
 	defer fixture_destroy(&f)
 	r, d := f.renderer, f.device
 	empty :: proc(v: ^Targets) -> bool {
-		return v.glass_count == 0 && v.glass_zbuffer == 0 && v.scene_copy == 0 &&
-		       v.glass[0].depth == 0 && v.glass_points == 0 && v.composition == 0
+		return !v.glass_backed && v.glass_zbuffer == 0 && v.scene_copy == 0 &&
+		       v.glass.depth == 0 && v.glass_points == 0 && v.composition == 0
 	}
 	pane_given(t, &f)
 	camera := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
@@ -1387,7 +1387,7 @@ glass_targets_follow_the_first_draw_of_each_view :: proc(t: ^testing.T) {
 	views[0].camera, views[1].disabled = camera, true
 	if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
 	testing.expect(t, empty(&r.targets) && empty(y), "idle main and cached views stay cold")
-	if !testing.expect(t, x.glass_zbuffer != 0 && x.scene_copy != 0 && x.glass[0].depth != 0) {return}
+	if !testing.expect(t, x.glass_zbuffer != 0 && x.scene_copy != 0 && x.glass.depth != 0) {return}
 	testing.expect(t, x.transient != y.transient && x.transient > 0)
 	held := r.texture_view_bytes
 	views[1].camera, views[1].disabled = camera, false
@@ -1396,11 +1396,11 @@ glass_targets_follow_the_first_draw_of_each_view :: proc(t: ^testing.T) {
 	testing.expect(t, y.glass_zbuffer != 0 && x.glass_zbuffer != y.glass_zbuffer)
 	// The shared heap and copy count once. Only private Z replaces the cold heap.
 	testing.expect_value(t, r.texture_view_bytes, held - cold + rhi.texture_bytes(d, y.glass_zbuffer))
-	snapshot, depth := y.scene_copy, y.glass[0].depth
+	snapshot, depth := y.scene_copy, y.glass.depth
 	testing.expect(t, view_texture_remove(r, views[0].texture))
 	frame.views = views[1:]
 	testing.expect(t, fixture_frame(&f, frame), r.error)
-	testing.expect(t, y.scene_copy == snapshot && y.glass[0].depth == depth)
+	testing.expect(t, y.scene_copy == snapshot && y.glass.depth == depth)
 	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation: %s", rhi.device_validation_message(d))
 }
 
@@ -1409,7 +1409,6 @@ glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := glass_settings()
 	settings.gi_enabled = true
-	settings.glass_layers = 2
 	if !fixture_init(t, &f, 96, 64, settings, reference = {.Lights}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
@@ -1426,8 +1425,8 @@ glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 	scene_given(r, instances, []Light_Desc{{position = {1, 3, 1}, color = {1, 1, 1}, intensity = 8 * math.PI, range = 10, indirect = 1, scattering = 1}}, SUN, {})
 	camera := Camera{position = {0, 5, 0.5}, forward = {0, -5, -0.5}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 4 {testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)}
-	targets := [2]rhi.Texture{r.targets.scene_copy, r.targets.glass[1].depth}
-	testing.expect(t, targets[0] != 0 && targets[1] != 0, "both layers have their targets")
+	targets := [2]rhi.Texture{r.targets.scene_copy, r.targets.glass.depth}
+	testing.expect(t, targets[0] != 0 && targets[1] != 0, "the glass has its targets")
 	tracking: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&tracking, context.allocator)
 	defer mem.tracking_allocator_destroy(&tracking)
@@ -1436,15 +1435,15 @@ glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 		for _ in 0 ..< 8 {
 			camera.forward = -camera.forward
 			testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
-			testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass[1].depth}, targets)
+			testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass.depth}, targets)
 		}
 	}
 	testing.expect_value(t, tracking.total_allocation_count, 0)
-	testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass[1].depth}, targets)
+	testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass.depth}, targets)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// Each stage of a frame with two layers of glass, a medium, sun shadows and
+// Each stage of a frame with two panes of glass, a medium, sun shadows and
 // the temporal resolve reaches only what it declares. An omitted use must
 // reject the frame, and restoring the declaration must allow the next one.
 @(test)
@@ -1453,7 +1452,6 @@ glass_frame_stages_reach_only_what_they_declare :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := glass_settings()
 	settings.taa = true
-	settings.glass_layers = 2
 	if !fixture_init(t, &f, 96, 64, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
@@ -1711,7 +1709,7 @@ water_beyond_a_window_begins_at_the_last_dry_wall :: proc(t: ^testing.T) {
 	frame_solid_top(r, 23, 0, {}, 12)
 	wet := shown(t, &f, camera, {0, 0, -2}, 1)
 	testing.expectf(t, wet.g < 0.3 * air.g && abs(wet.b / air.b - 1) < 0.02, "medium: %v over %v", wet, air)
-	testing.expect(t, r.targets.glass_zbuffer == 0 && r.targets.scene_copy == 0 && r.targets.glass[0].depth == 0)
+	testing.expect(t, r.targets.glass_zbuffer == 0 && r.targets.scene_copy == 0 && r.targets.glass.depth == 0)
 	testing.expect(t, scene_given(r, {sea, glass}, nil, {}, {sky = 1}), r.error)
 	dry := shown(t, &f, camera, {0, 0, -2})
 	short := [3]Vec4{{0.25, 0, 0, 0}, {0, 0.25, 0, 0}, {0, 0, 0.25, 0}}
@@ -1727,30 +1725,25 @@ water_beyond_a_window_begins_at_the_last_dry_wall :: proc(t: ^testing.T) {
 	cases := [?]Case{{{room(short)}, 8}, {{room(short), room(long)}, 2}, {{room(long), room(short)}, 2},
 	                 {nil, 10}, {{room(next)}, 6}, {{room(short), room(next)}, 4}, {{room(next), room(short)}, 4},
 	                 {{room(aside)}, 6}, {{room(aside, .Capsule)}, 8.751}, {{room(aside, .Cylinder)}, 8.751}}
-	for layers in 1 ..= GLASS_LAYERS_MAX {
-		settings := r.settings
-		settings.glass_layers = u32(layers)
-		testing.expect(t, renderer_apply_settings(r, settings), r.error)
-		for sample, i in cases {
-			frame_solid_top(r, 23, 0, {}, 12, sample.cuts)
-			c := shown(t, &f, camera, {0, 0, -2}, 1)
-			expected := math.pow(f32(0.5), sample.wet / water.attenuation_distance)
-			testing.expectf(t, c.r < c.g && abs(c.g / dry.g - expected) < 0.05 &&
-				abs(c.b / dry.b - 1) < 0.02, "layers %v, rooms %v: %v against dry %v", layers, i, c, dry)
-		}
-		// At the waterline one half of the same pane looks out into air.
-		// With the room submerged both halves must see water.
-		for y in ([]f32{-0.3, 0.3}) {
-			// The sky varies with elevation. Compare the same ray in dry air.
-			at := Vec3{0, y, -2}
-			air := shown(t, &f, camera, at, 1)
-			for level in ([]f32{0, 12}) {
-				frame_solid_top(r, 23, 0, {}, level, {room(short)})
-				c := shown(t, &f, camera, at, 1)
-				expected := f32(1) if level == 0 && y > 0 else f32(0.25)
-				testing.expectf(t, abs(c.g / air.g - expected) < 0.05 && abs(c.b / air.b - 1) < 0.02,
-				                "layers %v, top %v, y %v: %v against dry %v", layers, level, y, c, air)
-			}
+	for sample, i in cases {
+		frame_solid_top(r, 23, 0, {}, 12, sample.cuts)
+		c := shown(t, &f, camera, {0, 0, -2}, 1)
+		expected := math.pow(f32(0.5), sample.wet / water.attenuation_distance)
+		testing.expectf(t, c.r < c.g && abs(c.g / dry.g - expected) < 0.05 &&
+			abs(c.b / dry.b - 1) < 0.02, "rooms %v: %v against dry %v", i, c, dry)
+	}
+	// At the waterline one half of the same pane looks out into air.
+	// With the room submerged both halves must see water.
+	for y in ([]f32{-0.3, 0.3}) {
+		// The sky varies with elevation. Compare the same ray in dry air.
+		at := Vec3{0, y, -2}
+		air := shown(t, &f, camera, at, 1)
+		for level in ([]f32{0, 12}) {
+			frame_solid_top(r, 23, 0, {}, level, {room(short)})
+			c := shown(t, &f, camera, at, 1)
+			expected := f32(1) if level == 0 && y > 0 else f32(0.25)
+			testing.expectf(t, abs(c.g / air.g - expected) < 0.05 && abs(c.b / air.b - 1) < 0.02,
+			                "top %v, y %v: %v against dry %v", level, y, c, air)
 		}
 	}
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
@@ -2137,11 +2130,12 @@ lit_translucent_mesh_shades_directional_sun_and_local_light :: proc(t: ^testing.
 	lz := read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
 	testing.expectf(t, lx.x > lz.x * 4 + 0.1, "local light at +X lights +X face (%v) over +Z face (%v)", lx, lz)
 
-	// Between the lamp and the blend, clear of the camera ray to face_x.
+	// Between the lamp and the blend, clear of the camera ray to face_x: a forward
+	// blend traces no ray, so only the maps of the sun put it in shadow.
 	blocker := Instance_Desc{object_id = 2, mesh = cube, transform = placed({1.25, 0, 0}, {0.2, 1, 0.6}), tint = {1, 1, 1}}
 	testing.expect(t, scene_given(r, {scene_box, blocker}, {light_x}, {}, {}), r.error)
 	blocked := shown(t, &f, camera, face_x, 3)
-	testing.expectf(t, blocked.x < lx.x * 0.25, "the blocker dims the blended face from %v to %v", lx, blocked)
+	testing.expectf(t, abs(blocked.x - lx.x) < 0.01 * lx.x, "the lamp reaches the blended face past the blocker: %v, not %v", blocked, lx)
 
 	// Split the same lamp across a full list, then one beyond it. Neither
 	// the list nor its tree fallback should trace through the blocker.
@@ -2219,10 +2213,8 @@ blended_sheets_respect_their_sidedness :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// A layer copies the scene and lets it through only where it holds glass that
-// refracts: under a lit blend that covers the glass, the nearest layer holds
-// the blend alone and its dispatch of the way through stays empty.
-// The nearest layer shades each 8x8 tile it covers once, and no other.
+// The glass layer copies the scene only where it refracts, and shades each 8x8
+// tile it covers once, and no other. A lit blend is no part of it.
 @(private = "file")
 check_glass_tiles :: proc(t: ^testing.T, f: ^Fixture, name: string) {
 	r := f.renderer
@@ -2231,7 +2223,7 @@ check_glass_tiles :: proc(t: ^testing.T, f: ^Fixture, name: string) {
 	depths := make([]f32, width * height, context.temp_allocator)
 	left := make([]bool, columns * rows, context.temp_allocator)
 	words := make([]u32, GLASS_DISPATCH_SIZE / 4 + columns * rows, context.temp_allocator)
-	if !testing.expect(t, rhi.texture_read(f.device, r.targets.glass[0].depth, slice.to_bytes(depths)), rhi.device_error(f.device)) {return}
+	if !testing.expect(t, rhi.texture_read(f.device, r.targets.glass.depth, slice.to_bytes(depths)), rhi.device_error(f.device)) {return}
 	if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words)) {return}
 	covered: u32
 	for depth, i in depths {
@@ -2251,7 +2243,7 @@ check_glass_tiles :: proc(t: ^testing.T, f: ^Fixture, name: string) {
 }
 
 @(test)
-a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) {
+the_glass_layer_copies_the_scene_where_it_refracts :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 64, 64, glass_settings()) {return}
 	defer fixture_destroy(&f)
@@ -2273,14 +2265,14 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 	speck.transform = placed({1.5 * pixel, 1, 1.5 * pixel}, {pixel, 1, pixel})
 	smooth, slab := pane, pane
 	smooth.material, slab.material = 3, 4
-	Case :: struct {name: string, scene: []Instance_Desc, through: [GLASS_LAYERS_MAX]bool, blur: bool}
+	Case :: struct {name: string, scene: []Instance_Desc, through, blur: bool}
 	for c in ([]Case{
-		{"glass alone", {floor, pane}, {true, false}, true},
-		{"smooth glass", {floor, smooth}, {false, false}, false},
-		{"a smooth sheet that refracts", {floor, slab}, {true, false}, true},
-		{"a blend over the glass", {floor, pane, over}, {false, true}, true},
-		{"a blend under the glass", {floor, pane, under}, {true, false}, true},
-		{"one pixel of glass over a blend", {floor, speck, under}, {true, false}, true},
+		{"glass alone", {floor, pane}, true, true},
+		{"smooth glass", {floor, smooth}, false, false},
+		{"a smooth sheet that refracts", {floor, slab}, true, true},
+		{"a blend over the glass", {floor, pane, over}, true, true},
+		{"a blend under the glass", {floor, pane, under}, true, true},
+		{"one pixel of glass over a blend", {floor, speck, under}, true, true},
 	}) {
 		testing.expect(t, scene_given(r, c.scene, nil, SUN, {}), r.error)
 		shown(t, &f, above, {})
@@ -2288,24 +2280,25 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 		words: [GLASS_DISPATCH_SIZE / 4]u32
 		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words[:])) {continue}
 		check_glass_tiles(t, &f, c.name)
-		for k in 0 ..< GLASS_LAYERS_MAX {
+		for k in 0 ..< GLASS_DISPATCH_SLOTS {
+			through := c.through && k == 0 // without water every pixel is of the first
 			at := (GLASS_DISPATCH_THROUGH + 16 * k) / 4
-			testing.expectf(t, (words[at] != 0 && words[at + 2] == 1) == c.through[k], "%s: layer %d lets the scene through: %v", c.name, k, words[at:at + 3])
+			testing.expectf(t, (words[at] != 0 && words[at + 2] == 1) == through, "%s: slot %d lets the scene through: %v", c.name, k, words[at:at + 3])
 			// At 64x64 the pane ends inside the image. A ray may bend
 			// beyond it, so every requested copy still covers its full mip.
-			if c.through[k] {
+			if through {
 				testing.expectf(t, words[at] == 8 && words[at + 1] > 0 && words[at + 1] < 8, "%s: dispatch %v", c.name, words[at:at + 3])
 			}
 			snapshot := (GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * k) / 4
 			for batch in 0 ..= GLASS_MIP_BATCHES {
 				start := snapshot + GLASS_DISPATCH_PAIR / 4 * batch
 				want: [3]u32
-				if c.through[k] && (batch == 0 || batch == 1 && c.blur) {
+				if through && (batch == 0 || batch == 1 && c.blur) {
 					side := u32(8) >> u32(batch)
 					want = {side, side, 1}
 				}
 				got := [3]u32{words[start], words[start + 1], words[start + 2]}
-				testing.expectf(t, got == want, "%s: layer %d batch %d got %v, want %v", c.name, k, batch, got, want)
+				testing.expectf(t, got == want, "%s: slot %d batch %d got %v, want %v", c.name, k, batch, got, want)
 				testing.expect_value(t, words[start + 4], u32(0))
 			}
 		}
@@ -2313,55 +2306,23 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// A refraction ray can land beyond the pane. Shrinking a copy is safe only if the
-// deeper pane already took a complete snapshot, including all of the blurred levels.
+// The levels of the copy of the scene and the tiles of the glass layer hold their
+// last ones, which the image fills in part.
 @(test)
-glass_reuses_only_unchanged_rows_of_a_deeper_snapshot :: proc(t: ^testing.T) {
+glass_copies_reach_the_last_tile :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := glass_settings()
-	settings.glass_layers, settings.render_scale = 2, 1
+	settings.render_scale = 1
 	if !fixture_init(t, &f, 383, 319, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	water, pane := glass_material(1, 1, 0.02), glass_material(1, 0.76, 0.63)
-	water.thickness, pane.thickness = 1, 0.04
-	smooth := glass_material(1, 1, 0.02)
-	if !testing.expect(t, materials_set(r, {water, pane, smooth}), r.error) {return}
+	pane := glass_material(1, 0.76, 0.63)
+	pane.thickness = 0.04
+	if !testing.expect(t, materials_set(r, {pane}), r.error) {return}
 	sheet := sheet_mesh(r)
-	sea := Instance_Desc{object_id = 23, mesh = sheet, material = 1, tint = 1,
-		transform = placed({0, 12, 0}, {60, 1, 60})}
-	front := Instance_Desc{object_id = 24, mesh = sheet, material = 2, tint = 1,
-		transform = standing({0, 0.3, -1.7}, 2, 1.05)}
 	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 70,
 		near = 0.05, far = 10, exposure = UNIT_EXPOSURE}
-	for c in ([]struct{overlap, blurred: bool}{{true, true}, {true, false}, {false, false}}) {
-		overlap := c.overlap
-		back := front
-		back.object_id, back.material = 25, 2 if c.blurred else 3
-		back.transform = standing({0.2, 0.6, -2.7}, 1.6, 0.87) if overlap else
-		                 standing({2.5, 0.6, -2.7}, 0.52, 0.87)
-		if !testing.expect(t, scene_given(r, {sea, front, back}, nil, {}, {sky = 1}), r.error) {return}
-		frame_solid_top(r, sea.object_id, 0, {}, 12)
-		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
-		rhi.device_wait_idle(f.device)
-		words: [GLASS_DISPATCH_SIZE / 4]u32
-		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words[:])) {return}
-		rows := words[GLASS_DISPATCH_THROUGH / 4 + 1]
-		testing.expect_value(t, words[(GLASS_DISPATCH_THROUGH + 16) / 4 + 1] != 0, overlap)
-		testing.expect(t, rows > 0 && rows < groups(r.targets.height, 8))
-		at := GLASS_DISPATCH_COPY / 4 + 1
-		full := groups(r.targets.height, 8)
-		testing.expect_value(t, words[at], rows if overlap else full)
-		testing.expect_value(t, words[at + GLASS_DISPATCH_LAYER / 4], full if overlap else 0)
-		for level: u32 = 1; level < glass_scene_levels(&r.targets); level += DEPTH_PYRAMID_BATCH {
-			at += GLASS_DISPATCH_PAIR / 4
-			full = max(1, r.targets.height >> (level + 3))
-			covered := min(full, groups(rows, 1 << level))
-			// A smooth rear pane supplied mip zero alone.
-			testing.expect_value(t, words[at], covered if c.blurred else full)
-			testing.expect_value(t, words[at + GLASS_DISPATCH_LAYER / 4], full if c.blurred else 0)
-		}
-	}
+	front := Instance_Desc{object_id = 24, mesh = sheet, material = 1, tint = 1}
 	// A bright edge and partial coverage reach the last tile on both axes.
 	front.transform = standing({0.8, -0.6, -1.7}, 2, 1.8)
 	wall := Instance_Desc{object_id = 26, mesh = sheet, emission = {16, 0, 0}, tint = 1,
@@ -2380,7 +2341,7 @@ glass_reuses_only_unchanged_rows_of_a_deeper_snapshot :: proc(t: ^testing.T) {
 // the room; a sun pattern scales it by its strength, which over 1 never darkens its shade further; a band
 // of flat waves over the sea, whether a point is in it or under it, changes nothing; within the reach of
 // waves past their map a surface is at the surface, as the sheet of the water far away; and the first 25 cm
-// under the surface fade in.
+// under the surface fade in. The blended pane, drawn forward, also loses the water between it and the eye.
 @(test)
 the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc(t: ^testing.T) {
 	f: Fixture
@@ -2460,6 +2421,7 @@ the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc
 		for k in 0 ..< 3 {
 			// Under the first MEDIA_SURFACE_FADE (0.25 m) of water the sun fades in from all of it.
 			expected := math.lerp(f32(1), (1 if c.away else entering) * math.exp(-loss[k] * c.water) * c.scale, min(c.water / 0.25, 1))
+			if c.pane == 1 {expected *= math.exp(-loss[k] * (c.bodies[0].still - c.at.y))}
 			testing.expectf(t, lit[0][k] > 0.02 && abs(lit[1][k] / lit[0][k] - expected) < 0.03 * expected, "%s: the sun through the water %v of %v, expected %v", c.name, lit[1] / lit[0], lit[0], expected)
 		}
 	}

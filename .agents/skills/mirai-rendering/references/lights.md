@@ -91,8 +91,8 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
   overlays, probe hits and fog read one list texture across views. Each lamp contributes its own
   share for bounces or scattering. `grid_lights_lighting` adds GPU lights from their own hash
   grid.
-- **Forward blends (`translucent.frag`):** Lit blends go through the glass layers; what lies
-  past them (`Glass_Overflow`, constant `lit`) takes up to `min(light_budget, TRANSLUCENT_LIGHTS)`
+- **Forward blends (`translucent.frag`):** Lit blends and the glass past the glass layer
+  (`Translucent_Lit`, constant `lit`) take up to `min(light_budget, TRANSLUCENT_LIGHTS)`
   brightest lights of the same grid unshadowed and the sun from 1 map texel, tracing no ray
   (`MIRAI_NO_SHADOW_RAYS`, no hardware variant).
 

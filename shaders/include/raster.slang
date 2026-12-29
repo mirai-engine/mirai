@@ -123,15 +123,10 @@ bool fragment_blended(Raster_Input input, Material m) {
     return material_blended(m) && (back || !raster_back(input));
 }
 
-// Whether the glass layers draw a blended material: glass and the lit blends.
-bool material_layered(Material m) {
-    return m.transmission > 0.0 || m.alpha_mode == ALPHA_BLEND;
-}
-
-// Whether a pass of the forward blends draws a fragment: of what the layers
-// draw, those past them (overflow), else the others.
+// Whether a pass of the forward blends draws a fragment: of glass, those past
+// the glass layer (overflow), else what lets no light through.
 bool fragment_forward(Raster_Input input, Material m, bool overflow) {
-    return fragment_blended(input, m) && material_layered(m) == overflow;
+    return fragment_blended(input, m) && (m.transmission > 0.0) == overflow;
 }
 
 bool fragment_forward(Raster_Input input, Material m, float opaque, bool overflow) {

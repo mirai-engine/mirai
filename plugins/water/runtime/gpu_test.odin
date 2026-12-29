@@ -1096,6 +1096,53 @@ a_pane_on_each_side_of_the_surface_filters_what_lies_behind_it :: proc(t: ^testi
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
+// A blend under the water loses its own way to the surface, and has the light that scatters over it alone,
+// not over the bed under it, as an opaque card there does; the water takes of its background apart (Pass.wet_blend) only once there is one.
+@(test)
+a_blend_under_the_surface_loses_its_own_way_to_it :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 6, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.waters, sea, Water{attenuation_color = {0.3, 0.6, 0.8}, attenuation_distance = 3, scatter_color = {0.1, 0.4, 0.6}, sun_scale = 1, ambient_scale = 1})
+	blend := host.assets_material_values(&f.assets, 0)
+	blend.alpha_mode, blend.opacity, blend.roughness, blend.base_color = .Blend, 1, 1, {0.8, 0.8, 0.8}
+	solid := blend
+	solid.alpha_mode = .Opaque
+	rows: [2]gpu.Material_Handle
+	for desc, i in ([2]gpu.Material_Desc{solid, blend}) {
+		row, ok := host.assets_material_derive(&f.assets, desc)
+		if !testing.expect(t, ok) {return}
+		rows[i] = gpu.Material_Handle(row)
+	}
+	light := Frame_Light{sun = linalg.normalize([3]f32{0.1, 1, 0.05}), sky = {1, 1, 1}}
+	// A black card shows the light scattered over it alone. A white one also what the water takes of its own;
+	// an opaque surface adds to that the sun the water scatters ahead (Sun_Through.down), a blend does not.
+	seen: [3][3]f32
+	for tint in ([2]f32{0, 1}) {
+		for y, k in ([3]f32{8, 5, 1}) {
+			for row, i in rows {
+				card := gpu.Instance_Desc{object_id = 31, mesh = f.cube, material = row, tint = tint, transform = mm.transform_matrix({{0, y, 0}, mm.QUAT_IDENTITY, {3, 0.05, 3}})}
+				pixels, ok := water_frame(t, f, light, {card})
+				if !ok {return}
+				delete(pixels)
+				got := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+				if i == 0 {seen[k] = got; continue}
+				testing.expectf(t, linalg.length(got - seen[k]) < (0.01 if tint == 0 else 0.1) * linalg.length(seen[k]), "a blend of %v at %v m, the surface at 6: %v, an opaque card %v", tint, y, got, seen[k])
+				// What the water takes of its background is taken apart from the first blend under it on.
+				testing.expect_value(t, f.renderer.main.targets.glass_wet, k > 0 || tint > 0)
+			}
+		}
+	}
+	testing.expectf(t, seen[1].r > 1.5 * seen[2].r && seen[2].g > seen[2].r, "the deeper one is dimmer and bluer: %v", seen)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // The view into a dry room under the sea loses only the water over its roof,
 // with a window there or a mere opening.
 @(test)

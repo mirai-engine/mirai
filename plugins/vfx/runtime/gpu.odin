@@ -1349,7 +1349,7 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
             record=particles_media,user=sync})
     }
     if sync.grids.volume_cells>0 {erender.frame_node(app.renderer,{stage=.Blend,name="particles volumes",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_volumes,user=sync})}
-    if pool.sprites {erender.frame_node(app.renderer,{stage=.Blend,name="particles sprites",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_sprites,user=sync})}
+    if pool.sprites {erender.frame_node(app.renderer,{stage=.Blend,name="particles sprites",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_sprites,user=sync,box=blend_box(pool)})}
     if pool.views {erender.frame_node(app.renderer,{stage=.Effect,name="particles sprites",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_sprites,user=sync})}
     return true
 }
@@ -1705,6 +1705,20 @@ emitter_index :: proc(c:^Pool_Cull,s:^Pool_Slot) {
         spatial.dynamic_tree_move(&c.tree,s.proxy,box)
     } else {return}
     c.valid=false
+}
+
+// Where in the world the emitters the Blend stage draws can have particles; nil: anywhere.
+@(private)
+blend_box :: proc(pool:^Pool) -> Maybe(mm.Aabb) {
+    c:=&pool.cull
+    box:=mm.Aabb{max(f32),-max(f32)}
+    at:=0
+    for i in bits_next(&c.blend,&at,pool.order_count) {
+        s:=&pool.slots[pool.order[i]]
+        if s.proxy==spatial.NULL_NODE {return nil}
+        box={linalg.min(box.min,s.bounds_min),linalg.max(box.max,s.bounds_max)}
+    }
+    return box
 }
 
 // Both draw categories share a query. Negative stack entries denote whole

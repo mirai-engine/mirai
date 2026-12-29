@@ -61,8 +61,8 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     material(t,&types,project.path(assets,"rune.mat",allocator=context.temp_allocator),RUNE,"Rune",.Opaque)
     material(t,&types,project.path(assets,"tile.mat",allocator=context.temp_allocator),TILE,"Tile",.Opaque)
     // One entity lays rune over a cube; another shows tile blended; a third
-    // shows stone in its twelfth slot alone, blended there: the glass layers
-    // draw a blend (abi.material_features).
+    // shows stone in its twelfth slot alone, blended there: only what
+    // transmits is glass (abi.material_features).
     scene:asset.Scene
     testing.expect_value(t,asset.scene_init(&scene,&types,{1,8},context.temp_allocator),asset.Error.None)
     // The components of engine/render, with fields the cook does not read.
@@ -132,7 +132,7 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     testing.expect_value(t,problem,"")
     testing.expect_value(t,features,abi.Render_Features{.Glass,.Decals})
     testing.expect(t,!layered,"no material draws layers")
-    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Cube",{.Opaque,.Particle_Sprite,.Mesh}},{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Glass}},{"Moss",{.Opaque,.Overlay,.Mask}},{"Rune",{.Opaque,.Overlay}},{"Shard",{.Opaque,.Particle_Sprite,.Mesh}},{"Stone",{.Opaque,.Glass}},{"Tile",{.Opaque,.Glass}},{"Vein",{.Opaque,.Particle_Sprite,.Mesh}}}
+    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Cube",{.Opaque,.Particle_Sprite,.Mesh}},{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Glass}},{"Moss",{.Opaque,.Overlay,.Mask}},{"Rune",{.Opaque,.Overlay}},{"Shard",{.Opaque,.Particle_Sprite,.Mesh}},{"Stone",{.Opaque,.Blend}},{"Tile",{.Opaque,.Blend}},{"Vein",{.Opaque,.Particle_Sprite,.Mesh}}}
     testing.expect_value(t,len(uses),len(want))
     for each,i in want {
         if i>=len(uses) {break}

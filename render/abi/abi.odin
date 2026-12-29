@@ -634,8 +634,8 @@ Shader_Catalog :: struct {
 // compiles for a program only when it is built for one of their uses: by the
 // assets of the project that draw it so, or by `//! use <uses>` in its source.
 // Opaque: the rows of opaque and masked materials; Blend: those of additive
-// ones; Glass: those the layers of glass draw, transmissive ones, opaque or
-// blended, and blended ones (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
+// ones and of lit blends; Glass: those of transmissive ones, opaque or
+// blended (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
 // Mesh: the mesh instances a plugin draws directly (the meshes of an effect;
 // the micro layers of a pcg graph are batches of the scene, whose rows draw as
 // Opaque); Preview: the previews and thumbnails of the editor; Impostor: the
@@ -697,7 +697,7 @@ render_features_parse :: proc(text:string) -> (features:Render_Features) {
 // which the layers of glass draw too.
 material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Features {
     if m.alpha_mode==.Decal {return {.Decals}}
-    if m.transmission>0 && m.alpha_mode==.Opaque || m.alpha_mode==.Blend {return {.Glass}}
+    if m.transmission>0 && (m.alpha_mode==.Opaque || m.alpha_mode==.Blend) {return {.Glass}}
     return {}
 }
 

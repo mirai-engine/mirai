@@ -11,11 +11,10 @@
   tracer, antialiasing, and frame generation with cause. Switching tracer builds missing
   pipelines/structures ([BVH](gi.md#bvh-and-acceleration-structures)); Metal is hardware-only.
 - **Minimal rebuild on change:** Only affected resources recreate so slider drags keep histories/
-  probes — main targets on `resolution`, glass targets on `glass_layers` (only these wait for
-  device); probe volume on shape/`sun_shadows` (gather-only on `light_budget`/`sun_radius`); TAA on
-  `sun_shadows`; texture levels on `texture_max_size`/`texture_pool_megabytes`; the
-  shadow atlas when `sun_distance` (`Graphics_Settings.shadows`) changes its shape.
-  `page_pool_bytes` recreates nothing.
+  probes — main targets on `resolution` (only these wait for device); probe volume on
+  shape/`sun_shadows` (gather-only on `light_budget`/`sun_radius`); TAA on `sun_shadows`; texture
+  levels on `texture_max_size`/`texture_pool_megabytes`; the shadow atlas when `sun_distance`
+  (`Graphics_Settings.shadows`) changes its shape. `page_pool_bytes` recreates nothing.
 - **Light probes (`Graphics_Settings.light_probes`):** Low 128x64, Medium 256x96, High 256x128
   (grid 24), Ultra 512x256 (grid 32 + `detail_rays` for contact occlusion and traced sun
   transmission). `texture_memory`/`geometry_memory` at 0 are automatic (untouched by presets):
