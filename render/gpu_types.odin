@@ -77,7 +77,7 @@ Gpu_Frame :: struct {
 	moved_boxes:      [OCCLUDER_CHANGES_MAX][2]Vec4, // low (w: the instance, as bits; OCCLUDERS_MANY: several) and high, relative to the origin
 	moved_lights:     [LIGHT_MOVES_MAX / 4][4]u32,
 	scatter_changes:  [LIGHT_MOVES_MAX]Vec4, // xyz center, w range before or after a light edit
-	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering), z what of the light of the sky lights the scene (1 - Environment.sky_dimmed); w 0
 	light_grid:       Vec4, // first cell's minimum corner in xyz, metres per cell in w
 	light_cells:      [4]u32, // xyz grid dimensions, w shadowed table rows before the weights
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0

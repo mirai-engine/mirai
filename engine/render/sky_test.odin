@@ -76,7 +76,7 @@ a_sky_turned_on_blends_from_the_one_that_was_on :: proc(t:^testing.T) {
 }
 
 // The background shows in place of the sky with use_background, unless a lit
-// atmosphere is what shows; the sky lights as without it. A background image
+// atmosphere is what shows and it is not asked over it; the sky lights as without it. A background image
 // without use_background never shows: a problem that says how to fix it.
 @(test)
 a_sky_background_shows_with_use_background_and_reports_an_image_that_cannot :: proc(t:^testing.T) {
@@ -90,6 +90,7 @@ a_sky_background_shows_with_use_background_and_reports_an_image_that_cannot :: p
         {name="a color",sky={luminance={900,900,900},background={10,20,30},use_background=true},shown=true},
         {name="an image",sky={luminance={900,900,900},background={400,400,400},background_image=painted,use_background=true},shown=true},
         {name="an image under a lit atmosphere",sky={luminance={900,900,900},background_image=painted,use_background=true,atmosphere=true},sunlit=true},
+        {name="a color over a lit atmosphere",sky={luminance={900,900,900},background={1,2,3},use_background=true,atmosphere=true,background_over_air=true},sunlit=true,shown=true},
         {name="an image under an unlit atmosphere",sky={luminance={900,900,900},background_image=painted,use_background=true,atmosphere=true},shown=true},
         {name="an image without use_background",sky={luminance={900,900,900},background_image=painted},problem=true},
     }

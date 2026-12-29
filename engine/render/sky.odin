@@ -68,7 +68,7 @@ Sky_Look :: struct {
     tint:[3]f32 `mirai:"min=0"`,       // as Sky.tint
 }
 
-@(component,single,replicated,description="The light of the sky and what shows behind the scene. Its images turn with the entity; a material whose program is a Sky one draws the whole sky in place of image, its values times luminance. With use_background the camera, mirrors and glass see the background while the sky lights the scene; a lit atmosphere shows itself instead. The world uses one at a time: turning one on turns off the one that was on; without one, no light comes from the sky and the background is black.")
+@(component,single,replicated,description="The light of the sky and what shows behind the scene. Its images turn with the entity; a material whose program is a Sky one draws the whole sky in place of image, its values times luminance. With use_background the camera, mirrors and glass see the background while the sky lights the scene; a lit atmosphere shows itself instead, unless background_over_air. The world uses one at a time: turning one on turns off the one that was on; without one, no light comes from the sky and the background is black.")
 Sky :: struct {
     luminance:[3]f32 `mirai:"color,section=Light"`, // nits; with an image, what multiplies its values
     image:base.Asset_Id,              // the whole sky, twice as wide as tall, its horizon across its middle; none: a gradient of luminance
@@ -76,6 +76,7 @@ Sky :: struct {
     background:[3]f32 `mirai:"color,section=Background"`, // nits; with an image, what multiplies its values
     background_image:base.Asset_Id,   // what shows behind in place of the sky, as image is; none: background alone
     use_background:bool,              // the camera and what reflects the sky see the background; the sky still lights the scene
+    background_over_air:bool,         // with use_background, also while the atmosphere is lit: it lights the scene and only the background shows
     atmosphere:bool `mirai:"section=Light"`, // the air lit by the Sun, in place of luminance and image: the sky, the light of the sun and the haze of what is far follow its direction and its illuminance, so a day is turning the sun
     tint:[3]f32 `mirai:"min=0,section=Light"`, // scales the radiance of the lit atmosphere only
     air:Air `mirai:"section=Air"`,           // of the atmosphere
@@ -218,12 +219,12 @@ sky_environment :: proc(e:core.Entity,sky:Sky,found,sunlit:bool,worlds:^core.Tab
     if sky.background_image!={} && !sky.use_background {
         core.report(problems,e,"render.sky_background","the Sky has a background_image but not use_background, so the image never shows; turn use_background on, or clear background_image")
     }
-    // The air shows only when lit, and then it is what is seen and reflected: no background stands for it.
+    // The air shows only when lit, and then it is what is seen and reflected unless the background is asked over it.
     atmosphere:=sky.atmosphere && sunlit
     if sky.material!={} && atmosphere {
         core.report(problems,e,"render.sky_material","the Sky has a material, but its atmosphere is lit by the Sun and shows in its place; turn atmosphere off to see the material (and use_background off, or the camera sees the background)")
     }
-    environment:=gpu.Environment{sky=sky.luminance,background=sky.background,use_background=sky.use_background && !atmosphere}
+    environment:=gpu.Environment{sky=sky.luminance,background=sky.background,use_background=sky.use_background && (sky.background_over_air || !atmosphere)}
     if world,ok:=core.get(worlds,e);ok {environment.sky_orientation=world.rotation}
     environment.sky_texture=image_texture(a,sky.image)
     environment.sky_program=sky_program(a,e,sky.material,problems)

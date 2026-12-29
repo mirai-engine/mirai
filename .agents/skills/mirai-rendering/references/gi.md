@@ -155,8 +155,10 @@ replacing `Indirect` with `Gi` (`Targets.gi_given`, [pipelines](views.md#render-
   `atmosphere` still takes precedence; no per-frame `time`).
 - **Helpers & background:** `sky_radiance`, `sky_irradiance`, `sky_seen`, `sun_light(position)`.
   `use_background` overrides `sky_shown`/`sky_reflected` while `Sky` keeps lighting (suppressed
-  under lit atmosphere; `background_image` without `use_background` reports
-  `render.sky_background`).
+  under lit atmosphere unless `background_over_air`; `background_image` without `use_background`
+  reports `render.sky_background`). `View_Volume.sky_scale` of the view of the game
+  (`Environment.sky_dimmed`) scales `sky_radiance` and `sky_irradiance`, probes included, and never
+  `sky_seen`: each change lights the probes again.
 
 ### Atmosphere
 

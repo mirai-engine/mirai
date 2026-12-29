@@ -47,7 +47,7 @@ light_in_volume :: proc "contextless" (g: ^Ddgi_State, l: Gpu_Light) -> bool {
 // The light of the sun and the sky the probes gather over GI_BLACKOUT_AREA, at `scale`.
 @(private)
 sky_flux :: proc "contextless" (sun: Sun_Desc, environment: Environment, scale: f32) -> f32 {
-	flux := luminance_of(environment.sky) * math.PI * GI_BLACKOUT_AREA
+	flux := luminance_of(environment.sky) * (1 - clamp(environment.sky_dimmed, 0, 1)) * math.PI * GI_BLACKOUT_AREA
 	if sun.enabled {flux += sun.illuminance * luminance_of(sun.color) * sun.indirect * GI_BLACKOUT_AREA}
 	return flux * scale
 }

@@ -15,9 +15,9 @@ import "mirai:std/base"
 // of the scene and its effects; a view of its own (a player of a split screen,
 // a monitor) takes its exposure where it is (view_volume_expose); a player of
 // a split screen, its effects too (view_postprocess_sync). The display
-// transform is that of the view of the game, for every view. The light of the
-// sky and the sun does not change with them: it would change the light of the
-// whole world as the camera moves.
+// transform is that of the view of the game, for every view, and so is
+// sky_scale: the light of the sky is of the whole world, which changes as the
+// camera goes in. The sun and the sky it sees do not change with them.
 
 @(component,replicated,description="How the views look where its Volume is: their exposure, a tint of the image, its effects and how the display shows it. Without a Volume, in the whole world; on the entity of a Camera, only what is seen through that camera.")
 View_Volume :: struct {
@@ -25,18 +25,20 @@ View_Volume :: struct {
     tint:[3]f32 `mirai:"color"`, // multiplies the image before the display: white leaves it as it is
     layers:[POST_PROCESS_CAPACITY]Post_Process_Layer `mirai:"section=Effects"`, // the effects of the image, in order
     display:Display_Transform `mirai:"section=Effects"`, // how the display shows the image: PBR Neutral keeps the colors of materials, AgX the hue of bright saturated light; the scene keeps its brightness with either
+    sky_scale:f32 `mirai:"min=0,max=1,section=Light"`, // what of the light of the sky lights the world while the view of the game is in it: less inside a cave, a ship or a windowless room; the sky that shows keeps its own
     zone:volume.Zone,
 }
 
-VIEW_VOLUME_DEFAULT :: View_Volume{exposure=EXPOSURE_DEFAULT,tint={1,1,1},zone=volume.ZONE_DEFAULT}
+VIEW_VOLUME_DEFAULT :: View_Volume{exposure=EXPOSURE_DEFAULT,tint={1,1,1},sky_scale=1,zone=volume.ZONE_DEFAULT}
 
 // A volume that replaces blends the numbers of what is below into its own by
 // its weight, and takes its modes, effects and display transform past half; one that adds adds
-// its compensation, multiplies its tint and puts its effects after.
+// its compensation, multiplies its tint and its sky_scale and puts its effects after.
 view_volume_mix :: proc(value:^View_Volume,by:View_Volume,weight:f32,add:bool) {
     if add {
         value.exposure.compensation+=by.exposure.compensation*weight
         value.tint*=1+(by.tint-1)*weight
+        value.sky_scale*=1+(by.sky_scale-1)*weight
         if weight<0.5 {return}
         layers:[POST_PROCESS_CAPACITY]Post_Process_Layer
         at:=0
@@ -55,6 +57,7 @@ view_volume_mix :: proc(value:^View_Volume,by:View_Volume,weight:f32,add:bool) {
     lerp(&e.min_ev100,b.min_ev100,weight);lerp(&e.max_ev100,b.max_ev100,weight)
     lerp(&e.adaptation,b.adaptation,weight)
     value.tint+=(by.tint-value.tint)*weight
+    lerp(&value.sky_scale,by.sky_scale,weight)
     if weight>=0.5 {
         e.mode=b.mode
         value.layers=by.layers

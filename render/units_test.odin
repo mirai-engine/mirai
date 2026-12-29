@@ -366,6 +366,34 @@ with_nothing_to_meter_the_exposure_begins_at_a_card_under_the_sun_and_sky :: pro
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// Less of the light of the sky lights a surface in the same share, and the
+// sky the view sees past it stays as it is.
+@(test)
+a_dimmed_sky_lights_less_and_shows_the_same :: proc(t: ^testing.T) {
+	f: Units_Fixture
+	if !units_fixture(t, &f) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	settings := r.settings
+	settings.gi_enabled, settings.taa = false, false
+	testing.expect(t, renderer_apply_settings(r, settings))
+	seen: [2][2]f32
+	for dimmed, i in ([2]f32{0, 0.75}) {
+		scene_given(r, {f.floor}, nil, {}, {sky = 0.4, sky_dimmed = dimmed})
+		for camera, k in ([2]Camera{DOWN, {position = DOWN.position, forward = {0, 1, 0.01}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}}) {
+			view := camera
+			view.exposure = UNIT_EXPOSURE
+			for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = view}), r.error)}
+			rhi.device_wait_idle(f.device)
+			pixels := make([]f16, int(r.targets.width * r.targets.height) * 4, context.temp_allocator)
+			testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, pixels)))
+			seen[k][i] = f32(pixels[(int(r.targets.height / 2 * r.targets.width) + int(r.targets.width / 2)) * 4 + 1])
+		}
+	}
+	testing.expectf(t, seen[0][0] > 0.01 && abs(seen[0][1] / seen[0][0] - 0.25) < 0.01, "the floor: %v", seen[0])
+	testing.expectf(t, seen[1][0] > 0.01 && seen[1][1] == seen[1][0], "the sky: %v", seen[1])
+}
+
 // A view adapts only from what it metered: the first frame that meters
 // something takes it at once, after frames that metered nothing.
 @(test)

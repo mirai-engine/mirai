@@ -23,6 +23,7 @@ a_view_takes_the_look_of_the_volume_it_is_in :: proc(t:^testing.T) {
     tunnel:=VIEW_VOLUME_DEFAULT
     tunnel.exposure.compensation=2
     tunnel.tint={1,0,0}
+    tunnel.sky_scale=0.2
     tunnel.zone.blend=2
     tunnel.layers[0]={material=base.Asset_Id{1,2},enabled=true,fade=0.25}
     a,b:=core.create(&w.entities),core.create(&w.entities)
@@ -37,6 +38,7 @@ a_view_takes_the_look_of_the_volume_it_is_in :: proc(t:^testing.T) {
     outside:=at(&w,10)
     testing.expect_value(t,outside.exposure.compensation,f32(-1))
     testing.expect_value(t,outside.tint,[3]f32{1,1,1})
+    testing.expect(t,outside.sky_scale==1 && abs(at(&w,0).sky_scale-0.2)<1e-5 && abs(at(&w,3).sky_scale-0.6)<1e-5,"the light of the sky fades over the border")
     inside:=at(&w,0)
     testing.expect_value(t,inside.exposure.compensation,f32(2))
     testing.expect_value(t,inside.tint,[3]f32{1,0,0})

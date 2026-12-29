@@ -1068,16 +1068,17 @@ render_sync :: proc(
     given.illuminance*=sun_height_factor(fade,view.position.y)
     environment_scale(&given,&environment,light_scale,preview)
     if given.enabled && given.illuminance==0 {given.shadowless=true}
-    if given!=sync.sun || environment!=sync.environment {gpu.scene_set_environment(r,given,environment)}
-    sync.sun=given
-    sync.environment=environment
-    gpu.scene_set_indirect(r,bounce_scale(bounces,hidden,parents))
-
     looked:=view.position
     if preview.ptr!=nil && preview.section!=core.NONE {
         if at,placed:=core.get(worlds,preview.section);placed {looked=at.position}
     }
     look:=view_volume_at(view_volumes,{volumes,worlds,parents,sections,splines},cameras,view.look,looked)
+    environment.sky_dimmed=1-clamp(look.sky_scale,0,1)
+    if given!=sync.sun || environment!=sync.environment {gpu.scene_set_environment(r,given,environment)}
+    sync.sun=given
+    sync.environment=environment
+    gpu.scene_set_indirect(r,bounce_scale(bounces,hidden,parents))
+
     exposure:=host.render_exposure(view_exposure_of(look))
     exposure.own=false
     gpu.scene_set_exposure(r,exposure)

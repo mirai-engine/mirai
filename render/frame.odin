@@ -1055,6 +1055,7 @@ frame_sun_sky :: proc(f: ^Gpu_Frame, sun: Sun_Desc, environment: Environment, sc
 		f.sun_color = {light.x, light.y, light.z, disc if sun.disc else 0}
 		f.sun_shares = {sun.indirect, sun.scattering, 0, 0}
 	}
+	f.sun_shares.z = 1 - clamp(environment.sky_dimmed, 0, 1)
 	sky := environment.sky_tint if air && environment.sky_atmosphere else environment.sky * scale
 	f.sky_color = {sky.x, sky.y, sky.z, scale}
 	if weight := clamp(environment.sky_from_weight, 0, 1); weight > 0 {

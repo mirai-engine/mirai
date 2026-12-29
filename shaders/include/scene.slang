@@ -361,10 +361,10 @@ float3 sky_mixed(float3 dir, float spread, float below_last) {
     return light;
 }
 
-// The light of the sky from a direction. `spread` is how much of the sky the
-// ray stands for: 0 a pixel that looks at it, 1 a ray that gathers light.
+// What the sky gives the scene from a direction. `spread` is how much of the
+// sky the ray stands for: 0 a sharp reflection, 1 a ray that gathers light.
 float3 sky_radiance(float3 dir, float spread = 1.0) {
-    return sky_mixed(dir, spread, -1.0);
+    return sky_mixed(dir, spread, -1.0) * frame.sun_shares.z;
 }
 
 // What the sky gives a surface with that normal, as the luminance of the
@@ -372,7 +372,7 @@ float3 sky_radiance(float3 dir, float spread = 1.0) {
 // read from a level a few texels across, about what a hemisphere gathers, or
 // the hemisphere of the air.
 float3 sky_irradiance(float3 normal) {
-    return sky_mixed(normal, 1.0, 2.0);
+    return sky_mixed(normal, 1.0, 2.0) * frame.sun_shares.z;
 }
 
 // No pixel of the sun is brighter than this many times its light: the disc is
@@ -380,10 +380,11 @@ float3 sky_irradiance(float3 normal) {
 static const float SUN_DISC_MAX = 400.0;
 
 // The sky as the eye sees it: with the disc of the sun and the glow around
-// it. Rays that gather light take sky_radiance: the sun reaches what they hit
+// it, whatever part of it lights the scene. Rays that gather light take
+// sky_radiance: the sun reaches what they hit
 // as the light it is.
 float3 sky_seen(float3 dir) {
-    float3 sky = sky_radiance(dir, 0.0);
+    float3 sky = sky_mixed(dir, 0.0, -1.0);
     float radius = frame.sun_color.w;
     if (frame.sun_direction.w < 0.5 || radius <= 0.0) return sky;
     float angle = acos(clamp(dot(dir, frame.sun_direction.xyz), -1.0, 1.0));

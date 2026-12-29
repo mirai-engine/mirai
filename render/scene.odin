@@ -167,6 +167,7 @@ Environment :: struct {
 	sky_from_atmosphere: bool, // and what it changes from, of the same air
 	sky_tint, sky_from_tint: Vec3, // multipliers of atmospheric radiance for the two looks
 	air:            Air,  // of an atmosphere
+	sky_dimmed:     f32,  // 0 to 1, how much less of its light lights the scene than the view sees
 	background:     Vec3, // luminance behind the scene, nits; with an image, what multiplies its values
 	background_texture: Texture_Handle, // an image behind the scene, as sky_texture, turned as the sky; 0: background alone
 	use_background: bool, // the view, mirrors and glass show the background in place of the sky, which keeps lighting the scene; false: they show the sky
