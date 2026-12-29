@@ -1,5 +1,7 @@
 package core
 
+import "base:runtime"
+import "core:mem"
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
@@ -202,6 +204,46 @@ a_restored_world_stops_what_last_moved_in_its_tick :: proc(t:^testing.T) {
         again,_:=get(&f.worlds,e)
         testing.expect_value(t,again.previous,again.transform)
     }
+}
+
+// Moves every block it resizes and writes over what it lets go, for a slice of a freed block to show.
+@(private="file")
+scribbling_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+    owner:=(^runtime.Allocator)(data)
+    #partial switch mode {
+    case .Resize,.Resize_Non_Zeroed:
+        if old_memory==nil || size==0 {break}
+        made,error:=owner.procedure(owner.data,.Alloc,size,alignment,nil,0,loc)
+        if error!=nil {return nil,error}
+        copy(made,mem.byte_slice(old_memory,old_size))
+        mem.set(old_memory,0xdd,old_size)
+        _,error=owner.procedure(owner.data,.Free,0,0,old_memory,old_size,loc)
+        return made,error
+    }
+    return owner.procedure(owner.data,mode,size,alignment,old_memory,old_size,loc)
+}
+
+// A body stops in the tick in which more entities join than the lists of the propagation have room for.
+@(test)
+what_stops_in_a_tick_that_grows_the_world_is_drawn_where_it_is :: proc(t:^testing.T) {
+    owner:=context.allocator
+    context.allocator={scribbling_allocator,&owner}
+    f:Hierarchy_Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    body:=create(&f.entities)
+    add(&f.locals,body,TRANSFORM_IDENTITY)
+    test_world_settle(&f)
+    fixture_propagate(&f,.Fixed)
+    edit(&f.locals,body).position.x=1
+    fixture_propagate(&f,.Fixed)
+    moving,_:=get(&f.worlds,body)
+    testing.expect(t,moving.position.x==1 && moving.previous.position.x==0)
+    for _ in 0..<1000 {add(&f.locals,create(&f.entities),TRANSFORM_IDENTITY)}
+    test_world_settle(&f)
+    fixture_propagate(&f,.Fixed)
+    still,_:=get(&f.worlds,body)
+    testing.expect_value(t,still.previous,still.transform)
 }
 
 @(test)

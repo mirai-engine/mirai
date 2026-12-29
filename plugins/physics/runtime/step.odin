@@ -202,6 +202,7 @@ physics_step :: proc(
     // Replay can consume the asset change before the next live sync.
     if !time.resimulating {collider_meshes_prune(meshes,app)}
     asked:=core.take(&requests.queue)
+    s.places=core.take(&requests.pending_places)
     if world.info!=nil && (len(asked)>0 || len(state.deferred)>0) {
         s.entities=core.world_entities(world)
         s.pending=core.read(core.world_table_of(world,scene.Prefab_Pending))
@@ -282,7 +283,6 @@ physics_step :: proc(
         }
     }
 
-    s.places=core.take(&requests.pending_places)
     requests_resume(&s)
     requests_apply(&s,asked)
     places_apply(&s)
@@ -796,10 +796,13 @@ pose_write :: proc(s:^Sync,l:^Link,e:core.Entity,body:sim.Transform) {
 
 // Whether another function moved e by its Transform since the last tick: it holds other than what the
 // simulation, at pose, writes. A write that leaves it where the simulation has it (moved: false) is no
-// teleport: it hangs from another parent, as a section that something left gives it to the next.
+// teleport: it hangs from another parent, as a section that something left gives it to the next. Neither is
+// one that is placed in this tick: who hangs it from another parent asks for its place and leaves its
+// Transform, which after a rollback reads as written.
 @(private)
 foreign_write :: proc(s:^Sync,e:core.Entity,component:string,pose:sim.Transform,moved:bool) -> bool {
     if !moved || !row_changed(s.transforms,s.written,e) {return false}
+    for request in s.places {if request.entity==e {return false}}
     if local,has:=core.get(s.transforms,e);has {
         if position,rotation,ok:=local_of(s.transforms,s.parents,e,pose);ok && local.position==position && local.rotation==rotation {return false}
     }

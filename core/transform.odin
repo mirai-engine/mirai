@@ -218,13 +218,11 @@ transforms_compute :: proc(locals:^Table(Transform,.Read),h:Ref(Hierarchy),
     p.pass+=1
     if p.pass==0 {slice.zero(p.computed[:]);p.pass=1}
     start:=len(worlds.pending)
-    previous_moving:[]Entity
     if tick {
         p.ticks+=1
         if p.ticks==max(u32) {slice.zero(p.listed[:]);p.ticks=0}
         p.moving,p.spare=p.spare,p.moving
         clear(&p.moving)
-        previous_moving=p.spare[:]
     }
     c:=changes(locals,&p.seen_locals)
     put_back:=changes(worlds,&p.seen_worlds)
@@ -327,7 +325,7 @@ transforms_compute :: proc(locals:^Table(Transform,.Read),h:Ref(Hierarchy),
         slice.sort_by(worlds.pending[start:],proc(a,b:Pending) -> bool {return a.entity<b.entity})
     }
     // What moved the tick before and not in this one stops between two places.
-    for e in previous_moving {
+    for e in tick?p.spare[:]:nil {
         if i:=entity_index(e);i<len(p.computed) && p.computed[i]==p.pass {continue}
         row:=row_of(worlds,e)
         if row>=0 && worlds.values[row].previous!=worlds.values[row].transform {
