@@ -362,7 +362,7 @@ Pipeline_Id :: enum {
 	Shadow_Receivers, Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // what the receivers of a view read of the maps of the sun, the cull of the maps by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
 	Glass_Filter, Glass, Glass_Levels,
 	Layer_Depth, Layer_Points, Layer_Light, Layer, Layer_Mapped, // the water and the glass layer (water.odin): where they are, their points and the light of those, and each pixel lit, with rays or with the maps of the sun alone
-	Layer_Split, // what of the glass layer lies on a side of the water (layer_split.comp)
+	Layer_Nearest, // of the water and the glass layer (layer_nearest.comp)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
 	Visibility, Visibility_Two_Sided, Visibility_Tested, Visibility_Tested_Two_Sided,
@@ -474,7 +474,7 @@ Targets :: struct {
 	highlight_width, highlight_height: u32,
 	gi_given:                rhi.Texture, // what a custom pass writes as Gi in place of the Indirect stage (Render_Resource.Gi); made when one first does
 	needs_clear:             bool,
-	glass_depth:             rhi.Texture, // R32 float: linear depth of the nearest glass, its tag in the last bits (glass_pass.slang); 0 where there is none
+	glass_depth:             rhi.Texture, // R32 float: linear depth of the nearest glass in front of the water, its tag in the last bits (glass_pass.slang); 0 where there is none
 	glass_backed:            bool, // the view drew glass: its targets are backed (transient_key)
 	glass_wet:               bool, // the view has blended behind an open medium (Pass.wet_blend)
 	glass_effect:            rhi.Texture, // filtered background during blending, then what was blended alone
@@ -482,7 +482,6 @@ Targets :: struct {
 	water:                   bool, // the view drew water: its targets are backed (transient_key)
 	water_depth:             rhi.Texture, // the same of the nearest surface of water
 	points:                  [4]rhi.Texture, // the surface, the layers, the depth and the ids of a layer at those points (layer_points.frag)
-	layer_near, layer_far:   rhi.Texture, // the ends of the interval of a pass between the water and the glass (layer_split.comp)
 	layer_nearest:           rhi.Texture, // the nearest of the water and the glass, in a view of both
 	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the glass
 	distorted:               bool, // the frame before of the view drew distortion: it keeps its targets
@@ -1250,7 +1249,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	lit := translucent
 	lit.fragment_constants, lit.name = {TRANSLUCENT_FRAG_LIT}, "translucent lit"
 	graphics(list, r, .Translucent_Lit, lit)
-	compute(list, r, .Layer_Split, .Layer_Split_Comp)
+	compute(list, r, .Layer_Nearest, .Layer_Nearest_Comp)
 	traced(list, r, .Layer_Light, .Layer_Light_Comp, .Layer_Light_Hw_Comp)
 	layer_pipelines_list(r, list)
 	translucent.fragment_constants = {TRANSLUCENT_FRAG_COST}
@@ -1780,7 +1779,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost:
 		return .Debug, true
-	case .Glass_Filter, .Glass, .Glass_Levels, .Layer_Depth, .Layer_Points, .Layer_Light, .Layer, .Layer_Mapped, .Layer_Split:
+	case .Glass_Filter, .Glass, .Glass_Levels, .Layer_Depth, .Layer_Points, .Layer_Light, .Layer, .Layer_Mapped, .Layer_Nearest:
 		return .Glass, true
 	case .Decal, .Decal_Emissive, .Decal_Tiles:
 		return .Decals, true

@@ -3,7 +3,7 @@ package mirai_render
 import "core:testing"
 import mm "mirai:std/math"
 
-// Glass is drawn behind the water only where a surface can lie between the
+// Glass is taken as behind the water only where a surface can lie between the
 // eye and it: not while both are on one side of the box around the surface.
 @(test)
 water_covers_only_glass_across_its_surface :: proc(t: ^testing.T) {
@@ -71,7 +71,8 @@ the_wet_background_is_taken_only_for_blends_behind_the_water :: proc(t: ^testing
 		{name = "a blend over the water", blend = {forward = true, box = above}},
 		{name = "a blend under it", blend = {forward = true, box = under}, wet = true},
 		{name = "one nearer than all of it", blend = {forward = true, box = under, before = true}},
-		{name = "glass under it", blend = {glass = true, box = under}},
+		{name = "glass over the water", blend = {glass = true, box = above}},
+		{name = "glass under it", blend = {glass = true, box = under}, wet = true},
 		{name = "particles over it", node = {true, true, above}},
 		{name = "particles under it", node = {true, true, under}, wet = true},
 		{name = "particles under it, out of sight", node = {true, true, away}},

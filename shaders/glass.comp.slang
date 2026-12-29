@@ -8,24 +8,15 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-[[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> water_layer : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
-
-float deeper_at(int2 p) {
-    bool some = params.water_pass != 0u ? params.layered != 0u : params.side != 0u;
-    return some ? layer_behind.Load(int3(p, 0)).r : 0.0;
-}
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int2 p = int2(dispatch_id.xy);
     if (any(p >= int2(frame.resolution))) return;
-    bool water = params.water_pass != 0u;
-    float depth = params.layered != 0u || water ? layer_depth.Load(int3(p, 0)).r : 0.0;
+    float depth = params.layered != 0u ? layer_depth.Load(int3(p, 0)).r : 0.0;
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     if (params.snapshot == 0u) {
-        float surface = params.waters != 0u ? water_layer.Load(int3(p, 0)).r : 0.0;
-        if (surface > 0.0 && !(depth > 0.0 && depth <= surface)) depth = surface;
         bool leaving = depth > 0.0 && layer_exits(depth);
         if (depth > 0.0 && !leaving && layer_ids(depth).y + 1u == params.medium) return;
         float3 seen = solid_segment(p, uv, out_color[p].rgb, 0.0, depth, leaving);
@@ -39,12 +30,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 color = input.rgb;
     float coverage = depth > 0.0 ? 1.0 : 0.0;
     if (background && depth <= 0.0) return;
-    bool under = params.side == WATER_SIDE_UNDER;
-    if (params.snapshot != 3u && depth > 0.0 && (params.wet_blend != 0u || params.medium != 0u || under)) {
+    if (params.snapshot != 3u && depth > 0.0 && (params.wet_blend != 0u || params.medium != 0u)) {
         uint2 ids = layer_ids(depth);
-        // A layer behind the surface of a water the view enters by lies in that water.
-        float over = under ? water_layer.Load(int3(p, 0)).r : 0.0;
-        bool sunk = over > 0.0 && !layer_exits(over);
         if (params.wet_blend != 0u && !layer_exits(depth) && ids.y != INVALID && solid_open(ids.y)) {
             if (background) {
                 Material m = material_row(ids.x, material_values_of(ids.y));
@@ -65,11 +52,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         } else if (!background && params.wet_blend != 0u) {
             // A tap on the same mesh can land on an exit or a thin texel.
             wet_effect[p] = 0.0;
-        } else if (sunk) {
-            uint2 in_water = layer_ids(over);
-            color = solid_segment(p, uv, color, depth, deeper_at(p), false, in_water, position_from_depth(uv, over).y, true);
         } else if (params.medium != 0u && ids.y + 1u != params.medium && solid_open(params.medium - 1u)) {
-            color = solid_segment(p, uv, color, depth, deeper_at(p), false);
+            color = solid_segment(p, uv, color, depth, water_behind(p), false);
         } else if (background) return;
     }
     out_color[p] = float4(finite_or_zero(color), coverage);

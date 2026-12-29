@@ -108,7 +108,6 @@ Pass :: struct {
 	layer_near, layer_limit: rhi.Texture, // the ends of the interval of a Lit or Blend pass: the layer it is behind or in front of, and the one its interval ends at (blend_depth.slang)
 	solids: [LAYER_SOLIDS_MAX - 1]u32, // of translucent, what the passes of the layers tell apart: the surfaces of water the view draws once a pixel, nearest first, then solids of the glass layer (layer_solids)
 	water_count, solid_count: int,
-	glass_under: bool, // some glass may lie behind the water
 	wet_blend: bool, // something is blended between an open medium and the scene (blends_wet)
 	media_fields: Media_Fields, // offered in Mask and consumed by the media of this view
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
@@ -2149,11 +2148,8 @@ pass_transparent :: proc(p: ^Pass) -> bool {
 	distortion_targets_settle(p.r, p.t)
 	if (p.draw_glass || p.draw_water) && !p.glass_layered {glass_layer(p)}
 	if p.draw_glass || p.draw_water {
-		if p.draw_water {
-			if p.draw_glass && p.glass_under {layer_shade(p, false, .Under)}
-			layer_shade(p, true)
-		}
-		if p.draw_glass {layer_shade(p, false, .Over if p.draw_water else .None)}
+		if p.draw_water {layer_shade(p, true)}
+		if p.draw_glass {layer_shade(p, false)}
 		nearest := layer_nearest(p)
 		if p.glass_layered {side_run(p, .Lit, .Front, nearest)}
 		glass_inside(p)

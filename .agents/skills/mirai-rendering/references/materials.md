@@ -433,10 +433,12 @@ The surfaces an extension marks with `Instance_Desc.water`, open meshes of one s
 (`Translucent.water`), have a [layer](#glass) of their own; any other solid keeps that of the glass.
 A pixel shows the nearest one alone, without overflow.
 
-- **Order with glass:** `layer_split.comp` cuts the glass layer by the water at each pixel. Glass
-  behind it is shaded first (`Water_Side.Under`), with the wet way behind it already taken, and
-  the water then ends at it. Glass in front goes over it. Forward blends and the `Blend` stage run
-  in the intervals between. `water_may_cover` skips the first group.
+- **Order with glass:** The water goes first and the glass layer over it: `layer_shows` leaves out
+  of that layer what is behind the water, so the depth of each pixel of it is of glass in front, and
+  a window shows the water behind it bent and blurred. Glass behind the water is overflow of the
+  pass that draws it (`Glass_Filter`, `Translucent_Lit`), tinted and lit without refraction, with
+  its own way through the water (`blends_wet`). Forward blends and the `Blend` stage run before the
+  layer they are behind. `water_may_cover` spares the overflow while no glass lies behind.
 - Dry rooms take their part out of the wet way (`wet_path`).
 - **Constants of `layer.frag` matter:** a fragment that holds the material, the read of the probe
   volume and the view from inside costs twice as much on Apple GPUs without running them. Lamps are

@@ -63,9 +63,8 @@ float3 water_in_front(int2 p, float3 position, float depth, float near) {
     float start = max(near * stretch, media_clear());
     float3 sent = medium_scattered(origin, eye, start, path);
     if (params.sheet == 0u) return sent;
-    float raw = opaque_depth_at(g_depth, p), pane = params.far_layer != 0u ? far_layer_depth.Load(int3(p, 0)).r : 0.0;
+    float raw = opaque_depth_at(g_depth, p);
     float end = depth_empty(raw) ? frame.camera_forward.w : depth_distance(raw);
-    if (pane > 0.0) end = min(end, pane);
     return sent - medium_scattered(origin, eye, start, end * stretch);
 }
 

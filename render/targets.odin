@@ -10,7 +10,7 @@ Transient_Target :: enum u8 {
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Points, Direct,
 	Contact_Raw, Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Subsurface, Subsurface_Spread,
-	Glass_Depth, Water_Depth, Point_Surface, Point_Layers, Point_Depth, Point_Ids, Layer_Near, Layer_Far, Layer_Nearest,
+	Glass_Depth, Water_Depth, Point_Surface, Point_Layers, Point_Depth, Point_Ids, Layer_Nearest,
 }
 
 // What a transient target is as large as: the scene, the points of the direct
@@ -57,8 +57,6 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Point_Layers      = {.Glass_Points, .Half, .RGBA32_Uint, TRANSIENT_DRAWN, "layer points layers"},
 	.Point_Depth       = {.Glass_Points, .Half, .R32_Float, TRANSIENT_DRAWN, "layer points depth"},
 	.Point_Ids         = {.Glass_Points, .Half, .RG32_Uint, TRANSIENT_DRAWN, "layer points ids"},
-	.Layer_Near        = {.Glass_Points, .Scene, .R32_Float, TRANSIENT_WRITTEN, "layer interval near"},
-	.Layer_Far         = {.Glass_Points, .Scene, .RG32_Float, TRANSIENT_WRITTEN, "layer interval far"},
 	.Layer_Nearest     = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_WRITTEN, "nearest layer"},
 }
 #assert(len(Transient_Target) <= rhi.HEAP_TEXTURES)
@@ -116,8 +114,6 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Point_Layers:      return &t.points[1]
 	case .Point_Depth:       return &t.points[2]
 	case .Point_Ids:         return &t.points[3]
-	case .Layer_Near:        return &t.layer_near
-	case .Layer_Far:         return &t.layer_far
 	case .Layer_Nearest:     return &t.layer_nearest
 	}
 	return nil
@@ -162,7 +158,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 		if t.glass_backed {active += {.Glass_Depth}}
 		if t.water {active += {.Water_Depth}}
 		if t.glass_backed || t.water {active += {.Glass_Points, .Glass_Probes, .Point_Surface, .Point_Layers, .Point_Depth, .Point_Ids}}
-		if t.water && t.glass_backed {active += {.Layer_Near, .Layer_Far, .Layer_Nearest}}
+		if t.water && t.glass_backed {active += {.Layer_Nearest}}
 		if t.glass_wet {active += {.Glass_Effect}}
 		if t.glass_backed || t.water || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
 	}

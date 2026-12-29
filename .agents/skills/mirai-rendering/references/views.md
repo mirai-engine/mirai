@@ -32,9 +32,9 @@ pipeline without either has no direct light. The light a subsurface spreads live
 Only a view with Transparency backs the glass layer, on its first visible draw, and the heap keeps
 it. The glass and the [water](materials.md#water) each back a linear depth (`Water_Depth`, on to
 Output) and share the half-size points of their light (`Glass_Points`); a view with both also backs
-the ends of the intervals between them. Histories, LDR, reactive coverage and highlight belong to
-the view; the depth of the highlight mask is a transient attachment. Views share the Z of the layers
-and the scene copy used by refraction and distortion.
+the nearest of the two (`layer_nearest.comp`). Histories, LDR, reactive coverage and highlight
+belong to the view; the depth of the highlight mask is a transient attachment. Views share the Z of
+the layers and the scene copy used by refraction and distortion.
 
 ## Cameras and layers
 
@@ -162,8 +162,8 @@ another's). `Water_Depth` is read-only. `Lit` splits at the nearest glass.
 `Blend` runs behind the glass layer and the water, then in front of the nearest. A node that reads
 `Water_Depth` gives the box of what it draws (`Node_Desc.box`): without one under the water no view
 takes the background of the water apart. `blend_depth.slang` uses the bound layer depth and, in
-`SLOT_GLASS_DEPTH`, the end of the interval in red and the nearest layer in green to place each
-fragment in one interval. `Effect` has no glass.
+`SLOT_GLASS_DEPTH`, the other layer (farther, it ends the interval; nearer, the fog starts at it)
+to place each fragment in one interval. `Effect` has no glass.
 `Opaque_Depth` normally aliases the reversed-Z hardware depth buffer. Bind it as
 `Texture2D<float4>` and call `opaque_depth_at(source, pixel)` or `opaque_depth_uv(source, uv)`
 from `scene.slang` to recover signed metres, zero for sky. Decode each texel before filtering.

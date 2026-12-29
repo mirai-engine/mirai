@@ -135,7 +135,6 @@ translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 		p.glass_transmits ||= (in_layer || entry.single) && entry.transmits
 		p.draw_forward ||= entry.forward
 		p.draw_glass ||= in_layer
-		p.glass_under ||= p.draw_water && in_layer && water_may_cover(p, entry.box, f.camera_position.xyz)
 		// Batches do not say whether a blend of theirs has a medium.
 		solid := entry.medium != 0 || int(entry.instance) >= len(p.r.scene.instances)
 		p.glass_sheets ||= in_layer && solid && p.r.scene.meshes[entry.mesh].flags & MESH_FLAG_CLOSED == 0
@@ -149,7 +148,7 @@ translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 }
 
 // Whether something is blended between a surface of a medium of the view and
-// what lies behind it: a blend, or a node of the Blend stage that places what
+// what lies behind it: a blend, glass behind the water, or a node of the Blend stage that places what
 // it draws by Water_Depth (Node_Desc.box). What it takes of the background is
 // then taken before them (glass.comp), for each to lose its own way alone.
 @(private)
@@ -161,6 +160,7 @@ blends_wet :: proc(p: ^Pass, f: ^Gpu_Frame) -> bool {
 	r, eye := p.r, f.camera_position.xyz
 	for entry in p.translucent {
 		if entry.forward && !entry.before && behind(p, entry.box, eye) {return true}
+		if translucent_in_layer(entry) && water_may_cover(p, entry.box, eye) {return true}
 	}
 	nodes: for &node in r.nodes[:r.node_count] {
 		if node.stage != .Blend {continue}
@@ -324,7 +324,7 @@ glass_can_exit :: proc "contextless" (p: ^Pass) -> bool {
 	return p.glass_medium != 0 && p.frame.camera_position.y <= p.glass_medium_top + GLASS_MEDIUM_NEAR
 }
 
-// The nearest water and the nearest glass of each pixel.
+// The nearest water of each pixel, the nearest glass in front of it, and the nearest of both.
 @(private)
 glass_layer :: proc(p: ^Pass) {
 	if !translucent_draws_record(p) {
@@ -334,7 +334,13 @@ glass_layer :: proc(p: ^Pass) {
 	}
 	if p.draw_water {layer_depth(p, true)}
 	if p.draw_glass {layer_depth(p, false)}
-	if p.draw_water && p.draw_glass {layer_split(p, .Nearest)}
+	if !p.draw_water || !p.draw_glass {return}
+	cmd, t := p.cmd, p.t
+	rhi.cmd_bind_pipeline(cmd, p.r.pipelines[.Layer_Nearest])
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.water_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.layer_nearest)
+	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 }
 
 // The blended surfaces from one depth to another (0: none), of the glass
@@ -489,16 +495,15 @@ Glass_Params :: struct {
 	light_budget, points: u32,
 	max_distance: f32,
 	snapshot, medium: u32,
-	layered: u32, // the view has a layer of glass
+	layered: u32, // the view draws a layer
 	medium_row: u32,
 	medium_top: f32,
 	wet_blend: u32,
-	side: u32, // Water_Side of the layer shaded
 	waters: u32, // surfaces of water the view draws
 	can_exit: u32, // the camera may see the inside face of the solid it is in
 	water_pass: u32, // the layer of the pass is the water
 	solid_count: u32, // of solids
-	pad: [2]u32,
+	pad: [3]u32,
 	cuts: Solid_Cuts,
 	media: Media_Grid,
 	solids: [LAYER_SOLIDS_MAX][2]u32, // the row and the instance of each (layer_solids)
@@ -511,7 +516,7 @@ glass_params :: proc(p: ^Pass) -> (Glass_Params, rhi.Texture) {
 	return {
 		light_budget = settings.light_budget, max_distance = settings.gi_max_distance,
 		medium = p.glass_medium, medium_row = p.glass_medium_row,
-		medium_top = p.glass_medium_top, layered = u32(p.draw_glass),
+		medium_top = p.glass_medium_top, layered = u32(p.draw_glass || p.draw_water),
 		cuts = p.glass_cuts, wet_blend = u32(p.wet_blend), media = grid,
 		waters = u32(p.water_count) if p.draw_water else 0, can_exit = u32(glass_can_exit(p)),
 		solid_count = u32(p.solid_count), solids = layer_table(p),
@@ -528,10 +533,9 @@ glass_inside :: proc(p: ^Pass) {
 	rhi.cmd_timestamp(cmd, "glass inside")
 	params, media := glass_params(p)
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.water_depth if p.draw_water else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, r.dummy_texture)
 	// The eye path still runs when the boundary is outside the frustum.
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.glass_depth if p.draw_glass else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS4, texture_or_dummy(r, layer_nearest(p)))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)

@@ -107,8 +107,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     input = raster_facing(input, front_facing);
     int2 p = int2(pixel_position.xy);
     Material m = fragment_material(input);
-    // The glass on the other side of the water, or a blend that lies on the glass.
-    if (!(m.transmission > 0.0) || !(layer_depth.Load(int3(p, 0)).r > 0.0)) discard;
+    if (!(m.transmission > 0.0)) discard; // a blend that lies on the glass
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     float depth = fragment_depth(input);
     float slope = abs(ddx(depth)) + abs(ddy(depth));

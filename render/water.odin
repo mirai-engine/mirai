@@ -13,28 +13,11 @@ import mm "mirai:std/math"
 // image, where its depth equals that of the first (layer.frag). Glass past its
 // layer goes forward (translucent_forward).
 //
-// What else blends is ordered with them at each pixel. Glass behind the water
-// goes into the image before the water copies it, with the wet way behind it
-// already taken; glass in front of it goes over it after. Between them the
-// intervals of the blends and of the Blend stage of extensions are those
-// layer_split.comp cuts.
+// The water goes first and the glass layer, which holds only glass in front of
+// it, over it: what else blends goes before the layer it is behind, and glass
+// behind the water is past its layer.
 
 LAYER_SOLIDS_MAX :: abi.LAYER_SOLIDS_MAX
-
-// What layer_split.comp gives of the glass layer of a view with water.
-Layer_Split :: enum u32 {
-	Nearest, // the nearest of the water and the glass
-	Under,   // the glass where it lies behind the water
-	Over,    // the glass where nothing of the water is in front of it, and the water behind it
-	Water,   // the water, and the glass behind it
-}
-
-// A side of the water: where a pass shades the glass layer.
-Water_Side :: enum u32 {
-	None,  // the view draws no water: everywhere
-	Under,
-	Over,
-}
 
 @(private)
 layer_pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
@@ -160,8 +143,10 @@ layer_depth :: proc(p: ^Pass, water: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "water depth" if water else "glass layer")
 	params, _ := glass_params(p)
+	params.water_pass = u32(water)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.depth)
+	water_behind_bind(p, water)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.opaque_depth)
 	pass := rhi.Render_Pass_Desc{color_count = 1, name = "layer depth", area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.water_depth if water else t.glass_depth, load = .Clear, store = .Store}
@@ -170,48 +155,39 @@ layer_depth :: proc(p: ^Pass, water: bool) {
 	layer_draw(p, water, &pass, nil, {stage, nil})
 }
 
-// The interval of a pass (Layer_Split) into the ends of the view.
-@(private)
-layer_split :: proc(p: ^Pass, split: Layer_Split) {
-	r, cmd, t := p.r, p.cmd, p.t
-	params := [4]u32{0 = u32(split)}
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Layer_Split])
-	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.water_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.layer_nearest if split == .Nearest else t.layer_near)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, r.dummy_back if split == .Nearest else t.layer_far)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, r.dummy_texture if split == .Nearest else t.layer_nearest)
-	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
+// The water behind the glass layer, for its passes (water_behind in glass_pass.slang).
+@(private = "file")
+water_behind_bind :: proc(p: ^Pass, water: bool) {
+	rhi.cmd_bind_texture(p.cmd, SLOT_PASS3, p.t.water_depth if !water && p.draw_water else p.r.dummy_texture)
 }
 
-// A layer over what lies behind it in the image, the water or a side of the
-// glass: the blends behind it first, then the copy it shows, and its light.
+// A layer over what lies behind it in the image: the blends behind it first,
+// then the copy it shows, and its light.
 @(private)
-layer_shade :: proc(p: ^Pass, water: bool, side := Water_Side.None) {
+layer_shade :: proc(p: ^Pass, water: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
-	near, far := t.water_depth if water else t.glass_depth, rhi.Texture(0)
-	if water && p.draw_glass || side != .None {
-		layer_split(p, .Water if water else .Under if side == .Under else .Over)
-		far = t.layer_far
-		if !water {near = t.layer_near}
+	near, other := t.water_depth, t.glass_depth if p.draw_glass else 0
+	if !water {near, other = t.glass_depth, t.water_depth if p.draw_water else 0}
+	// All glass behind the water is overflow, and that behind the glass layer.
+	overflow := !water
+	if water && p.draw_glass {
+		for entry in p.translucent {overflow ||= translucent_in_layer(entry) && water_may_cover(p, entry.box, p.frame.camera_position.xyz)}
 	}
 	params, media := glass_params(p)
-	params.water_pass, params.side = u32(water), u32(side)
+	params.water_pass = u32(water)
 	params.points = u32(p.use_gi || lights_listed(p.frame) || direct_local_points_needed(r, p))
 	effect := t.glass_effect if p.wet_blend else r.dummy_texture
 	if p.wet_blend {
 		// Preserve the raw background, then attenuate it before what is blended over it.
 		params.snapshot = 3
-		layer_copy(p, &params, media, effect, near, far, t.display, t.scene_copy)
+		layer_copy(p, &params, media, effect, near, t.display, t.scene_copy)
 		params.snapshot = 2
-		layer_copy(p, &params, media, effect, near, far, t.scene_copy, t.display)
+		layer_copy(p, &params, media, effect, near, t.scene_copy, t.display)
 	}
-	// Under a layer in front of the water all other glass behind it is overflow.
-	translucent_forward(p, near, far, !water || p.draw_glass && p.glass_under, sheet = water)
-	if p.blend {side_run(p, .Blend, .Behind, near, far if far != 0 else near)}
+	translucent_forward(p, near, 0 if water else other, overflow, sheet = water)
+	if p.blend {side_run(p, .Blend, .Behind, near, other)}
 	params.snapshot = 1
-	layer_copy(p, &params, media, effect, near, far, t.display, t.scene_copy)
+	layer_copy(p, &params, media, effect, near, t.display, t.scene_copy)
 	if params.points != 0 {layer_points(p, water, &params)}
 
 	rhi.cmd_timestamp(cmd, "water shade" if water else "glass shade")
@@ -240,7 +216,6 @@ layer_shade :: proc(p: ^Pass, water: bool, side := Water_Side.None) {
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass_points if params.points != 0 else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.glass_probes if params.points != 0 else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, texture_or_dummy(r, far))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, near)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.scene_copy)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, effect)
@@ -253,7 +228,7 @@ layer_shade :: proc(p: ^Pass, water: bool, side := Water_Side.None) {
 // A pass of glass.comp over a layer: the copy of the scene with its levels,
 // or what the layer takes of the background before the effects behind it.
 @(private = "file")
-layer_copy :: proc(p: ^Pass, params: ^Glass_Params, media, effect, near, far, source, output: rhi.Texture) {
+layer_copy :: proc(p: ^Pass, params: ^Glass_Params, media, effect, near, source, output: rhi.Texture) {
 	r, cmd, t := p.r, p.cmd, p.t
 	water := params.water_pass != 0
 	if params.snapshot == 2 {rhi.cmd_timestamp(cmd, "water background" if water else "glass background")}
@@ -261,8 +236,7 @@ layer_copy :: proc(p: ^Pass, params: ^Glass_Params, media, effect, near, far, so
 	rhi.cmd_bind_pipeline(cmd, glass_stage(p))
 	set_params(cmd, params)
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.water_depth if p.draw_water else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, texture_or_dummy(r, far))
+	water_behind_bind(p, water)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, near)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, source)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, effect)
@@ -282,6 +256,7 @@ layer_points :: proc(p: ^Pass, water: bool, params: ^Glass_Params) {
 	rhi.cmd_timestamp(cmd, "water points" if water else "glass points")
 	set_params(cmd, params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.depth)
+	water_behind_bind(p, water)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.opaque_depth)
 	pass := rhi.Render_Pass_Desc{color_count = len(t.points), name = "layer points", area = {(t.width + 1) / 2, (t.height + 1) / 2}}
 	for texture, i in t.points {pass.colors[i] = {texture = texture, load = .Clear, store = .Store}}
