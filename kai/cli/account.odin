@@ -39,7 +39,10 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
     case "whoami":
         if len(args)==2 {
             if t.user_id=={} {
-                if e:=client.resume(t);e!=.None && e!=.Unauthorized {return fail_why(a,verb,t,e)}
+                if e:=client.resume(t);e!=.None && e!=.Unauthorized && e!=.Unreachable {
+                    return fail_why(a,verb,t,e)
+                }
+                t.why=""
             }
             if t.user_id=={} {
                 if e:=remote.machine_profile_set(t,args[0],args[1]);e!=.None {return fail_why(a,verb,t,e)}

@@ -655,7 +655,9 @@ stages_open :: proc(g:^Generation,root:string,scratch:runtime.Allocator) {
     g.uses.sets=make([dynamic]store.Ref_Set,scratch)
     at:=root if root!="" else store.default_root(context.temp_allocator)
     if at=="" {return}
-    if opened,error:=store.open(at,runtime.heap_allocator());error==.None {g.store=opened}
+    opened,error:=store.open(at,runtime.heap_allocator())
+    if error==.None {g.store=opened}
+    else if error==.Unsupported_Layout {fmt.eprintfln("mirai: shader cache at %s uses an incompatible store layout (%s); compiling without cache",at,store.error_text(error))}
 }
 
 // Sets again the refs of the stages the generation took, in one commit, and

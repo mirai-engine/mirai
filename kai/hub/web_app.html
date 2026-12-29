@@ -371,6 +371,7 @@ async function passkey(intent,data={},reauthUser){
   await render()
   if(intent==='add_passkey')account()
 }
+const googleRedirect=Symbol('googleRedirect')
 async function securityAction(run){
   const user=me.user
   try{return await run()}catch(error){
@@ -379,7 +380,7 @@ async function securityAction(run){
       if(me.google_enabled&&me.google_linked){
         if(!confirm('Confirmá tu identidad con Google para @'+user.handle+' y continuar.'))throw Error('Operación cancelada.')
         await startGoogle('login')
-        throw Error('Operación cancelada.')
+        throw googleRedirect
       }
       throw Error('Para continuar, volvé a entrar con kai login --web desde un dispositivo vinculado.')
     }
@@ -871,6 +872,7 @@ function finder(){
 }
 const proposalApi=()=>api+'/proposals/'+proposal.number
 function report(error){
+  if(error===googleRedirect)return
   if(modal.open)$('dialog .error').textContent=error.message
   else toast(error.message)
 }

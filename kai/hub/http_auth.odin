@@ -21,7 +21,7 @@ Web_Grant :: struct {
     created_ms,expires:i64,
 }
 Web_Auth :: struct {
-    lock:sync.Mutex,
+    persist_lock,lock:sync.Mutex,
     tokens,sessions:map[[32]u8]Web_Grant,
 }
 
@@ -37,11 +37,28 @@ Web_Record :: struct #packed {
 }
 #assert(size_of(Web_Record)==97)
 
-// Hold web.lock through rename so a previous snapshot cannot undo a revocation.
+// Serialize session changes through the rename, but let readers in as soon
+// as the snapshot is complete. Token changes need only the map lock.
 @(private)
-web_save :: proc(sv:^Server,now:i64) {
-    path:=fmt.tprintf("%s/web-sessions",sv.root)
-    temp:=fmt.tprintf("%s.new",path)
+web_lock :: proc(a:^Web_Auth,persist:bool) {
+    if persist {sync.mutex_lock(&a.persist_lock)}
+    sync.mutex_lock(&a.lock)
+}
+
+@(private)
+web_unlock :: proc(sv:^Server,persist:bool,now:i64,changed:bool) {
+    a:=&sv.web
+    data:[]u8
+    if persist && changed && sv.root!="" {data=web_snapshot(sv,now)}
+    sync.mutex_unlock(&a.lock)
+    if persist {
+        if changed {web_save(sv,data)}
+        sync.mutex_unlock(&a.persist_lock)
+    }
+}
+
+@(private)
+web_snapshot :: proc(sv:^Server,now:i64) -> []u8 {
     data:=make([]u8,len(WEB_MAGIC)+32+len(sv.web.sessions)*size_of(Web_Record),context.temp_allocator)
     at:=copy(data,transmute([]u8)string(WEB_MAGIC))
     for id,&g in sv.web.sessions {
@@ -49,19 +66,28 @@ web_save :: proc(sv:^Server,now:i64) {
         r:=Web_Record{id,g.digest,g.user,i64le(g.created_ms),i64le(g.expires),u8(g.source)}
         at+=copy(data[at:],mem.ptr_to_bytes(&r))
     }
-    digest:=web_sha(data[:at])
-    at+=copy(data[at:],digest[:])
+    return data[:at+32]
+}
+
+@(private)
+web_save :: proc(sv:^Server,data:[]u8) {
+    if sv.root=="" {return}
+    end:=len(data)-32
+    digest:=web_sha(data[:end])
+    copy(data[end:],digest[:])
+    path:=fmt.tprintf("%s/web-sessions",sv.root)
+    temp:=fmt.tprintf("%s.new",path)
     os.remove(temp)
     f,e:=os.open(temp,{.Write,.Create,.Excl},{.Read_User,.Write_User})
     if e==nil {
-        n,we:=os.write(f,data[:at])
-        synced:=we==nil && n==at && os.sync(f)==nil
-        os.close(f)
-        if synced && os.rename(temp,path)==nil {
+        // Keep the staging file owner-only and use the shared Windows rename retries.
+        file:=base.Atomic_File{file=f,native=temp,staging=temp,path=path}
+        if !base.file_atomic_write(&file,data) {
+            base.file_atomic_abort(&file)
+        } else if base.file_atomic_commit(&file,sync=true)==.None {
             base.folder_sync(sv.root)
             return
         }
-        os.remove(temp)
     }
     // A stale snapshot could bring a logged-out session back after restart.
     if err:=os.remove(path);err==nil {
@@ -74,6 +100,7 @@ web_save :: proc(sv:^Server,now:i64) {
 
 @(private)
 web_load :: proc(sv:^Server) {
+    if sv.root=="" {return}
     f,e:=os.open(fmt.tprintf("%s/web-sessions",sv.root),{.Read})
     if e!=nil {return}
     defer os.close(f)
@@ -115,8 +142,9 @@ web_session_room :: proc(sv:^Server,now:i64,replacing:kai.Principal_Id) -> bool 
 @(private)
 web_insert :: proc(sv:^Server,grant:Web_Grant,now:i64,session:bool,replace:=[32]u8{}) -> string {
     a:=&sv.web
-    sync.mutex_lock(&a.lock)
-    defer sync.mutex_unlock(&a.lock)
+    web_lock(a,session)
+    changed:=false
+    defer web_unlock(sv,session,now,changed)
     table:=session?&a.sessions:&a.tokens
     if table^==nil {table^=make(map[[32]u8]Web_Grant,sv.allocator)}
     // Map removal can move an unvisited entry into the removed slot.
@@ -140,7 +168,7 @@ web_insert :: proc(sv:^Server,grant:Web_Grant,now:i64,session:bool,replace:=[32]
     if _,e:=map_insert(table,key,grant);e!=nil {return ""}
     if evict {delete_key(table,oldest)}
     if session && replace!={} {delete_key(table,replace)}
-    if session {web_save(sv,now)}
+    changed=true
     return id_text(secret)
 }
 
@@ -162,12 +190,10 @@ web_forget :: proc(q:^HTTP_Request) {
     id,ok:=web_session_key(q.cookie)
     if !ok {return}
     a:=&q.sv.web
-    sync.mutex_lock(&a.lock)
-    if id in a.sessions {
-        delete_key(&a.sessions,id)
-        web_save(q.sv,time.now()._nsec)
-    }
-    sync.mutex_unlock(&a.lock)
+    web_lock(a,true)
+    found:=id in a.sessions
+    if found {delete_key(&a.sessions,id)}
+    web_unlock(q.sv,true,time.now()._nsec,found)
 }
 
 @(private)
@@ -205,8 +231,9 @@ web_authenticate :: proc(q:^HTTP_Request,text:string) -> bool {
     if !ok {return false}
     a:=&q.sv.web
     sync.mutex_lock(&a.lock)
-    grant:=a.sessions[id]
+    grant,found:=a.sessions[id]
     sync.mutex_unlock(&a.lock)
+    if !found {return false}
     if web_enter(q,grant) {return true}
     web_forget(q)
     return false
@@ -283,8 +310,7 @@ web_sessions :: proc(q:^HTTP_Request,now:i64,revoke_others:=false) -> (count:int
     current,ok:=web_session_key(q.cookie)
     if !ok {return}
     a:=&q.sv.web
-    sync.mutex_lock(&a.lock)
-    defer sync.mutex_unlock(&a.lock)
+    web_lock(a,revoke_others)
     remove:=make([dynamic][32]u8,context.temp_allocator)
     for id,&g in a.sessions {
         if g.user!=q.user.id || revoke_others && id==current {continue}
@@ -292,7 +318,7 @@ web_sessions :: proc(q:^HTTP_Request,now:i64,revoke_others:=false) -> (count:int
         if revoke_others {append(&remove,id)}
     }
     for id in remove {delete_key(&a.sessions,id)}
-    if len(remove)>0 {web_save(q.sv,now)}
+    web_unlock(q.sv,revoke_others,now,len(remove)>0)
     return
 }
 
@@ -310,16 +336,17 @@ web_recent :: proc(q:^HTTP_Request,now:i64) -> HTTP_Response {
 @(private)
 web_purge :: proc(sv:^Server,user:kai.Principal_Id,approver:=Web_Approver{}) {
     a:=&sv.web
-    sync.mutex_lock(&a.lock)
-    defer sync.mutex_unlock(&a.lock)
+    web_lock(a,true)
+    changed:=false
     for table in ([]^map[[32]u8]Web_Grant{&a.sessions,&a.tokens}) {
         remove:=make([dynamic][32]u8,context.temp_allocator)
         for id,&g in table^ {
             if g.user==user && (approver=={} || g.approver==approver) {append(&remove,id)}
         }
         for id in remove {delete_key(table,id)}
-        if table==&a.sessions && len(remove)>0 {web_save(sv,time.now()._nsec)}
+        if table==&a.sessions {changed=len(remove)>0}
     }
+    web_unlock(sv,true,time.now()._nsec,changed)
 }
 
 @(private)

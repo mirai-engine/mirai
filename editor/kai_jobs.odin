@@ -221,7 +221,7 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
 kai_job_source :: proc(s:^Session,j:^Kai_Job,params:Kai_Job_Params) {
     t:=s.kai.team
     j.host_length=copy(j.host[:],remote.server_host(t.machine.server))
-    j.server_length=copy(j.server[:],t.machine.server)
+    if len(t.machine.server)<=len(j.server) {j.server_length=copy(j.server[:],t.machine.server)}
     if params.kind==.Clone {
         for r in t.view.repositories {
             if r.repo.id==params.repo {j.size=r.repo.size.? or_else 0;break}

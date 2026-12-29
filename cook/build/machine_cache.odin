@@ -1,6 +1,7 @@
 package build
 
 import "base:runtime"
+import "core:fmt"
 import "core:os"
 import "core:time"
 import "mirai:cook/cache"
@@ -43,7 +44,10 @@ machine_store_open :: proc(root:string) -> (s:store.Store) {
     at:=root if root!="" else store.default_root(context.temp_allocator)
     if at=="" {return}
     opened,error:=store.open(at,runtime.heap_allocator())
-    if error!=.None {return}
+    if error!=.None {
+        if error==.Unsupported_Layout {fmt.eprintfln("mirai: build cache at %s uses an incompatible store layout (%s); rebuilding without cache",at,store.error_text(error))}
+        return
+    }
     return opened
 }
 

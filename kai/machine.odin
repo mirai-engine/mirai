@@ -77,12 +77,8 @@ machine_identity :: proc(s:^store.Store) -> (identity:Identity,error:Error) {
 // Other roots keep their own secrets inside the store.
 machine_secret :: proc(s:^store.Store,name:string,out:[]u8) -> Error {
     root:=s.root
-    normalized :: proc(path:string) -> string {
-        clean,_:=strings.replace_all(path,"\\","/",context.temp_allocator)
-        return strings.trim_right(clean,"/")
-    }
-    if def:=normalized(store.default_root(context.temp_allocator));def!="" && normalized(root)==def {
-        root=strings.trim_suffix(def,"/store")
+    if home:=store.machine_home(root);home!="" {
+        root=home
         if !os.exists(root) {
             if e:=os.make_directory_all(root,{.Read_User,.Write_User,.Execute_User});e!=nil {return .Io}
         }

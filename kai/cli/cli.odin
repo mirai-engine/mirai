@@ -217,6 +217,7 @@ cmd_clone :: proc(t:^remote.Machine,a:^Args) -> int {
     } else if t.user_id!={} {
         if e:=refresh_account(t);e!=.None {return fail_why(a,"clone",t,e)}
     } else if e:=client.resume(t);e!=.None {
+        if e!=.Unauthorized {return fail_why(a,"clone",t,e)}
         t.why=""
         t.server=vcs.default_server(t.allocator)
     }

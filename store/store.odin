@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:crypto"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -195,11 +196,29 @@ default_root :: proc(allocator:=context.allocator) -> string {
     return err==nil?path:""
 }
 
+// The device folder beside the default store, empty for a custom store.
+machine_home :: proc(root:string) -> string {
+    normalized :: proc(path:string) -> string {
+        slashes,_:=strings.replace_all(path,"\\","/",context.temp_allocator)
+        clean,ce:=filepath.clean(slashes,context.temp_allocator)
+        return ce==nil?strings.trim_right(clean,"/\\"):""
+    }
+    folder:=machine_folder()
+    if folder=="" {return ""}
+    actual,expected:=normalized(root),normalized(folder)
+    if expected=="" {return ""}
+    when ODIN_OS==.Windows {
+        if !strings.equal_fold(actual,expected) {return ""}
+    } else {
+        if actual!=expected {return ""}
+    }
+    return strings.trim_suffix(folder,"/store")
+}
+
 @(private)
 layout_open :: proc(root:string) -> Error {
     buffer:[PATH_BYTES]u8
-    if folder:=machine_folder();root==folder {
-        home:=strings.trim_suffix(folder,"/store")
+    if home:=machine_home(root);home!="" {
         if !os.exists(home) {
             folder_make(os.dir(home)) or_return
             if made:=base.folder_create_new(home,{.Read_User,.Write_User,.Execute_User});made!=nil && made!=.Exist {return os_error(made)}
