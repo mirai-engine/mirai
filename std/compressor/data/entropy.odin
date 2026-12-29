@@ -23,7 +23,8 @@ import "core:mem"
     priority:bool,
 }
 
-@(private)
+// The scratch of a decode. What it decodes depends on nothing the scratch held before: it needs
+// no zeroing.
 Decode_Work :: struct {
     // Two codes cost at least three output bytes. Extensions cost at least
     // seven other bytes apiece. A full block leaves room for vector padding.

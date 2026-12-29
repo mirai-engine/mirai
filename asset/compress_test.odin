@@ -1,5 +1,6 @@
 package asset
 
+import "core:mem"
 import "core:os"
 import "core:testing"
 import "mirai:std/compressor/data"
@@ -278,6 +279,55 @@ the_pieces_of_a_large_stream_compress_and_decode_on_the_job_workers :: proc(t:^t
     got,error:=asset_stream_range(&a,chunk,3*PACK_PIECE+9,31*PACK_PIECE+5,1,nil)
     testing.expect(t,error==.None && string(got)==string(raw[3*PACK_PIECE+9:31*PACK_PIECE+5]))
     a.decoder=nil
+}
+
+// Whoever keeps an asset open pays for what it read of it and never for the scratch of a
+// decoder, whether the open, the shared small columns, a large one or a range decoded it.
+@(test)
+an_asset_opened_without_a_decoder_allocates_no_scratch :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    types:Types
+    types_init(&types,context.temp_allocator)
+    types.codecs=.Compressed
+    doc:Document
+    document_init(&doc,fourcc("TEST"),{1,2},context.temp_allocator)
+    values:=make([]u8,3*PACK_PIECE/4,context.temp_allocator)
+    for &v,i in values {v=u8(i>>6)}
+    // Field names that repeat, for a schema that compresses.
+    Row :: struct {position_first,position_second,position_third,position_fourth:[3]f32}
+    rows:=[2]Row{0={position_third=3},1={position_first=1}}
+    _,named:=document_put(&doc,&types,"rows",rows[:])
+    testing.expect_value(t,named,Error.None)
+    small,large:=values[:1000],values[:2*META_COLUMN_BYTES]
+    for column in ([]struct {name:string,values:[]u8,flags:Table_Flags}{
+        {"small",small,{}},{"large",large,{}},{"bulk",values,{.Bulk}},
+    }) {
+        _,put:=document_put(&doc,&types,column.name,column.values,column.flags)
+        testing.expect_value(t,put,Error.None)
+    }
+    bytes,error:=document_bytes(&doc,context.temp_allocator)
+    if !testing.expect_value(t,error,Error.None) {return}
+
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    a:Asset
+    if !testing.expect_value(t,asset_open(&a,bytes,mem.tracking_allocator(&tracking)),Error.None) {return}
+    defer asset_close(&a)
+    schema,_:=blob_find(&a.blob,TAG_SCHM)
+    testing.expect_value(t,blob_chunk(&a.blob,schema).compression,Compression.Stream)
+    for expected,i in ([][]u8{small,large}) {
+        data,read:=asset_column_data(&a,&a.tables[i+1],0)
+        testing.expect(t,read==.None && string(data)==string(expected))
+    }
+    testing.expect(t,a.metadata!=nil)
+    range,read:=asset_stream_range(&a,a.tables[3].columns[0].chunk,10,20,1,nil)
+    testing.expect(t,read==.None && string(range)==string(values[10:20]))
+    testing.expect(t,a.decoder==nil)
+    for _,entry in tracking.allocation_map {
+        testing.expectf(t,entry.size<=len(values),"%v holds %d bytes",entry.location,entry.size)
+    }
+    testing.expect(t,tracking.peak_memory_allocated<i64(size_of(data.Decode_Work)))
 }
 
 // A document compresses with the codecs of the Types it was made with.

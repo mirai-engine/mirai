@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:mem"
 import "mirai:std/base"
+import "mirai:std/compressor/data"
 import "mirai:std/serial"
 
 // Typed records over the container. Whatever its kind, an asset is a set of
@@ -97,10 +98,9 @@ Asset :: struct {
     allocator:runtime.Allocator,
     view:Scene_View,      // of a scene or prefab, read once with view_types
     view_types:^Types,
-    decoder:^Decoder,     // lent by whoever reads, else made by asset_decoder and owned
+    decoder:^Decoder,     // lent by whoever reads; nil: each read decodes on the stack (asset_decoder)
     lacking:[2]string,    // the table and the field of a row a whole read refused: the file does not store that field
     object:^Asset_Object, // of an asset of the store (asset_open_object): blob.data is its header and directory
-    decoder_owned:bool,
 }
 
 // Opens an asset held in memory. data is borrowed, and so is decoder, which
@@ -201,25 +201,23 @@ asset_close :: proc(a:^Asset) {
     if a.schema.allocator.procedure!=nil {serial.schema_destroy(&a.schema)}
     mem.free_bytes(a.file,a.allocator)
     object_detach(a)
-    if a.decoder_owned {
-        decoder_destroy(a.decoder)
-        free(a.decoder,a.allocator)
-    }
     a^={}
 }
 
-// The decoder of the asset: the one it was lent, or its own, made the first
-// time it is needed.
-asset_decoder :: proc(a:^Asset) -> (decoder:^Decoder,error:Error) {
-    if a.decoder!=nil {return a.decoder,.None}
-    allocation:mem.Allocator_Error
-    if decoder,allocation=new(Decoder,a.allocator);allocation!=nil {return nil,.Out_Of_Memory}
-    if error=decoder_init(decoder,a.allocator);error!=.None {
-        free(decoder,a.allocator)
-        return nil,error
-    }
-    a.decoder,a.decoder_owned=decoder,true
-    return decoder,.None
+// Room for a decoder on the stack of a read, left uninitialized. Its scratch is over 150 KiB, so
+// a proc that holds one is #force_no_inline: inlined, each call would add it to its caller.
+@(private)
+Decoder_Local :: struct {
+    decoder:Decoder,
+    work:data.Decode_Work,
+}
+
+// The decoder of a read: the one the asset was lent, else one in local.
+@(private)
+asset_decoder :: proc(a:^Asset,local:^Decoder_Local) -> ^Decoder {
+    if a.decoder!=nil {return a.decoder}
+    local.decoder={stream={mdc=&local.work,allocator=a.allocator}}
+    return &local.decoder
 }
 
 // Allocates a buffer that is released when the asset closes.
@@ -232,6 +230,12 @@ asset_alloc :: proc(a:^Asset,size:int,alignment:int) -> (block:[]u8,error:Error)
     return bytes,.None
 }
 
+@(private="file")
+asset_chunk_decode :: #force_no_inline proc(a:^Asset,entry:Chunk_Entry,stored,dst:[]u8) -> Error {
+    local:Decoder_Local=---
+    return chunk_decode(entry,stored,dst,asset_decoder(a,&local))
+}
+
 // The content of a chunk: in place when it is stored as it is and aligned in
 // memory, else in memory of the asset.
 @(private)
@@ -240,9 +244,7 @@ asset_chunk :: proc(a:^Asset,index:int,alignment:int) -> (data:[]u8,error:Error)
     stored:=asset_stored(a,index) or_return
     if entry.compression==.None && (len(stored)==0 || uintptr(raw_data(stored))&uintptr(alignment-1)==0) {return stored,.None}
     data=asset_alloc(a,int(entry.uncompressed_size),alignment) or_return
-    decoder:^Decoder
-    if entry.compression!=.None {decoder=asset_decoder(a) or_return}
-    chunk_decode(entry,stored,data,decoder) or_return
+    asset_chunk_decode(a,entry,stored,data) or_return
     return data,.None
 }
 
@@ -250,9 +252,7 @@ asset_chunk :: proc(a:^Asset,index:int,alignment:int) -> (data:[]u8,error:Error)
 asset_chunk_read :: proc(a:^Asset,index:int,dst:[]u8) -> Error {
     entry:=blob_chunk(&a.blob,index)
     stored:=asset_stored(a,index) or_return
-    decoder:^Decoder
-    if entry.compression!=.None {decoder=asset_decoder(a) or_return}
-    return chunk_decode(entry,stored,dst,decoder)
+    return asset_chunk_decode(a,entry,stored,dst)
 }
 
 // Opens the front of an asset file: everything up to the chunks a caller

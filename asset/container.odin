@@ -50,7 +50,7 @@ Compression :: enum u8 {None,Stream=2}
 
 // The scratch of the stream decoders a read uses.
 // Whoever reads keeps one per thread and lends it to the assets it opens; an asset opened without
-// one makes its own the first time it needs it.
+// one decodes with scratch of the stack (asset_decoder) and keeps none.
 Decoder :: struct {
     using stream:Stream_Decoder,
     // With them, the pieces of a chunk decode at once on the workers of their job system: worker

@@ -1,5 +1,6 @@
 package mirai_render
 
+import "core:mem"
 import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
@@ -72,9 +73,18 @@ texture_plane_mips_free :: proc(r: ^Renderer, mips: []Texture_Plane_Mip) {
 	delete(mips, r.allocator)
 }
 
+// The most blocks of a batch: UPLOAD_FRAME_BYTES of the formats with modes, 16 bytes each.
+@(private)
+BC_BATCH_BLOCKS :: UPLOAD_FRAME_BYTES / 16
+
 @(private)
 texture_bc_scratch :: proc(r: ^Renderer) -> bool {
 	t := &r.textures.residency
+	if t.bc_order == nil {
+		order, allocation := make([]u32, BC_BATCH_BLOCKS, r.allocator)
+		if allocation != nil {return false}
+		t.bc_order = order
+	}
 	if t.bc_scratch == 0 {
 		t.bc_scratch = rhi.buffer_create(r.device, {size = UPLOAD_FRAME_BYTES,
 			usage = {.Storage, .Transfer_Src}, name = "BC texture upload scratch"})
@@ -83,10 +93,12 @@ texture_bc_scratch :: proc(r: ^Renderer) -> bool {
 }
 
 // Stage contiguous slices of each plane. A destination per rank keeps
-// neighboring GPU lanes in the same mode, including across short rows.
+// neighboring GPU lanes in the same mode, including across short rows. dst is
+// write-combined memory: it is written in runs, never scattered, so with
+// modes it comes with order, a word per block of ordinary memory.
 @(private)
 texture_bc_batch :: proc(layout: ^asset.Texture_Field_Layout, mip: ^Texture_Plane_Mip,
-	level: []u8, columns, row, rows, stride: int, dst: []u8 = nil) -> (size: int) {
+	level: []u8, columns, row, rows, stride: int, dst: []u8 = nil, order: []u32 = nil) -> (size: int) {
 	modes := max(layout.modes, 1)
 	at := size_of(Bc_Upload_Header) + modes * size_of(Bc_Upload_Mode)
 	order_at := at
@@ -136,12 +148,13 @@ texture_bc_batch :: proc(layout: ^asset.Texture_Field_Layout, mip: ^Texture_Plan
 		}
 	}
 	if dst != nil && layout.modes > 0 {
-		order := ([^]u32)(raw_data(dst[order_at:]))
-		for i in 0..<columns * rows {
+		order := order[:columns * rows]
+		for i in 0..<len(order) {
 			m := asset.texture_field_tag(&mip.index, row * columns + i)
 			order[rank[m]] = u32(i)<<4 | u32(m)
 			rank[m] += 1
 		}
+		copy(dst[order_at:], mem.slice_to_bytes(order))
 	}
 	// One word after a final unaligned triple for the two-word shader load.
 	return at + 4
@@ -214,7 +227,7 @@ texture_bc_upload :: proc(r: ^Renderer, texture: rhi.Texture, format: asset.Text
 				at = rhi.align_up(at, alignment)
 				if pass == 1 {
 					texture_bc_batch(&layout, &mips[i], level, columns, row, n, stride,
-						base[at:][:size])
+						base[at:][:size], r.textures.residency.bc_order)
 					texture_bc_copy(r, cmd, {buffer = staging.buffer, offset = at, size = u64(size)},
 						texture, u32(i), w, h, u32(row), u32(n), layout.modes > 0)
 				}

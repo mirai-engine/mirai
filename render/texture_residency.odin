@@ -84,6 +84,7 @@ Texture_Residency :: struct {
 	next:      int, // first upload to give rows in the next frame
 	uploads:   [TEXTURE_UPLOADS]Texture_Upload,
 	bc_scratch: rhi.Buffer,
+	bc_order:  []u32, // the block order of a batch, made with bc_scratch: scattered here, then copied to upload memory
 	// The buffer the passes write (TEXTURE_FEEDBACK_FIRST words, then one per
 	// texture of room) and where each frame in flight copies it.
 	feedback:  rhi.Buffer,
@@ -772,7 +773,7 @@ texture_uploads_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 				ring := rhi.frame_alloc(r.device, u64(size), 16)
 				if ring.ptr == nil {set_error(r, "texture upload ring exhausted");return}
 				texture_bc_batch(&layout, planes, level, columns, int(upload.row),
-					int(count), stride, ([^]u8)(ring.ptr)[:size])
+					int(count), stride, ([^]u8)(ring.ptr)[:size], state.residency.bc_order)
 				texture_bc_copy(r, cmd, ring, upload.texture, u32(upload.mip), width, height,
 					upload.row, count, layout.modes > 0)
 			} else {

@@ -2057,8 +2057,8 @@ assets_prepare :: proc(prepared:^Assets_Prepared,limits:Assets_Limits,types:^ass
     decoder:^asset.Decoder=nil,held:=-1) {
     started:=time.tick_now()
     defer prepared.ns=time.duration_nanoseconds(time.tick_since(started))
-    // What reads the file after it, on another thread, decodes with a decoder of its own.
-    defer if !prepared.file.decoder_owned {prepared.file.decoder=nil}
+    // The lent decoder is of this thread: what reads the file after it, on another, does without.
+    defer prepared.file.decoder=nil
     switch prepared.source.kind {
     case asset.KIND_MESH:     prepared.kind=.Mesh
     case asset.KIND_TEXTURE:  prepared.kind=.Texture
