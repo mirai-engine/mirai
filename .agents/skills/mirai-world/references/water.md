@@ -28,10 +28,14 @@ Simulated fluids are the external plugin `fluids`
 - **Rivers** are a `Spline` with a `Fluid` and carry their current. Basins draw no walls: the ground
   does.
 - **Spectral ocean:** one per world draws, the first `Fourier` plane, on the GPU with the modes of
-  the CPU. Out of view it stops, except the light under the water while the eye is in it.
+  the CPU. Out of view it stops, except for the single cascade that makes caustics in sunlight
+  underwater.
 - **Line on the lens** (`water_over`): the vertex stage finds the surface at the corners of 48 x 27
   cells of the near plane and drops those it cannot cross (`water_crosses`); pixels find it only in
-  the rest. A cell near a fold always draws, since Newton jumps between sheets there.
+  the rest. Both stages use the same wave band when available, otherwise Newton. A cell near
+  a fold always draws, since Newton jumps between sheets there. The band spans 128 m. Low and
+  Medium Detail use 1 m cells and the first three Fourier cascades, High and Ultra use 0.5 m
+  cells and all four.
 - **Light under the water** is one: `render.frame_media` gives the engine the bodies, the caustics
   and the waves, and it refracts and dims the sun and lamps for everything
   ([hooks](../../mirai-rendering/references/views.md#extension-hooks-and-constants)). The scattering

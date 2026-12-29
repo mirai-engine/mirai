@@ -180,7 +180,7 @@ media_publish :: proc(state:^Water_Gpu,renderer:^render.Renderer,shafts_even:boo
     }
     band:render.Media_Band
     if state.band_body>=0 && state.pipelines.band!=0 && t.band!=0 {
-        band={body=placed[state.band_body],texture=t.band,low=state.band_low,side=BAND_TEXELS*BAND_TEXEL,reach=bodies[placed[state.band_body]].reach}
+        band={body=placed[state.band_body],texture=t.band,low=state.band_low,side=BAND_SIDE,reach=bodies[placed[state.band_body]].reach}
     }
     render.frame_media(renderer,bodies[:count],pattern,band,state.zones[:state.zone_count])
 }
@@ -262,9 +262,13 @@ DETAIL_SIZE :: f32(8) // m: water.slang WATER_DETAIL_SIZE, the repeat of the det
 
 RIPPLE_FOCUS_TEXELS :: 128 // across the focus of the ripples (water_ripple_caustics.comp WATER_RIPPLE_FOCUS_TEXELS)
 
-// The band of the waves of a plane around the camera (water_band.comp): BAND_TEXELS a side of BAND_TEXEL m.
-BAND_TEXELS :: 256 // water_band.comp WATER_BAND_TEXELS
-BAND_TEXEL :: f32(0.5)
+BAND_SIDE :: f32(128) // m around the camera, at every detail
+
+@(private)
+band_size :: proc "contextless" (detail:render.Detail) -> (texels:u32,texel:f32) {
+    texels=detail<=.Medium?128:256
+    return texels,BAND_SIDE/f32(texels)
+}
 
 @(storage,life="host")
 Water_Gpu :: struct {
@@ -292,6 +296,8 @@ Water_Gpu :: struct {
     caustic_pace:f32, // of the detail waves of the pattern, their time over that of the surface
     pattern_body:int, // the body of the frame the caustic pattern lies under: the first water with caustics; -1 none
     band_body:int,    // the plane of the frame whose band of waves the frame writes around the camera; -1 none
+    band_texels:u32,
+    band_texel:f32,
     band_low:[2]f64,  // m: x and z of the lowest corner of that band in the world
     focused:bool,     // the frame writes the focus of the ripples of ripple_body
     unbanded:bool,    // MIRAI_WATER_BAND=0, read once (a measurement switch, D5 P2): no band, the mean surface everywhere
@@ -852,13 +858,6 @@ water_render :: proc(
     }
     state.savings=water_savings(settings,graphics)
     water_media(state,media,pending[:pending_count],view)
-    if ocean_body(state)>=0 {
-        o:=state.ocean
-        body:=state.bodies[o.slot-1]
-        // Over the band, the view sees under it only through it: the light under the water reads the maps of
-        // what it sees there.
-        o.read=o.drawn || state.wet && view.position.y<=body.surface.x+body.absorption.w
-    }
     state.sun_radius=render.sun_radius(app.renderer)
     // Deep in a room that is cut out of it, the near plane crosses no line of a surface.
     for &room in state.rooms[:state.room_count] {
@@ -873,7 +872,7 @@ water_render :: proc(
     if state.count==0 {return}
     state.pipelines={}
     if state.wet {
-        light_prepare(state,app.renderer,view)
+        light_prepare(state,app.renderer,view,graphics.detail)
         if state.caustic {
             state.pipelines.photons=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_photons",name="water photons"})
             state.pipelines.caustics=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_caustics",name="water caustics"})
@@ -882,6 +881,11 @@ water_render :: proc(
         if state.band_body>=0 {state.pipelines.band=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_band",name="water band"})}
         media_publish(state,app.renderer,state.savings.shafts_even)
         if state.caustic || state.band_body>=0 {render.frame_node(app.renderer,{stage=.Simulate,name="water under",record=under_record,user=state})}
+    }
+    if ocean_body(state)>=0 {
+        o:=state.ocean
+        body:=state.bodies[o.slot-1]
+        o.read=o.drawn || state.caustic && state.caustic_body>=0 && view.position.y<=body.surface.x+body.absorption.w
     }
     // Over the glass: the line of a surface the near plane may cross.
     if lens!={} {
@@ -1071,7 +1075,7 @@ water_media :: proc(state:^Water_Gpu,media:^fog.Fog_Media,bodies:[]Body_Medium,v
 // plane of the frame with waves, around the eye of the view, where the view may see it: none of a plane
 // without the textures.
 @(private)
-light_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer,view:core.View) {
+light_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer,view:core.View,detail:render.Detail) {
     t:=&state.ocean_textures
     if t.renderer==nil {
         t.renderer=renderer
@@ -1090,10 +1094,17 @@ light_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer,view:core.View)
         if !is_plane(b) {continue}
         if !(b.look.w>0 || i==ocean_body(state)) {break}
         reach:=b.absorption.w if i==ocean_body(state) else phys.waves_reach(state.waves[i])
-        if !band_seen(view,b.surface.x,reach) || !held(renderer,&t.band,BAND_TEXELS,"water band") {break}
-        half:=f64(BAND_TEXELS/2)*f64(BAND_TEXEL)
-        state.band_body=i
-        state.band_low={math.floor(f64(view.position.x)/f64(BAND_TEXEL))*f64(BAND_TEXEL)-half,math.floor(f64(view.position.z)/f64(BAND_TEXEL))*f64(BAND_TEXEL)-half}
+        if !band_seen(view,b.surface.x,reach) {break}
+        size,texel:=band_size(detail)
+        if t.band!=0 && state.band_texels!=size {
+            if !render.texture_remove(renderer,t.band) {break}
+            t.band=0
+        }
+        if !held(renderer,&t.band,size,"water band") {break}
+        state.band_body,state.band_texels,state.band_texel=i,size,texel
+        cell:=f64(texel)
+        state.band_low={math.floor(f64(view.position.x)/cell)*cell,math.floor(f64(view.position.z)/cell)*cell}
+        state.band_low-=f64(BAND_SIDE/2)
         break
     }
 }
@@ -1196,7 +1207,7 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
         render.pass_timestamp(pass,"water band")
         render.pass_pipeline(pass,state.pipelines.band)
         if !bodies_bind(pass,state) || !render.pass_texture_bind(pass,0,t.band,0) {return}
-        render.pass_dispatch(pass,(BAND_TEXELS+7)/8,(BAND_TEXELS+7)/8)
+        render.pass_dispatch(pass,state.band_texels/8,state.band_texels/8)
         render.pass_texture_settle(pass,t.band)
     }
 }
@@ -1219,7 +1230,7 @@ bodies_bind :: proc(pass:^render.Pass,state:^Water_Gpu) -> bool {
     params:=Gpu_Params{count=u32(state.count),lens=LENS_WIDTH,ior=state.ior,caustic_body=state.caustic_body,
         caustic_cascade=CAUSTIC_CASCADE,caustic_side=state.caustic_side,
         flags=(state.savings.sharp?WATER_CAUSTICS_SHARP:0)|(state.savings.unrippled?WATER_LIGHT_UNRIPPLED:0),sun_radius=state.sun_radius,caustic_pace=state.caustic_pace,
-        band_body=i32(state.band_body),band_texel=BAND_TEXEL,
+        band_body=pass.sun_direction.y>0?i32(state.band_body):-1,band_texel=state.band_texel,
         band_low={f32(state.band_low.x-f64(pass.origin.x)),f32(state.band_low.y-f64(pass.origin.z))}}
     bodies:=bodies_relative(state,pass.origin)
     return render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,state.count*size_of(Gpu_Body))

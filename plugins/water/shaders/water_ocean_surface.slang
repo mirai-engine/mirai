@@ -49,6 +49,14 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     for (uint c=0u;c<4u;c++) {
         if (p.maps_a[c]==NONE || p.maps_b[c]==NONE || p.moments[c]==NONE || !(p.sides[c]>0)) continue;
         float side=p.sides[c];
+        float span=footprint/side;
+        if (span>64.0) {
+            // Only the band power survives. Its uniform fourth channel follows
+            // changes of wind and amplitude without a new material row.
+            float power=mirai_load_texture(p.moments[c],int2(0,0)).w;
+            covariance.xy+=0.5*power;
+            continue;
+        }
         float2 shift=float2(origin_phase(ctx.origin,float3(1.0/side,0,0)),origin_phase(ctx.origin,float3(0,0,1.0/side)));
         // Texel i holds the field at i/256 of the patch and is sampled at its centre, (i + 0.5)/256.
         float2 uv=shift+rest/side+0.5/256.0;
@@ -62,7 +70,6 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         // interpolation between taps, not variation within the pixel. That
         // variance vanishes on every grid line and stripes the sun's reflection.
         // Bring in LEAN as the pixel starts to cover neighbouring samples.
-        float span=footprint/side;
         if (span>0.5) {
             float3 second=mirai_sample_texture_grad(p.moments[c],uv,dx,dy).xyz;
             covariance+=smoothstep(0.5,2.0,span)*

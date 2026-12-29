@@ -1665,6 +1665,8 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 			a, b := words[2 * first:][:2], words[2 * (first + OCEAN_GRID):][:2]
 			got := [8]f64{half(a[0] & 0xffff), half(a[0] >> 16), half(a[1] & 0xffff), half(b[0] >> 16), half(b[0] & 0xffff), half(a[1] >> 16), half(b[1] & 0xffff), half(b[1] >> 16)}
 			moments := words[2 * (first + 2 * OCEAN_GRID):][:2]
+			power := f64(f.state.ocean.slopes[c] * s.amplitude)
+			testing.expect(t, abs(half(moments[1] >> 16) - power) < 1e-7 + 1e-3 * power)
 			second := [3]f64{half(moments[0] & 0xffff), half(moments[0] >> 16), half(moments[1] & 0xffff)}
 			for v, i in ([3]f64{want[4] * want[4], want[5] * want[5], want[4] * want[5]}) {
 				testing.expectf(t, abs(second[i] - v) <= 2e-7 + 3e-3 * abs(v), "cascade %v texel %v moment %v: got %v, want %v", c, texel, i, second[i], v)
@@ -2322,6 +2324,7 @@ the_passes_of_the_ocean_are_timed :: proc(t: ^testing.T) {
 	s := phys.Fluid_Spectrum{wind = {32, 0}, amplitude = 1, fetch = 1.5e5, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 2, seed = 3}
 	s.sigma = phys.spectrum_measure(&s)
 	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = s}})) {return}
+	gpu.scene_set_environment(&f.renderer, {direction = {0, 1, 0}, color = 1, illuminance = 3, enabled = true}, {})
 	FRAMES :: 60
 	for c in ([]struct {name: string, camera: gpu.Camera}{
 		{"across", {position = {0, 6, 0}, forward = {0, -0.3, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}},
@@ -2378,8 +2381,8 @@ ocean_foam_after :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera, away: gpu.Camer
 }
 
 // The ocean writes for a frame only what its views read. Seen across, its maps, all their levels, its foam
-// and its sheet; from deep under it looking down, level 0 of its maps alone, which the light under the water
-// reads; looking up at the sky from over it, nothing of it. Seen again it keeps none of the foam of before:
+// and its sheet. Deep under it looking down, only the caustic cascade in daylight.
+// Looking up at the sky from over it, nothing of it. Seen again it keeps none of the foam of before:
 // only the crests folding then foam, not the trails of the crests that folded before.
 @(test)
 the_ocean_writes_only_what_its_views_read :: proc(t: ^testing.T) {
@@ -2404,13 +2407,33 @@ the_ocean_writes_only_what_its_views_read :: proc(t: ^testing.T) {
 		{"across", across, true, true, {0, 1, 2, 3, 4}},
 		{"looking up underwater", gpu.Camera{position = deep.position, forward = sky.forward, up = sky.up, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}, true, true, {0, 1, 2, 4}},
 		{"deep", deep, false, true, {0, 1}},
+		{"night", deep, false, true, {}},
 		{"sky", sky, false, false, {}},
 	}) {
+		gpu.scene_set_environment(&f.renderer, {direction = {0, 1, 0}, color = 1, illuminance = 3, enabled = c.name != "night"}, {})
+		caustic_only := !c.drawn && c.passes != {}
+		before: []u32
+		if caustic_only {
+			rhi.device_wait_idle(f.device)
+			words, ok := ocean_map_words(t, f)
+			if !ok {return}
+			before = words
+		}
 		if !ocean_frames(t, f, c.camera, 6) {return}
 		timings: [len(OCEAN_PASSES)]f64
 		if !ocean_frames(t, f, c.camera, 6, &timings) {return}
 		o := f.state.ocean
 		if !testing.expect(t, o != nil && f.state.ocean_ready, c.name) {return}
+		if caustic_only {
+			rhi.device_wait_idle(f.device)
+			after, ok := ocean_map_words(t, f)
+			if !ok {return}
+			for cascade in 0 ..< phys.SPECTRUM_CASCADES {
+				at := 2 * cascade * OCEAN_MAPS * OCEAN_GRID
+				same := slice.equal(before[at:][:2 * OCEAN_GRID], after[at:][:2 * OCEAN_GRID])
+				testing.expectf(t, same == (cascade != CAUSTIC_CASCADE), "deep cascade %d unchanged %v", cascade, same)
+			}
+		}
 		testing.expectf(t, o.drawn == c.drawn && o.read == c.read, "%s: drawn %v and read %v", c.name, o.drawn, o.read)
 		testing.expectf(t, written(timings) == c.passes, "%s: the passes timed are %v, not %v", c.name, written(timings), c.passes)
 	}

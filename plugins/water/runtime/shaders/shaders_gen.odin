@@ -54,13 +54,15 @@ Ocean_Params :: struct {
     turn:f32,
     choppiness:f32,
     step:u32,
+    slope:f32,
     gain:f32,
 }
-#assert(size_of(Ocean_Params)==16)
+#assert(size_of(Ocean_Params)==20)
 #assert(offset_of(Ocean_Params,turn)==0)
 #assert(offset_of(Ocean_Params,choppiness)==4)
 #assert(offset_of(Ocean_Params,step)==8)
-#assert(offset_of(Ocean_Params,gain)==12)
+#assert(offset_of(Ocean_Params,slope)==12)
+#assert(offset_of(Ocean_Params,gain)==16)
 
 Ocean_Fields :: struct {
     re:[4]f32,

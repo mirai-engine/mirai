@@ -27,7 +27,8 @@ struct Ocean_Fields {
 struct Ocean_Params {
     float turn;       // the time of the frame over the repeat time, 0 to 1
     float choppiness; // lambda of eq. 44
-    uint step;        // of the columns, the cascade; of the levels, the first level written
+    uint step;        // first cascade of rows, cascade of columns, or first level written
+    float slope;      // mean square slope of the cascade
     float gain;       // sqrt(A) of eq. 40: the modes are of A = 1
 };
 

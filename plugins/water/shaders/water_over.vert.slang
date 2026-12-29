@@ -19,7 +19,9 @@ bool shown(uint2 cell) {
         float2 uv = float2(cell + uint2(i & 1u, i >> 1u)) / float2(OVER_CELLS);
         lens[i] = view_origin(uv) + view_ray(uv) * frame.camera_position.w;
     }
-    for (uint i = 0u; i < water.count; i++) if (water_crosses(bodies[i], bodies[i].surface.y == MEDIA_PLANE, lens)) return true;
+    for (uint i = 0u; i < water.count; i++) {
+        if (water_crosses(bodies[i], bodies[i].surface.y == MEDIA_PLANE, lens, int(i) == water.band_body)) return true;
+    }
     return false;
 }
 

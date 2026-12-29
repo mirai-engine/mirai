@@ -10,7 +10,7 @@
 
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Ocean_Params> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Ocean_Mode> modes : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
-// [cascade][row][column]
+// [cascade][column][row] so the next transform reads adjacent rows
 [[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<Ocean_Fields> spectra : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 
 Ocean_Fields fields_of(Ocean_Mode mode) {
@@ -37,9 +37,10 @@ Ocean_Fields fields_of(Ocean_Mode mode) {
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
-    uint row = (group.y * OCEAN_SIZE + group.x) * OCEAN_SIZE;
+    uint base = (params.step + group.y) * OCEAN_GRID;
+    uint row = base + group.x * OCEAN_SIZE;
     Ocean_Fields v[4];
     for (uint k = 0u; k < 4u; k++) v[k] = fields_of(modes[row + ocean_line_from(thread.x, k)]);
     ocean_line(thread.x, v);
-    for (uint k = 0u; k < 4u; k++) spectra[row + ocean_line_to(thread.x, k)] = v[k];
+    for (uint k = 0u; k < 4u; k++) spectra[base + ocean_line_to(thread.x, k) * OCEAN_SIZE + group.x] = v[k];
 }

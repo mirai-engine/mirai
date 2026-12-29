@@ -18,9 +18,9 @@
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
-    uint first = params.step * OCEAN_GRID + group.x;
+    uint first = params.step * OCEAN_GRID + group.x * OCEAN_SIZE;
     Ocean_Fields v[4];
-    for (uint k = 0u; k < 4u; k++) v[k] = spectra[first + ocean_line_from(thread.x, k) * OCEAN_SIZE];
+    for (uint k = 0u; k < 4u; k++) v[k] = spectra[first + ocean_line_from(thread.x, k)];
     ocean_line(thread.x, v);
     float l = params.choppiness;
     for (uint k = 0u; k < 4u; k++) {
@@ -29,6 +29,6 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         float2 slope = float2(im.y, re.z);
         map_a[at] = ocean_finite(float4(l * im.x, re.x, l * re.y, slope.y));
         map_b[at] = ocean_finite(float4(slope.x, l * im.w, l * im.z, l * re.w));
-        moments[at] = ocean_finite(float4(slope * slope, slope.x * slope.y, 0.0));
+        moments[at] = ocean_finite(float4(slope * slope, slope.x * slope.y, params.slope));
     }
 }
