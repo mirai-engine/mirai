@@ -11,9 +11,10 @@
 //! parameter moments {"default":[4294967295,4294967295,4294967295,4294967295]}
 //! parameter foam_map {"default":4294967295}
 //! parameter foam_corner {"default":4294967295}
-//! parameter foam_grid {"default":[256,0.4,20,2.5],"min":0}
+//! parameter foam_grid {"default":[128,0.4,20,2.5],"min":0}
 //! parameter ripple_map {"default":4294967295}
 //! parameter ripple_corner {"default":4294967295}
+#include <constants/plugins/water.slang>
 #include "water_ocean.slang"
 #include "water_ripple_surface.slang"
 namespace Water_Ocean {
@@ -27,7 +28,6 @@ namespace Water_Ocean {
 struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;uint4 moments;uint foam_map;uint foam_corner;float4 foam_grid;uint ripple_map;uint ripple_corner;};
 static const uint NONE = 0xffffffffu;
 static const float WAKE_JACOBIAN = 1.15; // under which a fresh wake is foam: over 1, the still surface
-static const int FOAM_SIDE = 1024; // water.OCEAN_FOAM_SIDE: texels a side of the grid of foam
 // An i32 of four RGBA8 bytes (water.ocean_record writes the corner of the grid so).
 int corner_of(float4 v) {
     uint4 b = uint4(round(saturate(v) * 255.0));
@@ -99,14 +99,14 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         // texels to its edge, past which a texel holds another place.
         float near=0.0;
         if (p.foam_corner!=NONE) {
-            float scale=float(FOAM_SIDE)/p.foam_grid.x;
+            float scale=float(OCEAN_FOAM_SIDE)/p.foam_grid.x;
             int3 whole;float3 part;
             origin_lattice(ctx.origin,float3(scale,scale,scale),whole,part);
             int2 texel=whole.xz+int2(floor(part.xz+rest*scale));
             // Its two texels as they are: bytes of an i32 each, which no filter may blend.
             int2 low=int2(corner_of(mirai_load_texture(p.foam_corner,int2(0,0))),corner_of(mirai_load_texture(p.foam_corner,int2(1,0))));
             int2 inside=texel-low;
-            int edge=min(min(inside.x,FOAM_SIDE-1-inside.x),min(inside.y,FOAM_SIDE-1-inside.y));
+            int edge=min(min(inside.x,OCEAN_FOAM_SIDE-1-inside.x),min(inside.y,OCEAN_FOAM_SIDE-1-inside.y));
             near=saturate(float(edge)/64.0);
         }
         float2 shift=float2(origin_phase(ctx.origin,float3(1.0/p.foam_grid.x,0,0)),origin_phase(ctx.origin,float3(0,0,1.0/p.foam_grid.x)));

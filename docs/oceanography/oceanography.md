@@ -78,8 +78,8 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
   the world measures it when a fluid is made or its modes change, synchronously (it feeds the
   reach, hence the bounds: world state), and keeps the last measures by modes key.
 - **Foam** comes from the Jacobian of the whole map, every cascade summed ([T] 45): no cascade
-  alone goes under J = 0.6 even in a storm. It is kept in a grid of the world around the camera
-  (1024² texels of 0.25 m): [E] $f \leftarrow f e^{-dt/\tau} + r\max(0, b - J)\,dt$, clamped to
+  alone goes under J = 0.6 even in a storm. High and Ultra detail also keep a grid around the
+  camera (512² at 0.25 m). [E] $f \leftarrow f e^{-dt/\tau} + r\max(0, b - J)\,dt$, clamped to
   [0, 1] (accumulation and bias from [A]); defaults $b$ 0.4, $r$ 20/s, $\tau$ 2.5 s (`Water`).
   The test's storm (32 m/s over 150 km, $\lambda$ 2) folds, and its calm sea (5 m/s) does not.
 - [E] **Level of detail.** The mesh filters each cascade to its ring cell size. The surface
@@ -124,10 +124,9 @@ four at a time. Each Fourier fluid keeps 2 MB of grids, made with the fluid (nev
 
 ### Quality settings of the light, measured
 
-Dev editor, RX 580, 1440 × 900, 120 frames a run, two runs a setting in alternating order. Each
-spares GPU time for less of the light under the water. `Auto`, their default, is the physical side
-but where the graphics settings are at `Low`: `volumetric_fog` for the shafts, `shadows` for the
-rest.
+Dev editor, RX 580, 1440 × 900, 120 frames a run, two runs a setting in alternating order. With
+`Auto`, shafts omit the caustic pattern at Low and Medium volumetric fog. The other savings apply
+with shadows at Low or Off.
 
 | Setting (`Water_Settings`) | Off | Cost of the physical side |
 | --- | --- | --- |

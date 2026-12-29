@@ -143,7 +143,7 @@ Water_Ocean_Parameters :: struct {
     ripple_map:u32,
     ripple_corner:u32,
 }
-WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, moments={4294967295,4294967295,4294967295,4294967295}, foam_map=4294967295, foam_corner=4294967295, foam_grid={256.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295}
+WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, moments={4294967295,4294967295,4294967295,4294967295}, foam_map=4294967295, foam_corner=4294967295, foam_grid={128.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295}
 WATER_OCEAN_TINT :: u64(0x1e4984ef2e958a4c) // name_hash("tint")
 WATER_OCEAN_ROUGHNESS :: u64(0xc65b493a4e9d7f55) // name_hash("roughness")
 WATER_OCEAN_FOAM :: u64(0xdcf00f790c082dfc) // name_hash("foam")

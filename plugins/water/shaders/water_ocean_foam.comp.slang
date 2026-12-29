@@ -1,4 +1,7 @@
+//! mirai constant OCEAN_FOAM_SIDE int ../runtime/ocean.odin
+//! mirai constant OCEAN_FOAM_REPEAT uint ../runtime/ocean.odin
 #include "native.slang"
+#include <constants/plugins/water.slang>
 // The foam of the spectral ocean around the camera (water.ocean_record): a
 // grid of the world whose texel w is kept at w modulo its side. Each texel
 // takes map B of every cascade at its place of rest and the Jacobian of
@@ -15,17 +18,15 @@ import texture_table;
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-static const int FOAM_SIDE = 1024; // water.OCEAN_FOAM_SIDE
 // Texels of the grid are 13 of the finest cascade apart, so neighbours share nothing of its map in the cache. A
 // group takes on each axis two runs of FOAM_NEAR texels a repeat of that cascade apart (4.96 m), which read
 // almost the same place of it.
 static const uint FOAM_NEAR = 4u;
-static const uint FOAM_REPEAT = 20u; // water.OCEAN_FOAM_REPEAT
 
 // The texel of the storage a thread keeps, each of the grid once: groups fill blocks of two repeats.
 uint2 foam_texel(uint2 group, uint2 thread) {
-    uint across = FOAM_REPEAT / FOAM_NEAR;
-    return group / across * (2u * FOAM_REPEAT) + group % across * FOAM_NEAR + thread / FOAM_NEAR * FOAM_REPEAT + thread % FOAM_NEAR;
+    uint across = OCEAN_FOAM_REPEAT / FOAM_NEAR;
+    return group / across * (2u * OCEAN_FOAM_REPEAT) + group % across * FOAM_NEAR + thread / FOAM_NEAR * OCEAN_FOAM_REPEAT + thread % FOAM_NEAR;
 }
 
 // water.Gpu_Ocean_Foam.
@@ -59,16 +60,16 @@ float4 bytes_of(int v) {
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     uint2 id = foam_texel(group.xy, thread.xy);
-    if (any(id >= uint2(FOAM_SIDE))) return;
+    if (any(id >= uint2(OCEAN_FOAM_SIDE))) return;
     if (all(id == 0u)) {
         foam_corner[uint2(0u, 0u)] = bytes_of(params.corner.x);
         foam_corner[uint2(1u, 0u)] = bytes_of(params.corner.y);
     }
     int2 stored = int2(id);
     // Its place in the grid from the lowest corner, and whether it was in the grid of the frame before.
-    int2 local = (stored - params.low + FOAM_SIDE) % FOAM_SIDE;
+    int2 local = (stored - params.low + OCEAN_FOAM_SIDE) % OCEAN_FOAM_SIDE;
     int2 before = local + params.moved;
-    bool entered = params.fresh != 0u || any(before < 0) || any(before >= FOAM_SIDE);
+    bool entered = params.fresh != 0u || any(before < 0) || any(before >= OCEAN_FOAM_SIDE);
     float2 rest = (float2(local) + 0.5) * params.texel;
     float4 b = float4(0.0);
     for (uint c = 0u; c < OCEAN_CASCADES; c++) {
@@ -78,7 +79,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         b += material_textures[params.maps[c]].SampleLevel(material_sampler, uv, 0.0);
     }
     float j = ocean_jacobian(b);
-    uint at = uint(stored.y * FOAM_SIDE + stored.x);
+    uint at = uint(stored.y * OCEAN_FOAM_SIDE + stored.x);
     float kept = entered ? 0.0 : foam[at];
     float made = saturate(kept * exp(-params.dt / max(params.decay, 1e-3)) + params.rate * max(params.bias - j, 0.0) * params.dt);
     foam[at] = made;

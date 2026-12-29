@@ -573,8 +573,28 @@ a_body_leaves_a_wake_on_its_way :: proc(t:^testing.T) {
     for wake in wakes {if !testing.expect_value(t,wake,0) {return}}
 }
 
-// What the light under the water spares follows the graphics of the machine until Water_Settings say it: the
-// physical side from Medium up, and nothing of it at Low.
+@(test)
+only_detailed_ocean_views_from_above_keep_foam :: proc(t:^testing.T) {
+    state:=new(Water_Gpu)
+    defer free(state)
+    state.ocean=&state.oceans[0]
+    state.ocean.slot=1
+    state.kept[0].desc={shape=.Plane,density=1025,waves={model=.Fourier}}
+    for detail in render.Detail {
+        for y in ([2]f32{-10,10}) {
+            view:=core.View{position={0,y,0},rotation=1,near=0.1,far=100,fov=1,size={800,600}}
+            ocean_view(state,view,false,detail)
+            testing.expect(t,state.ocean.drawn)
+            testing.expect_value(t,state.ocean.keep_foam,detail>=.High && y>0)
+            ocean_view(state,view,true,detail)
+            testing.expect_value(t,state.ocean.keep_foam,detail>=.High)
+        }
+    }
+    _,_,foam:=ocean_buffers()
+    testing.expect_value(t,foam.size,u64(512*512*size_of(f32)))
+}
+
+// At Medium only the shafts lose the pattern. At Low the sun and ripples simplify too.
 @(test)
 the_light_under_the_water_spares_what_the_graphics_do :: proc(t:^testing.T) {
     at :: proc(quality:render.Graphics_Quality) -> render.Graphics_Settings {
@@ -583,7 +603,8 @@ the_light_under_the_water_spares_what_the_graphics_do :: proc(t:^testing.T) {
         return g
     }
     testing.expect_value(t,water_savings({},at(.Low)),Water_Savings{true,true,true})
-    for quality in ([]render.Graphics_Quality{.Medium,.High,.Ultra}) {testing.expect_value(t,water_savings({},at(quality)),Water_Savings{})}
+    testing.expect_value(t,water_savings({},at(.Medium)),Water_Savings{shafts_even=true})
+    for quality in ([]render.Graphics_Quality{.High,.Ultra}) {testing.expect_value(t,water_savings({},at(quality)),Water_Savings{})}
     // Each follows what it adds to, whatever the preset.
     custom:=at(.High)
     custom.volumetric_fog=.Low

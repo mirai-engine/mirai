@@ -2286,6 +2286,7 @@ the_ocean_writes_only_what_its_views_read :: proc(t: ^testing.T) {
 	}
 	for c in ([]struct {name: string, camera: gpu.Camera, drawn, read: bool, passes: bit_set[0 ..< len(OCEAN_PASSES)]}{
 		{"across", across, true, true, {0, 1, 2, 3, 4}},
+		{"looking up underwater", gpu.Camera{position = deep.position, forward = sky.forward, up = sky.up, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}, true, true, {0, 1, 2, 4}},
 		{"deep", deep, false, true, {0, 1}},
 		{"sky", sky, false, false, {}},
 	}) {

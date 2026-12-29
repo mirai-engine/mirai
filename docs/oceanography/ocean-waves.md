@@ -252,9 +252,9 @@ and horizontally:
 
 ## Foam ([T] 45; accumulation from [A])
 
-A world grid of $1024^2$ texels of 0.25 m (256 m) surrounds the camera. World texel $w$ is
-stored at $w \bmod 1024$. $J$ is the Jacobian of the full map (all cascades summed) at the
-texel's resting point (`water_ocean_foam.comp.slang`):
+At High and Ultra detail a world grid of $512^2$ texels of 0.25 m (128 m) surrounds the camera.
+World texel $w$ is stored at $w \bmod 512$. $J$ is the Jacobian of the full map (all cascades
+summed) at the texel's resting point (`water_ocean_foam.comp.slang`):
 
 $$
 F \leftarrow \mathrm{sat}\Big(F\,e^{-\Delta t/\tau} + r\,\max(b - J, 0)\,\Delta t\Big),\qquad
@@ -272,7 +272,7 @@ F_{px} = \max\Big(\mathrm{sat}\big(r\tau\max(b - J_{px}, 0)\big),\
 $$
 
 - **First term.** The steady state of the equation with the pixel's own Jacobian, which gives
-  sharp crests.
+  sharp crests. Low and Medium detail use this term alone.
 - **Second term [E].** The foam the grid kept, spread by $1/J$. A layer of foam keeps its amount
   while the surface under it stretches or shrinks, and $J$ is that change of area.
 - $\eta$ fades the grid over its last 64 texels.

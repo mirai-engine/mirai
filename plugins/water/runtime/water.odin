@@ -91,7 +91,7 @@ Water_Savings :: struct {shafts_even,sharp,unrippled:bool}
 water_savings :: proc "contextless" (settings:Water_Settings,graphics:render.Graphics_Settings) -> Water_Savings {
     on :: proc "contextless" (saving:Water_Saving,auto:bool) -> bool {return saving==.Auto?auto:saving==.On}
     coarse:=graphics.shadows<=.Low
-    return {on(settings.shafts_unpatterned,graphics.volumetric_fog==.Low),on(settings.caustics_sharp,coarse),on(settings.light_unrippled,coarse)}
+    return {on(settings.shafts_unpatterned,graphics.volumetric_fog<=.Medium),on(settings.caustics_sharp,coarse),on(settings.light_unrippled,coarse)}
 }
 
 CLEAR_VIEW :: f32(1e9) // m, past what any view reaches: a view clear so far sees no haze of the water
@@ -202,7 +202,9 @@ eye_surface :: proc(state:^Water_Gpu,fluids:[]phys.Fluid_Info,entity:core.Entity
             o:=state.ocean
             if o==nil || o.slot!=i+1 {return still}
             if len(o.kept)==0 {return physics}
+            if height,computed:=o.eye_height.?;computed && eye==o.eye {return height}
             h,_:=phys.spectrum_surface_at(o.kept[:],o.now[:],&o.spectrum,state.time,f64(eye.x),f64(eye.z))
+            if eye==o.eye {o.eye_height=still+h+rippled}
             return still+h+rippled
         }
         if waves.count==0 {return still+rippled}
@@ -360,14 +362,16 @@ Water_Look :: struct {
     entity:core.Entity,
     row:u32,
     ior:f32,
+    keep_foam:bool, // the material binds the persistent foam textures
     opaque:bool, // its surface hides what is under it (surface_opaque)
 }
 
 // The row of the material of a volume and the index of refraction of its surface.
 @(private)
 look_of :: proc(state:^Water_Gpu,assets:^host.Assets,e:core.Entity,look:Water,program:string,ocean:^Water_Ocean=nil,ripples:^Ocean_Textures=nil) -> Water_Look {
-    for known in state.looks[:state.look_count] {if known.entity==e {return known}}
-    made:=Water_Look{entity=e,ior=WATER_IOR}
+    keep:=ocean!=nil && ocean.keep_foam
+    for known in state.looks[:state.look_count] {if known.entity==e && known.keep_foam==keep {return known}}
+    made:=Water_Look{entity=e,ior=WATER_IOR,keep_foam=keep}
     if look.material!={} {
         made.row=host.assets_material_row(assets,look.material)
         made.ior=max(host.assets_material_values(assets,made.row).ior,1)
@@ -430,11 +434,13 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
         maps:[OCEAN_MAPS][4]f64
         for texture,i in ocean.shared.maps {maps[i%OCEAN_MAPS][i/OCEAN_MAPS]=f64(render.texture_index(texture))}
         sides:=phys.SPECTRUM_SIDES
+        foam,corner:=ocean.shared.foam,ocean.shared.corner
+        if !ocean.keep_foam {foam,corner=0,0}
         Value :: struct {name:string,v:[4]f64}
         values:=[?]Value{
             {"maps_a",maps[0]},{"maps_b",maps[1]},{"moments",maps[2]},
-            {"foam_map",{f64(render.texture_index(ocean.shared.foam)),0,0,0}},
-            {"foam_corner",{f64(render.texture_index(ocean.shared.corner)),0,0,0}},
+            {"foam_map",{f64(render.texture_index(foam)),0,0,0}},
+            {"foam_corner",{f64(render.texture_index(corner)),0,0,0}},
             {"ripple_map",{f64(render.texture_index(ocean.shared.ripples)),0,0,0}},
             {"ripple_corner",{f64(render.texture_index(ocean.shared.ripples_corner)),0,0,0}},
             {"foam_grid",{f64(OCEAN_FOAM_SIDE)*f64(OCEAN_FOAM_TEXEL),f64(look.foam_bias),f64(max(look.foam_rate,0)),f64(max(look.foam_decay,0))}},
@@ -751,7 +757,7 @@ water_render :: proc(
     for info,i in found[:count] {
         if info.desc.shape!=.Plane || info.desc.waves.model!=.Fourier {continue}
         if state.ocean==nil {state.ocean=ocean_of(state,world)}
-        if state.ocean!=nil && ocean_prepare(state.ocean,app.renderer,info.desc.waves.spectrum,&app.jobs) {ocean_at=i}
+        if state.ocean!=nil && ocean_prepare(state.ocean,app.renderer,info.desc.waves.spectrum,&app.jobs,graphics.detail) {ocean_at=i}
         break
     }
     // Only the owner of the shared textures is part of the material.
@@ -760,6 +766,7 @@ water_render :: proc(
     if seen:=app.assets.revision+app.assets.appearance+base.name_hash(program)+role;core.touched(waters,&state.waters_seen) | (seen!=state.looks_seen) {
         state.looks_seen,state.look_count=seen,0
     }
+    views:=seats.ptr!=nil && seats.local_count>1
     state.time=waves_time(physics,time,frame,app)
     near:=lens_reach(view)+LENS_WIDTH
     lens:bit_set[0..<CAPACITY]
@@ -773,8 +780,8 @@ water_render :: proc(
         // Its program takes the ripples, of the first water that has them: their foam, and of a river, whose ribbon
         // is made once, their tilt.
         rippled:=desc.waves.ripple_cell>0 && state.ripple_textures
-        made:=look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,rippled?&state.ocean_textures:nil)
         if desc.shape==.Path {
+            made:=look_of(state,app.assets,info.entity,look,program,nil,rippled?&state.ocean_textures:nil)
             if rippled && !state.rippled {ripples_gather(state,physics,info,time,frame,look.foam_decay)}
             ribbon_place(state,app,physics,found[:count],i,made.row)
             continue
@@ -802,23 +809,25 @@ water_render :: proc(
         inverse:=linalg.inverse(to_world)
         body.to_box=mm.mat4_rows(inverse)
         body.surface={top,render.media_fill(body.to_box,shape),0,f32(desc.priority)}
-        body.look={max(look.caustics,0),diffuse_share(look),made.ior,f32(desc.waves.count)}
         body.absorption={taken.r,taken.g,taken.b,0}
-        if i==ocean_at {
-            body.absorption.w,body.look.w=max(reach,1e-6),0
-            state.ocean.slot=state.count+1
-            state.ocean.foam={look.foam_bias,max(look.foam_decay,0),max(look.foam_rate,0)}
-        }
         // The ripples the bodies in it make, of the first water that has them.
         if !state.rippled && ripples_gather(state,physics,info,time,frame,look.foam_decay) {
             state.ripple_body=state.count
             body.ripples={1,state.ripple_cell,0,0}
         }
+        state.kept[state.count]=info
+        if i==ocean_at {
+            body.absorption.w=max(reach,1e-6)
+            state.ocean.slot=state.count+1
+            state.ocean.foam={look.foam_bias,max(look.foam_decay,0),max(look.foam_rate,0)}
+            ocean_view(state,view,views,graphics.detail)
+        }
+        made:=look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,rippled?&state.ocean_textures:nil)
+        body.look={max(look.caustics,0),diffuse_share(look),made.ior,i==ocean_at?0:f32(desc.waves.count)}
         pending[pending_count-1].body,pending[pending_count-1].opaque,pending[pending_count-1].caustics=state.count,made.opaque,look.caustics>0 || zones_caustic(state)
         pending[pending_count-1].size,pending[pending_count-1].speed=look.caustics_size,look.caustics_speed
         if abs(view.position.y-top)<=near+reach {lens+={state.count}}
         materials[state.count]=made.row
-        state.kept[state.count]=info
         state.waves[state.count]=desc.waves
         optics:=Body_Optics{linalg.clamp(look.scatter_color,0,1),water_maps(app.assets,info.entity,look,info,problems)}
         if was_wet && state.count<previous {
@@ -830,7 +839,6 @@ water_render :: proc(
         state.count+=1
     }
     if ocean_body(state)>=0 {
-        state.ocean.time,state.ocean.eye=state.time,view.position
         state.ocean_ready=ocean_draw(state.ocean,app.renderer)
         // Without its maps this frame the ocean is drawn still.
         if !state.ocean_ready {
@@ -840,12 +848,9 @@ water_render :: proc(
     }
     state.savings=water_savings(settings,graphics)
     water_media(state,media,pending[:pending_count],view)
-    // The views of several players at this machine are not the view of the frame: each may hold the surface.
-    views:=seats.ptr!=nil && seats.local_count>1
     if ocean_body(state)>=0 {
         o:=state.ocean
         body:=state.bodies[o.slot-1]
-        o.drawn=views || band_seen(view,body.surface.x,body.absorption.w)
         // Over the band, the view sees under it only through it: the light under the water reads the maps of
         // what it sees there.
         o.read=o.drawn || state.wet && view.position.y<=body.surface.x+body.absorption.w

@@ -20,19 +20,19 @@ import phys "plugins:physics/runtime"
 //
 // Foam gathers where the surface folds: where the Jacobian of the whole map
 // x -> x + lambda D, every cascade summed (Tessendorf eq. 45), is under the
-// foam_bias of the Water. It is kept in a grid of the world around the
+// foam_bias of the Water. High and Ultra detail keep it in a grid around the
 // camera (water_ocean_foam.comp), OCEAN_FOAM_SIDE texels of OCEAN_FOAM_TEXEL
 // metres a side, texel w of the world at w modulo the side, so the grid
 // follows the camera in place and what enters it enters without foam. A frame
-// that does not draw the surface keeps no foam: the next that draws it starts
+// without a view from above keeps no foam: the next that draws it starts
 // its grid without any.
 
 OCEAN_PROGRAM :: "Water_Ocean"
 OCEAN_MAPS :: 3 // displacement, derivatives and slope moments (water_ocean.slang)
 OCEAN_LEVELS :: 9 // of each map: the map, then each the average of 2 x 2 texels of the one before
-OCEAN_FOAM_SIDE :: 1024       // texels a side of the grid of foam
+OCEAN_FOAM_SIDE :: 512        // texels a side of the grid of foam
 OCEAN_FOAM_TEXEL :: f32(0.25) // m
-OCEAN_FOAM_REPEAT :: 20       // texels nearest a repeat of the finest cascade, water_ocean_foam.comp FOAM_REPEAT
+OCEAN_FOAM_REPEAT :: 20       // texels nearest a repeat of the finest cascade
 @(private) OCEAN_GRID :: phys.SPECTRUM_SIZE*phys.SPECTRUM_SIZE
 @(private) OCEAN_TEXTURES :: phys.SPECTRUM_CASCADES*OCEAN_MAPS
 @(private) OCEAN_DT_MAX :: f32(0.1) // s of foam a frame writes at most, after a pause
@@ -111,6 +111,8 @@ Water_Ocean :: struct {
     time:f64,                     // s of the waves of the frame
     written:f64,                  // s the foam was last written at; NaN: never
     foam:Ocean_Foam,
+    keep_foam:bool,               // the surface reads the persistent grid this frame
+    eye_height:Maybe(f32),        // y of the surface over the eye in the wave band
     eye:[3]f32,                   // of the view of the frame: the grid of foam is around it
     low:[2]i64,                   // texel of the world at the lowest corner of the grid of foam
     placed:bool,                  // low is that of a frame before
@@ -175,7 +177,7 @@ ocean_textures_free :: proc(t:^Ocean_Textures) {
 // The modes of the ocean for a spectrum, made again when it changes, and the textures of its maps and of its
 // foam, made the first time. False when there is no memory for them.
 @(private)
-ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spectrum,workers:^jobs.Job_System) -> bool {
+ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spectrum,workers:^jobs.Job_System,detail:render.Detail) -> bool {
     if o.modes==nil {
         made,failed:=make([]Gpu_Ocean_Mode,phys.SPECTRUM_CASCADES*OCEAN_GRID)
         if failed!=nil {return false}
@@ -236,6 +238,7 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
             }
         }
     }
+    if detail<.High {return t.maps[0]!=0}
     if renderer!=nil && t.foam==0 {
         t.foam,_=render.texture_add_dynamic(renderer,OCEAN_FOAM_SIDE,OCEAN_FOAM_SIDE,.R8,false,"water ocean foam",storage=true)
     }
@@ -276,6 +279,17 @@ ocean_foam_wrap :: proc "contextless" (i:i64) -> i32 {
     return i32(m+OCEAN_FOAM_SIDE if m<0 else m)
 }
 
+// A shared screen can include a view above the waves even when the main eye is below.
+@(private)
+ocean_view :: proc(state:^Water_Gpu,view:core.View,views:bool,detail:render.Detail) {
+    o:=state.ocean
+    info:=&state.kept[o.slot-1]
+    o.time,o.eye,o.eye_height=state.time,view.position,nil
+    o.drawn=views || band_seen(view,info.top,phys.waves_reach(info.desc.waves))
+    o.keep_foam=detail>=.High && o.drawn && (views ||
+        o.eye.y>=eye_surface(state,state.kept[:o.slot],info.entity,o.eye,info.top))
+}
+
 // The maps of the ocean at the time of the frame into their textures, and the foam around the camera into
 // its grid: of a frame that does not draw the surface, level 0 alone and no foam; of one that reads none of
 // it, nothing.
@@ -284,7 +298,7 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     o:=cast(^Water_Ocean)user
     if o.slot==0 || o.modes==nil || o.shared==nil {return}
     // Without the foam of this frame, the next that draws it starts again without foam.
-    if !o.drawn {o.placed=false}
+    if !o.keep_foam {o.placed=false}
     if !o.read {return}
     t:=o.shared
     modes,spectra,foam:=ocean_buffers()
@@ -332,7 +346,7 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
         }
     }
     for texture in t.maps {render.pass_texture_settle(pass,texture)}
-    if !o.drawn {return}
+    if !o.keep_foam {return}
     // The grid of foam around the camera.
     fresh:bool
     if ok,started:=render.pass_buffer(pass,3,foam);!ok {return} else {fresh=started || !o.placed}
@@ -372,9 +386,9 @@ ocean_draw :: proc(o:^Water_Ocean,renderer:^render.Renderer) -> bool {
     t.pipelines={
         render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_rows",name="water ocean rows"}),
         render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_columns",name="water ocean columns"}),
-        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_foam",name="water ocean foam"}),
+        o.keep_foam?render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_foam",name="water ocean foam"}):0,
         render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_mips",name="water ocean mips"}),
     }
-    for p in t.pipelines {if p==0 {return false}}
+    for p,i in t.pipelines {if p==0 && (i!=2 || o.keep_foam) {return false}}
     return render.frame_node(renderer,{stage=.Geometry,name="water ocean",record=ocean_record,user=o})
 }
