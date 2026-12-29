@@ -54,6 +54,7 @@ Streaming_Seen :: struct {
     proxies:[dynamic]i32,
     residents,dirty:[dynamic]u64, // bits in reference order, including pending unloads
     ready:bool,
+    going:bool, // it asked a loaded section to go, which scene_sections grants one a frame: it looks again at the residents
     latency:Section_Latency,
 }
 
@@ -136,12 +137,12 @@ streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:
     n:=core.count(references)
     reshape:=core.reshaped(references,&seen.shape)
     rebuild:=!seen.ready || reshape || edited.all || moved.all || s!=seen.settings
-    travel:=sources.ptr.revision!=seen.sources
+    travel:=sources.ptr.revision!=seen.sources || seen.going
     if !rebuild && !travel && !moved.written && !edited.written && len(moved.gone)==0 {return}
     keep:=scene.RESIDENT_KEEP*max(1,s.active/s.load)
     lead:scene.Streaming_Sources
     sources_lead(sources.ptr,seen.latency.seconds,&lead)
-    seen.sources,seen.settings=sources.ptr.revision,s
+    seen.sources,seen.settings,seen.going=sources.ptr.revision,s,false
     if rebuild {seen.ready=section_index(seen,n)}
     if !rebuild {
         base.bits_clear_all(seen.dirty[:])
@@ -227,6 +228,7 @@ streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:
         }
         if want==reference.streamed {continue}
         if reference.streamed==.Unloaded && reference.loaded!=reference.scene {latency_begin(&seen.latency,e)}
+        seen.going||=want==.Unloaded && reference.loaded!={}
         scene.section_stream(requests,e,want)
     }
 }

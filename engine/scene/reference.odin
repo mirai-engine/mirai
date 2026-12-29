@@ -40,7 +40,7 @@ Scene_Reference :: struct {
     distance:f32 `mirai:"min=0,unit=m"`,   // Spatial: how near its box a player comes for it to load; 0: the load distance of the streaming settings
     rule:Section_Rule,
     state:Section_State, // asked: with a network, the server asks and each end loads its own
-    streamed:Section_State `mirai:"transient,local,readonly"`, // Spatial: what the streaming of this end wants, by where its players are
+    streamed:Section_State `mirai:"transient,local,readonly"`, // Spatial: what the streaming of this end wants, by where its players are; Unloaded once what it loaded goes
     loaded:base.Asset_Id `mirai:"transient,local,hidden"`, // the scene what hangs from it was loaded from
     failed:base.Asset_Id `mirai:"transient,local,hidden"`, // a scene that did not load: tried again when the section is asked again
     held:bool `mirai:"transient,local,hidden"`,   // loaded and off: what hangs from it is under Disabled (Section_Held)
