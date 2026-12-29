@@ -66,10 +66,13 @@ in calm water. Repairing the hull must clear its warning even if the threat rema
 
 ### Engine capabilities
 
-Bind a passive HUD's `Switcher` to the player's current mode. Match a named child to every mode,
-including any transitional state. Keep shared cues outside it. Use a separate `Modal` screen
-for a menu that takes input and its own local page state for navigation. A page change alone
-does not grant control of the pointer. Check the [screen rules](../../../docs/game/ui.md#screens).
+Compose repeated HUD/menu nodes and cells with `.ui` `tokens`, `styles`, `extends` and reusable
+widgets (`use`/`params`/`slot`; see [styles](../../../docs/game/ui/styles.md)) instead of
+duplicating JSON. Bind a passive HUD's `Switcher` to the player's current mode. Match a named
+child to every mode, including any transitional state. Keep shared cues outside it. Use a separate
+`Modal` screen for a menu that takes input and its own local page state for navigation. A page
+change alone does not grant control of the pointer. Check the
+[screen rules](../../../docs/game/ui.md#screens).
 
 ## Invariants
 

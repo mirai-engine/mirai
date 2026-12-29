@@ -77,12 +77,14 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   **Derived code** in the final report.
 - **Ports & game projects.** Extract ground-truth values from source before tuning by eye, and
   adapt gameplay to Mirai's native systems rather than copying source-engine legacy patterns.
-  Raise engine defects and authoring friction (e.g. hand-writing IDs or boilerplate that belongs
-  inside engine internals) instead of adding game-side workarounds. Separate large engine refactors
-  from game ports. Read and update the project root `AGENTS.md`. Never hand a playable build to the
-  user on CPU tests alone: run a live check (`mirai play audit`/`play.audit` + captures at
-  `Medium`, or `playtester`/`play.explore`) and gate visual passes with a fresh adversarial
-  reviewer ([mirai-visual-qa](.agents/skills/mirai-visual-qa/SKILL.md)).
+  Verify against `mirai docs` or the owning engine skill/source before claiming a Mirai feature is
+  missing, writing boilerplate/workarounds, or logging an engine limit (cite exact `file:line`).
+  Raise real engine defects and authoring friction instead of adding game-side workarounds.
+  Separate large engine refactors from game ports. Read and update the project root `AGENTS.md`.
+  Never hand a playable build to the user on CPU tests alone: run a live check (`mirai play
+  audit`/`play.audit` + captures at `Medium`, or `playtester`/`play.explore`) and gate visual
+  passes with a fresh adversarial reviewer
+  ([mirai-visual-qa](.agents/skills/mirai-visual-qa/SKILL.md)).
 - **Less code, faster.** One piece of data, one place, one writer; compute on change, not per
   frame/pixel; optional features live in plugins. Judge simplifications by net surface simplicity
   and total code removed across engine and games (`git diff --shortstat main...HEAD -- '*.odin'
