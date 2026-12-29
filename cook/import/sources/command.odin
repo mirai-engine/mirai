@@ -2,6 +2,8 @@ package sources
 
 import "base:runtime"
 import "core:fmt"
+import "core:encoding/json"
+import "mirai:std/serial"
 import "core:io"
 import "core:path/filepath"
 import "core:strconv"
@@ -52,24 +54,31 @@ import "mirai:store"
 // Exit codes: 0 done, 1 failed, 2 misuse.
 
 @(private="file")
-IMPORT_USAGE :: "Usage: mirai import <file> [<file>...] [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--cells COLUMNSxROWS] [--blend auto|keep] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--scale <meters-per-unit>] [--only <path>] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--store <folder>] [--profile] [--release]"
+IMPORT_USAGE :: "Usage: mirai import (<file> [<file>...] | --manifest <file.json>) [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--cells COLUMNSxROWS] [--blend auto|keep] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--scale <meters-per-unit>] [--only <path>] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--store <folder>] [--profile] [--release]"
 
 // What keeps the store small once an import is done (cook/kai.cache_upkeep).
 Upkeep :: #type proc(s:^store.Store,engine_root:string) -> (store.Cache_Maintained,store.Error)
 
-// library reads the formats and the importers of whole sources the plugins of
-// a project add and the types of its game (in the import program of the
-// engine, editor.import_library). upkeep is run on the store after the last file.
-command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_cache:cache.Team_Cache_Open=nil,upkeep:Upkeep=nil) -> int {
-    files:=make([dynamic]string,context.temp_allocator)
-    options:importer.Import_Options
-    root:string   // of --project
-    folder:Maybe(string) // of --folder
-    only:string
-    profiled:bool
-    store_root:string // of the store whose caches keep what imports build; "": that of the machine
+@(private)
+Import_Arguments :: struct {
+    files:[dynamic]string,
+    rebuild:bool,
+    manifest:string,
+    root:string, // of --project
+    folder:Maybe(string), // of --folder
+    only:string,
+    profiled:bool,
+    store_root:string, // of the store whose caches keep what imports build; "": that of the machine
+    given:importer.Import_Settings,
+    changed:bit_set[Import_Change], // of the settings each source has
+}
+
+@(private)
+import_arguments :: proc(args:[]string,errors:io.Writer,parsed:^Import_Arguments) -> int {
+    parsed.files.allocator=context.temp_allocator
     given:importer.Import_Settings
-    changed:bit_set[Import_Change] // of the settings each source has
+    changed:bit_set[Import_Change]
+    defer {parsed.given,parsed.changed=given,changed}
     at:=0
     value :: proc(args:[]string,at:^int) -> (string,bool) {
         at^+=1
@@ -79,14 +88,15 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_c
     for ;at<len(args);at+=1 {
         ok:=true
         switch args[at] {
-        case "--project": root,ok=value(args,&at)
+        case "--manifest": parsed.manifest,ok=value(args,&at)
+        case "--project": parsed.root,ok=value(args,&at)
         case "--folder":
             path:string
             path,ok=value(args,&at)
-            folder=path
+            parsed.folder=path
         case "--only":
-            only,ok=value(args,&at)
-            if !ok || !only_valid(only) {
+            parsed.only,ok=value(args,&at)
+            if !ok || !only_valid(parsed.only) {
                 fmt.wprintln(errors,"mirai import: --only needs a relative path inside the source, with forward slashes and no . or .. components")
                 return 2
             }
@@ -142,11 +152,13 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_c
             case: ok=false
             }
             changed+={.Blend}
-        case "--store": store_root,ok=value(args,&at)
-        case "--profile": profiled=true
-        case "--rebuild": options.rebuild=true
-        case "--uncompressed": given.textures=.Uncompressed;changed+={.Textures}
-        case "--blocks": given.textures=.Blocks;changed+={.Textures}
+        case "--store": parsed.store_root,ok=value(args,&at)
+        case "--profile": parsed.profiled=true
+        case "--rebuild": parsed.rebuild=true
+        case "--uncompressed","--blocks":
+            if .Textures in changed {fmt.wprintln(errors,"mirai import: choose either blocks or uncompressed");return 2}
+            given.textures=.Blocks if args[at]=="--blocks" else .Uncompressed
+            changed+={.Textures}
         case "--srgb","--normal","--normal-green-down","--vectors","--data":
             if .Image in changed {fmt.wprintln(errors,"mirai import: an image is one of --srgb, --normal, --normal-green-down, --vectors or --data; pass only one");return 2}
             switch args[at] {
@@ -207,10 +219,77 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_c
             }
         case:
             if strings.has_prefix(args[at],"-") {fmt.wprintfln(errors,"mirai import: '%s' is not an option of import; a file that starts with '-' goes as ./%s\n%s",args[at],args[at],IMPORT_USAGE);return 2}
-            append(&files,args[at])
+            append(&parsed.files,args[at])
         }
         if !ok {fmt.wprintln(errors,IMPORT_USAGE);return 2}
     }
+    return 0
+}
+
+@(private)
+manifest_entries :: proc(data:[]u8,errors:io.Writer) -> (entries:[]Import_Arguments,problem:string) {
+    value,error:=json.parse(data,parse_integers=true,allocator=context.temp_allocator)
+    if error!=.None {return nil,fmt.tprintf("invalid JSON (%v)",error)}
+    list,_:=value.(json.Array)
+    if len(list)==0 {return nil,"expected a nonempty array of objects with a path"}
+    entries=make([]Import_Arguments,len(list),context.temp_allocator)
+    for item,i in list {
+        object,_:=item.(json.Object)
+        path,_:=object["path"].(json.String)
+        if strings.trim_space(path)=="" || strings.contains(path,"\x00") {
+            return nil,fmt.tprintf("entry %d needs a path",i+1)
+        }
+        args:=make([dynamic]string,context.temp_allocator)
+        for key,v in object {
+            if key=="path" {continue}
+            name,_:=strings.replace_all(key,"_","-",context.temp_allocator)
+            flag:="--data" if key=="linear" else fmt.tprintf("--%s",name)
+            switch flag {
+            case "--srgb","--data","--normal","--normal-green-down","--vectors","--blocks","--uncompressed","--rebuild":
+                enabled,ok:=v.(json.Boolean)
+                if !ok {return nil,fmt.tprintf("entry %d: %s must be boolean",i+1,key)}
+                if enabled {append(&args,flag)}
+            case "--scale","--rig-crotch","--rig-neck","--alpha-coverage","--rdo-lambda":
+                #partial switch n in v {
+                case json.Float: append(&args,flag,fmt.tprintf("%v",n))
+                case json.Integer: append(&args,flag,fmt.tprintf("%d",n))
+                case: return nil,fmt.tprintf("entry %d: %s must be numeric",i+1,key)
+                }
+            case "--folder","--front","--blend","--lods","--parts","--rig","--skeleton","--sound","--only","--cells":
+                text,ok:=v.(json.String)
+                if !ok || strings.contains(text,"\x00") {return nil,fmt.tprintf("entry %d: %s needs a string",i+1,key)}
+                append(&args,flag,text)
+            case: return nil,fmt.tprintf("entry %d: unknown option %q",i+1,key)
+            }
+        }
+        if import_arguments(args[:],errors,&entries[i])!=0 {return nil,fmt.tprintf("entry %d (%s): invalid import options",i+1,path)}
+        append(&entries[i].files,path)
+    }
+    return
+}
+
+// library reads the formats and the importers of whole sources the plugins of
+// a project add and the types of its game (in the import program of the
+// engine, editor.import_library). upkeep is run on the store after the last file.
+command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_cache:cache.Team_Cache_Open=nil,upkeep:Upkeep=nil) -> int {
+    flags:Import_Arguments
+    if code:=import_arguments(args,errors,&flags);code!=0 {return code}
+    root,store_root:=flags.root,flags.store_root
+    files:=flags.files
+    entries:[]Import_Arguments
+    if flags.manifest!="" {
+        if len(files)!=0 || flags.folder!=nil || flags.only!="" || flags.changed!={} || flags.given.scale!=nil {
+            fmt.wprintln(errors,"mirai import: with --manifest put paths and import options in each entry")
+            return 2
+        }
+        data,error:=serial.file_read(flags.manifest,context.temp_allocator)
+        if error!=.None {fmt.wprintfln(errors,"mirai import: %s: %v",flags.manifest,error);return 1}
+        problem:string
+        entries,problem=manifest_entries(data,errors)
+        if problem!="" {fmt.wprintfln(errors,"mirai import: %s: %s",flags.manifest,problem);return 2}
+        for entry in entries {append(&files,entry.files[0])}
+    }
+    options:importer.Import_Options
     if len(files)==0 {
         fmt.wprintln(errors,IMPORT_USAGE)
         return 2
@@ -254,13 +333,16 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_c
     // project, its plugins and its team's cache. One that fails is said and the
     // others go on.
     run:=Import_Run{
-        options=options,root=root,folder=folder,only=only,given=given,changed=changed,
-        profiled=profiled,
+        options=options,root=root,
+        profiled=flags.profiled,
         library=library,team_cache=team_cache,output=output,errors=errors,
     }
     defer import_project_end(&run)
     code,done:=0,0
-    for file in files {
+    for file,i in files {
+        entry:=&flags if entries==nil else &entries[i]
+        run.folder,run.only,run.given,run.changed=entry.folder,entry.only,entry.given,entry.changed
+        run.options.rebuild=flags.rebuild || entry.rebuild
         result:=import_file(&run,file)
         code=max(code,result)
         if result==0 {done+=1}
@@ -306,6 +388,7 @@ Import_Run :: struct {
     formats:[]importer.Format, // those of the engine and of plugins
     shared:cache.Source,
     close:cache.Team_Cache_Close,
+    registry:asset.Registry,
     batch:cache.Batch,    // what its files give the caches of the store, kept in few commits; begun with a store and a project
 }
 
@@ -320,6 +403,7 @@ import_project_end :: proc(run:^Import_Run) {
         taken,published:=run.close(run.shared)
         fmt.wprintfln(run.output,"%s: kai: %d results taken from the team's cache, %d given to it.",run.project,taken,published)
     }
+    if run.registry.root!="" {asset.registry_destroy(&run.registry)}
     delete(run.project)
     run.project,run.loaded,run.plugins,run.formats,run.shared,run.close="",false,{},nil,{},nil
 }
@@ -342,6 +426,19 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
         if run.team_cache!=nil {run.shared,run.close=run.team_cache(options.store,root)}
         if options.store!=nil {cache.batch_begin(&run.batch,{store=options.store,source=run.shared},runtime.heap_allocator())}
     }
+    if run.registry.root=="" {
+        assets:=project.folder_path(root,.Assets,context.temp_allocator)
+        if !asset.registry_init(&run.registry,assets) {
+            fmt.wprintln(errors,"mirai import: no memory for the asset registry")
+            return 1
+        }
+        if error:=asset.registry_scan(&run.registry);error!=.None && error!=.Not_Found {
+            fmt.wprintfln(errors,"mirai import: scanning %s: %v",assets,error)
+            asset.registry_destroy(&run.registry)
+            return 1
+        }
+    }
+    options.registry=&run.registry
     kind:=source_kind(origin)
     claimed:=false
     imports:^Library_Imports
@@ -406,6 +503,13 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
         return 1
     }
     defer importer.report_destroy(&report)
+    paths:=make([dynamic]string,context.temp_allocator)
+    for written in report.assets {
+        if path,ok:=asset.registry_relative(options.registry,written.path);ok && !written.kept {append(&paths,path)}
+    }
+    if len(paths)>0 && asset.registry_refresh(options.registry,paths[:])!=.None {
+        asset.registry_destroy(options.registry) // scan again before the next source
+    }
     written_print(output,report.assets[:])
     for warning in report.warnings {fmt.wprintfln(output,"warning: %s",warning)}
     return 0

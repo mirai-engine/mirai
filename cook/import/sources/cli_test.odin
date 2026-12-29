@@ -362,6 +362,25 @@ mirai_import_of_images_of_one_name_in_two_folders_writes_both :: proc(t:^testing
         testing.expect_value(t,view_error,asset.Error.None)
         asset.asset_close(&a)
     }
-    again:=import_run(kept,sparks[0],sparks[1])
+    manifest:=fmt.tprintf("%s/images.json",root_folder)
+    batch:=fmt.tprintf(`[{{"path":%q}},{{"path":%q}}]`,sparks[0],sparks[1])
+    if !testing.expect(t,os.write_entire_file(manifest,transmute([]u8)batch)==nil) {return}
+    again:=import_run(kept,"--manifest",manifest)
     testing.expectf(t,again.code==0 && strings.count(again.out,"1 assets, 1 were already up to date")==2,"%d: %s%s",again.code,again.out,again.err)
+}
+
+@(test)
+manifest_options_are_local_to_each_source :: proc(t:^testing.T) {
+    data:=`[{"path":"a.png","folder":"maps","linear":true},{"path":"b.obj","scale":0.25,"front":"x","blend":"keep","lods":"none"}]`
+    entries,problem:=manifest_entries(transmute([]u8)data,{})
+    if !testing.expectf(t,len(entries)==2,"%s",problem) {return}
+    testing.expect(t,entries[0].given.image==.Data && entries[0].folder=="maps")
+    testing.expect(t,entries[1].folder==nil && .Image not_in entries[1].changed)
+    testing.expect(t,entries[1].given.blend==.Keep && entries[1].given.lods==.None)
+    for bad in ([]string{`[]`,`{}`,`[{}]`,`[{"path":"x","unknown":false}]`,
+        `[{"path":"x","normal":"true"}]`,`[{"path":"x","linear":true,"srgb":true}]`,
+        `[{"path":"x","front":"sideways"}]`,`[{"path":"x","scale":-1}]`}) {
+        _,why:=manifest_entries(transmute([]u8)bad,{})
+        testing.expect(t,why!="",bad)
+    }
 }
