@@ -79,7 +79,7 @@ Import_Status_Asset :: struct {
 }
 
 Graphics_Status :: struct {
-    preset:[16]u8 `mirai:"text,label=Low Medium High or Ultra; Custom when the settings match none"`,
+    preset:[24]u8 `mirai:"text,label=Preset or Custom with any explicit resolution overriding render scale"`,
     frame_limit:u32 `mirai:"label=Frames per second; 0 is unlimited"`,
     vsync:bool,
     frame_generation:bool `mirai:"label=Asked for: only a technique that offers it (FSR 3.1) generates frames"`,
@@ -218,7 +218,7 @@ api_import_status_answer :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_graphics_fill :: proc(s:^Session,result:^Graphics_Status,g:^erender.Graphics_Settings,allocator:=context.temp_allocator) {
     if g==nil {return}
-    base.text_set(result.preset[:],graphics_quality_label(erender.graphics_quality_of(g^)))
+    base.text_set(result.preset[:],graphics_quality_label(g^))
     result.frame_limit,result.vsync,result.resolution,result.render_scale=g.frame_limit,g.vsync,g.resolution,g.render_scale
     result.frame_generation=g.frame_generation
     effective:=erender.graphics_effective(g^,s.app)

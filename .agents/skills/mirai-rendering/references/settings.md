@@ -35,11 +35,12 @@
 - `Graphics_Settings.resolution` defaults to Auto (0) and is never modified by presets (presets are
   applied via `graphics_preset_apply`, never stored); chosen lines, Native included, win over the
   preset's `render_scale` (Low 50, Medium 67, High 83, Ultra 100 %). Antialiasing techniques have
-  no independent scale.
+  no independent scale. The editor reports explicit resolution alongside the matched preset.
+- Texture side limits are 1024, 2048, 4096 and 4096 pixels from Low through Ultra.
 - **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
-  coarse subsurface. Low is the cheapest image that keeps shadow maps: no indirect light, contact
-  occlusion, contact shadows or subsurface, and 1 light sample. No preset changes antialiasing,
-  resolution, dynamic resolution, frame limit or VSync; Low keeps TAA for its Auto scale.
+  coarse cinematic diffusion. Low keeps shadow maps and the smallest probe budget, with one light
+  sample and no contact occlusion, contact shadows or cinematic diffusion. No preset changes
+  antialiasing, resolution, dynamic resolution, frame limit or VSync.
 - **Default preset by GPU class:** `graphics_settings_for_device` picks the preset of
   `graphics_gpu_index` against `GRAPHICS_GPU_INDEX_PRESETS` (Medium 25, High 60, Ultra 200):
   Apple M-series by generation and tier from the device name (M1 15, +5 per generation, Pro x1.8,
@@ -78,8 +79,8 @@
   each clamped (`MEDIA_SIDE_MAX` 512 cells per side). Cells grow until the media fit `megabytes`
   (`media_grid_bytes`). Every consumer (fog, glass, forward blends, particles) reads the
   `Media_Grid` uniform; plugins call `stage_media_grid`.
-- `Graphics_Settings.volumetric_fog` picks `GRAPHICS_FOG_CELLS`: Low 16 px 64+16 in 16 MB, Medium
-  the same in 32 MB, High 12 px 64+32 in 64 MB, Ultra 8 px 96+32 in 128 MB. At 4K, Ultra lights
+- `Graphics_Settings.volumetric_fog` picks `GRAPHICS_FOG_CELLS`: Low 16 px 48+12 in 16 MB, Medium
+  16 px 64+16 in 32 MB, High 12 px 64+32 in 64 MB, Ultra 8 px 96+32 in 128 MB. At 4K, Ultra lights
   240x135 cells (16 px, 119 MB). Medium at 67% of 1440x900 lights 185 k cells (5.4 MB), where
   every view used to light 1.54 M (45 MB).
 - `Graphics_Settings.fog` (on by default, no preset changes it) off: `fog_render` takes its queue

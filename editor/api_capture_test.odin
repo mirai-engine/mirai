@@ -232,8 +232,15 @@ capture_reports_the_active_preset_and_each_unsettled_subsystem :: proc(t:^testin
     app:=host.App{renderer=r}
     g:=erender.GRAPHICS_SETTINGS_DEFAULT
     erender.graphics_preset_apply(&g,.Medium)
-    seen:=api_capture_seen(&app,&g,3)
-    testing.expect(t,seen.preset=="Medium" && seen.settling && seen.settling_reason=="textures")
+    seen:Api_Capture_Seen
+    for c in ([]struct{lines:u32,label:string}{
+        {0,"Medium"},{gpu.RESOLUTION_NATIVE,"Medium (Native)"},{1080,"Medium (1080p)"},
+    }) {
+        g.resolution=c.lines
+        seen=api_capture_seen(&app,&g,3)
+        testing.expect_value(t,base.text_get(seen.preset[:]),c.label)
+        testing.expect(t,seen.settling && seen.settling_reason=="textures")
+    }
     seen=api_capture_seen(&app,&g)
     testing.expect(t,!seen.settling && seen.settling_reason=="")
     // No texture waits for levels, but what the last views sample has not come back yet.

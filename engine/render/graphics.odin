@@ -207,8 +207,8 @@ graphics_preset_apply :: proc(g:^Graphics_Settings,preset:Graphics_Quality) {
     g.frame_generation=p.frame_generation
 }
 
-// The preset the fields of g are at, or Custom: what a control shows, computed
-// when it is read.
+// The preset a selector shows, or Custom. An explicit resolution overrides
+// the scale without changing this choice or its dynamic resolution floor.
 graphics_quality_of :: proc(g:Graphics_Settings) -> Graphics_Quality {
     for preset in Graphics_Quality {
         at:=g
@@ -312,7 +312,7 @@ GRAPHICS_PROBES :: [Light_Probes][2]u32{.Low={128,64},.Medium={256,96},.High={25
 GRAPHICS_PROBE_GRIDS :: [Light_Probes]u32{.Low=gpu.DEFAULT_SETTINGS.probe_grid,.Medium=gpu.DEFAULT_SETTINGS.probe_grid,.High=24,.Ultra=32}
 // The most samples of the direct light of a pixel: past it the image of a thousand lights does not change.
 GRAPHICS_LIGHT_SAMPLES_MAX :: 31
-GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra=8192}
+GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra=4096}
 // Of error on the screen before a mesh takes a simpler level. Under a pixel
 // most triangles cover the centre of none, so the finest stops at one.
 GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
@@ -321,7 +321,7 @@ GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
 // pixels at any render resolution, so the count falls with it; past them, as
 // at 4K, the cells grow.
 GRAPHICS_FOG_CELLS :: [Volumetric_Fog]gpu.Media_Quality{
-    .Low   ={pixels=16,slices=64,far_slices=16,megabytes=16},
+    .Low   ={pixels=16,slices=48,far_slices=12,megabytes=16},
     .Medium={pixels=16,slices=64,far_slices=16,megabytes=32},
     .High  ={pixels=12,slices=64,far_slices=32,megabytes=64},
     .Ultra ={pixels=8,slices=96,far_slices=32,megabytes=128},

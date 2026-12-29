@@ -38,10 +38,13 @@ Graphics :: struct {
     scroll:[2]f32,
 }
 
-// The name of a quality: of its preset, or Custom.
-graphics_quality_label :: proc(quality:erender.Graphics_Quality) -> string {
+// Include the resolution that takes precedence over the preset's render scale.
+graphics_quality_label :: proc(g:erender.Graphics_Settings) -> string {
     labels:=GRAPHICS_QUALITY_LABELS
-    return labels[quality]
+    name:=labels[erender.graphics_quality_of(g)]
+    if g.resolution==0 {return name}
+    if g.resolution==erender.RESOLUTION_NATIVE {return fmt.tprintf("%s (Native)",name)}
+    return fmt.tprintf("%s (%dp)",name,g.resolution)
 }
 
 // The graphics settings of the edited World; nil for a project without the render library.

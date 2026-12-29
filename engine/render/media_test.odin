@@ -13,7 +13,7 @@ media_grids_follow_the_fog_setting_and_the_render_resolution_within_their_bounds
     Case :: struct {size:[2]u32, quality:Media_Quality, cells:[4]u32}
     cases:=[?]Case{
         // Each setting at 1440 x 900 drawn whole, under its megabytes.
-        {{1440,900},fogs[.Low],{90,56,64,16}},
+        {{1440,900},fogs[.Low],{90,56,48,12}},
         {{1440,900},fogs[.Medium],{90,56,64,16}},
         {{1440,900},fogs[.High],{120,75,64,32}},
         {{1440,900},fogs[.Ultra],{180,113,96,32}},
@@ -56,19 +56,19 @@ the_fog_of_each_preset_fits_its_megabytes_at_every_display :: proc(t:^testing.T)
     presets,fogs:=GRAPHICS_PRESETS,GRAPHICS_FOG_CELLS
     Case :: struct {display:[2]u32, native:bool, preset:Graphics_Quality, cells:[4]u32, megabytes:f32}
     cases:=[?]Case{
-        {{1920,1080},false,.Low,{60,34,64,16},4.7},
+        {{1920,1080},false,.Low,{60,34,48,12},3.5},
         {{1920,1080},false,.Medium,{81,46,64,16},8.6},
         {{1920,1080},false,.High,{133,75,64,32},26.8},
         {{1920,1080},false,.Ultra,{240,135,96,32},118.7},
-        {{2560,1440},false,.Low,{80,45,64,16},8.3},
+        {{2560,1440},false,.Low,{80,45,48,12},6.3},
         {{2560,1440},false,.Medium,{108,61,64,16},15.3},
         {{2560,1440},false,.High,{177,100,64,32},47.5},
         {{2560,1440},false,.Ultra,{233,131,96,32},111.8},
-        {{3840,2160},false,.Low,{107,60,64,16},14.9},
+        {{3840,2160},false,.Low,{120,68,48,12},14.2},
         {{3840,2160},false,.Medium,{152,86,64,16},30.3},
         {{3840,2160},false,.High,{200,112,64,32},60.2},
         {{3840,2160},false,.Ultra,{240,135,96,32},118.7},
-        {{3840,2160},true,.Low,{110,62,64,16},15.8},
+        {{3840,2160},true,.Low,{124,70,48,12},15.1},
         {{3840,2160},true,.Medium,{154,87,64,16},31.1},
         {{3840,2160},true,.High,{203,114,64,32},62.1},
     }

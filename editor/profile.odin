@@ -369,7 +369,7 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
         c.ray_tracing=strings.clone("Hardware" if app.renderer.hardware_rt else "Software")
     }
     if g:=graphics_settings(s);g!=nil {
-        c.preset=strings.clone(graphics_quality_label(erender.graphics_quality_of(g^)))
+        c.preset=strings.clone(graphics_quality_label(g^))
         c.resolution,c.vsync,c.frame_limit=g.resolution,g.vsync,g.frame_limit
     }
     current:=status(s)

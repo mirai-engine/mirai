@@ -83,7 +83,7 @@ Api_Capture_Seen :: struct {
     instances_drawn:int `mirai:"label=Instances drawn in the image; 0 with instances_culled above 0: the camera sees none of what is there; all three 0: nothing is there for it to see"`,
     instances_culled:int `mirai:"label=Instances outside the view of its camera or hidden from it"`,
     instances_occluded:int `mirai:"label=Instances in its view behind something drawn"`,
-    preset:string `mirai:"optional,label=Graphics quality of the captured world, including Custom"`,
+    preset:[24]u8 `mirai:"optional,text,label=Graphics quality and any explicit resolution at capture"`,
     settling:bool `mirai:"label=Lighting or streaming was still settling at readback"`,
     settling_reason:string `mirai:"optional,label=Subsystems still settling; leave frames automatic before comparing"`,
 }
@@ -496,7 +496,7 @@ api_capture_seen :: proc(app:^host.App,g:^erender.Graphics_Settings=nil,pending:
     seen.instances_drawn=int(stats.visible_instances)
     seen.instances_culled=int(stats.culled_instances)
     seen.instances_occluded=int(stats.occluded_instances)
-    if g!=nil {seen.preset=graphics_quality_label(erender.graphics_quality_of(g^))}
+    if g!=nil {base.text_set(seen.preset[:],graphics_quality_label(g^))}
     seen.settling_reason=api_settling_reason(gpu.renderer_gi_settling(app.renderer),
         gpu.renderer_exposure_settling(app.renderer),seen.textures_pending>0,
         gpu.textures_feedback_pending(app.renderer))

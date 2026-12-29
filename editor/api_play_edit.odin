@@ -31,7 +31,7 @@ Api_Play_Preset_Params :: struct {
 }
 
 Api_Play_Preset_Result :: struct {
-    preset:string `mirai:"label=Active graphics quality"`,
+    preset:string `mirai:"label=Active graphics quality and any explicit resolution"`,
 }
 
 @(private)
@@ -42,7 +42,7 @@ api_play_preset :: proc(s:^Session,call:^api.Call) {
     g:=core.world_storage_of(run_ref(s,r),erender.Graphics_Settings)
     if g==nil {api.call_fail(call,api.INVALID_PARAMS,"The project has no graphics settings");return}
     erender.graphics_preset_apply(g,erender.Graphics_Quality(p.preset))
-    api.call_result(call,Api_Play_Preset_Result).preset=graphics_quality_label(erender.graphics_quality_of(g^))
+    api.call_result(call,Api_Play_Preset_Result).preset=api.clone_text(call.allocator,graphics_quality_label(g^))
 }
 
 @(private)

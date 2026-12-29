@@ -77,11 +77,11 @@ Write individual fields of `Graphics_Settings` or `Display_Settings` for custom 
 Presets preserve `resolution`, `dynamic_resolution`, `fog`, `frame_limit`, `vsync`, `antialiasing`
 and `show_fps`. Bind `Graphics_Preset.quality` to `"options":"Low|Medium|High|Ultra"`.
 `render.graphics_quality_of(graphics^)` returns Custom for unmatched settings. Low keeps shadow
-maps, indirect light at its fewest probes and one light sample; contact effects and subsurface off.
+maps, the smallest probe budget and one light sample. Contact effects and diffusion are off.
 
-`resolution` sets the line count, up to one pixel per point. Auto (0) draws the preset's
-`render_scale` of the display (High 83 %: 1080 draws 896), `render.RESOLUTION_NATIVE` all; TAA or
-FSR shows them full size. Lines chosen win over the preset's scale.
+`resolution` sets lines up to one pixel per point. Auto (0) uses `render_scale` (High 83 %).
+Explicit lines or `render.RESOLUTION_NATIVE` override it. Status, captures, Play and profiles
+show the override alongside the preset, such as `Medium (Native)` or `Medium (1080p)`.
 `render.graphics_views(graphics^,app.renderer)` gives the `rendered`, `shown` and `scaler`.
 
 ## Persist
