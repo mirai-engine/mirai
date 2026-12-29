@@ -3,6 +3,7 @@ package anim
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:math"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
@@ -507,5 +508,73 @@ morph_replay_uses_resident_targets_without_changing_the_simulation :: proc(t:^te
         morph_test_step(&snapshot,&playback,&cache,&snapshot.morphs,&app,resimulating=true)
         testing.expect_value(t,core.world_state_hash(&w,test_world_info(&w)),
             core.world_state_hash(&snapshot,test_world_info(&snapshot)))
+    }
+}
+
+// The rollback check of the player: after each tick, a timeline of its own goes back to that tick and
+// to the first, and composes what the straight run did, in what it settled and in what it says went
+// wrong too. Its tables stamp their rows apart, so what binds is told by what the weights hold.
+@(test)
+morph_replay_in_a_timeline_of_its_own_binds_as_the_straight_run :: proc(t:^testing.T) {
+    TICKS :: 8
+    Case :: struct {name:string,configured,broken:bool}
+    tick :: proc(w:^Morph_World,playback:^Playback,cache:^Skin_Runtime,app:^host.App,entity:core.Entity,c:Case,i:int,resimulating:bool) {
+        // The weights change in the fifth tick; the curve is not finite in the third alone.
+        if c.configured && i==4 {morph_weight_set(core.edit(&w.configs,entity),"Blink",.4,.Additive)}
+        if c.broken {playback.states[0].curves[0].value.x=i==2?math.inf_f32(1):.5}
+        morph_test_step(w,playback,cache,&w.morphs,app,resimulating)
+        // As the loop does for the storages a step writes.
+        for &revision in core.world_revisions(test_world_ref(w)) {revision+=1}
+    }
+    for c in ([]Case{{"weights of the mesh",false,false},{"weights of the entity",true,false},{"a curve that is not finite",true,true}}) {
+        w,live,stage:Morph_World
+        for world in ([]^Morph_World{&w,&live,&stage}) {if !test_world_init(t,world) {return}}
+        defer {test_world_destroy(&w);test_world_destroy(&live);test_world_destroy(&stage)}
+        entity:=core.create(&w.entities)
+        id:=base.Asset_Id{98,4}
+        target:=asset.Morph_Target{weight=.25}
+        base.text_set(target.name[:],"Blink")
+        core.add(&w.meshes,entity,{mesh=id})
+        core.add(&w.animations,entity,ANIMATION_DEFAULT)
+        if c.configured {
+            config:Morph_Weights
+            morph_weight_set(&config,"Blink",.1,.Additive)
+            core.add(&w.configs,entity,config)
+        }
+        test_world_settle(&w)
+        cache:Skin_Runtime
+        cache.rig_rows=make(map[base.Asset_Id]u32)
+        defer {delete(cache.rig_rows);delete(cache.rigs)}
+        append(&cache.rigs,Skin_Rig{id=id,checked=1,revision=1,morphs={target}})
+        cache.rig_rows[id]=0
+        assets:host.Assets
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        defer host.app_content_destroy(&app)
+        playback:Playback;defer playback_free(&playback)
+        if c.broken {
+            pose:=state_get(&playback,entity)
+            pose.seen,pose.curves_ready=playback.frame,true
+            test_binding_add(&pose.curves,Curve_Output{target=base.name_hash("Blink"),property=.Float,weight=1})
+        }
+        info,ref:=test_world_info(&w),test_world_ref(&w)
+        history:core.Prediction_History
+        if !testing.expect(t,core.prediction_init(&history,info,TICKS)) {return}
+        defer core.prediction_destroy(&history)
+        marks:=make([]core.Copy_Mark,core.copy_marks_count(info),context.temp_allocator)
+        hashes:[TICKS]u64
+        run: for i in 0..<TICKS {
+            if !testing.expect(t,core.prediction_save(&history,i,ref)) {return}
+            tick(&w,&playback,&cache,&app,entity,c,i,false)
+            hashes[i]=core.world_state_hash(&w,info)
+            core.prediction_park(info,&w,&live)
+            defer core.prediction_park(info,&w,&live)
+            for from in ([]int{i,0}) {
+                if !testing.expect(t,core.prediction_restore(&history,from,ref,&stage,parked=marks)) {return}
+                for again in from..=i {
+                    tick(&w,&playback,&cache,&app,entity,c,again,true)
+                    if !testing.expectf(t,core.world_state_hash(&w,info)==hashes[again],"%s: tick %d diverged, replayed from %d",c.name,again,from) {break run}
+                }
+            }
+        }
     }
 }

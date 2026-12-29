@@ -62,10 +62,11 @@ Morph_Playing :: struct {
     mesh:base.Asset_Id,
     rig:u32 `mirai:"transient"`, // row of Skin_Runtime.rigs
     revision:u64,  // of that rig when it was bound
-    stamp:u64 `mirai:"transient"`, // stamp of the bound Morph_Weights row or zero
+    stamp:u64 `mirai:"transient"`, // of the Morph_Weights row last looked at plus one; 0: none; max: of another World
+    asked:u64 `mirai:"transient"`, // weights_hash of that row
+    named:u64 `mirai:"transient"`, // base.name_hash of its path
+    weights:u64,   // weights_hash of the Morph_Weights bound; 0: none
     path:u64,      // base.name_hash of the path of its curves
-    named:u64, // base.name_hash of Morph_Weights.path
-    named_stamp:u64 `mirai:"transient"`, // stamp of the row it was hashed from plus one
     by_name:bool,  // without a path: each target takes the curve of its name
     seen:u64 `mirai:"transient"`, // last mesh discovery pass
     changed:u64,   // Morph_Playback.frame of the last tick it was bound in or its weights moved
@@ -95,7 +96,11 @@ Morph_Playback :: struct {
 morph_playback_copy :: proc(dst,src:^Morph_Playback) -> bool {
     if dst==src {return true}
     dst.restore+=1
-    return value_copy_except(dst,src,type_info_of(Morph_Playback),offset_of(Morph_Playback,restore))
+    copied:=value_copy_except(dst,src,type_info_of(Morph_Playback),offset_of(Morph_Playback,restore),offset_of(Morph_Playback,inputs))
+    // The tables of dst stamp their rows apart from those of src: a stamp of these says nothing there.
+    dst.inputs={}
+    for &state in dst.states {state.stamp=max(u64)}
+    return copied
 }
 
 morph_playback_swap :: proc(a,b:^Morph_Playback) {
@@ -217,10 +222,19 @@ morph_source :: proc(entity:core.Entity,config:Morph_Weights,animations:^core.Ta
     return core.ancestor_with(parents,animations,entity)
 }
 
+// What of a Morph_Weights binds the targets of a mesh, never 0. A row restored takes another stamp and
+// holds the same, so this and not its stamp says whether to bind again.
+@(private)
+weights_hash :: proc(config:^Morph_Weights) -> u64 {
+    hash:=base.hash64(slice.to_bytes(config.names[:]))
+    hash=base.hash64(slice.to_bytes(config.values[:]),hash)
+    return base.hash64(slice.to_bytes(config.modes[:]),hash)|1
+}
+
 // Binds the targets of a rig to the entries of Morph_Weights and to the
 // names of their curves; weights start at the mesh's when its rig changed.
 @(private)
-morph_bind :: proc(state:^Morph_Playing,rig:Skin_Rig,config:Morph_Weights,path_hash:u64,stamp:u64) -> bool {
+morph_bind :: proc(state:^Morph_Playing,rig:Skin_Rig,config:Morph_Weights,path_hash,weights:u64) -> bool {
     config:=config
     count:=len(rig.morphs)
     fresh:=len(state.current)!=count || state.mesh!=rig.id || state.revision!=rig.revision
@@ -228,7 +242,7 @@ morph_bind :: proc(state:^Morph_Playing,rig:Skin_Rig,config:Morph_Weights,path_h
         // Mesh discovery and path lookup can both skip the next tick.
         next:=Morph_Playing{
             entity=state.entity,source=state.source,rig=state.rig,seen=state.seen,
-            named=state.named,named_stamp=state.named_stamp,
+            stamp=state.stamp,asked=state.asked,named=state.named,
         }
         if !binding_size(&next.current,count) || !binding_size(&next.previous,count) ||
             !binding_size(&next.tracks,count) || !binding_size(&next.names,count) ||
@@ -254,7 +268,7 @@ morph_bind :: proc(state:^Morph_Playing,rig:Skin_Rig,config:Morph_Weights,path_h
         if fresh {state.current[t],state.previous[t]=target.weight,target.weight}
     }
     if renamed {state.curves={}}
-    state.mesh,state.revision,state.stamp,state.path,state.by_name=rig.id,rig.revision,stamp,path_hash,path_hash==base.HASH_SEED
+    state.mesh,state.revision,state.weights,state.path,state.by_name=rig.id,rig.revision,weights,path_hash,path_hash==base.HASH_SEED
     return true
 }
 
@@ -290,7 +304,7 @@ animation_morph :: proc(
             if playing==nil {
                 entity_index:=int(core.entity_index(entity))
                 if entity_index>=len(state.rows) && resize(&state.rows,entity_index+1)!=nil {memory_problem(problems,entity,"its morph weights");found=false;continue}
-                if _,error:=append(&state.states,Morph_Playing{entity=entity});error!=nil {memory_problem(problems,entity,"its morph weights");found=false;continue}
+                if _,error:=append(&state.states,Morph_Playing{entity=entity,named=base.HASH_SEED});error!=nil {memory_problem(problems,entity,"its morph weights");found=false;continue}
                 state.rows[entity_index]=i32(len(state.states))
                 playing=&state.states[len(state.states)-1]
             }
@@ -317,12 +331,15 @@ animation_morph :: proc(
         config:Morph_Weights
         stamp:u64
         if row:=core.row_of(configs,playing.entity);row>=0 {config=core.at(configs,row);stamp=core.stamp(configs,row)+1}
-        if playing.named_stamp!=stamp+1 {playing.named,playing.named_stamp=base.name_hash(base.text_get(config.path[:])),stamp+1}
+        if playing.stamp!=stamp {
+            playing.stamp,playing.asked=stamp,stamp!=0?weights_hash(&config):0
+            playing.named=base.name_hash(base.text_get(config.path[:]))
+        }
         path:=playing.named
         if path==base.HASH_SEED {if target,has:=core.get(targets,playing.entity);has {path=animation_target_hash(target)}}
-        bound:=playing.stamp!=stamp || playing.mesh!=rig.id || playing.revision!=rig.revision || playing.path!=path
+        bound:=playing.weights!=playing.asked || playing.mesh!=rig.id || playing.revision!=rig.revision || playing.path!=path
         if bound {
-            if !morph_bind(&playing,rig,config,path,stamp) {playing.stamp=0;playing.settled=false;morph_problem(problems,playing.entity,playing.error,playing.unknown);continue}
+            if !morph_bind(&playing,rig,config,path,playing.asked) {playing.settled=false;morph_problem(problems,playing.entity,playing.error,playing.unknown);continue}
             if playing.error!=.None {morph_problem(problems,playing.entity,playing.error,playing.unknown)}
         }
         playing.source=morph_source(playing.entity,config,animations,sources,parents,playback)
