@@ -1486,8 +1486,11 @@ terrain_update :: proc(
             data_reload(data,&entry,app.assets,problems,terrains,load)
         }
     }
+    // What the sections that wait to join name. Their loads go on between ticks, outside the
+    // World: in play nothing of it follows from them, or a tick run again would differ. Its
+    // terrains take the source read here in the tick after their section joins.
     named:=make([dynamic]base.Asset_Id,context.temp_allocator)
-    scene.loads_waiting(loads.ptr,&named)
+    if !time.resimulating {scene.loads_waiting(loads.ptr,&named)}
     for id in named {
         if data_find(data,id)!=nil || slice.contains(data.unread[:],id) {continue}
         record,found:=asset.registry_find(&app.assets.registry,id)
@@ -1495,7 +1498,7 @@ terrain_update :: proc(
         // The section waits for it: no tick does, nor an explicit step.
         load:=data_load_begin(resident,app,id,ahead=true)
         if load==nil || !host.content_available(app,&load.ticket) {scene.load_wait(waits,id);continue}
-        data_load_end(data,load,app.assets,problems,terrains)
+        if !time.playing {data_load_end(data,load,app.assets,problems,terrains)}
     }
     for marker,row in terrains.values[:core.count(terrains)] {
         if marker.source=={} {continue}
@@ -1637,8 +1640,8 @@ terrain_update :: proc(
         entry:=&data.entries[i]
         used:=false
         for marker in terrains.values[:core.count(terrains)] {if marker.source==entry.id {used=true;break}}
-        // A source a load waits for stays until its section joins.
-        if used || slice.contains(named[:],entry.id) {continue}
+        // In the editor, one a load waits for stays until its section joins.
+        if used || !time.playing && slice.contains(named[:],entry.id) {continue}
         work_drop(data,entry.id)
         for j:=len(resident.sources)-1;j>=0;j-=1 {
             if resident.sources[j].id!=entry.id {continue}

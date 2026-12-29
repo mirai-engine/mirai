@@ -575,8 +575,10 @@ load_warm :: proc(job:^Load_Job,all:bool,start:time.Tick,taken:^int) -> bool {
 // The assets the libraries still prepare for the loads of a World that wait
 // for them (Load_Phase.Waiting): a load ends once a frame passed in which
 // none of what it names was named here. A library names them in each frame
-// until they are ready (load_wait).
-@(storage,queue)
+// until they are ready (load_wait), and not in a tick that runs again. It
+// follows the loads (Section_Loads), which no rollback takes back: neither
+// does it take this back, nor is it state of the World.
+@(storage,queue,life="transient")
 Load_Waits :: struct {assets:core.Queue(base.Asset_Id)}
 
 load_wait :: proc(waits:^Load_Waits,id:base.Asset_Id) {if waits!=nil {core.push(&waits.assets,id)}}
@@ -584,7 +586,8 @@ load_wait :: proc(waits:^Load_Waits,id:base.Asset_Id) {if waits!=nil {core.push(
 // The loaded sections a library keeps as they are, on or off, though they are
 // to turn off or go: what shows in their place is not ready (a far mesh read
 // in jobs). A library names them in each frame until it is (section_stay).
-@(storage,queue)
+// It follows what those jobs read, as Load_Waits does.
+@(storage,queue,life="transient")
 Section_Stays :: struct {queue:core.Queue(core.Entity)}
 
 section_stay :: proc(stays:^Section_Stays,e:core.Entity) {core.push(&stays.queue,e)}
