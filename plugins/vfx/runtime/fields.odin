@@ -63,9 +63,9 @@ fluid_volume_size :: proc "contextless" (v:volume.Volume,at:mm.Transform) -> f32
 }
 
 // The gravity, wind and fluid volumes of the world, from its fields.
-fields_of :: proc(gravities:^core.Table(volume.Gravity,$A),winds:^core.Table(volume.Wind,.Read),zones:volume.Where,fluids:[]core.World_Fluid_Region=nil) -> (f:Gpu_Fields) {
+fields_of :: proc(gravities:^core.Table(volume.Gravity,$A),winds:^core.Table(volume.Wind,.Read),zones:volume.Where,fluids:[]core.World_Fluid_Region=nil,problems:^core.Problems=nil) -> (f:Gpu_Fields) {
     f.fallback.xyz=volume.GRAVITY_WORLD
-    if winds!=nil {f.wind=volume.gpu_wind(winds,zones)}
+    if winds!=nil {f.wind=volume.gpu_wind(winds,zones,problems)}
     if gravities!=nil {
         rows:[GRAVITY_VOLUMES]i32
         n:=volume.ordered(zones,gravities,rows[:])
@@ -151,7 +151,7 @@ fields_relative :: proc "contextless" (f:Gpu_Fields,origin:[3]f32) -> Gpu_Fields
 @(private)
 fields_sync :: proc(sync:^Particle_Sync,gravities:^core.Table(volume.Gravity,.Read),
     winds:^core.Table(volume.Wind,.Read),zones:volume.Where,
-    world:core.World_Read={},queries:core.Ref(core.World_Queries)={},
+    world:core.World_Read={},queries:core.Ref(core.World_Queries)={},problems:^core.Problems=nil,
 ) {
     touched :: proc(table:^core.Table($T,$A),seen:^core.Seen) -> bool {
         return table!=nil && core.touched(table,seen)
@@ -174,7 +174,7 @@ fields_sync :: proc(sync:^Particle_Sync,gravities:^core.Table(volume.Gravity,.Re
         changed=true
     }
     if !changed && sync.fields_ready {return}
-    fields:=fields_of(gravities,winds,zones,regions[:fluid_count])
+    fields:=fields_of(gravities,winds,zones,regions[:fluid_count],problems)
     if fields.gravity!=sync.fields.gravity || fields.wind!=sync.fields.wind {
         for e in sync.shown.entities {append(&sync.again,e)}
     }

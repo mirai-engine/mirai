@@ -468,7 +468,7 @@ particles_sync :: proc(
     clear(&sync.stage_rows)
     clear(&sync.bone_sources);sync.bones_used=0
     grids_sync(&sync.grids,grids,volumes,textures,worlds,view,problems)
-    fields_sync(sync,gravities,winds,{places,worlds,parents,sections,splines},world_read,queries)
+    fields_sync(sync,gravities,winds,{places,worlds,parents,sections,splines},world_read,queries,problems)
     // Stronger fields take particles farther: the boxes of the emitters grow.
     if gravity,wind:=fields_reach(&sync.fields);gravity!=sync.pool.gravity_reach || wind!=sync.pool.wind_reach {
         sync.pool.gravity_reach,sync.pool.wind_reach=gravity,wind

@@ -182,7 +182,7 @@ wind_blow :: proc(t: ^testing.T, f: ^Gpu_Fixture, speed: f32) -> bool {
 	core.add(&w.worlds, e, core.World_Transform{place, place})
 	test_world_settle(&w)
 	value := volume.wind_at(core.read(&w.winds), zone_where(&w), {})
-	f.resident.wind = volume.gpu_wind(core.read(&w.winds), zone_where(&w))
+	f.resident.wind = volume.gpu_wind(core.read(&w.winds), zone_where(&w), nil)
 	return testing.expectf(t, abs(value.x + speed) < 1e-3, "the wind blows along -x: %v", value) && render.batches_wind(&f.renderer, 0, wind_share(value))
 }
 

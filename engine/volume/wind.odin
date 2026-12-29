@@ -43,7 +43,7 @@ Gpu_Wind :: struct {
     outlines:Gpu_Outlines,
 }
 
-gpu_wind :: proc(winds:^core.Table(Wind,$A),at:Where) -> (g:Gpu_Wind) {
+gpu_wind :: proc(winds:^core.Table(Wind,$A),at:Where,problems:^core.Problems) -> (g:Gpu_Wind) {
     rows:[WIND_VOLUMES]i32
     n:=ordered(at,winds,rows[:])
     for i in 0..<n {
@@ -54,6 +54,9 @@ gpu_wind :: proc(winds:^core.Table(Wind,$A),at:Where) -> (g:Gpu_Wind) {
         if !found {pose.transform=mm.TRANSFORM_IDENTITY}
         g.volumes[i]=gpu_volume(v,shape,wind.zone,outline,&g.outlines)
         g.values[i]=wind_value(wind,pose.transform)
+        if g.volumes[i].kind.x==VOLUME_NONE {
+            core.report(problems,e,"wind.volume","its Wind moves no particles or foliage: the shaders do not weigh a Volume of shape %v as it is; give its entity one of shape Box, Sphere, Capsule, Cylinder or Plane, or an Outline of up to %d points",v.shape,VOLUME_OUTLINE_POINTS)
+        }
     }
     g.count.x=u32(n)
     return

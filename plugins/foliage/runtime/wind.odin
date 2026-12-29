@@ -197,10 +197,10 @@ wind_zone_take :: proc(resident:^Foliage_Resident,zone:i32,at:[3]f32) -> u32 {
 // source; the zones of wind are read again, and the renderer is told how
 // much of their sway the batches of each zone take.
 @(step="render",loops="game editor")
-foliage_wind :: proc(resident:^Foliage_Resident,winds:^core.Table(volume.Wind,.Read),volumes:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),sources:core.Ref(scene.Streaming_Sources),benders:^core.Table(Foliage_Bender,.Read),frame:core.Frame_Time,renderer:^render.Renderer) {
+foliage_wind :: proc(resident:^Foliage_Resident,winds:^core.Table(volume.Wind,.Read),volumes:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),sources:core.Ref(scene.Streaming_Sources),benders:^core.Table(Foliage_Bender,.Read),frame:core.Frame_Time,renderer:^render.Renderer,problems:^core.Problems) {
     if resident==nil || len(resident.owners)==0 && len(resident.sways.entities)==0 {return}
     zones:=volume.Where{volumes,worlds,parents,sections,splines}
-    resident.wind=volume.gpu_wind(winds,zones)
+    resident.wind=volume.gpu_wind(winds,zones,problems)
     at:=[3]f32{}
     if sources.ptr!=nil && sources.ptr.count>0 {at=sources.ptr.items[0].position} else if len(resident.owners)>0 {at=resident.owners[0].transform.position}
     trample_draw(resident,benders,volumes,worlds,frame,at,renderer)

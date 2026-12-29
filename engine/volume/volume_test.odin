@@ -25,6 +25,7 @@ Fixture :: struct {
     parents:core.Table(core.Parent),
     sections:core.Table(scene.Scene_Reference),
     splines:core.Table(Spline),
+    winds:core.Table(Wind),
 }
 
 @(private="file")
@@ -609,6 +610,28 @@ round_volumes_go_to_the_shaders_by_their_box :: proc(t:^testing.T) {
     g:=gpu_volume(cone(1,2),pose,{blend=0.5})
     testing.expect(t,g.kind.x==VOLUME_NONE && gpu_volume_weight(g,pose.position)==0)
     testing.expect_value(t,u32(VOLUME_NONE),u32(8)) // shape_interval.slang SHAPE_NONE
+}
+
+// A Wind in a shape the shaders do not weigh says so, once for all that ask for it; one in the others does not.
+@(test)
+a_wind_in_a_shape_the_shaders_do_not_weigh_is_reported :: proc(t:^testing.T) {
+    f:Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    shapes:=[?]Volume{world(),box(1),sphere(1),capsule(1,2),cylinder(1,2),plane(),cone(1,2)}
+    winds:[len(shapes)]core.Entity
+    for v,i in shapes {
+        winds[i]=place(&f,0,v)
+        core.add(&f.winds,winds[i],WIND_DEFAULT)
+    }
+    test_world_settle(&f)
+    problems:core.Problems
+    for _ in 0..<2 {
+        g:=gpu_wind(core.read(&f.winds),where_of(&f),&problems)
+        testing.expect_value(t,g.count.x,u32(len(shapes)))
+    }
+    testing.expect_value(t,problems.count,1)
+    testing.expect(t,core.problem_find(&problems,winds[len(shapes)-1],"wind.volume")!=nil)
 }
 
 // The outlines a view takes move together into its own points, and one
