@@ -229,3 +229,55 @@ a_mesh_gives_back_its_normals_and_tangents_within_their_steps :: proc(t:^testing
     }
     testing.expect_value(t,seen,len(vertices))
 }
+
+@(test)
+page_groups_patch_single_outliers_and_preserve_triangle_order :: proc(t:^testing.T) {
+    vertices:[31]Cluster_Vertex
+    for &vertex,i in vertices {vertex.xy=u32(i)}
+    vertices[18].xy|=0x4000<<16
+    triangles:=[24]u8{0,1,2, 2,1,3, 4,1,2, 3,5,1, 3,6,7, 7,6,8, 8,6,3, 8,8,6}
+    words:[6]u32
+    copy(mem.slice_to_bytes(words[:]),triangles[:])
+    cluster:=Cluster{counts=30|8<<8}
+    page:=Mesh_Page{cluster_count=1,vertex_count=31,triangle_words=6}
+    page.words=mesh_page_layout({},31,6).words
+    g:=Mesh_Geometry{clusters={cluster},vertices=vertices[:],triangles=words[:]}
+    src,dst:[256]u32
+    if !testing.expect(t,mesh_page_gather(g,page,src[:])) {return}
+    coder:=page_coder_make()
+    defer page_coder_destroy(&coder)
+    coded,packed,scratch:[2048]u8
+    size,ok:=page_code(&coder,g,page,src[:],coded[:])
+    if !testing.expect(t,ok && len(coder.headers)>17 && len(coder.triangles)+8<len(triangles)) {return}
+    // Y has no low bits and just one high exception in the partial group.
+    if !testing.expect(t,len(coder.slots[2][0])==0 && len(coder.slots[2][1])==4) {return}
+    testing.expect_value(t,coder.slots[2][1][0],u8(1<<2))
+    encoder:Stream_Encoder
+    decoder:Stream_Decoder
+    if !testing.expect_value(t,stream_encoder_init(&encoder),Error.None) {return}
+    defer stream_encoder_destroy(&encoder)
+    if !testing.expect_value(t,stream_decoder_init(&decoder),Error.None) {return}
+    defer stream_decoder_destroy(&decoder)
+    decode:=page_decode_coded
+    testing.expect(t,decode(g,page,coded[:size],packed[:],scratch[:],dst[:],&encoder,&decoder))
+    testing.expect(t,mem.compare(mem.slice_to_bytes(src[:]),mem.slice_to_bytes(dst[:]))==0)
+    headers:=2+4+4+9*8
+    controls:=headers+len(coder.headers)-8
+    patches:=controls+8
+    for slot in coder.slots[:2] {patches+=len(slot[0])+len(slot[1])}
+    for change in ([]struct{at:int,value:u8}{
+        {headers+8,255}, // too many bytes of exception
+        {patches,0},     // empty exception mask
+        {patches+1,128}, // exception past vertex 30
+        {controls,0},    // no edge before the first triangle
+        {controls,128},  // no recent vertex either
+        {controls+1,48}, // invalid rotation
+        {controls+1,192}, // reserved control
+    }) {
+        save:=coded[change.at]
+        coded[change.at]=change.value
+        testing.expectf(t,!decode(g,page,coded[:size],packed[:],scratch[:],dst[:],&encoder,&decoder),
+            "bad control %d at %d",change.value,change.at)
+        coded[change.at]=save
+    }
+}

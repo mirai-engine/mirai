@@ -196,7 +196,7 @@ stage_pack_unpack :: proc(packed:[]u8,count:int,allocator:runtime.Allocator) -> 
     if bytes,allocation_error=make([]u8,total,allocator);allocation_error!=nil {return nil,nil,.Memory}
     decoder:asset.Stream_Decoder
     if asset.stream_decoder_init(&decoder,allocator)!=.None {delete(bytes,allocator);return nil,nil,.Memory}
-    unpack_error:=asset.unpack(&decoder,stream,bytes)
+    unpack_error:=asset.unpack_stages(&decoder,stream,bytes)
     asset.stream_decoder_destroy(&decoder)
     if unpack_error!=.None {delete(bytes,allocator);return nil,nil,.Decode}
     return

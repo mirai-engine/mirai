@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:mem"
 import "mirai:std/base"
+import "mirai:std/compressor/data"
 import "mirai:std/serial"
 
 // Typed records over the container. Whatever its kind, an asset is a set of
@@ -16,8 +17,9 @@ import "mirai:std/serial"
 //   STRS  the names of tables and columns
 //   SCHM  the schema, in the binary form of std/serial
 //   TDIR  the tables: name, flags, rows, key, and for every column its name,
-//         type, flags, the table its values index, and its chunk
+//         type, flags, the table its values index, its chunk and for META its alignment log2
 //   RECS  a column of records
+//   META  small record columns, aligned in directory order and decoded together
 //   BULK  a column of a table marked Bulk: vertices, indices, texels
 //   IMPT  a column of the table marked Import
 //
@@ -29,6 +31,7 @@ TAG_STRS :: Fourcc(u32('S')|u32('T')<<8|u32('R')<<16|u32('S')<<24)
 TAG_SCHM :: Fourcc(u32('S')|u32('C')<<8|u32('H')<<16|u32('M')<<24)
 TAG_TDIR :: Fourcc(u32('T')|u32('D')<<8|u32('I')<<16|u32('R')<<24)
 TAG_RECS :: Fourcc(u32('R')|u32('E')<<8|u32('C')<<16|u32('S')<<24)
+TAG_META :: Fourcc(u32('M')|u32('E')<<8|u32('T')<<16|u32('A')<<24)
 TAG_BULK :: Fourcc(u32('B')|u32('U')<<8|u32('L')<<16|u32('K')<<24)
 TAG_IMPT :: Fourcc(u32('I')|u32('M')<<8|u32('P')<<16|u32('T')<<24)
 
@@ -36,6 +39,8 @@ MAX_TABLES :: 4096
 MAX_COLUMNS :: 256
 MAX_ROWS :: 1<<31
 MAX_NAME :: 127
+@(private) META_COLUMN_BYTES :: 4096
+@(private) META_ALIGNMENT :: 16
 
 Table_Flag :: enum u8 {
     Single, // one row, read and written without a row index
@@ -65,6 +70,8 @@ Asset_Column :: struct {
     chunk:int,
     data:[]u8, // its rows once asked for: inside the file, or memory of the asset
     ready:bool,
+    alignment_log2:u8,
+    metadata_offset:u32, // byte offset plus one, zero for an independent column
 }
 
 Asset_Table :: struct {
@@ -85,15 +92,15 @@ Asset :: struct {
     hashes:[dynamic]u64,
     tables:[]Asset_Table,
     dependencies:[]base.Asset_Id,
+    metadata:[]u8,        // shared by small columns after their first read
     file:[]u8,            // the file, when asset_load read it
     owned:[dynamic][]u8,
     allocator:runtime.Allocator,
     view:Scene_View,      // of a scene or prefab, read once with view_types
     view_types:^Types,
-    decoder:^Decoder,     // lent by whoever reads, else made by asset_decoder and owned
+    decoder:^Decoder,     // lent by whoever reads; nil: each read decodes on the stack (asset_decoder)
     lacking:[2]string,    // the table and the field of a row a whole read refused: the file does not store that field
     object:^Asset_Object, // of an asset of the store (asset_open_object): blob.data is its header and directory
-    decoder_owned:bool,
 }
 
 // Opens an asset held in memory. data is borrowed, and so is decoder, which
@@ -194,25 +201,23 @@ asset_close :: proc(a:^Asset) {
     if a.schema.allocator.procedure!=nil {serial.schema_destroy(&a.schema)}
     mem.free_bytes(a.file,a.allocator)
     object_detach(a)
-    if a.decoder_owned {
-        decoder_destroy(a.decoder)
-        free(a.decoder,a.allocator)
-    }
     a^={}
 }
 
-// The decoder of the asset: the one it was lent, or its own, made the first
-// time it is needed.
-asset_decoder :: proc(a:^Asset) -> (decoder:^Decoder,error:Error) {
-    if a.decoder!=nil {return a.decoder,.None}
-    allocation:mem.Allocator_Error
-    if decoder,allocation=new(Decoder,a.allocator);allocation!=nil {return nil,.Out_Of_Memory}
-    if error=decoder_init(decoder,a.allocator);error!=.None {
-        free(decoder,a.allocator)
-        return nil,error
-    }
-    a.decoder,a.decoder_owned=decoder,true
-    return decoder,.None
+// Room for a decoder on the stack of a read, left uninitialized. Its scratch is over 150 KiB, so
+// a proc that holds one is #force_no_inline: inlined, each call would add it to its caller.
+@(private)
+Decoder_Local :: struct {
+    decoder:Decoder,
+    work:data.Decode_Work,
+}
+
+// The decoder of a read: the one the asset was lent, else one in local.
+@(private)
+asset_decoder :: proc(a:^Asset,local:^Decoder_Local) -> ^Decoder {
+    if a.decoder!=nil {return a.decoder}
+    local.decoder={stream={mdc=&local.work,allocator=a.allocator}}
+    return &local.decoder
 }
 
 // Allocates a buffer that is released when the asset closes.
@@ -225,6 +230,12 @@ asset_alloc :: proc(a:^Asset,size:int,alignment:int) -> (block:[]u8,error:Error)
     return bytes,.None
 }
 
+@(private="file")
+asset_chunk_decode :: #force_no_inline proc(a:^Asset,entry:Chunk_Entry,stored,dst:[]u8) -> Error {
+    local:Decoder_Local=---
+    return chunk_decode(entry,stored,dst,asset_decoder(a,&local))
+}
+
 // The content of a chunk: in place when it is stored as it is and aligned in
 // memory, else in memory of the asset.
 @(private)
@@ -233,9 +244,7 @@ asset_chunk :: proc(a:^Asset,index:int,alignment:int) -> (data:[]u8,error:Error)
     stored:=asset_stored(a,index) or_return
     if entry.compression==.None && (len(stored)==0 || uintptr(raw_data(stored))&uintptr(alignment-1)==0) {return stored,.None}
     data=asset_alloc(a,int(entry.uncompressed_size),alignment) or_return
-    decoder:^Decoder
-    if entry.compression!=.None {decoder=asset_decoder(a) or_return}
-    chunk_decode(entry,stored,data,decoder) or_return
+    asset_chunk_decode(a,entry,stored,data) or_return
     return data,.None
 }
 
@@ -243,9 +252,7 @@ asset_chunk :: proc(a:^Asset,index:int,alignment:int) -> (data:[]u8,error:Error)
 asset_chunk_read :: proc(a:^Asset,index:int,dst:[]u8) -> Error {
     entry:=blob_chunk(&a.blob,index)
     stored:=asset_stored(a,index) or_return
-    decoder:^Decoder
-    if entry.compression!=.None {decoder=asset_decoder(a) or_return}
-    return chunk_decode(entry,stored,dst,decoder)
+    return asset_chunk_decode(a,entry,stored,dst)
 }
 
 // Opens the front of an asset file: everything up to the chunks a caller
@@ -352,6 +359,7 @@ asset_parse :: proc(a:^Asset,data:[]u8,limit:u64,front:=false,object:=false,
     tables,tables_error:=make([]Asset_Table,table_count,a.allocator)
     if tables_error!=nil {return .Out_Of_Memory}
     a.tables=tables
+    metadata_chunk,metadata_end,metadata_size:=-1,0,0
     for &table in a.tables {
         name:=name_read(&r,names) or_else ""
         flags:=serial.read_u8(&r)
@@ -380,11 +388,26 @@ asset_parse :: proc(a:^Asset,data:[]u8,limit:u64,front:=false,object:=false,
             column.flags=transmute(serial.Field_Flags)field_flags
             column.ref,column.chunk=int(ref)-1,int(chunk)
             if column.ref>=0 && (stored.kind!=.Uint || stored.size>8) {return .Corrupt}
-            if blob_chunk(blob,column.chunk).uncompressed_size!=u64(table.rows)*u64(stored.size) {return .Corrupt}
+            entry:=blob_chunk(blob,column.chunk)
+            bytes:=u64(table.rows)*u64(stored.size)
+            column.alignment_log2=entry.alignment_log2
+            if entry.tag==TAG_META {
+                if .Bulk in table.flags || .Import in table.flags || bytes>=META_COLUMN_BYTES ||
+                   entry.compression!=.Stream || entry.uncompressed_size>PACK_PIECE ||
+                   metadata_chunk>=0 && metadata_chunk!=column.chunk {return .Corrupt}
+                metadata_chunk,metadata_size=column.chunk,int(entry.uncompressed_size)
+                log:=serial.read_u8(&r)
+                if r.failed || log>entry.alignment_log2 || int(1)<<log>META_ALIGNMENT ||
+                   int(1)<<log<int(stored.align) {return .Corrupt}
+                offset:=mem.align_forward_int(metadata_end,1<<log)
+                metadata_end=offset+int(bytes)
+                if metadata_end>metadata_size {return .Corrupt}
+                column.alignment_log2,column.metadata_offset=log,u32(offset+1)
+            } else if entry.uncompressed_size!=bytes {return .Corrupt}
         }
         if !rows_backed(table.rows,table.columns) {return .Corrupt}
     }
-    if serial.reader_remaining(&r)!=0 {return .Corrupt}
+    if metadata_end!=metadata_size || serial.reader_remaining(&r)!=0 {return .Corrupt}
     for table,at in a.tables {
         for previous in a.tables[:at] {
             if previous.name_hash==table.name_hash && previous.name==table.name {return .Corrupt}
@@ -418,11 +441,26 @@ table_column :: proc(table:^Asset_Table,name:string) -> (column:int,found:bool) 
 asset_column_data :: proc(a:^Asset,table:^Asset_Table,column:int) -> (data:[]u8,error:Error) {
     target:=&table.columns[column]
     if !target.ready {
-        alignment:=max(int(a.schema.types[target.type].align),1<<blob_chunk(&a.blob,target.chunk).alignment_log2)
-        target.data=asset_chunk(a,target.chunk,alignment) or_return
+        if target.metadata_offset!=0 {
+            if a.metadata==nil {a.metadata=asset_chunk(a,target.chunk,META_ALIGNMENT) or_return}
+            target.data=a.metadata[target.metadata_offset-1:][:table.rows*target.size]
+        } else {
+            alignment:=max(int(a.schema.types[target.type].align),1<<target.alignment_log2)
+            target.data=asset_chunk(a,target.chunk,alignment) or_return
+        }
         target.ready=true
     }
     return target.data,.None
+}
+
+// Read independent chunks directly into the document and decode shared records only once.
+@(private)
+column_copy :: proc(a:^Asset,table:^Asset_Table,column:int,dst:[]u8) -> Error {
+    source:=&table.columns[column]
+    if source.metadata_offset==0 {return asset_chunk_read(a,source.chunk,dst)}
+    bytes:=asset_column_data(a,table,column) or_return
+    copy(dst,bytes)
+    return .None
 }
 
 // Whether the rows of a column have the layout of a type of another schema.

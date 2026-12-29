@@ -1,178 +1,193 @@
 package asset
 
 import "base:intrinsics"
-import "core:math/bits"
 import "core:mem"
 
-TEXTURE_FIELD_MODES :: 15
-TEXTURE_FIELD_PLANES :: 5
-TEXTURE_FIELD_SPANS :: 32
+// A BPTC level holds a population for each bucket, packed raster-order tags,
+// then the planes of each bucket in tag order. The four common BC7 buckets
+// need two tag bits. All other mixtures fit in a nibble.
+TEXTURE_FIELD_MODES :: len(BC6H_MODES)+1 // including the reserved prefix bucket
+TEXTURE_FIELD_PLANES :: 4
+TEXTURE_FIELD_SPANS :: 32 // upper bound on endpoint spans of two-subset BC6H
+
+// The uploader uses the bucket count to distinguish BC6H from BC7.
+#assert(BC7_BUCKETS<TEXTURE_FIELD_MODES && TEXTURE_FIELD_MODES<=16)
 
 Texture_Field_Counts :: [TEXTURE_FIELD_MODES]u32
 
 Texture_Field_Mode :: struct {
-    prefix:u32,
-    bit_planes:u32, // endpoint planes stored one bit at a time across blocks
-    widths:[TEXTURE_FIELD_PLANES]u32, // bytes per entry
-    spans:[TEXTURE_FIELD_SPANS]u32,   // wire bit, plane, plane bit, bit count (one byte each)
+    widths:[TEXTURE_FIELD_PLANES]u32, // bytes per block in each plane
+    prefix,precision:u32, // endpoint reconstruction for the BC6H shader
 }
 
 Texture_Field_Layout :: struct {
-    modes:int, // including the raw bucket; zero for BC1 and BC5
+    format:Texture_Format,
+    modes:int, // zero for BC1 and BC5
     mode:[TEXTURE_FIELD_MODES]Texture_Field_Mode,
 }
 
-@(private)
-field_span :: proc "contextless" (m:^Texture_Field_Mode, at:^int, plane,source,target,width:int) {
-    for offset:=0;offset<width;offset+=32 {
-        m.spans[at^]=u32(source+offset)|u32(plane)<<8|u32(target+offset)<<16|
-            u32(min(width-offset,32))<<24
-        at^+=1
-    }
-    m.widths[plane]=max(m.widths[plane],u32((target+width+7)/8))
-}
-
 texture_field_layout :: proc "contextless" (format:Texture_Format) -> (l:Texture_Field_Layout) {
+    l.format=format
     #partial switch format {
     case .BC1,.BC5:
-        offsets,widths:=BC1_FIELD_AT,BC1_FIELD_SIZE
-        if format==.BC5 {offsets,widths=BC5_FIELD_AT,BC5_FIELD_SIZE}
-        at:=0
-        for width,i in widths {
-            if width>0 {field_span(&l.mode[0],&at,i,offsets[i]*8,0,width*8)}
-        }
+        widths:=BC1_FIELD_SIZE if format==.BC1 else BC5_FIELD_SIZE
+        for w,i in widths {l.mode[0].widths[i]=u32(w)}
     case .BC7:
-        l.modes=len(BC7_MODES)+1
-        for s,i in BC7_MODES {
-            m:=&l.mode[i]
-            m.prefix=1<<uint(i)
-            endpoints:=int(s.ns)*2
-            widths:=[TEXTURE_FIELD_PLANES]int{int(s.pb),int(s.rb+s.isb),
-                endpoints*int(3*s.cb+s.ab),endpoints*int(s.epb)+int(s.ns*s.spb),0}
-            wire,at:=i+1,0
-            for &width,plane in widths {
-                if plane==len(widths)-1 {width=128-wire}
-                if width>0 {field_span(m,&at,plane,wire,0,width)}
-                wire+=width
-            }
-        }
+        l.modes=BC7_BUCKETS
+        l.mode[BC7_SOLID].widths={3,1,0,0}
+        l.mode[BC7_SEPARATE].widths={6,2,4,4}
+        l.mode[BC7_LINE].widths={6,2,8,0}
+        l.mode[BC7_SPLIT].widths={12,1,6,0}
+        l.mode[BC7_FLAT].widths={3,2,0,4}
+        for m in BC7_NATIVE..<BC7_BUCKETS {l.mode[m].widths={8,8,0,0}}
     case .BC6H:
         l.modes=len(BC6H_MODES)+1
-        layouts:=BC6H_ENDPOINT_SPANS
-        for s,i in BC6H_MODES {
-            m:=&l.mode[i]
-            m.prefix=texture_bc6h_mode_prefix(i)
-            m.bit_planes=1<<1|1<<2
-            at:=0
-            deltas,delta_at:=[3]int{},[3]int{}
-            for &width,c in deltas {
-                width=int(s.epb)
-                if s.db>0 {width=int(s.db)+int(c==int(s.bc))}
-                if c>0 {delta_at[c]=delta_at[c-1]+deltas[c-1]*(int(s.ns)*2-1)}
-            }
-            for span in layouts[i] {
-                c,e,b,w,n:=int(span[0]),int(span[1]),int(span[2]),int(span[3]),int(span[4])
-                if e==0 {field_span(m,&at,1,w,c*int(s.epb)+b,n)}
-                else {field_span(m,&at,2,w,delta_at[c]+(e-1)*deltas[c]+b,n)}
-            }
-            index:=bc6h_index_start(s)
-            if s.pb>0 {field_span(m,&at,0,index-int(s.pb),0,int(s.pb))}
-            field_span(m,&at,3,index,0,128-index)
+        for s,m in BC6H_MODES {
+            l.mode[m].prefix=texture_bc6h_mode_prefix(m)
+            l.mode[m].precision=u32(s.epb)
+            if s.ns==1 {l.mode[m].widths={3,3,3,8}}
+            else {l.mode[m].widths={4,4,4,8}}
         }
-    }
-    if l.modes>0 {
-        at:=0
-        field_span(&l.mode[l.modes-1],&at,0,0,0,128)
+        l.mode[len(BC6H_MODES)].widths={8,8,0,0}
     }
     return
 }
 
+// Cumulative counts at row boundaries let the uploader take any range of
+// complete rows without decoding the rows before it.
+Texture_Field_Index :: struct {
+    counts:Texture_Field_Counts,
+    offsets:[TEXTURE_FIELD_MODES][TEXTURE_FIELD_PLANES]int,
+    tags:[]u8,
+    count:int,
+    bits:uint,
+    green:bool, // subtract green from red and blue in BC7
+}
+
+texture_field_tag :: #force_inline proc "contextless" (index:^Texture_Field_Index,i:int) -> int {
+    if index==nil || i<0 || i>=index.count || (index.bits!=2 && index.bits!=4) {return -1}
+    if i>int(max(i32)) || uint(i)*index.bits>>3>=uint(len(index.tags)) {return -1}
+    return field_tag(index,i)
+}
+
+@(private="file")
+field_tag :: #force_inline proc "contextless" (index:^Texture_Field_Index,i:int) -> int {
+    bit:=uint(i)*index.bits
+    return int((index.tags[bit>>3]>>(bit&7))&((1<<index.bits)-1))
+}
+
 @(private)
-fields_mode :: proc "contextless" (format:Texture_Format,first:u8) -> int {
-    if format==.BC7 {return int(bits.trailing_zeros(first))}
-    return min(texture_bc6h_mode(first),len(BC6H_MODES))
+fields_mode :: #force_inline proc "contextless" (format:Texture_Format,block:[^]u8) -> int {
+    if format==.BC7 {return bc7_bucket(block)}
+    return min(texture_bc6h_mode(block[0]),len(BC6H_MODES))
 }
 
 @(private)
 fields_count :: proc "contextless" (format:Texture_Format,
     blocks:[]u8) -> (counts:Texture_Field_Counts) {
-    for i in 0..<len(blocks)/16 {counts[fields_mode(format,blocks[i*16])]+=1}
+    for i in 0..<len(blocks)/16 {counts[fields_mode(format,raw_data(blocks)[i*16:])]+=1}
     return
 }
 
 @(private)
-fields_payload_size :: proc "contextless" (l:^Texture_Field_Layout,counts:Texture_Field_Counts,
+field_offsets :: proc "contextless" (l:^Texture_Field_Layout,index:^Texture_Field_Index,
     n:int) -> int {
-    size:=(1+l.modes)*4+n
+    index.count=n
+    index.bits=2
+    for m in 4..<l.modes {
+        if index.counts[m]!=0 {index.bits=4;break}
+    }
+    at:=(1+l.modes)*4+(n*int(index.bits)+7)/8
     for m in 0..<l.modes {
-        for p in 0..<TEXTURE_FIELD_PLANES {
-            size+=texture_field_plane_bytes(&l.mode[m],p,int(counts[m]))
+        for w,p in l.mode[m].widths {
+            index.offsets[m][p]=at
+            at+=int(w)*int(index.counts[m])
         }
     }
-    return size
+    return at
 }
-
-texture_field_bit_plane :: proc "contextless" (mode:^Texture_Field_Mode,plane:int) -> bool {
-    return (mode.bit_planes>>uint(plane))&1!=0
-}
-
-texture_field_group_count :: proc "contextless" (blocks:int) -> int {return (blocks+7)/8}
 
 @(private)
-texture_field_plane_bytes :: proc "contextless" (mode:^Texture_Field_Mode,
-    plane,count:int) -> int {
-    width:=int(mode.widths[plane])
-    if texture_field_bit_plane(mode,plane) {return width*8*texture_field_group_count(count)}
-    return width*count
-}
-
-// Bounds on a level's stored size, before reading its header and mode histogram.
-@(private)
-texture_fields_bounds :: proc "contextless" (format:Texture_Format) -> (header,low,high,pad:int) {
+texture_fields_bounds :: proc "contextless" (format:Texture_Format) -> (header,low,high:int) {
     if format!=.BC6H && format!=.BC7 {
-        return 0,texture_block_bytes(format),texture_block_bytes(format),0
+        return 0,texture_block_bytes(format),texture_block_bytes(format)
     }
     l:=texture_field_layout(format)
     low=max(int)
-    for &m in l.mode[:l.modes] {
-        stride:=1 // mode byte
-        for w,p in m.widths {
-            stride+=int(w)
-            if texture_field_bit_plane(&m,p) {pad+=int(w)*7}
-        }
+    for m in l.mode[:l.modes] {
+        stride:=0
+        for w in m.widths {stride+=int(w)}
         low,high=min(low,stride),max(high,stride)
     }
-    return (1+l.modes)*4,low,high,pad
+    return (1+l.modes)*4,low,high
 }
 
 texture_fields_size :: proc "contextless" (format:Texture_Format,blocks:[]u8) -> int {
     if format!=.BC6H && format!=.BC7 {return len(blocks)}
+    if len(blocks)%16!=0 || len(blocks)/16>int(max(i32)) {return 0}
     l:=texture_field_layout(format)
-    return fields_payload_size(&l,fields_count(format,blocks),len(blocks)/16)
+    index:=Texture_Field_Index{counts=fields_count(format,blocks)}
+    return field_offsets(&l,&index,len(blocks)/16)
 }
 
-// Offsets and counts of each plane in a mode mip. Rows optionally receive mode counts
-// before each row, plus a sentinel for the end, for bounded uploads of a mip's rows.
-Texture_Field_Index :: struct {
-    counts:Texture_Field_Counts,
-    offsets:[TEXTURE_FIELD_MODES][TEXTURE_FIELD_PLANES]int,
-    modes:[]u8,
+@(private)
+field_load :: #force_inline proc "contextless" (p:[^]u8,$T:typeid) -> T {
+    return intrinsics.unaligned_load((^T)(p))
+}
+
+@(private)
+field_store :: #force_inline proc "contextless" (p:[^]u8,x:$T) {
+    intrinsics.unaligned_store((^T)(p),x)
+}
+
+@(private)
+field_read3 :: #force_inline proc "contextless" (p:[^]u8) -> u64 {
+    return u64(field_load(p,u16le))|u64(p[2])<<16
+}
+
+@(private)
+field_read6 :: #force_inline proc "contextless" (p:[^]u8) -> u64 {
+    return u64(field_load(p,u32le))|u64(field_load(p[4:],u16le))<<32
+}
+
+@(private)
+field_write6 :: #force_inline proc "contextless" (p:[^]u8,x:u64) {
+    field_store(p,u32le(x))
+    field_store(p[4:],u16le(x>>32))
+}
+
+@(private)
+Field_Planes :: [TEXTURE_FIELD_PLANES][^]u8
+
+@(private)
+field_planes :: #force_inline proc "contextless" (index:^Texture_Field_Index,
+    planes:[]u8,m:int) -> (p:Field_Planes) {
+    #unroll for j in 0..<TEXTURE_FIELD_PLANES {p[j]=raw_data(planes)[index.offsets[m][j]:]}
+    return
 }
 
 texture_fields_index :: proc "contextless" (l:^Texture_Field_Layout,planes:[]u8,n:int,
     rows:[]Texture_Field_Counts=nil) -> (index:Texture_Field_Index,ok:bool) {
-    if l==nil || l.modes<=0 || l.modes>TEXTURE_FIELD_MODES || n<0 || n>len(planes) {return}
+    if l==nil || (l.format!=.BC6H && l.format!=.BC7) || n<0 || n>len(planes)/4 {return}
+    layout:=texture_field_layout(l.format)
+    if l^!=layout {return}
     header:=(1+l.modes)*4
-    if header>len(planes)-n || int(fields_u32(planes))!=n {return}
+    data:=raw_data(planes)
+    if header>len(planes) {return}
+    word:=u32(field_load(data,u32le))
+    index.green=word>>31!=0
+    if int(word&0x7fff_ffff)!=n || index.green && l.format!=.BC7 {return}
     count:=0
     for m in 0..<l.modes {
-        k:=fields_u32(planes[4*(m+1):])
+        k:=u32(field_load(data[4*(m+1):],u32le))
         if int(k)>n-count {return}
         index.counts[m]=k
         count+=int(k)
     }
-    if count!=n || fields_payload_size(l,index.counts,n)!=len(planes) {return}
-    index.modes=planes[header:][:n]
+    if count!=n || field_offsets(l,&index,n)!=len(planes) {return}
+    index.tags=planes[header:index.offsets[0][0]]
+    tail:=uint(n)*index.bits&7
+    if tail>0 && index.tags[len(index.tags)-1]>>tail!=0 {return}
     found:Texture_Field_Counts
     row_size:=n
     if len(rows)>0 {
@@ -181,61 +196,28 @@ texture_fields_index :: proc "contextless" (l:^Texture_Field_Layout,planes:[]u8,
     }
     for start:=0;start<n;start+=row_size {
         if len(rows)>0 {rows[start/row_size]=found}
-        for m in index.modes[start:][:row_size] {
-            if int(m)>=l.modes {return}
+        for i in start..<start+row_size {
+            m:=field_tag(&index,i)
+            if m>=l.modes {return}
             found[m]+=1
         }
     }
     if found!=index.counts {return}
+    for m in 0..<l.modes {
+        k:=int(found[m])
+        if k==0 {continue}
+        p:=field_planes(&index,planes,m)
+        if l.format==.BC7 {
+            if !bc7_planes_valid(p,m,k) {return}
+        } else if !bc6h_planes_valid(p,m,k) {return}
+    }
     if len(rows)>0 {rows[len(rows)-1]=found}
-    index.offsets=field_offsets(l,index.counts,header+n)
     return index,true
 }
 
 @(private)
-fields_u32 :: proc "contextless" (b:[]u8) -> u32 {
-    return u32(intrinsics.unaligned_load((^u32le)(raw_data(b))))
-}
-
-@(private)
-field_offsets :: proc "contextless" (l:^Texture_Field_Layout,counts:Texture_Field_Counts,
-    start:int) -> (offsets:[TEXTURE_FIELD_MODES][TEXTURE_FIELD_PLANES]int) {
-    at:=start
-    for m in 0..<max(l.modes,1) {
-        for p in 0..<TEXTURE_FIELD_PLANES {
-            offsets[m][p]=at
-            at+=texture_field_plane_bytes(&l.mode[m],p,int(counts[m]))
-        }
-    }
-    return
-}
-
-@(private)
-field_value_move :: proc "contextless" (value:^u128,planes:[]u8,mode:^Texture_Field_Mode,
-    plane,offset,rank,total:int,join:bool) {
-    width:=int(mode.widths[plane])
-    if !texture_field_bit_plane(mode,plane) {
-        position:=offset+rank*width
-        if join {mem.copy(value,raw_data(planes[position:]),width)}
-        else {mem.copy(raw_data(planes[position:]),value,width)}
-        return
-    }
-    groups:=texture_field_group_count(total)
-    at:=offset+rank/8
-    lane:=uint(rank%8)
-    for bit in 0..<width*8 {
-        if join {
-            value^|=u128(planes[at]>>lane&1)<<uint(bit)
-        } else {
-            planes[at]|=u8(value^>>uint(bit)&1)<<lane
-        }
-        at+=groups
-    }
-}
-
-@(private)
 fields_modes_move :: proc "contextless" (format:Texture_Format,blocks,planes:[]u8,join:bool) -> bool {
-    if len(blocks)%16!=0 {return false}
+    if len(blocks)%16!=0 || len(blocks)/16>int(max(i32)) {return false}
     n:=len(blocks)/16
     l:=texture_field_layout(format)
     index:Texture_Field_Index
@@ -244,62 +226,30 @@ fields_modes_move :: proc "contextless" (format:Texture_Format,blocks,planes:[]u
         if index,ok=texture_fields_index(&l,planes,n);!ok {return false}
     } else {
         index.counts=fields_count(format,blocks)
-        if len(planes)!=fields_payload_size(&l,index.counts,n) {return false}
-        header:=(1+l.modes)*4
-        intrinsics.unaligned_store((^u32le)(raw_data(planes)),u32le(n))
-        for m in 0..<l.modes {
-            at:=4*(m+1)
-            intrinsics.unaligned_store((^u32le)(raw_data(planes[at:])),u32le(index.counts[m]))
-        }
-        index.modes=planes[header:][:n]
-        index.offsets=field_offsets(&l,index.counts,header+n)
-        for m in 0..<l.modes {
-            mode:=&l.mode[m]
-            for p in 0..<TEXTURE_FIELD_PLANES {
-                if !texture_field_bit_plane(mode,p) {continue}
-                at:=index.offsets[m][p]
-                size:=texture_field_plane_bytes(mode,p,int(index.counts[m]))
-                mem.zero_slice(planes[at:][:size])
-            }
-        }
+        if field_offsets(&l,&index,n)!=len(planes) {return false}
+        data:=raw_data(planes)
+        index.green=format==.BC7 && bc7_use_green(blocks)
+        field_store(data,u32le(n)|u32le(index.green)<<31)
+        for m in 0..<l.modes {field_store(data[(m+1)*4:],u32le(index.counts[m]))}
+        index.tags=planes[(1+l.modes)*4:index.offsets[0][0]]
+        mem.zero_slice(index.tags)
     }
+    p:[TEXTURE_FIELD_MODES]Field_Planes
+    for m in 0..<l.modes {p[m]=field_planes(&index,planes,m)}
     rank:Texture_Field_Counts
     for i in 0..<n {
-        m:=int(index.modes[i])
-        block:=blocks[i*16:][:16]
-        if !join {
-            m=fields_mode(format,block[0])
-            index.modes[i]=u8(m)
-        }
-        mode:=&l.mode[m]
-        values:[TEXTURE_FIELD_PLANES]u128
-        wire:=u128(mode.prefix)
-        if !join {
-            wire=u128(intrinsics.unaligned_load((^u128le)(raw_data(block))))
-        }
-        if join {
-            for width,p in mode.widths {
-                if width==0 {continue}
-                field_value_move(&values[p],planes,mode,p,index.offsets[m][p],
-                    int(rank[m]),int(index.counts[m]),true)
-            }
-        }
-        for span in mode.spans {
-            if span==0 {break}
-            source,plane,target,width:=u8(span),u8(span>>8),u8(span>>16),span>>24
-            mask:=(u128(1)<<width)-1
-            if join {wire|=((values[plane]>>target)&mask)<<source}
-            else {values[plane]|=((wire>>source)&mask)<<target}
-        }
-        if join {intrinsics.unaligned_store((^u128le)(raw_data(block)),u128le(wire))}
+        b:=raw_data(blocks)[i*16:]
+        m:int
+        if join {m=field_tag(&index,i)}
         else {
-            for width,p in mode.widths {
-                if width==0 {continue}
-                field_value_move(&values[p],planes,mode,p,index.offsets[m][p],
-                    int(rank[m]),int(index.counts[m]),false)
-            }
+            m=fields_mode(format,b)
+            bit:=uint(i)*index.bits
+            index.tags[bit>>3]|=u8(m)<<(bit&7)
         }
+        k:=int(rank[m])
         rank[m]+=1
+        if format==.BC7 {bc7_planes_move(b,p[m],m,k,join,index.green)}
+        else {bc6h_planes_move(b,p[m],m,k,join)}
     }
     return true
 }

@@ -4,17 +4,23 @@ package data
 import "base:intrinsics"
 
 HUF_LOOKUP :: 11
+Huf_Table :: [1<<HUF_LOOKUP]u16
 
-huf_decompress :: proc "contextless" (w:^Decode_Work,src,dst:[]u8) -> bool {
-    if src[0]==0 {return len(dst)>=64 && huf_read_table(w,src[1:],dst,8)}
-    return huf_read_table(w,src,dst,4)
+huf_decompress :: proc "contextless" (table:^Huf_Table,src,dst:[]u8,prior:[]u8=nil) -> bool {
+    if prior!=nil {
+        if len(dst)>=HUF_EIGHT {return huf_read_table(table,src,dst,8,prior)}
+        return huf_read_table(table,src,dst,4,prior)
+    }
+    if src[0]==0 {return len(dst)>=64 && huf_read_table(table,src[1:],dst,8)}
+    return huf_read_table(table,src,dst,4)
 }
 
 @(private="file")
-huf_read_table :: proc "contextless" (w:^Decode_Work,src,dst:[]u8,$N:int) -> bool {
+huf_read_table :: proc "contextless" (table:^Huf_Table,src,dst:[]u8,$N:int,prior:[]u8=nil) -> bool {
     weights:[256]u8
     ranks:[HUF_TABLELOG_MAX+1]u32
-    head,n,log:=huf_read_stats(src,&weights,&ranks)
+    head,n,log:=huf_read_stats(prior if prior!=nil else src,&weights,&ranks)
+    if prior!=nil && head!=0 {head=2}
     if head==0 || log>HUF_LOOKUP || head+3*N-2>len(src) {return false}
 
     width:=u32(9 if log<=9 else HUF_LOOKUP)
@@ -31,7 +37,7 @@ huf_read_table :: proc "contextless" (w:^Decode_Work,src,dst:[]u8,$N:int) -> boo
         code:=u16(symbol)<<8|u16(log+1-u32(weight))
         start:=ranks[weight]
         end:=start+(1<<uint(u32(weight)-1+scale))
-        for &value in w.table[start:end] {value=code}
+        for &value in table[start:end] {value=code}
         ranks[weight]=end
     }
 
@@ -47,14 +53,14 @@ huf_read_table :: proc "contextless" (w:^Decode_Work,src,dst:[]u8,$N:int) -> boo
         if last==0 {return false}
         bits[j]=(at-1)*8+high_bit(int(last))
     }
-    if log<=9 {return huf_unpack(&w.table,src,dst,low,bits,9)}
-    return huf_unpack(&w.table,src,dst,low,bits,HUF_LOOKUP)
+    if log<=9 {return huf_unpack(table,src,dst,low,bits,9)}
+    return huf_unpack(table,src,dst,low,bits,HUF_LOOKUP)
 }
 
 // All lanes read backwards, from their end markers to their exact first bits.
 // The weights and jump table occupy at least seven bytes before lane zero.
 @(private="file")
-huf_unpack :: proc "contextless" (table:^[1<<HUF_LOOKUP]u16,src,dst:[]u8,
+huf_unpack :: #force_no_inline proc "contextless" (table:^Huf_Table,src,dst:[]u8,
     low,end:[$N]int,$WIDTH:int) -> bool #no_bounds_check {
     bits:=end
     stride:=(len(dst)+N-1)/N

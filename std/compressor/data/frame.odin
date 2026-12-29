@@ -6,15 +6,20 @@ import "base:intrinsics"
 @(private) MAX_BYTES :: int(max(i32))
 @(private) WINDOW_BITS :: 22
 @(private) WINDOW :: (1<<WINDOW_BITS)-1
+@(private) FAR_BITS :: 26
+@(private) FAR_WINDOW :: (1<<FAR_BITS)-1
+@(private) WIDE :: u8(128)
 @(private) MIN_MATCH :: 3
 
+// The container supplies the format and decoded size. Each block except
+// the last prefixes its control byte and payload with their combined u24 size.
 @(private)
 Block_Mode :: enum u8 {Raw,Entropy,Delta}
-// Transformed blocks start fresh. Only entropy blocks have length extensions.
-// WORD_ROWS marks variable-width word records.
+// Local filters start fresh. Adjacent blocks with the same run transform
+// share history until the next run boundary or a partial final block.
 @(private) FILTERED :: u8(4)
 @(private) PACKED_LENGTHS :: u8(8)
-@(private) DELTA_16 :: u8(16)
+@(private) FIXED_PITCH :: u8(16)
 @(private) WORD_ROWS :: u8(32)
 
 // src in the format of the profile into dst, of at least bound bytes. Deterministic.
@@ -34,8 +39,8 @@ encode :: proc(e:^Encoder,profile:Profile,src,dst:[]u8) -> (size:int,error:Error
     small:=profile==.Fast && len(src)<=16384
     if e.mdc!=nil && len(src)>=MIN_MATCH {
         if error:=encode_memory(e.mdc,len(src),profile,e.allocator);error!=.None {return 0,error}
-        if small {
-            n:=try_filter(e.mdc,profile,src,dst[:len(src)+1],true)
+        if profile!=.Balanced && len(src)<=BLOCK_BYTES {
+            n:=try_filter(e.mdc,profile,src,dst[:len(src)+1],len(src))
             if n>0 {return n,.None}
         }
         index_begin(e.mdc,len(src),profile)
@@ -45,7 +50,11 @@ encode :: proc(e:^Encoder,profile:Profile,src,dst:[]u8) -> (size:int,error:Error
         header:=size
         if last<len(src) {size+=3}
         out:=dst[size:][:last-first+1]
-        n:=encode_block(e.mdc,profile,src[:last],first,out)
+        n:=0
+        if profile==.Fast && len(src)>BLOCK_BYTES {
+            n=try_filter(e.mdc,profile,src[first:last],out,len(src))
+        }
+        if n==0 {n=encode_block(e.mdc,profile,src[:last],first,out)}
         if n==0 {
             out[0]=u8(Block_Mode.Raw)
             n=1+copy(out[1:],src[first:last])
@@ -53,8 +62,14 @@ encode :: proc(e:^Encoder,profile:Profile,src,dst:[]u8) -> (size:int,error:Error
         if last<len(src) {write_size(dst[header:],n)}
         size+=n
     }
-    if small {return size,.None}
-    return filter_blocks(e.mdc,profile,src,dst[:size]),.None
+    if !small {size=filter_blocks(e.mdc,profile,src,dst[:size])}
+    if len(src)<2048 {return size,.None}
+    filtered,err:=filter_runs(e,profile,src,dst[:size])
+    if err!=.None {return 0,err}
+    if profile==.Ultra && len(src)>BLOCK_BYTES {
+        filtered=join_tables(e.mdc,len(src),dst[:filtered])
+    }
+    return filtered,.None
 }
 
 @(private)
@@ -67,8 +82,8 @@ write_size :: #force_inline proc "contextless" (dst:[]u8,n:int) {
     dst[0],dst[1],dst[2]=u8(n),u8(n>>8),u8(n>>16)
 }
 
-// Filter trials reuse the match index after the unfiltered frame has finished using
-// its history. Each replacement shrinks in place and restores the original history on read.
+// The second pass can reuse the match index. Each replacement shrinks in place
+// and restores the original history on read. Keep any early Fast selections.
 @(private="file")
 filter_blocks :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8) -> int {
     at,out:=0,0
@@ -80,7 +95,8 @@ filter_blocks :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8
             at+=3
         }
         block:=dst[at:][:n]
-        size:=try_filter(w,profile,src[first:last],block)
+        size:=0
+        if block[0]&FILTERED==0 {size=try_filter(w,profile,src[first:last],block)}
         if size==0 {size=n}
         if last<len(src) {
             write_size(dst[out:],size)
@@ -94,11 +110,13 @@ filter_blocks :: proc "contextless" (w:^Encode_Work,profile:Profile,src,dst:[]u8
 }
 
 @(private)
-decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
+decode_mdc4 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
     if len(src)>bound(len(dst)) {return .Corrupt}
     if len(dst)==0 {return .None}
     if len(src)==0 || buffers_overlap(src,dst) {return .Corrupt}
     at:=0
+    run,kind:=0,u8(0)
+    history:[Stream][]u8
     for first:=0;first<len(dst);first+=BLOCK_BYTES {
         last:=min(first+BLOCK_BYTES,len(dst))
         n:=len(src)-at
@@ -111,17 +129,25 @@ decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
         wire:=src[at:][:n]
         block:=dst[:last]
         start:=first
-        filtered:=wire[0]&FILTERED!=0
-        packed:=wire[0]&PACKED_LENGTHS!=0
-        words:=wire[0]&WORD_ROWS!=0
-        fixed:=wire[0]&DELTA_16!=0
-        mode:=Block_Mode(wire[0]&~(FILTERED|PACKED_LENGTHS|DELTA_16|WORD_ROWS))
-        if words {
-            if n<2 {return .Corrupt}
-            if filtered || (mode!=.Delta && mode!=.Entropy) || (last-first)%4!=0 {return .Corrupt}
-            block=dst[first:last]
-            start=0
+        next:=wire[0]&RUN_MASK
+        if next==FILTERED {next=0}
+        if next==WORD_ROWS|FILTERED || next==ARM_BRANCH|FILTERED {return .Corrupt}
+        if (next==BYTE_ROWS || next==WORD_ROWS) && (last-first)%4!=0 {return .Corrupt}
+        if kind!=next || first-run==RUN_LIMIT || last-first!=BLOCK_BYTES {
+            if kind!=0 {undo_run(dst[run:first],kind,d.mdc)}
+            run,kind=first,next
         }
+        if kind!=0 {
+            block=dst[run:last]
+            start=first-run
+        }
+        filtered:=kind==0 && wire[0]&FILTERED!=0
+        wide:=wire[0]&WIDE!=0
+        packed:=wire[0]&PACKED_LENGTHS!=0
+        fixed:=wire[0]&FIXED_PITCH!=0
+        mode:=Block_Mode(wire[0]&3)
+        if wide && (mode==.Raw || filtered || len(block)<=WINDOW+1) {return .Corrupt}
+        if kind!=0 && mode==.Raw {return .Corrupt}
         if fixed && mode!=.Delta {return .Corrupt}
         if packed && mode!=.Entropy && mode!=.Delta {return .Corrupt}
         body:=wire[1:]
@@ -131,6 +157,7 @@ decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
             if d==nil || d.mdc==nil {return .Out_Of_Memory}
             f={int(wire[1]),int(wire[2]&127),wire[2]&128!=0}
             planes_ok:=f.planes==1 || f.planes==2 || f.planes==3 || f.planes==4 || f.planes==16
+            if f.planes==FIELD_DELTAS {planes_ok=f.stride!=0 && f.stride%4==0 && !f.second}
             if f.stride>128 || !planes_ok ||
                (f.stride==0 && (f.planes==1 || f.second)) {return .Corrupt}
             block=dst[first:last]
@@ -139,17 +166,15 @@ decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
         }
         switch mode {
         case .Raw:
+            history={}
             if filtered || len(body)!=last-first {return .Corrupt}
             copy(dst[first:last],body)
         case .Entropy,.Delta:
             if d==nil || d.mdc==nil {return .Out_Of_Memory}
-            if !decode_entropy(d.mdc,body,block,start,mode==.Delta,packed,fixed) {
+            if !decode_entropy(d.mdc,body,block,start,mode==.Delta,packed,fixed,wide,&history) {
                 return .Corrupt
             }
         case: return .Corrupt
-        }
-        if words {
-            ungroup_words(block,d.mdc.symbols[:len(block)+4])
         }
         if filtered {
             if f.planes!=1 {
@@ -161,6 +186,7 @@ decode_mdc3 :: proc "contextless" (d:^Decoder,src,dst:[]u8) -> Error {
         }
         at+=n
     }
+    if kind!=0 {undo_run(dst[run:],kind,d.mdc)}
     return .None
 }
 
@@ -185,7 +211,7 @@ length_write :: #force_inline proc "contextless" (dst:[]u8,n:int) -> int {
 }
 
 @(private)
-length_read :: #force_inline proc "contextless" (src:[]u8,at:^int) -> int {
+length_read :: #force_no_inline proc "contextless" (src:[]u8,at:^int) -> int {
     value:=0
     for shift in 0..<4 {
         if at^>=len(src) {return -1}
@@ -205,26 +231,38 @@ length_size :: #force_inline proc "contextless" (n:int) -> int {
     return 1+int(n>=128)+int(n>=1<<14)+int(n>=1<<21)
 }
 
-// The sign test covers every vector read and write, including the speculative
-// tail. A short distance must supply the whole match or a complete first vector.
+// The sign test covers every vector read and write, including the speculative tail.
+// A short distance tiles the last bytes of the previous vector. Longer ones copy it.
 @(private)
 copy_short_sequence :: #force_inline proc "contextless" (dst,literals:[]u8,
-    out,lit,ll,ml,distance,rep:int,$DELTA:bool) -> bool #no_bounds_check {
+    out,lit,ll,ml,key,rep:int,$DELTA:bool) -> bool #no_bounds_check {
     at:=out+ll
-    from:=at-distance
-    fast:=(len(dst)-64-at)|(16-ll)|(64-ml)|(distance-min(ml,16))|from
-    when DELTA {fast|=(rep-ll)|(out-rep)}
+    from:=at-(key>>4)
+    fast:=(len(dst)-64-at)|(64-ll)|(64-ml)|(key-1)|from
+    when DELTA {fast|=(rep-min(ll,16))|(out-rep)}
     if fast>=0 {
         when DELTA {
             add16(raw_data(dst),raw_data(literals),out,lit,rep)
+            if ll>16 {add16(raw_data(dst),raw_data(literals),out+16,lit+16,rep)}
+            if ll>32 {
+                add16(raw_data(dst),raw_data(literals),out+32,lit+32,rep)
+                add16(raw_data(dst),raw_data(literals),out+48,lit+48,rep)
+            }
         } else {
             copy16(&dst[out],&literals[lit])
+            if ll>16 {copy16(&dst[out+16],&literals[lit+16])}
+            if ll>32 {
+                copy16(&dst[out+32],&literals[lit+32])
+                copy16(&dst[out+48],&literals[lit+48])
+            }
         }
-        copy16(&dst[at],&dst[from])
-        copy16(&dst[at+16],&dst[from+16])
+        masks:=SHORT_MATCH_ORDER
+        mask:=masks[key&15]
+        tile16(&dst[at],&dst[from],mask)
+        if ml>16 {tile16(&dst[at+16],&dst[from+16],mask)}
         if ml>32 {
-            copy16(&dst[at+32],&dst[from+32])
-            copy16(&dst[at+48],&dst[from+48])
+            tile16(&dst[at+32],&dst[from+32],mask)
+            tile16(&dst[at+48],&dst[from+48],mask)
         }
         return true
     }
@@ -257,7 +295,7 @@ Bytes16 :: #simd[16]u8
 
 // The last distance bytes of the preceding vector, repeated to fill a vector.
 @(private)
-SHORT_MATCH_ORDER :: [15]Bytes16{
+SHORT_MATCH_ORDER :: [16]Bytes16{
     {15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15},
     {14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15},
     {13,14,15,13,14,15,13,14,15,13,14,15,13,14,15,13},
@@ -273,14 +311,13 @@ SHORT_MATCH_ORDER :: [15]Bytes16{
     {3,4,5,6,7,8,9,10,11,12,13,14,15,3,4,5},
     {2,3,4,5,6,7,8,9,10,11,12,13,14,15,2,3},
     {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,1},
+    {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15},
 }
 
 @(private="file")
-copy_short_match :: #force_inline proc "contextless" (dst:[]u8,at,distance:int) #no_bounds_check {
-    orders:=SHORT_MATCH_ORDER
-    previous:=intrinsics.unaligned_load((^Bytes16)(&dst[at-16]))
-    tiled:=intrinsics.simd_runtime_swizzle(previous,orders[distance-1])
-    intrinsics.unaligned_store((^Bytes16)(&dst[at]),tiled)
+tile16 :: #force_inline proc "contextless" (dst,src:^u8,mask:Bytes16) {
+    word:=intrinsics.unaligned_load((^Bytes16)(src))
+    intrinsics.unaligned_store((^Bytes16)(dst),intrinsics.simd_runtime_swizzle(word,mask))
 }
 
 @(private)
@@ -292,7 +329,8 @@ copy_match :: #force_inline proc "contextless" (dst:[]u8,at,distance,count:int) 
             return
         }
         if at>=16 {
-            copy_short_match(dst,at,distance)
+            order:=SHORT_MATCH_ORDER
+            tile16(&dst[at],&dst[at-16],order[distance-1])
             return
         }
     }

@@ -256,7 +256,7 @@ a_game_carries_the_manifest_the_catalog_and_the_code_of_its_system_but_no_tools 
             code:=make([]u8,total,context.temp_allocator)
             decoder:asset.Stream_Decoder
             testing.expect(t,asset.stream_decoder_init(&decoder,context.temp_allocator)==.None)
-            testing.expect_value(t,asset.unpack(&decoder,pack[4*(len(want)+1):],code),asset.Error.None)
+            testing.expect_value(t,asset.unpack_stages(&decoder,pack[4*(len(want)+1):],code),asset.Error.None)
             asset.stream_decoder_destroy(&decoder)
             testing.expect_value(t,string(code),strings.to_string(want_code))
         }

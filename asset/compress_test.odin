@@ -1,5 +1,6 @@
 package asset
 
+import "core:mem"
 import "core:os"
 import "core:testing"
 import "mirai:std/compressor/data"
@@ -13,7 +14,45 @@ streaming_caps_the_cook_profile_at_balanced :: proc(t:^testing.T) {
     for profile in data.Profile {
         testing.expect_value(t,profile_streamed(profile),expected[profile])
     }
-    testing.expect_value(t,data.bound(PACK_PIECE),PACK_SLOT)
+}
+
+@(test)
+stream_bounds_include_exact_slots_and_the_short_last_piece :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    testing.expect_value(t,PACK_PIECE,128<<10)
+    for n in ([?]int{-1,PACK_MAX,max(int)}) {testing.expect_value(t,pack_bound(n),0)}
+    raw:=make([]u8,3*PACK_PIECE+1,context.temp_allocator)
+    state:=u64(13)
+    for &b in raw {b=u8(test_random(&state)>>32)}
+    dst:=make([]u8,pack_bound(len(raw)),context.temp_allocator)
+    out:=make([]u8,len(raw),context.temp_allocator)
+    e:Stream_Encoder
+    d:Stream_Decoder
+    testing.expect_value(t,stream_encoder_init(&e),Error.None)
+    defer stream_encoder_destroy(&e)
+    testing.expect_value(t,stream_decoder_init(&d),Error.None)
+    defer stream_decoder_destroy(&d)
+    js:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&js,{threads=2})) {return}
+    defer jobs.system_destroy(&js)
+    worker:=jobs.Worker_Ref{&js,jobs.OWNER,nil}
+    for n in ([?]int{0,1,65535,65536,65537,PACK_PIECE-1,PACK_PIECE,PACK_PIECE+1,
+                     2*PACK_PIECE+1,3*PACK_PIECE-1,3*PACK_PIECE,len(raw)}) {
+        bound:=STREAM_HEAD+4*stream_pieces(n)
+        for i in 0..<stream_pieces(n) {bound+=data.bound(len(piece_of(raw[:n],i)))}
+        testing.expect_value(t,pack_bound(n),bound)
+        _,short:=pack(&e,.Fast,.Compressed,raw[:n],dst[:bound-1],worker)
+        testing.expect_value(t,short,Error.Invalid)
+        size,error:=pack(&e,.Fast,.Compressed,raw[:n],dst[:bound],worker)
+        if !testing.expect_value(t,error,Error.None) {continue}
+        testing.expect_value(t,unpack(&d,dst[:size],out[:n]),Error.None)
+        testing.expect(t,string(raw[:n])==string(out[:n]))
+    }
+    for worker_index in ([2]int{-1,jobs.worker_count(&js)}) {
+        worker.worker=worker_index
+        _,error:=pack(&e,.Fast,.Compressed,raw,dst,worker)
+        testing.expect_value(t,error,Error.Invalid)
+    }
 }
 
 // Every profile a write may compress with, as every codecs allow, makes a stream of the format
@@ -211,12 +250,16 @@ the_pieces_of_a_large_stream_compress_and_decode_on_the_job_workers :: proc(t:^t
     encoder:Stream_Encoder
     testing.expect_value(t,stream_encoder_init(&encoder),Error.None)
     defer stream_encoder_destroy(&encoder)
+    pool:[]data.Encoder
     for profile in data.Profile {
         alone:=make([]u8,pack_bound(len(raw)),context.temp_allocator)
         apart:=make([]u8,pack_bound(len(raw)),context.temp_allocator)
         na,ea:=pack(&encoder,profile,.Compressed,raw,alone)
         nb,eb:=pack(&encoder,profile,.Compressed,raw,apart,{&js,jobs.OWNER,nil})
         testing.expectf(t,ea==.None && eb==.None && na==nb && string(alone[:na])==string(apart[:nb]),"%v",profile)
+        testing.expect_value(t,len(encoder.pieces.encoders),jobs.worker_count(&js))
+        if pool!=nil {testing.expect(t,raw_data(pool)==raw_data(encoder.pieces.encoders))}
+        pool=encoder.pieces.encoders
     }
     pieces:Piece_Decoders
     testing.expect_value(t,piece_decoders_init(&pieces,&js),Error.None)
@@ -236,6 +279,55 @@ the_pieces_of_a_large_stream_compress_and_decode_on_the_job_workers :: proc(t:^t
     got,error:=asset_stream_range(&a,chunk,3*PACK_PIECE+9,31*PACK_PIECE+5,1,nil)
     testing.expect(t,error==.None && string(got)==string(raw[3*PACK_PIECE+9:31*PACK_PIECE+5]))
     a.decoder=nil
+}
+
+// Whoever keeps an asset open pays for what it read of it and never for the scratch of a
+// decoder, whether the open, the shared small columns, a large one or a range decoded it.
+@(test)
+an_asset_opened_without_a_decoder_allocates_no_scratch :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    types:Types
+    types_init(&types,context.temp_allocator)
+    types.codecs=.Compressed
+    doc:Document
+    document_init(&doc,fourcc("TEST"),{1,2},context.temp_allocator)
+    values:=make([]u8,3*PACK_PIECE/4,context.temp_allocator)
+    for &v,i in values {v=u8(i>>6)}
+    // Field names that repeat, for a schema that compresses.
+    Row :: struct {position_first,position_second,position_third,position_fourth:[3]f32}
+    rows:=[2]Row{0={position_third=3},1={position_first=1}}
+    _,named:=document_put(&doc,&types,"rows",rows[:])
+    testing.expect_value(t,named,Error.None)
+    small,large:=values[:1000],values[:2*META_COLUMN_BYTES]
+    for column in ([]struct {name:string,values:[]u8,flags:Table_Flags}{
+        {"small",small,{}},{"large",large,{}},{"bulk",values,{.Bulk}},
+    }) {
+        _,put:=document_put(&doc,&types,column.name,column.values,column.flags)
+        testing.expect_value(t,put,Error.None)
+    }
+    bytes,error:=document_bytes(&doc,context.temp_allocator)
+    if !testing.expect_value(t,error,Error.None) {return}
+
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    a:Asset
+    if !testing.expect_value(t,asset_open(&a,bytes,mem.tracking_allocator(&tracking)),Error.None) {return}
+    defer asset_close(&a)
+    schema,_:=blob_find(&a.blob,TAG_SCHM)
+    testing.expect_value(t,blob_chunk(&a.blob,schema).compression,Compression.Stream)
+    for expected,i in ([][]u8{small,large}) {
+        data,read:=asset_column_data(&a,&a.tables[i+1],0)
+        testing.expect(t,read==.None && string(data)==string(expected))
+    }
+    testing.expect(t,a.metadata!=nil)
+    range,read:=asset_stream_range(&a,a.tables[3].columns[0].chunk,10,20,1,nil)
+    testing.expect(t,read==.None && string(range)==string(values[10:20]))
+    testing.expect(t,a.decoder==nil)
+    for _,entry in tracking.allocation_map {
+        testing.expectf(t,entry.size<=len(values),"%v holds %d bytes",entry.location,entry.size)
+    }
+    testing.expect(t,tracking.peak_memory_allocated<i64(size_of(data.Decode_Work)))
 }
 
 // A document compresses with the codecs of the Types it was made with.

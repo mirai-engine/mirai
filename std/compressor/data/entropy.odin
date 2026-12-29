@@ -8,23 +8,28 @@ import "core:mem"
 @(private) INITIAL_OFFSETS :: Offsets{1,4,8}
 @(private) ALIGN_BITS :: 4
 @(private) OFFSET_NORMAL :: 3+WINDOW_BITS
-@(private) DICTIONARY_SIZE :: 16
+@(private) DICTIONARY_SIZE :: 32
 @(private) OFFSET_DICT :: OFFSET_NORMAL+WINDOW_BITS-ALIGN_BITS
 @(private) OFFSET_WORDS :: OFFSET_DICT+DICTIONARY_SIZE
 @(private) OFFSET_CLASSES :: OFFSET_WORDS+WINDOW_BITS-2
+@(private) ALL_CLASSES :: OFFSET_CLASSES+(1<<(FAR_BITS-WINDOW_BITS))-1
 @(private) Offset_Dictionary :: struct {
+    wide:bool,
     distances:[DICTIONARY_SIZE]u32,
     count:int,
     lookup:[]u16,
     words,vectors:int,
+    stride:int,
+    priority:bool,
 }
 
-@(private)
+// The scratch of a decode. What it decodes depends on nothing the scratch held before: it needs
+// no zeroing.
 Decode_Work :: struct {
     // Two codes cost at least three output bytes. Extensions cost at least
     // seven other bytes apiece. A full block leaves room for vector padding.
     symbols:[BLOCK_BYTES+BLOCK_BYTES/LITERAL_ESCAPE+32]u8,
-    table:[1<<HUF_LOOKUP]u16,
+    table:Huf_Table,
 }
 
 @(private)
@@ -65,9 +70,9 @@ count_alignment :: #force_inline proc "contextless" (dict:^Offset_Dictionary,d:u
 
 @(private="file")
 alignment :: #force_inline proc "contextless" (d:u32,dict:^Offset_Dictionary) -> int {
-    if d&15==0 && (dict==nil || dict.vectors>=0) {return ALIGN_BITS}
-    if d&3==0 && (dict==nil || dict.words>=0) {return 2}
-    return 0
+    word:=2*int(d&3==0)*int(dict==nil || dict.words>=0)
+    vector:=ALIGN_BITS*int(d&15==0)*int(dict==nil || dict.vectors>=0)
+    return max(word,vector)
 }
 
 @(private="file")
@@ -77,6 +82,7 @@ offset_base :: #force_inline proc "contextless" (shift:int) -> int {
 
 @(private="file")
 offset_shift :: #force_inline proc "contextless" (slot:int) -> int {
+    if slot>=OFFSET_CLASSES {return 0}
     if slot>=OFFSET_WORDS {return 2}
     if slot>=OFFSET_NORMAL && slot<OFFSET_DICT {return ALIGN_BITS}
     return 0
@@ -85,9 +91,13 @@ offset_shift :: #force_inline proc "contextless" (slot:int) -> int {
 @(private)
 offset_code :: #force_inline proc "contextless" (reps:Offsets,distance:u32,
     dict:^Offset_Dictionary=nil) -> int {
+    if dict!=nil && dict.priority && distance<=WINDOW && dict.lookup[distance]!=0 {
+        return int(dict.lookup[distance])
+    }
     if distance==reps[0] {return 0}
     if distance==reps[1] {return 1}
     if distance==reps[2] {return 2}
+    if distance>WINDOW {return OFFSET_CLASSES-1+int(distance>>WINDOW_BITS)}
     if dict!=nil {
         key:=dict.lookup[distance]
         if key!=0 {return int(key)}
@@ -98,6 +108,7 @@ offset_code :: #force_inline proc "contextless" (reps:Offsets,distance:u32,
 
 @(private)
 offset_width :: #force_inline proc "contextless" (slot:int) -> int {
+    if slot>=OFFSET_CLASSES {return WINDOW_BITS}
     if slot<OFFSET_NORMAL {return max(0,slot-3)}
     if slot<OFFSET_DICT {return slot-OFFSET_NORMAL}
     return max(0,slot-OFFSET_WORDS)
@@ -133,27 +144,28 @@ unpack_simple :: proc "contextless" (w:^Decode_Work,src,dst:[]u8) -> ([]u8,bool)
         for &byte in dst {byte=value}
         return dst,true
     }
-    return dst,huf_decompress(w,src,dst)
+    return dst,huf_decompress(&w.table,src,dst)
 }
 
 @(private="file")
-offset_dictionary :: proc "contextless" (w:^Encode_Work) -> (dict:Offset_Dictionary) {
+offset_dictionary :: proc "contextless" (w:^Encode_Work,counted:bool) -> (dict:Offset_Dictionary) {
     seqs:=w.sequences[:w.sequence_count]
-    reps:=INITIAL_OFFSETS
     for s in seqs {
-        slot:=offset_code(reps,s.distance)
-        if slot>=3 {
-            w.offset_counts[s.distance]+=1
-            count_alignment(&dict,s.distance)
-        }
-        reps=offset_push(reps,slot,s.distance)
+        if s.distance>WINDOW {dict.wide=true;continue}
+        if !counted {w.offset_counts[s.distance]+=1}
+        count_alignment(&dict,s.distance)
     }
     dict.lookup=w.offset_counts
     scores:[len(dict.distances)]int
+    frequent:=0
     for s in seqs {
+        if s.distance>WINDOW {continue}
         count:=int(w.offset_counts[s.distance])
         if count==0 {continue}
         w.offset_counts[s.distance]=0
+        if s.distance>=2 && s.distance<=128 && count>frequent {
+            frequent,dict.stride=count,int(s.distance)
+        }
         score:=(count-1)*max(0,high_bit(int(s.distance))-1)
         if score<32 {continue}
         for old,i in scores {
@@ -168,6 +180,9 @@ offset_dictionary :: proc "contextless" (w:^Encode_Work) -> (dict:Offset_Diction
             break
         }
     }
+    // Concentrating one frequent distance in a single symbol can be cheaper
+    // than spreading it over the three possible positions in the history.
+    dict.priority=dict.count>=6 && scores[0]*2>=w.sequence_count
     return dict
 }
 
@@ -175,6 +190,8 @@ offset_dictionary :: proc "contextless" (w:^Encode_Work) -> (dict:Offset_Diction
 Entropy_Streams :: struct {
     literals,length_bytes,offset_bytes:int,
     dictionary:Offset_Dictionary,
+    pitch:int,
+    packed:[Stream][]u8,
 }
 
 @(private)
@@ -184,6 +201,7 @@ Symbol_Writer :: struct {
     distances:Bit_Writer,
     reps:Offsets,
     pos,count:int,
+    samples:[256]u32,
 }
 
 @(private)
@@ -193,24 +211,53 @@ symbol_writer :: #force_inline proc "contextless" (w:^Encode_Work,first:int) -> 
 }
 
 @(private)
+Offset_Mode :: enum {Direct,Learn,Indexed}
+
+// A tag holds a three-bit literal count and five bits of match length above
+// MIN_MATCH. Saturated counts consume extensions in that order. A parallel
+// byte names a recent distance, a dictionary entry, or a class with suffix bits.
+@(private)
 symbol_write :: #force_inline proc "contextless" (w:^Encode_Work,b:^Symbol_Writer,src:[]u8,
-    ll,ml:int,distance:u32,$DICTIONARY:bool) #no_bounds_check {
+    ll,ml:int,distance:u32,$MODE:Offset_Mode) #no_bounds_check {
     l,m:=literal_code(ll),match_code(ml)
     slot:=0
-    when DICTIONARY {
+    when MODE==.Indexed {
         slot=offset_code(b.reps,distance,&b.streams.dictionary)
         if slot>=3 && (slot<OFFSET_DICT || slot>=OFFSET_WORDS) {
             width:=offset_width(slot)
             shift:=offset_shift(slot)
-            bit_write(&b.distances,int(distance>>uint(shift))-(1<<uint(width)),width)
+            bit_write(&b.distances,int(distance>>uint(shift))&((1<<uint(width))-1),width)
         }
     } else {
-        dict:=&b.streams.dictionary
-        count_alignment(dict,distance)
-        shift:=alignment(distance,dict)
-        d:=int(distance>>uint(shift))
-        width:=high_bit(d)
-        normal:=width+offset_base(shift)
+        d,width,normal:int
+        when MODE==.Direct {
+            d=int(distance)
+            width=high_bit(d)
+            normal=width+3
+        } else {
+            dict:=&b.streams.dictionary
+            count_alignment(dict,distance)
+            shift:=alignment(distance,dict)
+            d=int(distance>>uint(shift))
+            width=high_bit(d)
+            normal=width+offset_base(shift)
+            // Learn useful explicit distances in the same pass as the Fast parse.
+            // The low byte holds a hit count until the bucket earns a permanent slot.
+            bucket:=(distance*0x9e3779b1)>>24
+            entry:=b.samples[bucket]
+            hits:=int(entry&255) if entry>>8==distance else 0
+            if hits==4 && width>=6 && dict.count<DICTIONARY_SIZE {
+                hits=OFFSET_DICT+dict.count
+                b.samples[bucket]=distance<<8|u32(hits)
+                dict.distances[dict.count]=distance
+                dict.count+=1
+            }
+            if hits>=OFFSET_DICT {
+                normal,width=hits,0
+            } else if entry&255<OFFSET_DICT {
+                b.samples[bucket]=distance<<8|u32(min(4,hits+1))
+            }
+        }
         slot=2 if b.reps[2]==distance else normal
         if b.reps[1]==distance {slot=1}
         if b.reps[0]==distance {slot=0}
@@ -255,28 +302,29 @@ dictionary_index :: proc "contextless" (dict:^Offset_Dictionary,$SET:bool) {
 }
 
 @(private)
-build_symbols :: proc "contextless" (w:^Encode_Work,src:[]u8,first:int) -> Entropy_Streams {
+build_symbols :: proc "contextless" (w:^Encode_Work,src:[]u8,first:int,
+    counted:=false) -> Entropy_Streams {
     writer:=symbol_writer(w,first)
-    writer.streams.dictionary=offset_dictionary(w)
+    writer.streams.dictionary=offset_dictionary(w,counted)
     dictionary_index(&writer.streams.dictionary,true)
     defer dictionary_index(&writer.streams.dictionary,false)
     for s in w.sequences[:w.sequence_count] {
-        symbol_write(w,&writer,src,int(s.literals),int(s.length),s.distance,true)
+        symbol_write(w,&writer,src,int(s.literals),int(s.length),s.distance,.Indexed)
     }
     return symbol_finish(w,&writer,src)
 }
 
 @(private)
 literal_deltas :: proc "contextless" (w:^Encode_Work,src:[]u8,
-    first,count,literals:int,$FIXED:bool) {
+    first,count,literals,pitch:int) {
     out,lit:=first,0
-    rep:=16 if FIXED else int(INITIAL_OFFSETS[0])
+    rep:=pitch if pitch!=0 else int(INITIAL_OFFSETS[0])
     for sequence in w.sequences[:count] {
         n:=int(sequence.literals)
         subtract_literals(w.delta[lit:][:n],src,out,rep)
         lit+=n
         out+=n+int(sequence.length)
-        when !FIXED {rep=int(sequence.distance)}
+        if pitch==0 {rep=int(sequence.distance)}
     }
     subtract_literals(w.delta[lit:literals],src,out,rep)
 }
@@ -285,6 +333,7 @@ literal_deltas :: proc "contextless" (w:^Encode_Work,src:[]u8,
 write_entropy :: proc "contextless" (w:^Encode_Work,streams:^Entropy_Streams,dst:[]u8,
     src:[]u8,first:int,profile:Profile,refine:=false,required:^int=nil) -> int {
     literal_bytes:=streams.literals
+    streams.pitch=0
     length_bytes,offset_bytes:=streams.length_bytes,streams.offset_bytes
     dict:=&streams.dictionary
     count:=w.sequence_count
@@ -292,32 +341,35 @@ write_entropy :: proc "contextless" (w:^Encode_Work,streams:^Entropy_Streams,dst
     tags:=pack_symbols(&w.huff,w.tags[:count],w.packed[:count],1,split)
     offsets:=pack_symbols(&w.huff,w.offsets[:count],
         w.packed[count:][:count],1,split)
-    saving:=max(1,literal_bytes/(16 if profile==.Balanced else 50))
-    literals:=pack_symbols(&w.huff,w.literals[:literal_bytes],
-        w.packed[2*count:][:literal_bytes],saving,split)
+    saving:=max(1,literal_bytes/(19 if profile==.Balanced else 50))
+    primary:=w.packed[2*count:][:literal_bytes]
+    literals:=pack_symbols(&w.huff,w.literals[:literal_bytes],primary,saving,split)
     mode:=Block_Mode.Entropy
-    fixed:=false
-    if profile==.Ultra && literal_bytes>=MIN_HUFF && count>0 {
+    if profile!=.Fast && literal_bytes>=MIN_HUFF && count>0 {
         // A live sequence covers at least three bytes. Unused sequence slots
         // can therefore hold a residual byte for every remaining literal.
         w.delta=mem.slice_to_bytes(w.sequences[count:])[:literal_bytes]
-        literal_deltas(w,src,first,count,literal_bytes,false)
-        // Every offset uses at most 21 bits for at least three matched bytes.
+        // Every offset uses at most 22 bits for at least three matched bytes.
         // Unused offset space therefore holds a full candidate literal stream.
         spare:=w.offset_bits[offset_bytes:][:literal_bytes]
-        delta:=pack_symbols(&w.huff,w.delta[:literal_bytes],spare,saving,split)
-        // A dependent add costs a pass over the literals. Fixed-stride
-        // prediction also spends that pass on long, high-entropy runs.
-        if len(delta)+literal_bytes/200<len(literals) {
-            literals,mode=delta,.Delta
-            spare=w.packed[2*count:][:literal_bytes]
-        }
-        if refine && literal_bytes>=512 && len(literals)>literal_bytes/2 {
-            literal_deltas(w,src,first,count,literal_bytes,true)
-            vector:=pack_symbols(&w.huff,w.delta[:literal_bytes],spare,saving,split)
-            if len(vector)+literal_bytes/100<len(literals) {
-                literals,mode,fixed=vector,.Delta,true
+        // Zero uses the previous match. Charge extra for a fixed predictor,
+        // which also has to reconstruct long literal runs.
+        row:=int(dict.distances[0]) if dict.count!=0 else 16
+        for pitch,i in ([3]int{0,row,dict.stride}) {
+            tax:=literal_bytes/200
+            if i>0 {
+                if profile==.Ultra && !refine || literal_bytes<512 ||
+                   len(literals)<=literal_bytes/2 {break}
+                if pitch==0 || i==2 && pitch==row {continue}
+                tax=length_size(pitch)+literal_bytes/100
+                // A short pitch can serialize the additions within a vector.
+                if profile==.Balanced && pitch<16 {tax+=literal_bytes/16}
             }
+            literal_deltas(w,src,first,count,literal_bytes,pitch)
+            coded:=pack_symbols(&w.huff,w.delta,spare,saving,split)
+            if len(coded)+tax>=len(literals) {continue}
+            literals,mode,streams.pitch=coded,.Delta,pitch
+            spare,primary=primary,spare
         }
     }
     lengths:=w.length_extra[:length_bytes]
@@ -329,27 +381,48 @@ write_entropy :: proc "contextless" (w:^Encode_Work,streams:^Entropy_Streams,dst
         if profile!=.Ultra {saving=max(saving,length_bytes/8)}
         lengths=pack_symbols(&w.huff,lengths,space[:length_bytes],saving)
     }
-    header:=[?]int{count,literal_bytes,len(tags),len(offsets),len(literals),dict.count,length_bytes}
-    size:=1+len(tags)+len(offsets)+len(literals)+len(lengths)+offset_bytes
+    streams.packed={.Tag=tags,.Offset=offsets,.Literal=literals,.Length=lengths}
+    return emit_entropy(streams,w.offset_bits[:offset_bytes],dst,count,mode,required)
+}
+
+@(private)
+emit_entropy :: proc "contextless" (streams:^Entropy_Streams,suffix,dst:[]u8,
+    count:int,mode:Block_Mode,required:^int=nil) -> int {
+    tags,offsets:=streams.packed[.Tag],streams.packed[.Offset]
+    literals,lengths:=streams.packed[.Literal],streams.packed[.Length]
+    literal_bytes,length_bytes:=streams.literals,streams.length_bytes
+    dict:=&streams.dictionary
+    // The dictionary descriptor fits in one byte even with a word-unit flag.
+    bits:=u32(0)
+    for d in dict.distances[:dict.count] {bits|=d}
+    shift:=2*uint(bits!=0 && bits&3==0)
+    desc:=dict.count|int(shift)<<5
+    header:=[?]int{count,literal_bytes,len(tags),len(offsets),len(literals),desc,length_bytes}
+    size:=1+len(tags)+len(offsets)+len(literals)+len(lengths)+len(suffix)
     if len(lengths)<length_bytes {size+=length_size(len(lengths))}
     for n in header {size+=length_size(n)}
-    for d in dict.distances[:dict.count] {size+=length_size(int(d))}
+    for d in dict.distances[:dict.count] {size+=length_size(int(d>>shift))}
+    if streams.pitch!=0 {size+=length_size(streams.pitch)}
     if required!=nil {required^=size}
     if size>=len(dst) {return 0}
     dst[0]=u8(mode)
-    if fixed {dst[0]|=DELTA_16}
+    if dict.wide {dst[0]|=WIDE}
     at:=1
     for n in header {at+=length_write(dst[at:],n)}
     if len(lengths)<length_bytes {
         dst[0]|=PACKED_LENGTHS
         at+=length_write(dst[at:],len(lengths))
     }
-    for d in dict.distances[:dict.count] {at+=length_write(dst[at:],int(d))}
+    if streams.pitch!=0 {
+        dst[0]|=FIXED_PITCH
+        at+=length_write(dst[at:],streams.pitch)
+    }
+    for d in dict.distances[:dict.count] {at+=length_write(dst[at:],int(d>>shift))}
     at+=copy(dst[at:],tags)
     at+=copy(dst[at:],offsets)
     at+=copy(dst[at:],literals)
     at+=copy(dst[at:],lengths)
-    return at+copy(dst[at:],w.offset_bits[:offset_bytes])
+    return at+copy(dst[at:],suffix)
 }
 
 @(private="file")
@@ -379,132 +452,196 @@ bit_end :: #force_inline proc "contextless" (bits:[]u8,at:int) -> bool {
 }
 
 @(private)
-decode_entropy :: proc "contextless" (w:^Decode_Work,src,dst:[]u8,
-    first:int,delta,packed,fixed:bool) -> bool {
+read_entropy :: proc "contextless" (s:^Entropy_Streams,src:[]u8,extent:int,
+    packed,fixed,wide:bool) -> (int,bool) {
     at:=0
     count:=length_read(src,&at)
     raw:=length_read(src,&at)
     nt,no,nl:=length_read(src,&at),length_read(src,&at),length_read(src,&at)
-    dict:Offset_Dictionary
-    dict.count=length_read(src,&at)
+    dict:=&s.dictionary
+    dict.wide=wide
+    desc:=length_read(src,&at)
+    if desc<0 || desc>64+DICTIONARY_SIZE || desc==64 {return 0,false}
+    shift:=uint(desc>>6)*2
+    dict.count=desc&63
     length_bytes:=length_read(src,&at)
     wire_length:=length_bytes
     if packed {
         wire_length=length_read(src,&at)
-        if wire_length<1 || wire_length>=length_bytes {return false}
+        if wire_length<1 || wire_length>=length_bytes {return 0,false}
     }
-    if dict.count<0 || dict.count>len(dict.distances) {return false}
+    if dict.count>len(dict.distances) {return 0,false}
+    pitch:=0
+    if fixed {
+        pitch=length_read(src,&at)
+        if pitch<=0 || pitch>WINDOW {return 0,false}
+    }
     for &distance in dict.distances[:dict.count] {
         value:=length_read(src,&at)
-        if value<=0 || value>WINDOW {return false}
-        distance=u32(value)
+        if value<=0 || value>WINDOW>>shift {return 0,false}
+        distance=u32(value)<<shift
     }
-    extent:=len(dst)-first
     if count<0 || raw<0 || count>(extent-raw)/MIN_MATCH || raw>extent ||
-       nt<0 || no<0 || nl<0 || length_bytes<0 || nt+no+nl+wire_length>len(src)-at {return false}
+       nt<0 || no<0 || nl<0 || length_bytes<0 || nt+no+nl+wire_length>len(src)-at {return 0,false}
+    if length_bytes>(extent-MIN_MATCH*count)/LITERAL_ESCAPE {return 0,false}
+    s.literals,s.length_bytes,s.pitch=raw,length_bytes,pitch
+    for n,i in ([Stream]int{.Tag=nt,.Offset=no,.Literal=nl,.Length=wire_length}) {
+        s.packed[i]=src[at:][:n]
+        at+=n
+    }
+    s.offset_bytes=len(src)-at
+    return count,true
+}
+
+@(private)
+decode_entropy :: proc "contextless" (w:^Decode_Work,src,dst:[]u8,first:int,
+    delta,packed,fixed,wide:bool,history:^[Stream][]u8) -> bool {
+    s:Entropy_Streams
+    count,valid:=read_entropy(&s,src,len(dst)-first,packed,fixed,wide)
+    if !valid {return false}
+    raw,length_bytes,pitch:=s.literals,s.length_bytes,s.pitch
+    tags,offsets:=s.packed[.Tag],s.packed[.Offset]
+    literals,lengths:=s.packed[.Literal],s.packed[.Length]
     if count==0 {
-        if delta || packed || length_bytes!=0 || nt!=0 || no!=0 ||
-           raw!=extent || at+nl!=len(src) {return false}
-        literals,ok:=unpack_symbols(w,src[at:],dst[first:])
-        if ok && nl==raw {copy(dst[first:],literals)}
+        if wide || delta || packed || length_bytes!=0 || len(tags)+len(offsets)!=0 ||
+           raw!=len(dst)-first || s.offset_bytes!=0 {return false}
+        history[.Tag],history[.Offset],history[.Length]=nil,nil,nil
+        values,ok:=unpack_symbols(w,literals,dst[first:],&history[.Literal])
+        if ok && len(literals)==raw {copy(dst[first:],values)}
         return ok
     }
-    if length_bytes>(extent-MIN_MATCH*count)/LITERAL_ESCAPE {return false}
     storage:=w.symbols[:]
     meta:=storage[raw:]
-    tags,a:=unpack_symbols(w,src[at:][:nt],meta[:count])
-    if !a {return false}
-    at+=nt
-    offsets,b:=unpack_symbols(w,src[at:][:no],meta[count:][:count])
-    if !b {return false}
-    at+=no
-    literals,c:=unpack_symbols(w,src[at:][:nl],storage[:raw])
-    if !c {return false}
-    if nl==raw {copy(storage,literals)}
-    lengths:=meta[2*count:][:length_bytes+1]
-    at+=nl
+    ok:bool
+    tags,ok=unpack_symbols(w,tags,meta[:count],&history[.Tag])
+    if !ok {return false}
+    offsets,ok=unpack_symbols(w,offsets,meta[count:][:count],&history[.Offset])
+    if !ok {return false}
+    direct:=len(literals)==raw
+    literals,ok=unpack_symbols(w,literals,storage[:raw],&history[.Literal])
+    if !ok {return false}
+    if direct {copy(storage,literals)}
+    extra:=meta[2*count:][:length_bytes+1]
     if packed {
-        _,ok:=unpack_symbols(w,src[at:][:wire_length],lengths[:length_bytes])
+        _,ok=unpack_symbols(w,lengths,extra[:length_bytes],&history[.Length])
         if !ok {return false}
     } else {
-        copy(lengths,src[at:][:wire_length])
+        history[.Length]=nil
+        copy(extra,lengths)
     }
-    lengths[length_bytes]=128 // A missing extension enters the checked reader.
-    offset_at:=(at+wire_length)*8
+    extra[length_bytes]=128 // A missing extension enters the checked reader.
+    offset_at:=(len(src)-s.offset_bytes)*8
     if delta {
-        return execute_entropy(tags,offsets,storage,lengths,src,raw,offset_at,
-            dst,first,&dict,true,fixed)
+        return execute_entropy(tags,offsets,storage,extra,src,raw,offset_at,
+            dst,first,&s.dictionary,true,pitch)
     }
-    return execute_entropy(tags,offsets,storage,lengths,src,raw,offset_at,
-        dst,first,&dict,false,false)
+    return execute_entropy(tags,offsets,storage,extra,src,raw,offset_at,
+        dst,first,&s.dictionary,false,0)
+}
+
+// The upper bits give the distance to a complete vector. The low nibble
+// selects the tile for a short repeat, or the identity for distances >= 16.
+@(private)
+copy_key :: #force_inline proc "contextless" (d:u32) -> u32 {
+    return d<<4|15 if d>=16 else 255+d
 }
 
 @(private="file")
-execute_entropy :: proc "contextless" (tags,offsets,literals,lengths,offset_bits:[]u8,
-    literal_end,offset_start:int,dst:[]u8,first:int,dict:^Offset_Dictionary,$DELTA:bool,fixed:bool,
+copy_distance :: #force_inline proc "contextless" (key:u32) -> int {
+    return int(key>>4)+int(key&15)-15
+}
+
+@(private="file")
+read_extension :: #force_inline proc "contextless" (src:[]u8,at:^int) -> int #no_bounds_check {
+    value:=int(src[at^])
+    if value>=128 {return length_read(src[:len(src)-1],at)}
+    at^+=1
+    return value
+}
+
+@(private="file")
+execute_entropy :: #force_no_inline proc "contextless" (
+    tags,offsets,literals,lengths,offset_bits:[]u8,literal_end,offset_start:int,dst:[]u8,
+    first:int,dict:^Offset_Dictionary,$DELTA:bool,pitch:int,
 ) -> bool #no_bounds_check {
     length_at:=0
     length_end:=len(lengths)-1
-    offset_at:=offset_start
+    offset_at:=u32(offset_start)
     // An unused slot has a zero base and is rejected by the distance check.
     // The low word holds the extra bit count, alignment shift and mask.
     slots:[256]u64
-    #assert(OFFSET_CLASSES<=len(slots))
-    for distance,i in INITIAL_OFFSETS {slots[i]=u64(distance)<<32}
+    #assert(ALL_CLASSES<=len(slots))
+    // A repeat moves its lane to the front. Explicit distances use a constant shuffle.
+    History :: #simd[4]u32
+    recent:History
+    #unroll for d,i in INITIAL_OFFSETS {recent=intrinsics.simd_replace(recent,uint(i),copy_key(d))}
+    pick:=[3]Bytes16{
+        {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15},
+        {4,5,6,7,0,1,2,3,8,9,10,11,12,13,14,15},
+        {8,9,10,11,0,1,2,3,4,5,6,7,12,13,14,15},
+    }
     #unroll for i in 3..<OFFSET_CLASSES-DICTIONARY_SIZE {
         slot:=i if i<OFFSET_DICT else i+DICTIONARY_SIZE
         shift:=offset_shift(slot)
         width:=offset_width(slot)
-        base:=u64(1)<<uint(width+shift)
-        mask:=base-(1<<uint(shift))
-        slots[slot]=base<<32|mask<<8|u64(shift)<<5|u64(width)
+        base:=u32(1)<<uint(width+shift)
+        mask:=(u64(1)<<uint(width))-1
+        // A class never straddles 16. Its suffix affects either the tile or the distance.
+        adjust:=shift+4*int(base>=16)
+        slots[slot]=u64(copy_key(base))<<32|mask<<9|u64(adjust)<<5|u64(width)
     }
-    for distance,i in dict.distances[:dict.count] {slots[OFFSET_DICT+i]=u64(distance)<<32}
+    if dict.wide {
+        for slot in OFFSET_CLASSES..<ALL_CLASSES {
+            base:=u32(slot-OFFSET_CLASSES+1)<<WINDOW_BITS
+            slots[slot]=u64(copy_key(base))<<32|u64(WINDOW)<<9|4<<5|WINDOW_BITS
+        }
+    }
+    for distance,i in dict.distances[:dict.count] {slots[OFFSET_DICT+i]=u64(copy_key(distance))<<32}
     lit,out:=0,first
     for token,i in tags {
         literal,match:=int(token>>5),int(token&31)+MIN_MATCH
         slot:=int(offsets[i])
-        escape:=int(literal==LITERAL_ESCAPE)
-        short_len:=int(lengths[length_at])*escape
-        literal+=short_len
-        if short_len>=128 {
-            extra:=length_read(lengths[:length_end],&length_at)
+        if literal==LITERAL_ESCAPE {
+            extra:=read_extension(lengths,&length_at)
             if extra<0 {return false}
-            literal=LITERAL_ESCAPE+extra
-        } else {
-            length_at+=escape
+            literal+=extra
         }
         if match==MATCH_ESCAPE {
-            extra:=length_read(lengths[:length_end],&length_at)
+            extra:=read_extension(lengths,&length_at)
             if extra<0 {return false}
             match+=extra
         }
         code:=slots[slot]
-        distance:=u32(code>>32)
-        width:=uint(code&31)
+        key:=u32(code>>32)
         // The validated header precedes the bits. Clamp even a corrupt cursor
         // to a complete word, then require an exact final bit count.
-        byte:=min(offset_at>>3,len(offset_bits)-4)
+        byte:=min(offset_at>>3,u32(len(offset_bits)-4))
         word:=u32(intrinsics.unaligned_load((^u32le)(&offset_bits[byte])))
         extra:=word>>uint((offset_at-byte*8)&31)
-        distance|=(extra<<uint(code>>5&7))&(u32(code)>>8)
-        offset_at+=int(width)
-        rep:=16 if fixed else int(slots[0]>>32)
-        slots[2]=slots[1] if slot>1 else slots[2]
-        slots[1]=slots[0] if slot!=0 else slots[1]
-        slots[0]=u64(distance)<<32
-        if !copy_short_sequence(dst,literals,out,lit,literal,match,int(distance),rep,DELTA) {
-            if !copy_sequence_tail(dst,literals,out,lit,literal,match,int(distance),rep,DELTA) {
+        key+=(extra&(u32(code)>>9))<<uint(code>>5&15)
+        offset_at+=u32(code&31)
+        rep:=pitch if pitch!=0 else copy_distance(intrinsics.simd_extract(recent,0))
+        if slot<3 {
+            recent=transmute(History)intrinsics.simd_runtime_swizzle(
+                transmute(Bytes16)recent,pick[slot])
+            key=intrinsics.simd_extract(recent,0)
+        } else {
+            recent=intrinsics.simd_shuffle(History(key),recent,0,4,5,6)
+        }
+        if !copy_short_sequence(dst,literals,out,lit,literal,match,int(key),rep,DELTA) {
+            distance:=copy_distance(key)
+            if !copy_sequence_tail(dst,literals,out,lit,literal,match,distance,rep,DELTA) {
                 return false
             }
         }
         lit+=literal
         out+=literal+match
     }
-    if length_at!=length_end || !bit_end(offset_bits,offset_at) ||
+    if length_at!=length_end || !bit_end(offset_bits,int(offset_at)) ||
        literal_end-lit!=len(dst)-out {return false}
     when DELTA {
-        add_literals(dst,literals,out,lit,literal_end-lit,16 if fixed else int(slots[0]>>32))
+        rep:=pitch if pitch!=0 else copy_distance(intrinsics.simd_extract(recent,0))
+        add_literals(dst,literals,out,lit,literal_end-lit,rep)
     } else {
         copy(dst[out:],literals[lit:literal_end])
     }
@@ -534,7 +671,10 @@ add16 :: #force_inline proc "contextless" (dst,src:[^]u8,out,lit,rep:int) {
 @(private)
 add_literals :: proc "contextless" (dst,src:[]u8,out,lit,count,rep:int) #no_bounds_check {
     i:=0
-    for ;out+i<rep && i<count;i+=1 {dst[out+i]=src[lit+i]}
+    if out<rep {
+        i=min(rep-out,count)
+        if i>0 {intrinsics.mem_copy_non_overlapping(&dst[out],&src[lit],i)}
+    }
     if rep>=16 {
         // Intermediate runs may use the same bounded vector tail as match copies.
         limit:=count-15

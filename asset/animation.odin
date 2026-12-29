@@ -32,7 +32,7 @@ import "mirai:std/serial"
 // writes that field of that component of the entity at path: a light's
 // intensity, a camera's field of view, any number, vector, color or flag.
 
-ANIMATION_VERSION :: 7
+ANIMATION_VERSION :: 8
 ANIMATION_NAME_CAPACITY :: 64
 // The path of a node or bone below the entity that plays, with its zero: a
 // track target, a skeleton bone, a root bone.

@@ -215,9 +215,6 @@ void store_block(uint block, Fit fit) {
     output.Store4(block * 16, bits);
 }
 
-uint index_bits(Fit fit) { return 96; }
-uint endpoint_bits(Fit fit) { return 32; }
-
 #else
 uint quant_565(float3 v) {
     uint3 q = uint3(floor(v * (float3(31, 63, 31) / 255) + 0.5));
@@ -363,7 +360,4 @@ void store_block(uint block, Fit fit) {
     for (uint i = 0; i < 16; ++i) put_bits(bits, at, index_at(fit, i), 2);
     output.Store2(block * 8, bits.xy);
 }
-
-uint index_bits(Fit fit) { return 32; }
-uint endpoint_bits(Fit fit) { return 32; }
 #endif

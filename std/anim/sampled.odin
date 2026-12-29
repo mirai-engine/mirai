@@ -25,9 +25,9 @@ Key_Encoding :: enum u8 {Raw,Sampled}
 //              order
 //   ranges     per Animated track the minimum of each component and, after those of every
 //              track, the extent of each, as f32
-//   segments   per segment its Stream_Segment
+//   segments   one segment stores only its u32 stride, otherwise one Stream_Segment per segment
 //   per segment, from Stream_Segment.bits: a byte per Animated track with its bits per component
-//              (stream_bits_valid), two bytes per component of each with fewer than STREAM_RAW,
+//              (stream_bits_valid), range bytes for components of 0..23 bits,
 //              and its samples one after another, each with the components of every Animated
 //              track, packed from the lowest bit
 //
@@ -35,7 +35,8 @@ Key_Encoding :: enum u8 {Raw,Sampled}
 // low/255 into the track's range and spans span/255 of it (its two bytes); with 0 bits it holds
 // still in the segment at (low|span<<8)/65535 of the track's range; STREAM_RAW keeps its f32. A
 // stream of one segment has no range bytes and no 0 bits: its segment's range is the track's. A
-// rotation stores x, y and z of its quaternion with w>=0. A Default track holds STREAM_DEFAULTS
+// rotation swaps the omitted component (W, X, Y, Z in the high two bits of its rate)
+// with W, then stores XYZ with W nonnegative. A Default track holds STREAM_DEFAULTS
 // of its property; a Keys track keeps its keys in the stream or, with encoding Raw, in the library.
 Stream_Header :: struct #packed {
     bytes:u32, // the whole stream, without the STREAM_PADDING after it
@@ -126,6 +127,22 @@ stream_ordered :: #force_inline proc "contextless" (data:[]u8,h:Stream_Header,o:
     return int(intrinsics.unaligned_load((^u16)(uintptr(raw_data(data))+uintptr(at))))
 }
 
+// A single segment starts at zero, immediately follows its stride and has no range
+// bytes. A split database always materializes a full row with the global segment id.
+@(private)
+stream_table_end :: #force_inline proc "contextless" (h:Stream_Header,split:=false) -> int {
+    return int(h.table)+(4 if h.segments==1 && !split else int(h.segments)*size_of(Stream_Segment))
+}
+
+@(private)
+stream_row :: #force_inline proc "contextless" (data:[]u8,h:Stream_Header,s:int,split:=false) -> Stream_Segment {
+    if h.segments==1 && !split {
+        bits:=h.table+4
+        return {0,bits,bits+h.animated,stream_load(u32,data,int(h.table))}
+    }
+    return stream_load(Stream_Segment,data,int(h.table)+s*size_of(Stream_Segment))
+}
+
 // The bytes of a stream whose clip has `tracks` (rows with a property and an encoding, the
 // Sampled ones in the stream and the Raw ones Keys). ok is false unless the header, codes,
 // order, values, segments and bit rates are consistent and finite and it fits in `data` with
@@ -156,7 +173,7 @@ stream_check :: proc "contextless" (data:[]u8,tracks:[]$T,padding:=STREAM_PADDIN
     }
     if constants!=int(h.constants) || keyed!=int(h.keyed) || blocks[0]+blocks[1]+blocks[2]!=int(h.animated) || blocks[0]!=int(h.rotations) || blocks[1]!=int(h.threes) {return}
     if int(h.keys)!=stream_constants(h)+4*constant_floats || int(h.order)<int(h.keys) || int(h.ranges)!=int(h.order)+2*int(h.animated) || int(h.table)!=int(h.ranges)+8*animated_floats {return}
-    end:=int(h.table)+int(h.segments)*size_of(Stream_Segment)
+    end:=stream_table_end(h)
     if end>bytes {return}
     // The keys held in the stream: counts, times in order and finite values that fill their section.
     {
@@ -211,14 +228,15 @@ stream_check :: proc "contextless" (data:[]u8,tracks:[]$T,padding:=STREAM_PADDIN
     }
     ranged:=h.segments>1
     for s in 0..<int(h.segments) {
-        segment:=stream_load(Stream_Segment,data,int(h.table)+s*size_of(Stream_Segment))
-        next:=stream_load(Stream_Segment,data,int(h.table)+(s+1)*size_of(Stream_Segment)).start if s+1<int(h.segments) else h.count
+        segment:=stream_row(data,h,s)
+        next:=stream_row(data,h,s+1).start if s+1<int(h.segments) else h.count
         if s==0 && segment.start!=0 || next<=segment.start || next>h.count || int(segment.bits)!=end || int(h.animated)>bytes-end {return}
         ranges:=end+int(h.animated)
         stride:=0
         for o in 0..<int(h.animated) {
             _,components:=stream_code(data,stream_ordered(data,h,o))
-            bits:=int(data[end+o])
+            bits:=int(data[end+o]&63)
+            if o>=int(h.rotations) && data[end+o]>=64 {return}
             if !stream_bits_valid(bits) || bits==0 && !ranged {return}
             stride+=bits*components
             if bits==STREAM_RAW || !ranged {continue}
@@ -229,11 +247,11 @@ stream_check :: proc "contextless" (data:[]u8,tracks:[]$T,padding:=STREAM_PADDIN
         size:=(int(next-segment.start)*stride+7)/8
         if int(segment.samples)!=ranges || int(segment.stride)!=stride || size>bytes-ranges {return}
         if next-segment.start>SEGMENT_MAX {return}
-        // Raw components bypass the finite range table.
+        // Raw floats bypass the finite range table.
         bit:=ranges*8
         for o in 0..<int(h.animated) {
             _,components:=stream_code(data,stream_ordered(data,h,o))
-            bits:=int(data[end+o])
+            bits:=int(data[end+o]&63)
             if bits==STREAM_RAW {
                 for k in 0..<int(next-segment.start) {
                     for c in 0..<components {
@@ -283,6 +301,15 @@ stream_floats :: #force_inline proc "contextless" (data:[]u8,at,components:int) 
     if components<4 {v.w=0}
     if components<2 {v.y,v.z=0,0}
     return
+}
+
+// 0 keeps XYZ and restores W. The other selectors put X, Y or Z in its place.
+@(private)
+stream_swap :: #force_inline proc "contextless" (v:math.Vec4,axis:u8) -> math.Vec4 {
+    if axis==0 {return v}
+    q:=v
+    q.w,q[axis-1]=q[axis-1],q.w
+    return q
 }
 
 // x, y and z of a unit quaternion with w>=0, with its w again.
@@ -386,18 +413,18 @@ stream_position :: #force_inline proc "contextless" (h:Stream_Header,time:f32) -
 Stream_Cursor :: struct {payload:[]u8,bits,ranges,offset:int,ranged:bool}
 
 @(private)
-stream_segment :: #force_inline proc "contextless" (data:[]u8,h:Stream_Header,sample:int) -> Stream_Segment {
+stream_segment :: #force_inline proc "contextless" (data:[]u8,h:Stream_Header,sample:int,split:bool) -> Stream_Segment {
     low,high:=0,int(h.segments)-1
     for low<high {
         middle:=(low+high+1)>>1
         if int(stream_load(u32,data,int(h.table)+middle*size_of(Stream_Segment)))<=sample {low=middle} else {high=middle-1}
     }
-    return stream_load(Stream_Segment,data,int(h.table)+low*size_of(Stream_Segment))
+    return stream_row(data,h,low,split)
 }
 
 @(private)
 stream_cursor :: #force_inline proc "contextless" (data:[]u8,h:Stream_Header,sample,step:int,db:^Segment_Database) -> (c:Stream_Cursor,index:int,ok:bool) {
-    segment:=stream_segment(data,h,sample)
+    segment:=stream_segment(data,h,sample,db!=nil)
     if int(segment.bits)>int(h.bytes)-int(h.animated) || int(segment.start)>sample {return}
     c.bits=int(segment.bits)
     c.ranges=c.bits+int(h.animated)
@@ -468,10 +495,11 @@ stream_unpack :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a,
 }
 // stream_unpack of a track of three components, in scalars: the arithmetic of stream_dequantize.
 @(private)
-stream_unpack3 :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a:int,minimum,extent:math.Vec3) -> (v:math.Vec3,ok:bool) #no_bounds_check {
+stream_unpack3 :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a:int,
+        minimum,extent:math.Vec3) -> (v:math.Vec3,ok:bool) #no_bounds_check {
     at:=c.bits+a
     if at<0 || at>=len(data) {return}
-    bits:=uint(data[at])
+    bits:=uint(data[at]&63)
     if bits==STREAM_RAW {
         v={transmute(f32)u32(stream_word(c.payload,c.offset)),transmute(f32)u32(stream_word(c.payload,c.offset+32)),transmute(f32)u32(stream_word(c.payload,c.offset+64))}
         c.offset+=96
@@ -510,7 +538,7 @@ stream_unpack3 :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a
 stream_skip :: #force_inline proc "contextless" (data:[]u8,c:^Stream_Cursor,a,components:int) {
     at:=c.bits+a
     if at<0 || at>=len(data) {return}
-    bits:=int(data[at])
+    bits:=int(data[at]&63)
     c.offset+=bits*components
     if bits!=STREAM_RAW && c.ranged {c.ranges+=2*components}
 }
@@ -547,7 +575,10 @@ stream_reader :: proc "contextless" (r:^Clip_Reader,data:[]u8,time:f32,lib:^Libr
     if len(data)<STREAM_HEADER {r.failed=true;return}
     h:=stream_load(Stream_Header,data,0)
     bytes:=int(h.bytes)
-    if bytes>len(data)-STREAM_PADDING || bytes<stream_constants(h) || int(h.keys)<stream_constants(h) || int(h.order)<int(h.keys) || int(h.ranges)<int(h.order) || int(h.table)<int(h.ranges) || int(h.table)+int(h.segments)*size_of(Stream_Segment)>bytes || h.rotations>h.animated || h.threes>h.animated-h.rotations {r.failed=true;return}
+    if bytes>len(data)-STREAM_PADDING || bytes<stream_constants(h) ||
+       int(h.keys)<stream_constants(h) || h.order<h.keys || h.ranges<h.order || h.table<h.ranges ||
+       stream_table_end(h,lib.database!=nil)>bytes || h.rotations>h.animated ||
+       h.threes>h.animated-h.rotations {r.failed=true;return}
     r.data,r.h=data,h
     r.constant_at,r.range_at,r.keyed_at=stream_constants(h),int(h.ranges),int(h.keys)
     if h.animated>0 {
@@ -674,8 +705,8 @@ stream_fill :: proc "contextless" (r:^Clip_Reader) -> bool #no_bounds_check {
     floats:=stream_animated_floats(h)
     range_at,amount:=r.range_at,r.amount
     if first<int(h.rotations) {
-        // Rotations: unpacked one by one, then finished and mixed four at a time.
-        ax,ay,az,bx,by,bz:[STREAM_CHUNK+3]f32=---,---,---,---,---,---
+        left,right:Stream_Rotations=---,---
+        left.rates,right.rates=data[a.bits+first:],data[b.bits+first:]
         for k in 0..<n {
             o:=first+k
             i:=stream_ordered(data,h,o)
@@ -685,11 +716,15 @@ stream_fill :: proc "contextless" (r:^Clip_Reader) -> bool #no_bounds_check {
             p,ok_a:=stream_unpack3(data,&a,o,minimum.xyz,extent.xyz)
             q,ok_b:=stream_unpack3(data,&b,o,minimum.xyz,extent.xyz)
             if !ok_a || !ok_b {r.failed=true;return false}
-            ax[k],ay[k],az[k],bx[k],by[k],bz[k]=p.x,p.y,p.z,q.x,q.y,q.z
             r.slots[k]=i
+            left.x[k],left.y[k],left.z[k]=p.x,p.y,p.z
+            right.x[k],right.y[k],right.z[k]=q.x,q.y,q.z
         }
-        for k in n..<n+3 {ax[k],ay[k],az[k],bx[k],by[k],bz[k]=0,0,0,0,0,0}
-        stream_mix_rotations(r.chunk[:],ax[:],ay[:],az[:],bx[:],by[:],bz[:],n,r.terms)
+        for k in n..<n+3 {
+            left.x[k],left.y[k],left.z[k]=0,0,0
+            right.x[k],right.y[k],right.z[k]=0,0,0
+        }
+        stream_mix_rotations(r.chunk[:],&left,&right,n,r.terms)
     } else if first<int(h.rotations+h.threes) {
         for k in 0..<n {
             o:=first+k
@@ -722,15 +757,40 @@ stream_fill :: proc "contextless" (r:^Clip_Reader) -> bool #no_bounds_check {
     return true
 }
 
-// The arithmetic of stream_quat and stream_rotation_mix, four rotations at a time, into out.
 @(private)
-stream_mix_rotations :: proc "contextless" (out:[]math.Vec4,ax,ay,az,bx,by,bz:[]f32,n:int,terms:Stream_Terms) #no_bounds_check {
+Stream_Rotations :: struct {
+    x,y,z:[STREAM_CHUNK+3]f32,
+    rates:[]u8,
+}
+
+// Resolve the omitted component before the dot product. Across a seam the two
+// samples can use different axes. The last group reads into STREAM_PADDING.
+@(private)
+stream_rotations4 :: #force_inline proc "contextless" (p:^Stream_Rotations,g:int) -> (x,y,z,w:Stream_F4) #no_bounds_check {
+    F :: Stream_F4
+    x=F{p.x[g],p.x[g+1],p.x[g+2],p.x[g+3]}
+    y=F{p.y[g],p.y[g+1],p.y[g+2],p.y[g+3]}
+    z=F{p.z[g],p.z[g+1],p.z[g+2],p.z[g+3]}
+    w=simd.sqrt(simd.max(F(1)-x*x-y*y-z*z,F(0)))
+    axes:=stream_load(u32,p.rates,g)&0xc0c0c0c0
+    if axes==0 {return}
+    bits:=transmute([4]u8)axes
+    U :: #simd[4]u32
+    axis:=U{u32(bits[0]),u32(bits[1]),u32(bits[2]),u32(bits[3])}
+    a,b,c:=simd.lanes_eq(axis,U(64)),simd.lanes_eq(axis,U(128)),simd.lanes_eq(axis,U(192))
+    x,y,z,w=simd.select(a,w,x),simd.select(b,w,y),simd.select(c,w,z),
+            simd.select(a,x,simd.select(b,y,simd.select(c,z,w)))
+    return
+}
+
+// The arithmetic of stream_rotation_mix, four rotations at a time, into out.
+@(private)
+stream_mix_rotations :: proc "contextless" (out:[]math.Vec4,p,q:^Stream_Rotations,
+        n:int,terms:Stream_Terms) #no_bounds_check {
     F :: Stream_F4
     for g:=0;g<n;g+=4 {
-        x0,y0,z0:=F{ax[g],ax[g+1],ax[g+2],ax[g+3]},F{ay[g],ay[g+1],ay[g+2],ay[g+3]},F{az[g],az[g+1],az[g+2],az[g+3]}
-        x1,y1,z1:=F{bx[g],bx[g+1],bx[g+2],bx[g+3]},F{by[g],by[g+1],by[g+2],by[g+3]},F{bz[g],bz[g+1],bz[g+2],bz[g+3]}
-        w0:=simd.sqrt(simd.max(F(1)-x0*x0-y0*y0-z0*z0,F(0)))
-        w1:=simd.sqrt(simd.max(F(1)-x1*x1-y1*y1-z1*z1,F(0)))
+        x0,y0,z0,w0:=stream_rotations4(p,g)
+        x1,y1,z1,w1:=stream_rotations4(q,g)
         d:=x0*x1+y0*y1+z0*z1+w0*w1
         flip:=simd.lanes_lt(d,F(0))
         x1,y1,z1,w1=simd.select(flip,-x1,x1),simd.select(flip,-y1,y1),simd.select(flip,-z1,z1),simd.select(flip,-w1,w1)
@@ -746,7 +806,11 @@ stream_mix_rotations :: proc "contextless" (out:[]math.Vec4,ax,ay,az,bx,by,bz:[]
         lx,ly,lz,lw,ld:=simd.to_array(qx),simd.to_array(qy),simd.to_array(qz),simd.to_array(qw),simd.to_array(d)
         for lane in 0..<min(4,n-g) {
             k:=g+lane
-            out[k]=ld[lane]<STREAM_SLERP_COS ? stream_rotation_mix(stream_quat({ax[k],ay[k],az[k],0}),stream_quat({bx[k],by[k],bz[k],0}),terms) : math.Vec4{lx[lane],ly[lane],lz[lane],lw[lane]}
+            if ld[lane]<STREAM_SLERP_COS {
+                a:=stream_swap(stream_quat({p.x[k],p.y[k],p.z[k],0}),p.rates[k]>>6)
+                b:=stream_swap(stream_quat({q.x[k],q.y[k],q.z[k],0}),q.rates[k]>>6)
+                out[k]=stream_rotation_mix(a,b,terms)
+            } else {out[k]={lx[lane],ly[lane],lz[lane],lw[lane]}}
         }
     }
 }
@@ -810,8 +874,16 @@ stream_evaluate :: proc "contextless" (lib:^Library,track:Track,time:f32) -> mat
     if o>=int(h.animated) {return {}}
     floats:=stream_animated_floats(h)
     minimum,extent:=stream_floats(data,r.range_at,components),stream_floats(data,r.range_at+4*floats,components)
+    if track.property==.Rotation {
+        p,ok_a:=stream_unpack3(data,&r.a,o,minimum.xyz,extent.xyz)
+        q,ok_b:=stream_unpack3(data,&r.b,o,minimum.xyz,extent.xyz)
+        if !ok_a || !ok_b {return {}}
+        a:=stream_swap(stream_quat({p.x,p.y,p.z,0}),data[r.a.bits+o]>>6)
+        b:=stream_swap(stream_quat({q.x,q.y,q.z,0}),data[r.b.bits+o]>>6)
+        return stream_rotation_mix(a,b,r.terms)
+    }
     p,ok_a:=stream_unpack(data,&r.a,o,components,minimum,extent)
     q,ok_b:=stream_unpack(data,&r.b,o,components,minimum,extent)
     if !ok_a || !ok_b {return {}}
-    return stream_mix(stream_finish(p,track.property),stream_finish(q,track.property),r.amount,track.property)
+    return stream_mix(p,q,r.amount,track.property)
 }

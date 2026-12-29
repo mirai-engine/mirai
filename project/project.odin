@@ -28,7 +28,7 @@ IMAGE_EXTENSIONS :: [?]string{".png",".jpg",".jpeg",".tga",".bmp",".gif",".psd",
 SOUND_EXTENSIONS :: [?]string{".wav",".ogg"}
 FONT_EXTENSIONS :: [?]string{".ttf",".otf",".ttc"}
 
-// What build.compression names besides the default, MDC3.
+// What build.compression names besides the default, MDC4.
 COMPRESSION_NONE :: "none"
 
 // Under the generated folder, beside the libraries of the project: the libraries of the engine's plugins it links.

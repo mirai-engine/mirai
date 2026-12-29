@@ -10,12 +10,12 @@ row_width :: #force_inline proc "contextless" (head:u32,remaining:int) -> int {
     return min(remaining,width) if width>=1 && width<=32 else 1
 }
 
-@(private="file")
+@(private)
 column_word :: #force_inline proc "contextless" (src:[]u8,i:int) -> u32 {
     return u32(intrinsics.unaligned_load((^u32le)(&src[i*4])))
 }
 
-@(private="file")
+@(private)
 put_column :: #force_inline proc "contextless" (dst:[]u8,i:int,x:u32) {
     intrinsics.unaligned_store((^u32le)(&dst[i*4]),u32le(x))
 }

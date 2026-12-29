@@ -101,12 +101,11 @@ segment_database_build :: proc(lib:^Library,slots:int,strip_tier:=Segment_Tier.F
         if shared {continue}
         h:=stream_load(Stream_Header,data,0)
         first:=head_bytes
-        head_bytes+=int(h.table)+int(h.segments)*size_of(Stream_Segment)
+        head_bytes+=stream_table_end(h,true)
         segments+=int(h.segments)
         for s in 0..<int(h.segments) {
-            at:=int(h.table)+s*size_of(Stream_Segment)
-            seg:=stream_load(Stream_Segment,data,at)
-            next:=stream_load(u32,data,at+size_of(Stream_Segment)) if s+1<int(h.segments) else h.count
+            seg:=stream_row(data,h,s)
+            next:=stream_row(data,h,s+1).start if s+1<int(h.segments) else h.count
             count:=int(next-seg.start)
             head_bytes+=int(seg.samples-seg.bits)+(min(count,2)*int(seg.stride)+7)/8
             counts:[Segment_Tier]int
@@ -146,13 +145,13 @@ segment_database_build :: proc(lib:^Library,slots:int,strip_tier:=Segment_Tier.F
         dst:=heads[clip.stream:][:clip.stream_bytes]
         written+=len(dst)
         h:=stream_load(Stream_Header,src,0)
-        at:=int(h.table)+int(h.segments)*size_of(Stream_Segment)
-        copy(dst[:at],src)
+        at:=stream_table_end(h,true)
+        copy(dst[:h.table],src)
         database_store(dst,0,clip.stream_bytes)
         for s in 0..<int(h.segments) {
             row:=int(h.table)+s*size_of(Stream_Segment)
-            seg:=stream_load(Stream_Segment,src,row)
-            next:=stream_load(u32,src,row+size_of(Stream_Segment)) if s+1<int(h.segments) else h.count
+            seg:=stream_row(src,h,s)
+            next:=stream_row(src,h,s+1).start if s+1<int(h.segments) else h.count
             source,stride:=int(seg.samples)*8,int(seg.stride)
             n:=copy(dst[at:],src[seg.bits:seg.samples])
             seg.bits,seg.samples=u32(at),u32(id)
@@ -191,9 +190,9 @@ segment_at :: proc "contextless" (lib:^Library,clip:Clip,time:f32) -> int {
     data:=clip_stream(lib,lib.clips[clip-1])
     if len(data)<STREAM_HEADER {return -1}
     h:=stream_load(Stream_Header,data,0)
-    if h.segments==0 || int(h.table)+int(h.segments)*size_of(Stream_Segment)>len(data) {return -1}
+    if h.segments==0 || stream_table_end(h,true)>len(data) {return -1}
     k,amount:=stream_position(h,time)
-    seg:=stream_segment(data,h,k+int(amount==1))
+    seg:=stream_segment(data,h,k+int(amount==1),true)
     return int(seg.samples) if int(seg.samples)<len(lib.database.segments) else -1
 }
 

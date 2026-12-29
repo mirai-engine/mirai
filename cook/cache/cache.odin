@@ -51,8 +51,8 @@ Cache :: struct {
 
 // The layout of what a result is: raised when results are kept otherwise, so a
 // result of another layout is never read. Store objects use Codecs.None
-// with streams of asset.STREAM_VERSION 2.
-RESULTS_VERSION :: 5
+// with streams of asset.STREAM_VERSION 3.
+RESULTS_VERSION :: 6
 
 // The id of the file of key, built by version.
 id :: proc "contextless" (key,version:u64) -> base.Asset_Id {return {key,version}}

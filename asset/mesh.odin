@@ -47,7 +47,7 @@ import "mirai:std/serial"
 // Skin vertices are immutable bind-space geometry. The palette transforms them
 // by inverse(mesh_node_world) * joint_world * inverse_bind.
 
-MESH_VERSION :: 16
+MESH_VERSION :: 17
 MESH_MAX_SLOTS :: 32
 MESH_MAX_LEVELS :: 32
 MESH_RAY_LEVELS :: 4 // the level 0 rays trace near, and up to three coarser cuts of the DAG for far away
@@ -605,7 +605,7 @@ mesh_view :: proc(a:^Asset,types:^Types) -> (view:Mesh_View,error:Error) {
 // memory of the asset. The pages cover the vertices and the triangles in
 // order; how much a page decodes to is bound by its bytes.
 @(private="file")
-pages_decode :: proc(a:^Asset,view:^Mesh_View) -> Error {
+pages_decode :: #force_no_inline proc(a:^Asset,view:^Mesh_View) -> Error {
     vertices,words:u64
     largest:u32
     for page in view.pages {
@@ -633,7 +633,8 @@ pages_decode :: proc(a:^Asset,view:^Mesh_View) -> Error {
     scratch:[]u8
     if scratch,allocation=make([]u8,MESH_PAGE_SCRATCH_BYTES,a.allocator);allocation!=nil {return .Out_Of_Memory}
     defer delete(scratch,a.allocator)
-    decoder:=asset_decoder(a) or_return
+    local:Decoder_Local=---
+    decoder:=asset_decoder(a,&local)
     for page in view.pages {
         mesh_page_decode(view.flags,page,view.page_data,scratch,block,&decoder.stream) or_return
         page_scatter(&view.geometry,page,block)

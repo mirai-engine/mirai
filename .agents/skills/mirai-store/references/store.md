@@ -2,7 +2,7 @@
 
 ## Packs, frames and commits
 
-- A chunk is addressed by the BLAKE3 of its uncompressed bytes. Data chunks are kept in MDC3 when
+- A chunk is addressed by the BLAKE3 of its uncompressed bytes. Data chunks are kept in MDC4 when
   smaller; nodes stay uncompressed so the sweep walks them directly.
 - Received frames are decoded and checked against their address before being kept.
 - Each writer appends to its own pack under an OS file lock until it seals it. Threads write

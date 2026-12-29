@@ -30,7 +30,8 @@ GPU_BUFFER_ALIGNMENT :: 256
 Gpu_Params :: struct {
     width,height,source_format:u32,
     cutoff,lambda:f32,
-    srgb:u32,
+    srgb,source_y,source_rows:u32,
+    hdr,normal:u32,
 }
 
 @(private="file")
@@ -64,7 +65,8 @@ Gpu_Context :: struct {
     allocator:mem.Allocator,
     lock:sync.Mutex,
     pipelines:[asset.Texture_Format][Gpu_Pass]rhi.Pipeline,
-    params,input,fits,output:rhi.Buffer,
+    activity_pipeline:rhi.Pipeline,
+    params,input,fits,output,moments:rhi.Buffer,
 }
 
 // The caller keeps device alive and reserves it for this context while encoding.
@@ -119,7 +121,8 @@ gpu_context_destroy :: proc(gpu:^Gpu_Context) {
     for by_pass in gpu.pipelines do for pipeline in by_pass {
         if pipeline!=0 {rhi.pipeline_destroy(gpu.device,pipeline)}
     }
-    for buffer in ([4]rhi.Buffer{gpu.params,gpu.input,gpu.fits,gpu.output}) {
+    if gpu.activity_pipeline!=0 {rhi.pipeline_destroy(gpu.device,gpu.activity_pipeline)}
+    for buffer in ([5]rhi.Buffer{gpu.params,gpu.input,gpu.fits,gpu.output,gpu.moments}) {
         if buffer!=0 {rhi.buffer_destroy(gpu.device,buffer)}
     }
     if !gpu.borrowed {rhi.device_destroy(gpu.device)}
@@ -131,7 +134,12 @@ gpu_context_destroy :: proc(gpu:^Gpu_Context) {
 gpu_pipeline :: proc(
     gpu:^Gpu_Context,format:asset.Texture_Format,pass:Gpu_Pass,
 ) -> rhi.Pipeline {
-    pipeline:=&gpu.pipelines[format][pass]
+    names:=GPU_NAMES
+    return gpu_shader(gpu,&gpu.pipelines[format][pass],names[format][pass])
+}
+
+@(private="file")
+gpu_shader :: proc(gpu:^Gpu_Context,pipeline:^rhi.Pipeline,shader:string) -> rhi.Pipeline {
     if pipeline^!=0 {return pipeline^}
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     a:=context.temp_allocator
@@ -142,8 +150,6 @@ gpu_pipeline :: proc(
     if serial.text_decode(string(manifest_bytes),&manifest,a)!="" || manifest.version!=1 {
         return 0
     }
-    names:=GPU_NAMES
-    shader:=names[format][pass]
     for item in manifest.shaders {
         if item.name!=shader {continue}
         if item.stage!=.Compute || item.group!=([3]int{GPU_GROUP,GPU_GROUP,1}) {return 0}
@@ -152,7 +158,7 @@ gpu_pipeline :: proc(
         if rhi.SHADER_FORMAT==.Msl && item.entry=="" {return 0}
         bytes,read_error:=os.read_entire_file(project.path(gpu.folder,name,allocator=a),a)
         if read_error!=nil || len(bytes)==0 {return 0}
-        bindings: [4]rhi.Binding_Info
+        bindings: [5]rhi.Binding_Info
         if len(item.bindings)>len(bindings) {return 0}
         for b,i in item.bindings {
             kind,valid:=reflect.enum_from_name(rhi.Binding_Kind,b.kind)
@@ -187,7 +193,7 @@ gpu_buffer :: proc(
 Gpu_Batch :: struct {
     input_at, output_at: int,
     texels, destination: []u8,
-    width, height: int,
+    width, height, source_y, source_rows: int,
 }
 
 @(private)
@@ -200,6 +206,7 @@ gpu_chain :: proc(
     defer delete(batches)
     pixel_bytes:=SOURCE_TEXEL_BYTES
     input_size,output_size,fit_size:=0,0,size_of(Gpu_Fit)
+    activity_size:=size_of([8]f32)
     for level,i in levels {
         w,h:=level.width,level.height
         row_bytes:=w*pixel_bytes[level.format]
@@ -213,19 +220,24 @@ gpu_chain :: proc(
         for layer in 0..<level.layers {
             for y:=0;y<h;y+=rows {
                 height:=min(rows,h-y)
-                input_start:=(layer*h+y)*row_bytes
+                // Include the neighboring rows that contribute to the activity filter.
+                begin,end:=y,y+height
+                if lambda>0 {begin,end=max(y-2,0),min(y+height+2,h)}
+                input_start:=(layer*h+begin)*row_bytes
                 output_start:=layer*layer_size+y/4*block_row_bytes
                 bytes:=((height+3)/4)*block_row_bytes
                 batch:=Gpu_Batch{
                     input_size,output_size,
-                    level.texels[input_start:][:height*row_bytes],
-                    mips[i][output_start:][:bytes],w,height,
+                    level.texels[input_start:][:(end-begin)*row_bytes],
+                    mips[i][output_start:][:bytes],w,height,y-begin,end-begin,
                 }
                 if _,err:=append(&batches,batch);err!=nil {return .Out_Of_Memory}
                 input_size=mem.align_forward_int(input_size+len(batch.texels),GPU_BUFFER_ALIGNMENT)
                 output_size=mem.align_forward_int(output_size+bytes,GPU_BUFFER_ALIGNMENT)
                 if lambda>0 {
-                    fit_size=max(fit_size,size_of(Gpu_Fit)*((w+3)/4)*((height+3)/4))
+                    cols,rows:=(w+3)/4,(height+3)/4
+                    fit_size=max(fit_size,size_of(Gpu_Fit)*cols*rows)
+                    activity_size=max(activity_size,size_of([8]f32)*cols*(rows+2))
                 }
             }
         }
@@ -238,16 +250,18 @@ gpu_chain :: proc(
     gpu_open(gpu) or_return
     encode:=gpu_pipeline(gpu,format,.Encode)
     if encode==0 {return .Gpu}
-    rdo:rhi.Pipeline
+    activity,rdo:rhi.Pipeline
     if lambda>0 {
+        activity=gpu_shader(gpu,&gpu.activity_pipeline,"bcn_activity.comp")
         rdo=gpu_pipeline(gpu,format,.Rdo)
-        if rdo==0 {return .Gpu}
+        if activity==0 || rdo==0 {return .Gpu}
     }
     d:=gpu.device
     if !gpu_buffer(gpu,&gpu.params,len(batches)*GPU_BUFFER_ALIGNMENT,.Upload,
         {.Uniform},"BCn parameters") ||
         !gpu_buffer(gpu,&gpu.input,input_size,.Upload,{.Storage},"BCn source") ||
         !gpu_buffer(gpu,&gpu.fits,fit_size,.GPU,{.Storage},"BCn block fits") ||
+        !gpu_buffer(gpu,&gpu.moments,activity_size,.GPU,{.Storage},"BCn activity") ||
         !gpu_buffer(gpu,&gpu.output,output_size,.Readback,{.Storage},"BCn output") {
         return .Gpu
     }
@@ -255,7 +269,8 @@ gpu_chain :: proc(
     if mapped==nil {return .Gpu}
     for batch,i in batches {
         params:=Gpu_Params{u32(batch.width),u32(batch.height),u32(levels[0].format),
-            options.alpha_coverage,f32(lambda),u32(options.srgb)}
+            options.alpha_coverage,f32(lambda),u32(options.srgb),u32(batch.source_y),
+            u32(batch.source_rows),u32(format==.BC6H),u32(format==.BC5)}
         if !rhi.buffer_upload(d,gpu.input,u64(batch.input_at),batch.texels) ||
             !rhi.buffer_upload(d,gpu.params,u64(i*GPU_BUFFER_ALIGNMENT),mem.ptr_to_bytes(&params)) {
             return .Gpu
@@ -270,6 +285,11 @@ gpu_chain :: proc(
         rhi.cmd_bind_buffer(cmd,1,gpu.input,u64(batch.input_at),u64(len(batch.texels)))
         rhi.cmd_bind_buffer(cmd,2,gpu.fits)
         rhi.cmd_bind_buffer(cmd,3,gpu.output,u64(batch.output_at),u64(len(batch.destination)))
+        rhi.cmd_bind_buffer(cmd,4,gpu.moments)
+        if activity!=0 {
+            rhi.cmd_bind_pipeline(cmd,activity)
+            rhi.cmd_dispatch(cmd,x,u32(((batch.height+3)/4+2+GPU_GROUP-1)/GPU_GROUP))
+        }
         rhi.cmd_bind_pipeline(cmd,encode)
         rhi.cmd_dispatch(cmd,x,y)
         if rdo!=0 {

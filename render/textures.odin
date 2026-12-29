@@ -260,6 +260,7 @@ textures_destroy :: proc(r: ^Renderer) {
 	delete(state.residency.streams)
 	textures_feedback_release(r)
 	if state.residency.bc_scratch != 0 {rhi.buffer_destroy(r.device, state.residency.bc_scratch)}
+	delete(state.residency.bc_order, r.allocator)
 }
 
 // Makes room for the texture of handle index + 1 in what the renderer keeps

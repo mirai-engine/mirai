@@ -38,8 +38,8 @@ huf_set_value :: #force_inline proc "contextless" (elt:^u64,value:u64) {
     if nb_bits>0 {elt^|=value<<(64-nb_bits)}
 }
 
-// Groups of eight weights need zero, one, two or four bits per weight.
-// The last symbol is implicit, as in the nibble table description.
+// A nibble describes eight weights by a two-bit floor and a common width.
+// Code 15 is the full four-bit range. The last symbol fills the unused tree.
 @(private="file")
 huf_write_weights :: proc "contextless" (dst:[]u8,ctable:^[256]u64,count,log:int) -> int {
     weights:[256]u8
@@ -47,24 +47,30 @@ huf_write_weights :: proc "contextless" (dst:[]u8,ctable:^[256]u64,count,log:int
         length:=u8(ctable[i])
         if length!=0 {v=u8(log+1)-length}
     }
-    buf:[2+8+128]u8
-    at:=2+(count+31)/32
+    buf:[2+16+128]u8
+    at:=2+(count+15)/16
     buf[0],buf[1]=HUF_GROUPS,u8(count)
     for i:=0;i<count;i+=8 {
-        word:=read64(&weights[i])
-        if word==0 {continue}
-        code:=u8(1 if word&0xfefefefefefefefe==0 else 2 if word&0xfcfcfcfcfcfcfcfc==0 else 3)
-        buf[2+i/32]|=code<<uint((i/4)&6)
-        step:=1<<uint(code-1)
+        lo,hi:=u8(3),u8(0)
+        #unroll for j in 0..<8 {
+            lo=min(lo,weights[i+j])
+            hi=max(hi,weights[i+j])
+        }
+        span:=hi-lo
+        width:=int(span>0)+int(span>1)+int(span>3)
+        code:=lo+u8(width*4)
+        if span>7 || code==15 {width,lo,code=4,0,15}
+        buf[2+i/16]|=code<<uint((i/2)&4)
+        if width==0 {continue}
         value:=u32(0)
-        #unroll for j in 0..<8 {value|=u32(u8(word>>uint(8*j)))<<uint(j*step)}
+        #unroll for j in 0..<8 {value|=u32(weights[i+j]-lo)<<uint(j*width)}
         intrinsics.unaligned_store((^u32le)(&buf[at]),u32le(value))
-        at+=step
+        at+=width
     }
     direct:=(count+1)/2+1
-    if count<=128 && direct<at {
+    if count<=253 && direct<at {
         at=direct
-        buf[0]=u8(127+count)
+        buf[0]=u8(2+count)
         for i:=0;i<count;i+=2 {buf[i/2+1]=weights[i]<<4|weights[i+1]}
     }
     if at>len(dst) {return 0}
@@ -361,6 +367,7 @@ huf_pack :: proc "contextless" (src,dst:[]u8,table:[^]u64,$N:int) -> int {
 @(private="file") Huf_Compress_Wksps :: struct #raw_union {
     build_ctable_wksp:Huf_Build_CTable_Wksp_Tables,
     hist_wksp:Huff_Hist,
+    decode:Huf_Table,
 }
 
 Huff_Work :: struct {
@@ -370,7 +377,7 @@ Huff_Work :: struct {
 }
 
 @(private)
-huf_compress :: proc "contextless" (
+huf_make_table :: proc "contextless" (
     table:^Huff_Work,src,dst:[]u8,max_log:u32) -> (size:int,err:Huff_Error) {
     count:=([^]u32)(&table.count)
     ctable:=([^]u64)(&table.ctable)
@@ -387,13 +394,31 @@ huf_compress :: proc "contextless" (
     bits:=huf_build_ctable_wksp(ctable,count,max_symbol,log,build) or_return
     head:=huf_write_weights(dst,&table.ctable,int(max_symbol),bits)
     if head==0 || head+12>=len(src) {return 0,.None}
-    packed:=0
-    if len(src)>=1536 {
+    return head,.None
+}
+
+@(private)
+huf_compress :: proc "contextless" (
+    table:^Huff_Work,src,dst:[]u8,max_log:u32) -> (size:int,err:Huff_Error) {
+    head:=huf_make_table(table,src,dst,max_log) or_return
+    if head<=1 {return head,.None}
+    n:=huf_payload(table,src,dst,head)
+    return 0 if n>=len(src)-1 else n,.None
+}
+
+// A zero header length requests the table from the preceding block.
+huf_payload :: proc "contextless" (table:^Huff_Work,src,dst:[]u8,header:int) -> int {
+    head:=header
+    if head==0 {
+        if len(dst)<2 {return 0}
+        dst[0],dst[1],head=0,0,2
+    } else if len(src)>=HUF_EIGHT {
+        if head>=len(dst) {return 0}
         copy(dst[1:head+1],dst[:head])
         dst[0]=0
         head+=1
-        packed=huf_pack(src,dst[head:],ctable,8)
-    } else {packed=huf_pack(src,dst[head:],ctable,4)}
-    if packed==0 || head+packed>=len(src)-1 {return 0,.None}
-    return head+packed,.None
+    }
+    ct:=([^]u64)(&table.ctable)
+    packed:=huf_pack(src,dst[head:],ct,8) if len(src)>=HUF_EIGHT else huf_pack(src,dst[head:],ct,4)
+    return 0 if packed==0 || head+packed>=len(src) else head+packed
 }

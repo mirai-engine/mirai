@@ -348,6 +348,51 @@ column_compression :: proc(doc:^Document,table:string) -> Compression {
     return .Stream
 }
 
+@(private="file")
+Column_Location :: struct {chunk:u16,alignment_log2:u8}
+
+// Small records share a stream. TDIR already gives their order and sizes, so just the
+// original alignments are needed to recover their offsets. Leave tiny direct views alone.
+@(private="file")
+document_metadata :: proc(chunks:^[dynamic]Build_Chunk,metadata:^serial.Writer) -> (locations:[]Column_Location,error:Error) {
+    eligible :: proc(c:Build_Chunk) -> bool {
+        return c.tag==TAG_RECS && c.compression==.Stream &&
+               len(c.data)<META_COLUMN_BYTES && c.alignment<=META_ALIGNMENT
+    }
+    count,end,alignment:=0,0,1
+    for c in chunks {
+        if !eligible(c) {continue}
+        next:=mem.align_forward_int(end,c.alignment)+len(c.data)
+        if next>PACK_PIECE {break}
+        end,alignment=next,max(alignment,c.alignment)
+        count+=1
+    }
+    if count<2 || end<256 {return nil,.None}
+    allocation:runtime.Allocator_Error
+    locations,allocation=make([]Column_Location,len(chunks),metadata.allocator)
+    if allocation!=nil {return nil,.Out_Of_Memory}
+    shared,at:=-1,0
+    index:=u16(0)
+    for c,i in chunks {
+        if count>0 && eligible(c) {
+            if shared<0 {shared=at;at+=1}
+            serial.write_align(metadata,c.alignment)
+            serial.write_bytes(metadata,c.data)
+            locations[i]={u16(shared),u8(intrinsics.count_trailing_zeros(u32(c.alignment)))}
+            count-=1
+        } else {
+            chunks[at]=c
+            if c.tag==TAG_RECS {chunks[at].index=index;index+=1}
+            locations[i].chunk=u16(at)
+            at+=1
+        }
+    }
+    if metadata.overflow!=0 {delete(locations,metadata.allocator);return nil,.Out_Of_Memory}
+    chunks[shared]={tag=TAG_META,alignment=alignment,compression=.Stream,data=serial.writer_bytes(metadata)}
+    base.truncate(chunks,at)
+    return locations,.None
+}
+
 // Writes the document as a file into w, which has to be empty, compressed with profile as its
 // codecs allow (column_compression).
 document_write :: proc(doc:^Document,w:^serial.Writer,profile:=data.Profile.Fast,worker:=jobs.Worker_Ref{}) -> Error {
@@ -430,7 +475,7 @@ document_write :: proc(doc:^Document,w:^serial.Writer,profile:=data.Profile.Fast
     if no_chunks!=nil {return .Out_Of_Memory}
     append(&chunks,Build_Chunk{tag=TAG_DEPS,alignment=align_of(base.Asset_Id),data=mem.slice_to_bytes(dependencies[:])})
     append(&chunks,Build_Chunk{tag=TAG_STRS,alignment=1})
-    append(&chunks,Build_Chunk{tag=TAG_SCHM,alignment=1})
+    append(&chunks,Build_Chunk{tag=TAG_SCHM,alignment=1,compression=.Stream})
     append(&chunks,Build_Chunk{tag=TAG_TDIR,alignment=1})
     first_chunk,no_first:=make([]int,len(doc.tables),allocator);defer delete(first_chunk,allocator)
     if no_first!=nil {return .Out_Of_Memory}
@@ -449,6 +494,12 @@ document_write :: proc(doc:^Document,w:^serial.Writer,profile:=data.Profile.Fast
             }
         }
     }
+    metadata:serial.Writer
+    serial.writer_init(&metadata,allocator=allocator)
+    defer serial.writer_destroy(&metadata)
+    locations:[]Column_Location
+    if doc.codecs==.Compressed {locations=document_metadata(&chunks,&metadata) or_return}
+    defer delete(locations,allocator)
     serial.write_varint(&directory,u64(len(doc.tables)))
     for table,t in doc.tables {
         name_write(&directory,&names,&interned,table.name)
@@ -461,7 +512,10 @@ document_write :: proc(doc:^Document,w:^serial.Writer,profile:=data.Profile.Fast
             serial.write_varint(&directory,u64(remap[column.type]))
             serial.write_u8(&directory,transmute(u8)column.flags)
             serial.write_varint(&directory,u64(column.ref+1))
-            serial.write_varint(&directory,u64(first_chunk[t]+c))
+            original:=first_chunk[t]+c
+            chunk:=int(locations[original].chunk) if locations!=nil else original
+            serial.write_varint(&directory,u64(chunk))
+            if chunks[chunk].tag==TAG_META {serial.write_u8(&directory,locations[original].alignment_log2)}
         }
     }
     chunks[1].data=serial.writer_bytes(&names)
@@ -513,14 +567,13 @@ document_from_asset :: proc(doc:^Document,a:^Asset,allocator:=context.allocator)
         if no_name!=nil || no_columns!=nil {document_destroy(doc);return .Out_Of_Memory}
         target:=&doc.tables[len(doc.tables)-1]
         for from,at in source.columns {
-            entry:=blob_chunk(&a.blob,from.chunk)
-            column:=Doc_Column{type=from.type,size=from.size,flags=from.flags,ref=from.ref,alignment=1<<entry.alignment_log2}
+            column:=Doc_Column{type=from.type,size=from.size,flags=from.flags,ref=from.ref,alignment=1<<from.alignment_log2}
             no_column_name:runtime.Allocator_Error
             column.name,no_column_name=strings.clone(from.name,allocator)
             error:=column_size(doc,&column,source.rows*from.size)
             append(&target.columns,column)
             if no_column_name!=nil {error=.Out_Of_Memory}
-            if error==.None {error=asset_chunk_read(a,from.chunk,target.columns[at].data)}
+            if error==.None {error=column_copy(a,&source,at,target.columns[at].data)}
             if error!=.None {
                 document_destroy(doc)
                 return error
@@ -540,16 +593,15 @@ document_tables_carry :: proc(doc:^Document,a:^Asset) -> Error {
         if _,has:=document_table(doc,source.name);has {continue}
         table:=document_table_add(doc,source.name,source.flags) or_return
         for from in source.columns {
-            entry:=blob_chunk(&a.blob,from.chunk)
             type:=document_import(doc,&link,from.type)
             if type==serial.TYPE_NONE {return .Out_Of_Memory}
-            document_column_add(doc,table,from.name,type,from.flags,1<<entry.alignment_log2) or_return
+            document_column_add(doc,table,from.name,type,from.flags,1<<from.alignment_log2) or_return
         }
         document_resize(doc,table,source.rows) or_return
         target:=&doc.tables[table]
         target.key=source.key
         for from,c in source.columns {
-            asset_chunk_read(a,from.chunk,target.columns[c].data) or_return
+            column_copy(a,&source,c,target.columns[c].data) or_return
             if from.ref<0 {continue}
             ref,found:=document_table(doc,a.tables[from.ref].name)
             target.columns[c].ref=ref if found else -1

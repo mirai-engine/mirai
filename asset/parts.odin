@@ -436,7 +436,7 @@ asset_range_alloc :: proc(a:^Asset,size,alignment:int,temporary:^[]u8) ->
 // The decoded range of a stream, reading only its header, the ends of the pieces that cover the
 // range and of the one before them, and those pieces.
 @(private)
-asset_stream_range :: proc(a:^Asset,index,start,end:int,alignment:int,temporary:^[]u8) ->
+asset_stream_range :: #force_no_inline proc(a:^Asset,index,start,end:int,alignment:int,temporary:^[]u8) ->
     (bytes:[]u8,error:Error) {
     entry:=blob_chunk(&a.blob,index)
     total:=int(entry.uncompressed_size)
@@ -466,8 +466,8 @@ asset_stream_range :: proc(a:^Asset,index,start,end:int,alignment:int,temporary:
     payload:=asset_stored_range(a,index,payload_first+run.start,payload_first+run_end,temporary=&payload_buffer) or_return
     raw_start,raw_end:=first*PACK_PIECE,min(total,last*PACK_PIECE)
     decoded:=asset_range_alloc(a,raw_end-raw_start,alignment,temporary) or_return
-    decoder:=asset_decoder(a) or_return
-    stream_chunk_pieces(decoder,run,payload,decoded) or_return
+    local:Decoder_Local=---
+    stream_chunk_pieces(asset_decoder(a,&local),run,payload,decoded) or_return
     return decoded[start-raw_start:end-raw_start],.None
 }
 

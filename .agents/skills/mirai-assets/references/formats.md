@@ -21,7 +21,7 @@ Header (kind, versions, id, owner, hash of the content), directory and aligned c
 A stream says its version and its format, and goes in pieces that are decoded apart, so a range is
 read without the rest and in parallel.
 
-- **MDC3** (`std/compressor/data`) is the only general codec: `Fast` for work, `Balanced` for
+- **MDC4** (`std/compressor/data`) is the only general codec: `Fast` for work, `Balanced` for
   development cooks and `Ultra` for shipping. Decoders are reused, one per thread.
 - `Codecs.None` or compressed in a build is `build.compression` of the project.
 - **A change of format raises `STREAM_VERSION`**, and with it caches and shaders are made again. An

@@ -42,7 +42,7 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
 ## Invariants
 
 - **Layout.** `LAYOUT` fixes the pack, frame, generation, node and FastCDC formats. From Kai v1.0
-  (layout 6) a newer store reads every older layout
+  (layout 7) a newer store reads every older layout
   ([contract](../../../docs/KAI_FORMAT.md#the-contract)); any other is refused. The store
   of the machine, one for Mirai and the standalone kai, is `$KAI_HOME/store` when set, otherwise
   `~/.kai/store`. If it has another layout, `default_root` selects its `v<layout>` folder and

@@ -13,7 +13,7 @@ import "mirai:std/jobs"
 // holds and the size of the code of each (u32, little endian), then their
 // code as one stream (asset.unpack). The table of render says nothing of the code, so a
 // change of code alone leaves it, and whatever was built from it, as they are.
-// The stream uses MDC3. A generation
+// SPIR-V uses instruction columns when they fit. A generation
 // packs it with the profile Fast; one asked to ship (Options.ship, the release
 // builds of the engine) with Ultra, which takes far longer and leaves a smaller
 // executable. Each stream stays in the shared cache under the hashes of the
@@ -40,8 +40,10 @@ embedded_whole :: proc(sizes:[]int,stream:[]u8,allocator:=context.allocator) -> 
 embedded_pack :: proc(g:^Generation,groups:[2][]Job,backend:Backend,ship:bool,allocator:=context.allocator) -> (file:[]u8,shipped:bool,problem:string) {
     hash:Sha256
     sha_begin(&hash)
-    f:=u32(data.MDC3)
-    sha_bytes(&hash,[]u8{asset.STREAM_VERSION,u8(f),u8(f>>8),u8(f>>16),u8(f>>24)})
+    sha_bytes(&hash,[]u8{asset.STREAM_VERSION})
+    for f in ([2]u32{u32(data.format(.Ultra if ship else .Fast)),u32(asset.SPIRV_FORMAT)}) {
+        sha_bytes(&hash,[]u8{u8(f),u8(f>>8),u8(f>>16),u8(f>>24)})
+    }
     sha_text(&hash,GENERATOR_CONTRACT)
     sha_text(&hash,"\n")
     raw:=make([dynamic]u8)
@@ -85,12 +87,12 @@ embedded_pack :: proc(g:^Generation,groups:[2][]Job,backend:Backend,ship:bool,al
         stored,err:=os.read_entire_file(entries[shipped],context.allocator)
         if err!=nil {continue}
         defer delete(stored)
-        if asset.unpack(&decoder,stored,check)==.None && string(check)==string(raw[:]) {
+        if asset.unpack_stages(&decoder,stored,check)==.None && string(check)==string(raw[:]) {
             cache_touch(entries[shipped])
             return embedded_whole(sizes,stored,allocator),shipped==1,""
         }
     }
-    written,compressed:=stages_compress(raw[:],packed,ship)
+    written,compressed:=stages_compress(raw[:],sizes,packed,check,ship)
     if !compressed {return nil,false,strings.clone("could not compress the shaders to embed",allocator)}
     // A failure to store only costs packing it again.
     write_file_atomic(entries[int(ship)],packed[:written])
@@ -101,7 +103,7 @@ embedded_pack :: proc(g:^Generation,groups:[2][]Job,backend:Backend,ship:bool,al
 // profile Ultra when ship, else Fast; its pieces compress at once on a job
 // system of its own.
 @(private="file")
-stages_compress :: proc(raw,packed:[]u8,ship:bool) -> (written:int,ok:bool) {
+stages_compress :: proc(raw:[]u8,sizes:[]int,packed,scratch:[]u8,ship:bool) -> (written:int,ok:bool) {
     encoder:asset.Stream_Encoder
     if asset.stream_encoder_init(&encoder)!=.None {return}
     defer asset.stream_encoder_destroy(&encoder)
@@ -110,7 +112,7 @@ stages_compress :: proc(raw,packed:[]u8,ship:bool) -> (written:int,ok:bool) {
     if len(raw)>asset.PACK_PIECE && jobs.system_init(&js,{threads=jobs.THREADS_AUTO}) {on={&js,jobs.OWNER,nil}}
     defer if on.system!=nil {jobs.system_destroy(&js)}
     pack_error:asset.Error
-    written,pack_error=asset.pack(&encoder,data.Profile.Ultra if ship else .Fast,.Compressed,raw,packed,on)
+    written,pack_error=asset.pack_stages(&encoder,data.Profile.Ultra if ship else .Fast,raw,sizes,packed,scratch,on)
     return written,pack_error==.None
 }
 
@@ -119,8 +121,11 @@ stages_compress :: proc(raw,packed:[]u8,ship:bool) -> (written:int,ok:bool) {
 // each (0 for a stage without code), packed with the profile Ultra.
 stages_pack :: proc(sizes:[]int,codes:[]u8,allocator:=context.allocator) -> (file:[]u8,ok:bool) {
     if len(codes)==0 {return embedded_whole(sizes,nil,allocator),true}
-    packed:=make([]u8,asset.pack_bound(len(codes)))
-    defer delete(packed)
-    written:=stages_compress(codes,packed,true) or_return
-    return embedded_whole(sizes,packed[:written],allocator),true
+    bound:=asset.pack_bound(len(codes))
+    if bound==0 {return nil,false}
+    workspace,allocation:=make([]u8,bound+len(codes),allocator)
+    if allocation!=nil {return nil,false}
+    defer delete(workspace,allocator)
+    written:=stages_compress(codes,sizes,workspace[:bound],workspace[bound:],true) or_return
+    return embedded_whole(sizes,workspace[:written],allocator),true
 }

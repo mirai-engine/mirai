@@ -4,9 +4,9 @@ import "base:runtime"
 import "core:sync"
 import "kai:std/compressor/data"
 
-// Persistent frame codec ids. Retired ids stay unassigned (5 is retired).
+// Persistent frame codec ids. Retired ids stay unassigned (including 5 and 6).
 CODEC_NONE :: 0
-CODEC_MDC3 :: 6
+CODEC_MDC4 :: 7
 
 @(private)
 Coder :: struct {
@@ -62,7 +62,7 @@ frame_encode :: proc(c:^Coder,bytes:[]u8,profile:=data.Profile.Fast) -> (codec:u
     if _,e:=node_parse(bytes);e==.None {return CODEC_NONE,bytes}
     size,error:=data.encode(&c.encoder,profile,bytes,c.scratch)
     if error!=.None || size<=0 || size>=len(bytes) {return CODEC_NONE,bytes}
-    return CODEC_MDC3,c.scratch[:size]
+    return CODEC_MDC4,c.scratch[:size]
 }
 
 @(private)
@@ -72,8 +72,8 @@ frame_decode :: proc(c:^Coder,codec:u8,stored,dst:[]u8) -> Error {
         copy(dst,stored)
         return .None
     }
-    if codec!=CODEC_MDC3 {return .Corrupt}
-    switch data.decode(&c.decoder,data.MDC3,stored,dst) {
+    if codec!=CODEC_MDC4 {return .Corrupt}
+    switch data.decode(&c.decoder,data.MDC4,stored,dst) {
     case .None: return .None
     case .Out_Of_Memory: return .Out_Of_Memory
     case .Unknown_Format,.Corrupt,.Too_Large,.Output_Too_Small: return .Corrupt
@@ -85,7 +85,7 @@ frame_decode :: proc(c:^Coder,codec:u8,stored,dst:[]u8) -> Error {
 chunk_decode :: proc(s:^Store,codec:u8,stored,dst:[]u8) -> Error {
     if s==nil || s.state==nil || len(dst)==0 || len(dst)>CHUNK_MAX || len(stored)==0 {return .Invalid_Argument}
     if codec==CODEC_NONE {return frame_decode(nil,codec,stored,dst)}
-    if codec!=CODEC_MDC3 {return .Corrupt}
+    if codec!=CODEC_MDC4 {return .Corrupt}
     c:=coder_take(s) or_return
     defer coder_give(s,c)
     return frame_decode(c,codec,stored,dst)

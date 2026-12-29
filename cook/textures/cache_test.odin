@@ -17,6 +17,7 @@ built_textures_are_kept_by_image_and_settings_and_read_back_whole :: proc(t:^tes
     if folder=="" {return}
     kept,opened:=store.open(folder,context.temp_allocator)
     if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&kept)
     c:=cache.Cache{store=&kept}
     pixels:=make([]u8,16*16*4,context.temp_allocator)
     for &value,at in pixels {value=at%4==3?255:u8(at*7)}

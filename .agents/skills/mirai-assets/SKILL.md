@@ -8,7 +8,7 @@ description: Binary assets of Mirai - `.scene`, `.prefab`, `.mat`, `.mesh`, `.te
 
 # Mirai assets
 
-Packages: `std/serial` (streams, schemas, migration, paths, JSON), `std/compressor/data` (MDC3)
+Packages: `std/serial` (streams, schemas, migration, paths, JSON), `std/compressor/data` (MDC4)
 and `asset` (container, compression, typed tables, asset types, scenes/prefabs, registry).
 
 ## Map
@@ -79,7 +79,7 @@ and `asset` (container, compression, typed tables, asset types, scenes/prefabs, 
 - **Zero trust & OOM-safe readers.** `blob_open`, `schema_read`, `asset_open` and every `*_view`
   validate bounds/ranges before indexing; decoders allocate no more than the input backs and return
   `Out_Of_Memory` distinctly from invalid files.
-- **Compression & store layout.** Working documents write with `WORKING_CODECS` (MDC3) +
+- **Compression & store layout.** Working documents write with `WORKING_CODECS` (MDC4) +
   `Profile.Fast` (set by `types_init`); only cooks use `build.compression`/profile. Store objects
   keep canonical `Codecs.None` per-chunk groups read lazily by part (`Not_Here` if absent). Streams
   are self-describing, encoders deterministic, and `Stream_Decoder` scratch preallocated. Block

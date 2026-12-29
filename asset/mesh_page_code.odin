@@ -9,17 +9,18 @@ import "mirai:std/base"
 // How page_data stores the block of a page (mesh_page_layout): a stream over
 // its words as they are (Mesh_Page.coded_bytes 0) or over a coding of them,
 // whichever compresses smaller. The coding writes every field of the words
-// (of up to 16 bits, anywhere in its element) in whole bytes and gathers the
-// bytes of each field in a slot of its own, its low bytes and then its high
-// bytes, so that the compressor meets values of one kind together. The runs
+// (of up to 16 bits, anywhere in its element) in a slot of its own. Byte
+// widths split into low and high planes. Other widths pack tightly, or use
+// groups with a mask of exceptions in the high plane. The runs
 // are the clusters of the page, one shorter than PAGE_RUN_MERGE with the next.
 //
-//   u16 run count, and of each run u16 vertices and u16 words of triangles
+//   u16 run count, and of each run u16 vertices and u16 words of triangles (bit 15 raw)
 //   u32 bytes of the headers, and of each slot u32 low bytes and u32 high bytes
 //   the headers: of each stream but the triangles, of each run, of each set
-//     of fields a byte (PAGE_SHARED, and the bytes of each ref from bit 1),
-//     then of each field a byte (PAGE_DELTA, and the bytes of each code from
-//     bit 1) and its base (1 byte for a field of 8 bits, else 2)
+//     of fields a byte (PAGE_SHARED, and the ref width from bit 1), then
+//     of each field a byte (PAGE_DELTA, and the code width from bit 1) and
+//     its base (1 byte for a field of 8 bits, else 2). Width PAGE_PATCHED
+//     adds one control per group. The triangle controls follow all fields.
 //   the slots: the refs of every set, then the fields of each stream
 //   the bytes of the triangles of each run, coded
 //
@@ -27,9 +28,7 @@ import "mirai:std/base"
 // PAGE_DELTA, the value before it (the base for the first) plus the code
 // unzigzagged. With PAGE_SHARED, a set (position, uv, frame) has values only
 // for its distinct vertices in the run, and a vertex refs the one it
-// repeats: 0 for a new one, else how many distinct ones back. A byte of a
-// triangle is the zero codes met so far in the run less its code, so a
-// vertex used for the first time codes as 0. The fields cover every bit of
+// repeats: 0 for a new one, else how many distinct ones back. The fields cover every bit of
 // the elements, and the words past the last vertex to a whole word are zero:
 // any block gathered (mesh_page_gather) codes back bit for bit.
 
@@ -128,7 +127,7 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
         n:=u16_at(c,2+k*4)
         if n>PAGE_RUN_VERTICES {return false}
         vertices+=n
-        triangles+=u16_at(c,4+k*4)
+        triangles+=u16_at(c,4+k*4)&~u32(PAGE_TRIANGLE_RAW)
     }
     if vertices!=page.vertex_count || triangles!=page.triangle_words {return false}
     streams,count:=page_streams(flags,mesh_page_layout(flags,page.vertex_count,page.triangle_words))
@@ -145,15 +144,14 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
         end+=bytes
     }
     tail:=1+2*slots
-    parts[tail]={end,end+int(page.triangle_words)*4}
-    if parts[tail].end!=size {return false}
+    parts[tail]={end,size}
     all:=PAGE_FIELDS
     headers:=&parts[0]
     // The refs and the values of each field of a run.
     refs,values:[PAGE_RUN_VERTICES]u16
     words:=raw_data(out)
-    // The fields go into the words with or.
-    for &w in out[:page.words] {w=0}
+    // Fields cover each element. Only the last odd vertex has a padding half-word.
+    if page.vertex_count&1!=0 {words[page.vertex_count*size_of(Cluster_Vertex)/4]=0}
     slots=1
     for stream in streams[:count] {
         slot_first:=slots
@@ -162,8 +160,10 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
         fields:=all[stream.field_first:][:stream.field_count]
         for k in 0..<runs {
             if stream.triangles {
-                n:=int(u16_at(c,4+k*4))*4
-                triangles_expand(c,&parts[tail],n,([^]u8)(&words[stream.first+element]))
+                entry:=u16_at(c,4+k*4)
+                n:=int(entry&~u32(PAGE_TRIANGLE_RAW))*4
+                dst:=([^]u8)(words[stream.first+element:])
+                triangles_expand(c,headers,&parts[tail],n,dst,entry&PAGE_TRIANGLE_RAW!=0) or_return
                 element+=u32(n/4)
                 continue
             }
@@ -174,11 +174,11 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
                 if headers.at>=headers.end {return false}
                 set:=c[headers.at]
                 headers.at+=1
-                if set>>1>2 || set&PAGE_SHARED==0 && set>>1!=0 {return false}
+                if set>>1>PAGE_PATCHED || set&PAGE_SHARED==0 && set>>1!=0 {return false}
                 shared:=set&PAGE_SHARED!=0
                 count:=n
                 if shared {
-                    codes_expand(c,&parts[1],&parts[2],n,int(set>>1),0,0xffff,raw_data(&refs),false) or_return
+                    codes_expand(c,headers,&parts[1],&parts[2],n,int(set>>1),0,0xffff,raw_data(&refs),false) or_return
                     count=0
                     for i in 0..<n {
                         ref:=int(refs[i])
@@ -197,24 +197,32 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
             element+=u32(n)
         }
     }
-    for part in parts[:tail] {
+    for part in parts[:tail+1] {
         if part.at!=part.end {return false}
     }
     return true
 }
 
-// The values of a field or-ed into each of n elements of words, the first
-// at bit first, element_bits apart. With index, element i takes
-// values[index[i]].
+// The only unaligned bit fields are the three parts of the 32-bit vertex frame.
+// Write the low part before OR-ing in the other two.
 @(private="file")
 field_place :: #force_inline proc "contextless" (values,index:[^]u16,n:int,f:Page_Field,words:[^]u32,first,element_bits:u32) #no_bounds_check {
-    at:=first+u32(f.bit)
-    for i in 0..<n {
-        value:=u32(values[index[i]] if index!=nil else values[i])
-        word,shift:=at>>5,at&31
-        words[word]|=value<<shift
-        if shift+u32(f.bits)>32 {words[word+1]|=value>>(32-shift)}
-        at+=element_bits
+    at:=([^]u8)(words)[first>>3:]
+    step:=element_bits>>3
+    if f.bits==16 {
+        dst:=([^]u16)(at[f.bit>>3:])
+        for i in 0..<n {dst[i*int(step>>1)]=values[index[i]] if index!=nil else values[i]}
+    } else if f.bits==8 {
+        dst:=at[f.bit>>3:]
+        for i in 0..<n {dst[i*int(step)]=u8(values[index[i]] if index!=nil else values[i])}
+    } else {
+        shift:=f.bit-80
+        for i in 0..<n {
+            v:=u32(values[index[i]] if index!=nil else values[i])
+            frame:=(^u32)(&at[10+i*size_of(Cluster_Vertex)])
+            before:=intrinsics.unaligned_load(frame) if shift!=0 else u32(0)
+            intrinsics.unaligned_store(frame,before|(v<<shift))
+        }
     }
 }
 
@@ -227,26 +235,38 @@ field_expand :: #force_inline proc "contextless" (c:[^]u8,headers,low,high:^Page
     header:=c[headers.at]
     base:=u32(c[headers.at+1])|(u32(c[headers.at+2])<<8 if wide else 0)
     headers.at+=need
-    bytes:=int(header>>1)
-    if header&~u8(PAGE_DELTA|6)!=0 || bytes>int(bits+7)/8 || base>>bits!=0 {return false}
-    if header&PAGE_DELTA!=0 {return codes_expand(c,low,high,m,bytes,base,u32(1)<<bits-1,out,true)}
-    return codes_expand(c,low,high,m,bytes,base,u32(1)<<bits-1,out,false)
+    width:=int(header>>1)
+    if (width!=PAGE_PATCHED && width>int(bits)) || base>>bits!=0 {return false}
+    if header&PAGE_DELTA!=0 {return codes_expand(c,headers,low,high,m,width,base,u32(1)<<bits-1,out,true)}
+    return codes_expand(c,headers,low,high,m,width,base,u32(1)<<bits-1,out,false)
 }
 
-// The values of m codes of bytes each (their low bytes, then their high
-// bytes), from base, modulo size + 1.
+// The values of m codes from base, modulo size + 1.
 @(private="file")
-codes_expand :: #force_inline proc "contextless" (c:[^]u8,low,high:^Page_Part,m,bytes:int,base,size:u32,out:[^]u16,$DELTA:bool) -> bool #no_bounds_check {
-    if bytes>2 || bytes>=1 && m>low.end-low.at || bytes==2 && m>high.end-high.at {return false}
+codes_expand :: #force_inline proc "contextless" (c:[^]u8,headers,low,high:^Page_Part,m,width:int,base,size:u32,out:[^]u16,$DELTA:bool) -> bool #no_bounds_check {
+    if width%8!=0 {
+        groups_expand(c,headers,low,high,m,out,width) or_return
+        value:=base
+        for i in 0..<m {
+            code:=u32(out[i])
+            when DELTA {
+                value=(value+((code>>1)~(0-(code&1))))&size
+                out[i]=u16(value)
+            } else {out[i]=u16((value+code)&size)}
+        }
+        return true
+    }
+    planes:=width/8
+    if planes>=1 && m>low.end-low.at || planes==2 && m>high.end-high.at {return false}
     lo,hi:=c[low.at:],c[high.at:]
     value:=base
-    switch bytes {
+    switch planes {
     case 0: for i in 0..<m {out[i]=u16(base)}
     case 1: codes_add(lo,nil,out,m,&value,size,DELTA)
     case 2: codes_add(lo,hi,out,m,&value,size,DELTA)
     }
-    if bytes>=1 {low.at+=m}
-    if bytes==2 {high.at+=m}
+    if planes>=1 {low.at+=m}
+    if planes==2 {high.at+=m}
     return true
 }
 
@@ -265,16 +285,127 @@ codes_add :: #force_inline proc "contextless" (lo,hi:[^]u8,out:[^]u16,m:int,valu
     value^=v
 }
 
-// The m bytes of the triangles of a run.
+// Use the last 16 directed edges and 16 vertices in the decoded triplets as FIFOs.
+// The edge slot and its position in the new triangle preserve all three indices in order.
+// The remaining vertex is the next first use (bit 6 clear), or a distance from it.
+// With no edge, two new vertices and one recent one fit in one control. Otherwise
+// bits 0..2 select explicit distances, with the other vertices implicit first uses.
+@(private="file") PAGE_TRIANGLE_RAW :: 1<<15
+
 @(private="file")
-triangles_expand :: #force_inline proc "contextless" (c:[^]u8,part:^Page_Part,m:int,out:[^]u8) #no_bounds_check {
-    src:=c[part.at:]
-    met:=u32(0)
-    for j in 0..<m {
-        out[j]=u8(met-u32(src[j]))
-        met+=u32(src[j]==0)
+triangles_expand :: proc "contextless" (c:[^]u8,headers,part:^Page_Part,m:int,out:[^]u8,raw:bool) -> bool #no_bounds_check {
+    if raw {
+        if m>part.end-part.at {return false}
+        copy(out[:m],c[part.at:][:m])
+        part.at+=m
+        return true
     }
-    part.at+=m
+    n:=m/3
+    if n>headers.end-headers.at {return false}
+    controls:=c[headers.at:]
+    headers.at+=n
+    at:=part.at
+    next:=u8(0)
+    for t in 0..<n {
+        at_vertex:=3*t
+        code:=int(controls[t])
+        if code<128 {
+            rank,rotation:=code&15,code>>4&3
+            start:=at_vertex-3*(rank/3+1)
+            if start<0 || rotation==3 {return false}
+            a,b:=out[start+(rank+1)%3],out[start+rank%3]
+            d:=next
+            if code&64==0 {next+=1}
+            else {
+                if at>=part.end {return false}
+                d-=c[at]
+                at+=1
+            }
+            out[at_vertex+rotation]=a
+            out[at_vertex+(rotation+1)%3]=b
+            out[at_vertex+(rotation+2)%3]=d
+        } else if code<176 {
+            back,slot:=1+(code&15),code>>4&3
+            if back>at_vertex {return false}
+            v:=out[at_vertex-back]
+            out[at_vertex]=v if slot==0 else next
+            out[at_vertex+1]=v if slot==1 else next+u8(slot==2)
+            out[at_vertex+2]=v if slot==2 else next+1
+            next+=2
+        } else if code>=248 {
+            #unroll for k in 0..<3 {
+                if code&(1<<uint(k))!=0 {
+                    if at>=part.end {return false}
+                    out[at_vertex+k]=next-c[at]
+                    at+=1
+                } else {
+                    out[at_vertex+k]=next
+                    next+=1
+                }
+            }
+        } else {return false}
+    }
+    pad:=m-3*n
+    if pad>part.end-at {return false}
+    for k in 0..<pad {out[3*n+k]=c[at+k]}
+    part.at=at+pad
+    return true
+}
+
+@(private="file")
+triangles_write :: proc(coder:^Page_Coder,src:[]u8) -> (raw,ok:bool) {
+    if len(src)==0 {return false,true}
+    n:=len(src)/3
+    h,first:=len(coder.headers),len(coder.triangles)
+    if resize(&coder.headers,h+n)!=nil || resize(&coder.triangles,first+len(src))!=nil {return}
+    controls,extra:=coder.headers[h:],coder.triangles[first:]
+    next,at:=u8(0),0
+    for t in 0..<n {
+        j:=t*3
+        tri:=src[j:][:3]
+        found:=false
+        for rank in 0..<min(j,16) {
+            start:=j-3*(rank/3+1)
+            a,b:=src[start+(rank+1)%3],src[start+rank%3]
+            for r in 0..<3 {
+                if tri[r]!=a || tri[(r+1)%3]!=b {continue}
+                code:=u8(rank|r<<4)
+                v:=tri[(r+2)%3]
+                if v==next {next+=1}
+                else {code|=64;extra[at]=next-v;at+=1}
+                controls[t]=code
+                found=true
+                break
+            }
+            if found {break}
+        }
+        if found {continue}
+        mask:=u8(0)
+        old:=at
+        for v,k in tri {
+            if v==next {next+=1}
+            else {extra[at]=next-v;at+=1;mask|=1<<uint(k)}
+        }
+        controls[t]=248|mask
+        if at==old+1 {
+            slot:=int(intrinsics.count_trailing_zeros(mask))
+            for back in 0..<min(j,16) {
+                if src[j-1-back]==tri[slot] {
+                    controls[t]=u8(128|slot<<4|back)
+                    at=old
+                    break
+                }
+            }
+        }
+    }
+    at+=copy(extra[at:],src[3*n:])
+    if n+at>=len(src) {
+        base.truncate(&coder.headers,h)
+        copy(extra,src)
+        return true,true
+    }
+    base.truncate(&coder.triangles,first+at)
+    return false,true
 }
 
 // What page_code works in, made once for every page of a mesh.
@@ -371,15 +502,13 @@ page_code :: proc(coder:^Page_Coder,g:Mesh_Geometry,page:Mesh_Page,block:[]u32,o
         slots+=int(stream.field_count)
         element:=u32(0)
         fields:=all[stream.field_first:][:stream.field_count]
-        for run in runs {
+        for &run in runs {
             if stream.triangles {
-                met:=u32(0)
-                for b in mem.slice_to_bytes(block[stream.first+element:][:run.y]) {
-                    code:=u8(met-u32(b))
-                    if _,error:=append(&coder.triangles,code);error!=nil {return}
-                    met+=u32(code==0)
-                }
+                source:=mem.slice_to_bytes(block[stream.first+element:][:run.y])
                 element+=run.y
+                raw,ok:=triangles_write(coder,source)
+                if !ok {return}
+                if raw {run.y|=PAGE_TRIANGLE_RAW}
                 continue
             }
             n:=int(run.x)
@@ -391,22 +520,21 @@ page_code :: proc(coder:^Page_Coder,g:Mesh_Geometry,page:Mesh_Page,block:[]u32,o
             for first:=0;first<len(fields); {
                 last:=first+1
                 for last<len(fields) && fields[last].set==fields[first].set {last+=1}
-                plain:=0
-                for f in first..<last {plain+=field_cost(coder,coder.values[f][:],fields[f].bits) or_return}
                 distinct_refs(coder,first,last,n) or_return
-                shared:=false
+                shared,width:=false,0
                 if len(coder.first)<n {
-                    cost:=codes_cost(coder.refs[:])
+                    plain,cost:=0,0
+                    width,cost=codes_plan(coder.refs[:])
                     for f in first..<last {
+                        plain+=field_cost(coder,coder.values[f][:],fields[f].bits) or_return
                         distinct_values(coder,f) or_return
                         cost+=field_cost(coder,coder.unique[:],fields[f].bits) or_return
                     }
                     shared=cost<plain
                 }
                 if shared {
-                    bytes:=codes_bytes(coder.refs[:])
-                    if _,error:=append(&coder.headers,u8(PAGE_SHARED|bytes<<1));error!=nil {return}
-                    codes_write(&coder.slots[0],coder.refs[:],bytes) or_return
+                    if _,error:=append(&coder.headers,u8(PAGE_SHARED|width<<1));error!=nil {return}
+                    codes_write(&coder.headers,&coder.slots[0],coder.refs[:],width) or_return
                 } else if _,error:=append(&coder.headers,0);error!=nil {return}
                 for f in first..<last {
                     values:=coder.values[f][:]
@@ -442,15 +570,26 @@ page_code :: proc(coder:^Page_Coder,g:Mesh_Geometry,page:Mesh_Page,block:[]u32,o
 distinct_refs :: proc(coder:^Page_Coder,first,last,n:int) -> bool {
     if resize(&coder.refs,n)!=nil {return false}
     clear(&coder.first)
+    // At most half full. A slot is the one-based index in first, so probing
+    // preserves the order of first occurrence even on a hash collision.
+    slots:[2*PAGE_RUN_VERTICES]u16
     for i in 0..<n {
-        coder.refs[i]=0
-        for j,at in coder.first {
+        hash:=u32(0)
+        for f in first..<last {hash=(hash~coder.values[f][i])*0x9e3779b1}
+        slot:=int(hash~(hash>>16))&(len(slots)-1)
+        for {
+            if slots[slot]==0 {
+                if _,error:=append(&coder.first,i);error!=nil {return false}
+                slots[slot]=u16(len(coder.first))
+                coder.refs[i]=0
+                break
+            }
+            at:=int(slots[slot])-1
+            j:=coder.first[at]
             same:=true
             for f in first..<last {same&&=coder.values[f][i]==coder.values[f][j]}
             if same {coder.refs[i]=u32(len(coder.first)-at);break}
-        }
-        if coder.refs[i]==0 {
-            if _,error:=append(&coder.first,i);error!=nil {return false}
+            slot=(slot+1)&(len(slots)-1)
         }
     }
     return true
@@ -463,24 +602,148 @@ distinct_values :: proc(coder:^Page_Coder,f:int) -> bool {
     return true
 }
 
-// What the compressor is taken to spend on codes: their significant bits.
+// A group pays for one width, its packed low bits, and, only if that saves bytes,
+// a 16-bit mask and the non-zero high parts (one or two bytes per exception).
+@(private="file") PAGE_GROUP :: 16
+@(private="file") PAGE_PATCHED :: 17
+
 @(private="file")
-codes_cost :: proc(codes:[]u32) -> (bits:int) {
-    for c in codes {bits+=int(bit_width(c))}
+group_plan :: proc(codes:[]u32) -> (control:u8,bytes:int) {
+    histogram:[17]int
+    wide:=0
+    for code in codes {
+        width:=int(bit_width(code))
+        histogram[width]+=1
+        wide=max(wide,width)
+    }
+    control,bytes=u8(wide),(wide*len(codes)+7)/8
+    exceptions:=0
+    for width:=wide-1;width>=0;width-=1 {
+        exceptions+=histogram[width+1]
+        extra:=1+int(wide-width>8)
+        cost:=(width*len(codes)+7)/8+2+exceptions*extra
+        if cost<bytes {control,bytes=u8(width|extra<<5),cost}
+    }
     return
 }
 
-// The bytes each of codes takes.
+// Compare what actually gets written. Significant bits only break ties between
+// predictors of the same size, preserving the more compressible byte planes.
 @(private="file")
-codes_bytes :: proc(codes:[]u32) -> int {
-    widest:=u32(0)
-    for c in codes {widest|=c}
-    return int(bit_width(widest)+7)/8
+codes_plan :: proc(codes:[]u32) -> (mode,cost:int) {
+    wide,significant:=0,0
+    for c in codes {
+        width:=int(bit_width(c))
+        wide=max(wide,width)
+        significant+=width
+    }
+    mode=wide
+    bytes:=(wide*len(codes)+7)/8
+    if wide==0 {return 0,0}
+    grouped:=0
+    for i:=0;i<len(codes);i+=PAGE_GROUP {
+        _,size:=group_plan(codes[i:min(i+PAGE_GROUP,len(codes))])
+        grouped+=1+size
+    }
+    if grouped<bytes {mode,bytes=PAGE_PATCHED,grouped}
+    return mode,(bytes<<16)+significant
 }
 
 @(private="file")
-codes_write :: proc(slot:^[2][dynamic]u8,codes:[]u32,bytes:int) -> bool {
-    for plane in 0..<bytes {
+group_write :: proc(headers:^[dynamic]u8,slot:^[2][dynamic]u8,codes:[]u32,mode:int) -> bool {
+    control:=u8(mode)
+    if mode==PAGE_PATCHED {
+        control,_=group_plan(codes)
+        if _,error:=append(headers,control);error!=nil {return false}
+    }
+    width,extra:=control&31,int(control>>5)
+    bits,high:=&slot[0],&slot[1]
+    at:=len(bits)
+    if resize(bits,at+(int(width)*len(codes)+7)/8)!=nil {return false}
+    pending,used:=u32(0),u8(0)
+    mask:=u16(0)
+    for code,i in codes {
+        mask|=u16(code>>width!=0)<<uint(i)
+        pending|=(code&(u32(1)<<width-1))<<used
+        used+=width
+        for used>=8 {
+            bits[at]=u8(pending)
+            pending>>=8
+            used-=8
+            at+=1
+        }
+    }
+    if used>0 {bits[at]=u8(pending)}
+    if extra>0 {
+        if _,error:=append(high,u8(mask),u8(mask>>8));error!=nil {return false}
+        for mask!=0 {
+            i:=intrinsics.count_trailing_zeros(mask)
+            code:=codes[i]>>width
+            if _,error:=append(high,u8(code));error!=nil {return false}
+            if extra==2 {if _,error:=append(high,u8(code>>8));error!=nil {return false}}
+            mask&=mask-1
+        }
+    }
+    return true
+}
+
+@(private="file")
+groups_expand :: proc "contextless" (c:[^]u8,headers,low,high:^Page_Part,n:int,out:[^]u16,mode:int) -> bool #no_bounds_check {
+    // Read the word ending at each code's last byte, even for the last group.
+    // The page directory supplies the three bytes before the first plane.
+    if low.at<3 {return false}
+    group:=PAGE_GROUP if mode==PAGE_PATCHED else n
+    for start:=0;start<n;start+=group {
+        count:=min(group,n-start)
+        control:=u8(mode)
+        if mode==PAGE_PATCHED {
+            if headers.at>=headers.end {return false}
+            control=c[headers.at]
+            headers.at+=1
+        }
+        width,extra:=control&31,int(control>>5)
+        if width>16 || extra>2 || extra!=0 && width>=16 {return false}
+        bytes:=(int(width)*count+7)/8
+        if bytes>low.end-low.at {return false}
+        at:=low.at
+        low.at+=bytes
+        if width==0 {
+            for i in 0..<count {out[start+i]=0}
+        } else {
+            mask:=u32(1)<<width-1
+            for i in 0..<count {
+                end:=(i+1)*int(width)
+                word:=intrinsics.unaligned_load((^u32)(&c[at+((end+7)>>3)-4]))
+                out[start+i]=u16((word>>(32-uint(width)-uint(-end&7)))&mask)
+            }
+        }
+        if extra==0 {continue}
+        if high.end-high.at<2 {return false}
+        patches:=u16_at(c,high.at)
+        high.at+=2
+        if patches==0 || patches>>uint(count)!=0 {return false}
+        for patches!=0 {
+            if extra>high.end-high.at {return false}
+            code:=u32(c[high.at])|(u32(c[high.at+1])<<8 if extra==2 else 0)
+            if code==0 || code<<width>0xffff {return false}
+            high.at+=extra
+            out[start+int(intrinsics.count_trailing_zeros(patches))]|=u16(code<<width)
+            patches&=patches-1
+        }
+    }
+    return true
+}
+
+
+@(private="file")
+codes_write :: proc(headers:^[dynamic]u8,slot:^[2][dynamic]u8,codes:[]u32,width:int) -> bool {
+    if width%8!=0 {
+        for i:=0;i<len(codes);i+=PAGE_GROUP {
+            group_write(headers,slot,codes[i:min(i+PAGE_GROUP,len(codes))],width) or_return
+        }
+        return true
+    }
+    for plane in 0..<width/8 {
         at:=len(slot[plane])
         if resize(&slot[plane],at+len(codes))!=nil {return false}
         for c,i in codes {slot[plane][at+i]=u8(c>>uint(8*plane))}
@@ -490,45 +753,55 @@ codes_write :: proc(slot:^[2][dynamic]u8,codes:[]u32,bytes:int) -> bool {
 
 @(private="file")
 field_cost :: proc(coder:^Page_Coder,values:[]u32,bits:u8) -> (int,bool) {
-    _,codes,ok:=field_codes(coder,values,bits)
-    return codes_cost(codes),ok
+    _,_,_,cost,ok:=field_codes(coder,values,bits)
+    return cost,ok
 }
 
 @(private="file")
 field_write :: proc(coder:^Page_Coder,slot:^[2][dynamic]u8,values:[]u32,bits:u8) -> bool {
-    header,codes:=field_codes(coder,values,bits) or_return
-    bytes:=codes_bytes(codes)
-    if _,error:=append(&coder.headers,u8(header.x|u32(bytes)<<1),u8(header.y));error!=nil {return false}
+    header,codes,width,_:=field_codes(coder,values,bits) or_return
+    if _,error:=append(&coder.headers,u8(header.x|u32(width)<<1),u8(header.y));error!=nil {return false}
     if bits>8 {
         if _,error:=append(&coder.headers,u8(header.y>>8));error!=nil {return false}
     }
-    return codes_write(slot,codes,bytes)
+    return codes_write(&coder.headers,slot,codes,width)
 }
 
 // The header (mode, base) and the codes of values in the fewest bits:
 // offsets from the start of the shortest arc of the field's circle that
 // holds them, or zigzagged steps from the value before.
 @(private="file")
-field_codes :: proc(coder:^Page_Coder,values:[]u32,bits:u8) -> (header:[2]u32,codes:[]u32,ok:bool) {
+field_codes :: proc(coder:^Page_Coder,values:[]u32,bits:u8) -> (header:[2]u32,codes:[]u32,mode,cost:int,ok:bool) {
     n:=len(values)
-    if resize(&coder.offsets,n)!=nil || resize(&coder.steps,n)!=nil || resize(&coder.sorted,n)!=nil {return}
-    if n==0 {return {},nil,true}
+    if n==0 {return {},nil,0,0,true}
+    lo,hi:=values[0],values[0]
+    for v in values[1:] {lo,hi=min(lo,v),max(hi,v)}
+    if lo==hi {return {PAGE_DELTA,lo},nil,0,0,true}
+    if resize(&coder.offsets,n)!=nil || resize(&coder.steps,n)!=nil {return}
     size:=u32(1)<<bits
-    sorted:=coder.sorted[:]
-    copy(sorted,values)
-    slice.sort(sorted)
-    gap,start:=sorted[0]+size-sorted[n-1],0
-    for i in 1..<n {
-        if sorted[i]-sorted[i-1]>gap {gap,start=sorted[i]-sorted[i-1],i}
+    base:=lo
+    // A gap inside [lo, hi] can only beat the gap around it past half a turn.
+    if hi-lo>size/2 {
+        if resize(&coder.sorted,n)!=nil {return}
+        sorted:=coder.sorted[:]
+        copy(sorted,values)
+        slice.sort(sorted)
+        gap:=lo+size-hi
+        for i in 1..<n {
+            if sorted[i]-sorted[i-1]>gap {gap,base=sorted[i]-sorted[i-1],sorted[i]}
+        }
     }
-    base:=sorted[start]
-    for v,i in values {coder.offsets[i]=(v-base)&(size-1)}
-    for i in 0..<n {
-        s:=i32((values[i]-values[max(i,1)-1])<<(32-u32(bits)))>>(32-u32(bits))
+    prev:=values[0]
+    for v,i in values {
+        coder.offsets[i]=(v-base)&(size-1)
+        s:=i32((v-prev)<<(32-u32(bits)))>>(32-u32(bits))
         coder.steps[i]=u32((s<<1)~(s>>31))&(size-1)
+        prev=v
     }
-    if codes_cost(coder.steps[:])<=codes_cost(coder.offsets[:]) {return {PAGE_DELTA,values[0]},coder.steps[:],true}
-    return {0,base},coder.offsets[:],true
+    step_mode,step_cost:=codes_plan(coder.steps[:])
+    offset_mode,offset_cost:=codes_plan(coder.offsets[:])
+    if step_cost<=offset_cost {return {PAGE_DELTA,values[0]},coder.steps[:],step_mode,step_cost,true}
+    return {0,base},coder.offsets[:],offset_mode,offset_cost,true
 }
 
 @(private="file")
