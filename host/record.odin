@@ -37,7 +37,8 @@ Rollback_Check :: struct {
     block:[core.CHECK_TICKS]Check_Tick,
     work:[]core.Copy_Mark,
     live:rawptr,
-    difference:string,
+    difference,step:string,
+    entity:core.Entity,
     checked,tick,expected,actual:u64,
     failed:bool,
 }
@@ -97,8 +98,84 @@ rollback_compare :: proc(app:^App,world:rawptr,check:^Rollback_Check,tick:u64) {
         t.resimulating=false
         check.tick,check.expected=slot.tick,slot.hash
         check.actual,check.difference=core.world_state_hash_trace(world,app.info,slot.trace)
-        if check.expected!=check.actual {check.failed=true;return}
+        if check.expected!=check.actual {
+            check.failed=true
+            rollback_attribute(app,world,check,i)
+            return
+        }
     }
+}
+
+// Only a failed comparison needs two copies of the tick entry. Swap each
+// into the registered world so steps see the same world id, inputs and loads.
+// The original game stays parked in check.live until rollback_compare returns.
+@(private)
+rollback_attribute :: proc(app:^App,world:rawptr,check:^Rollback_Check,index:int) {
+    info:=app.info
+    order:=info.order[.Game][.Fixed]
+    if len(order)==0 {return}
+    straight:=world_alloc(app,.World)
+    if straight==nil {return}
+    defer world_free(app,straight,.World)
+    if !app_prediction_restore(app,world,&check.history,index,parked=check.work) {return}
+    core.prediction_park(info,world,straight)
+    if !app_prediction_restore(app,world,&check.history,index,parked=check.work) {return}
+    slot:=&check.block[index]
+    seen:Maybe(u32)
+    if c:=app.content;c!=nil {seen,c.replay=c.replay,slot.content}
+    defer if c:=app.content;c!=nil {c.replay=seen}
+    ref:=app_world_ref(app,world)
+    clock:=core.world_storage_of(ref,core.Time)
+    frame:=core.world_storage_of(ref,core.Frame_Time)
+    saved:core.Frame_Time
+    if frame!=nil {saved=frame^;frame.phase=.Fixed}
+    defer if frame!=nil {frame^=saved}
+    problems:=app_world_storage(app,world,core.Problems)
+    if problems!=nil {problems.resimulating=true}
+    defer if problems!=nil {problems.resimulating=false}
+    for i in order {
+        step:=&info.steps[i]
+        if step.call==nil {return}
+        core.prediction_park(info,world,straight)
+        clock.resimulating=false
+        step.call(world,app.shared,nil,app)
+        expected,_:=core.world_state_hash_trace(world,info,slot.trace)
+        core.prediction_park(info,world,straight)
+        clock.resimulating=true
+        step.call(world,app.shared,nil,app)
+        clock.resimulating=false
+        actual,first:=core.world_state_hash_trace(world,info,slot.trace)
+        if actual==expected {continue}
+        check.step,check.difference=step.name,first
+        check.entity=rollback_entity(info,straight,world,first)
+        return
+    }
+}
+
+@(private)
+rollback_entity :: proc(info:^core.World_Info,straight,replay:rawptr,first:string) -> core.Entity {
+    a,b:=core.world_ref(straight,info),core.world_ref(replay,info)
+    if first=="Entities" {
+        x,y:=core.world_entities(a),core.world_entities(b)
+        for i in 0..<max(len(x.generation),len(y.generation)) {
+            if i>=len(x.generation) {return core.entity_make(i,y.generation[i])}
+            if i>=len(y.generation) || x.generation[i]!=y.generation[i] {return core.entity_make(i,x.generation[i])}
+        }
+    }
+    for &t in info.tables {
+        if t.place!=.World || t.name!=first {continue}
+        x,y:=core.world_table_at(a,&t),core.world_table_at(b,&t)
+        for i in 0..<max(len(x.entities),len(y.entities)) {
+            if i>=len(x.entities) {return y.entities[i]}
+            if i>=len(y.entities) || x.entities[i]!=y.entities[i] ||
+               x.off[i]!=y.off[i] || x.single && x.turns[i]!=y.turns[i] ||
+               x.stamps[i]&1!=y.stamps[i]&1 ||
+               !core.value_equal(core.raw_value(x,t.info,i),core.raw_value(y,t.info,i),t.info) {
+                return x.entities[i]
+            }
+        }
+    }
+    return core.NONE
 }
 
 // A recording of a world: frame after frame drawn alone through the camera of

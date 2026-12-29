@@ -115,30 +115,36 @@ Water_Point water_ocean_point(Water_Body b, float2 p) {
 
 // The height of the surface of a body over x and z of the place of the frame,
 // and its normal: its still surface, and its waves found back by Newton to
-// where the water rests (wave_surface). least: the least Jacobian of the map on that way, 0 where it is not
-// found back: near 0 the map folds, and places side by side may find other sheets of it.
-float water_surface_at(Water_Body b, float2 xz, out float3 normal, out float least) {
+// where the water rests (wave_surface). least: the least Jacobian along
+// that way, or zero on a miss. Near zero the map folds.
+float water_surface_at(Water_Body b, float2 xz, out float3 normal, out float least, bool band = false) {
     normal = float3(0.0, 1.0, 0.0);
     least = 1.0;
+#ifdef WATER_STAGE
+    // Cell culling and the pixels of the lens must agree on the same surface.
+    float height_at_lens;
+    if (band && media_band_at(xz, height_at_lens, normal)) return height_at_lens;
+#endif
     if (water_is_ocean(b)) {
-        // Newton from the place: where the map folds at it, the water over it; else the unfolded iterate that
-        // misses least (physics.spectrum_surface).
-        float2 p = xz;
-        Water_Point w = water_ocean_point(b, p);
-        Water_Point kept = w;
-        float best = 3.4e38;
-        for (int k = 0; k <= 8; k++) {
+        // Start with the displacement itself. The local Jacobian can point
+        // across a fold when the first step spans several short waves.
+        Water_Point kept = water_ocean_point(b, xz);
+        float2 p = xz - kept.offset.xz;
+        float best = dot(kept.offset.xz, kept.offset.xz);
+        const float tolerance2 = 0.01 * 0.01; // one centimetre, squared
+        for (int k = 0; ; k++) {
+            if (best < tolerance2) break;
+            Water_Point w = water_ocean_point(b, p);
             float det = w.j[0][0] * w.j[1][1] - w.j[0][1] * w.j[1][0];
             least = min(least, det);
             if (!(det > 1e-3)) break;
             float2 miss = p + w.offset.xz - xz;
             float far = dot(miss, miss);
             if (far < best) { best = far; kept = w; }
-            if (far < 1e-8 || k == 8) break;
+            if (k == 3) break;
             p -= float2(w.j[1][1] * miss.x - w.j[0][1] * miss.y, w.j[0][0] * miss.y - w.j[1][0] * miss.x) / det;
-            w = water_ocean_point(b, p);
         }
-        if (!(best < 1e-6)) least = 0.0;
+        if (!(best < tolerance2)) least = 0.0;
         normal = kept.normal;
         return b.surface.x + kept.offset.y;
     }
@@ -174,12 +180,12 @@ float water_surface_at(Water_Body b, float2 xz) {
 // are not all on one side of it by more than their height over it changes across the cell, or it folds by one.
 static const float WATER_FOLDS = 0.3;    // the Jacobian under which it may
 static const float WATER_STRAYS = 0.002; // m the heights Newton finds side by side stray at the edges of the texels of the maps
-bool water_crosses(Water_Body b, bool waves, float3 lens[4]) {
+bool water_crosses(Water_Body b, bool waves, float3 lens[4], bool band = false) {
     float low = 3.4e38, high = -3.4e38;
     for (uint i = 0u; i < 4u; i++) {
         float3 normal;
         float least = 1.0;
-        float over = lens[i].y - (waves ? water_surface_at(b, lens[i].xz, normal, least) : b.surface.x);
+        float over = lens[i].y - (waves ? water_surface_at(b, lens[i].xz, normal, least, band) : b.surface.x);
         if (least < WATER_FOLDS) return true;
         low = min(low, over);
         high = max(high, over);

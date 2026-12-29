@@ -19,6 +19,7 @@ Ticks_Test_World :: struct {
     input:core.Input,
     frame:core.Frame_Input,
     ticks,presses:int,
+    scores:core.Table(u32),
 }
 
 @(private="file")
@@ -43,6 +44,10 @@ rollback_compares_each_fixed_tick_and_keeps_the_first_divergence :: proc(t:^test
         clock.scale+=.Space in w.input.keys_pressed?2:1
         if w.time.resimulating && w.time.tick==2 {clock.scale+=1}
     }
+    order:=[2]i32{0,1}
+    steps:=[2]core.Step_Info{{name="input",call=proc(data,shared,editor,app:rawptr) {}},
+        {name="adjust_clock",call=info.loops[.Game][.Fixed]}}
+    info.steps,info.order[.Game][.Fixed]=steps[:],order[:]
     app:=App{info=info,allocator=context.allocator,platform=p,tick_dt=1.0/60,max_ticks=4}
     defer delete(app.worlds)
     defer app_world_scratch_free(&app)
@@ -54,6 +59,7 @@ rollback_compares_each_fixed_tick_and_keeps_the_first_divergence :: proc(t:^test
     app_game_frame(&app,&w,dt=4*f64(app.tick_dt),rollback=&check)
     testing.expect(t,check.failed && check.expected!=check.actual)
     testing.expect_value(t,check.difference,"Clock")
+    testing.expect_value(t,check.step,"adjust_clock")
     testing.expect_value(t,check.checked,u64(3))
     testing.expect_value(t,check.tick,u64(3))
     testing.expect_value(t,w.time.tick,u64(4))
@@ -411,4 +417,38 @@ preparation_passes_release_scratch_and_keep_the_callers_data :: proc(t:^testing.
     testing.expect_value(t,probe.passes,4*32)
     testing.expect(t,temp.arena.curr_block==probe.block && probe.block.used==probe.used)
     testing.expect_value(t,kept[0],42)
+}
+
+@(test)
+rollback_names_the_first_step_and_entity_before_a_later_write :: proc(t:^testing.T) {
+    w:Ticks_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
+    change :: proc(data,shared,editor,app:rawptr) {
+        w:=cast(^Ticks_Test_World)data
+        if w.time.resimulating {core.edit(&w.scores,w.scores.entities[1])^+=1}
+    }
+    order:=[3]i32{0,1,2}
+    steps:=[3]core.Step_Info{{name="before",call=proc(data,shared,editor,app:rawptr) {}},
+        {name="score",call=change},{name="after",call=change}}
+    info.steps,info.order[.Game][.Fixed]=steps[:],order[:]
+    info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
+        change(data,shared,editor,app)
+        change(data,shared,editor,app)
+    }
+    for _ in 0..<2 {core.add(&w.scores,core.create(&w.entities),u32(0))}
+    test_world_settle(&w)
+    app:=App{info=info,allocator=context.allocator}
+    defer delete(app.worlds)
+    defer app_world_scratch_free(&app)
+    check:Rollback_Check
+    if !testing.expect(t,rollback_check_init(&app,&check)) {return}
+    defer rollback_check_destroy(&app,&check)
+    if !testing.expect(t,core.prediction_save(&check.history,0,app_world_ref(&app,&w))) {return}
+    core.time_advance(&w.time)
+    rollback_compare(&app,&w,&check,1)
+    testing.expect_value(t,check.step,"score")
+    testing.expect_value(t,check.entity,w.scores.entities[1])
+    testing.expect_value(t,w.scores.values[1],u32(0))
 }

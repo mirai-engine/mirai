@@ -25,7 +25,7 @@ import "mirai:store"
 NEW_USAGE :: "new <folder> [--name N] [--template T] [--store S] [--no-kai] | new --list"
 BUILD_USAGE :: "build tools|hub [--target linux_arm64] [--debug]"
 BUILD_ENGINE_USAGE :: "build engine [--release] [--force]"
-BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--target all|TARGET[,TARGET]] [--release] [--out folder] [--store folder] [--verbose]"+"\n    "+GAME_TARGET_USAGE
+BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--target all|TARGET[,TARGET]] [--release] [--no-cook] [--out folder] [--store folder] [--verbose]"+"\n    "+GAME_TARGET_USAGE
 GENERATE_USAGE :: "generate [project]"
 MIGRATE_USAGE :: "migrate <project>"
 EDIT_USAGE :: "edit [project] [--release] [--store folder] [editor arguments]"
@@ -398,7 +398,7 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     log:=os.stderr if library_only else progress
     folder,out:=".",""
     selection:=""
-    named,verbose:=false,false
+    named,verbose,no_cook:=false,false,false
     for i:=0;i<len(args);i+=1 {
         if value,matched,ok:=option_value(args,&i,"--out");matched {
             if !ok || value=="" || target!=.Game {fmt.eprintfln("Usage: mirai %s",BUILD_PROJECT_USAGE);return 2,"",false}
@@ -409,6 +409,8 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
                 return 2,"",false
             }
             selection=value
+        } else if args[i]=="--no-cook" && target==.Game && !server && !no_cook {
+            no_cook=true
         } else if args[i]=="--verbose" {
             if target!=.Game {fmt.eprintfln("Usage: mirai %s",BUILD_PROJECT_USAGE);return 2,"",false}
             verbose=true
@@ -461,19 +463,20 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
         return 0,output,false
     }
     if !engine_current {engine_release(p.root,paths.folder,"build")}
+    if no_cook && out=="" {out=join(p.root,".mirai","link")}
     if selection!="" && out=="" {
         out=join(p.root,".mirai","ship")
         if !strings.contains(selection,",") && selection!="all" {out=join(out,selection)}
     }
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
-        server,store_root,library_only,shaders,verbose,launch,&parsed,game_targets(selection),selection!="",log)
+        server,store_root,library_only,shaders,verbose,launch,&parsed,game_targets(selection),selection!="",log,no_cook)
     if code==0 && target==.Editor && !library_only {session_take(p.root,paths,log)}
     return
 }
 
 // What build_project does once it has to compile, in its turn.
 @(private="file")
-build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders,verbose:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed,targets:Game_Targets,portable:bool,log:^os.File) -> (code:int,output:string,shaders_failed:bool) {
+build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders,verbose:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed,targets:Game_Targets,portable:bool,log:^os.File,no_cook:bool) -> (code:int,output:string,shaders_failed:bool) {
     // The libraries of a project are built against the binaries of the engine,
     // made first in a turn that holds the engine; the game, against its sources.
     if target!=.Game {
@@ -525,7 +528,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     inputs:=""
     snapshot:vcs.Snapshot_Index
-    if target==.Game && !server {
+    if target==.Game && !server && !no_cook {
         snapshot=game_snapshot(p.root,store_root)
         unversioned:bool
         inputs=build.release_sources(p.root,root,snapshot=snapshot,unversioned=&unversioned)
@@ -541,7 +544,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         folder:=game_folder(out,targets,platform)
         job:=build.job_start({project=p,target=target,output=folder,server=server,dev=mode==.Dev,
             cross=crosses[platform],cooked_assets=cooked,game_backends=backends,
-            engine=engine.mode,store_root=store_root,asset_skip=library_only,team_cache=kai_assets.team_cache_open,parsed=parsed})
+            engine=engine.mode,store_root=store_root,asset_skip=library_only || no_cook,no_cook=no_cook,team_cache=kai_assets.team_cache_open,parsed=parsed})
         if targets=={build.release_target()} {workspace.lock_release(&engine_writes)}
         defer build.job_destroy(job)
         if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,launch=launch!=nil)}
@@ -587,8 +590,8 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
             if result.failure==.Compile {fmt.eprintfln("mirai build: could not build %s",result.output)}
             return 1,"",shaders_failed
         }
-        if target==.Game && !shipped_report(job,verbose) {return 1,"",shaders_failed}
-        if target==.Game && !server && !build.game_receipt_write(os.dir(result.output),inputs,platform,mode==.Release) {
+        if target==.Game && !no_cook && !shipped_report(job,verbose) {return 1,"",shaders_failed}
+        if target==.Game && !server && !no_cook && !build.game_receipt_write(os.dir(result.output),inputs,platform,mode==.Release) {
             fmt.eprintfln("Cannot record the shipped inputs of %s",result.output)
             return 1,"",false
         }

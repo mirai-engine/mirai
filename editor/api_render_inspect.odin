@@ -25,11 +25,14 @@ Api_Render_Culled :: enum u8 {
     None,
     Disabled,     // it is turned off
     Hidden,       // Hidden on it or above it, or out of the layers of the camera, behind its clip plane or faded out
+    Small,        // too few pixels across to draw, by the detail of the graphics settings
     No_Mesh,      // no mesh or shape to draw
     Frustum,      // its box is outside what the camera sees
     Occluded,     // its box is behind what is drawn in front of it
     Not_In_Scene, // the renderer holds no instance of it: its mesh has not arrived or failed
 }
+
+Api_Render_Live :: struct {name:string,value:[4]f32}
 
 Api_Render_Inspect_Material :: struct {
     slot:int `mirai:"label=Of its mesh"`,
@@ -39,6 +42,10 @@ Api_Render_Inspect_Material :: struct {
     base_color:[3]f32 `mirai:"label=As drawn, with the values the entity gives it"`,
     metallic:f32,
     roughness:f32,
+    emission:[3]f32,
+    emission_mode:asset.Emission_Mode,
+    unlit:bool,
+    live:[]Api_Render_Live,
 }
 
 Api_Render_Inspect_Result :: struct {
@@ -54,6 +61,7 @@ Api_Render_Inspect_Result :: struct {
     aabb_min:[3]f32 `mirai:"unit=m,label=Of the box the renderer culls it by in the world; without an instance, that of its mesh where it is"`,
     aabb_max:[3]f32 `mirai:"unit=m"`,
     distance:f32 `mirai:"unit=m,label=From the camera to the middle of its box; 0 when no frame culled it"`,
+    textures:[]Api_Texture_Stream,
     textures_pending:int `mirai:"label=Textures of its materials that do not hold yet the levels the frames sample"`,
     materials:[]Api_Render_Inspect_Material `mirai:"label=By slot of its mesh"`,
     skinned:bool `mirai:"label=Its vertices are posed on the GPU by a skeleton"`,
@@ -101,7 +109,7 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     case !result.has_mesh:                           result.culled_reason=.No_Mesh
     }
     if result.culled_reason!=.None {
-        api_render_inspect_materials(s,call,result,shown,given,mesh,-1)
+        api_render_inspect_materials(s,call,w,result,shown,given,mesh,-1)
         return
     }
     // Frames draw the world into the renderer; then frames more with the cull
@@ -115,9 +123,11 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     found,held:=gpu.renderer_instance_inspect(renderer,instance)
     if !held {
         result.culled_reason=.Not_In_Scene
-        api_render_inspect_materials(s,call,result,shown,given,mesh,-1)
+        api_render_inspect_materials(s,call,w,result,shown,given,mesh,-1)
         return
     }
+    // The cull reports on its own row: no batch draws it from the next frame on.
+    erender.instance_alone(renderer,instance)
     gpu.renderer_probe_set(renderer,instance)
     defer gpu.renderer_probe_set(renderer,-1)
     if !api_render_inspect_draw(s,call,r,game) {return}
@@ -125,7 +135,7 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     found,held=gpu.renderer_instance_inspect(renderer,instance)
     if !held {
         result.culled_reason=.Not_In_Scene
-        api_render_inspect_materials(s,call,result,shown,given,mesh,-1)
+        api_render_inspect_materials(s,call,w,result,shown,given,mesh,-1)
         return
     }
     result.aabb_min,result.aabb_max=found.low,found.high
@@ -136,12 +146,13 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     switch found.cull {
     case .None:     result.culled_reason=.None
     case .Hidden:   result.culled_reason=.Hidden
+    case .Small:    result.culled_reason=.Small
     case .Frustum:  result.culled_reason=.Frustum
     case .Occluded: result.culled_reason=.Occluded
     case .Untested: result.culled_reason=.Not_In_Scene
     }
     result.visible=result.culled_reason==.None
-    api_render_inspect_materials(s,call,result,shown,given,mesh,instance)
+    api_render_inspect_materials(s,call,w,result,shown,given,mesh,instance)
 }
 
 // The frames capture would draw of the world inspected, whose pixels go;
@@ -166,12 +177,30 @@ api_render_inspect_draw :: proc(s:^Session,call:^api.Call,r:^Run,game:bool) -> b
 // its instance, or without one as its assets say, with the textures of them
 // still streaming.
 @(private)
-api_render_inspect_materials :: proc(s:^Session,call:^api.Call,result:^Api_Render_Inspect_Result,shown:erender.Mesh_Renderer,given:erender.Material_Slots,mesh:^host.Assets_Mesh,instance:int) {
+api_render_inspect_materials :: proc(s:^Session,call:^api.Call,w:core.World_Ref,result:^Api_Render_Inspect_Result,shown:erender.Mesh_Renderer,given:erender.Material_Slots,mesh:^host.Assets_Mesh,instance:int) {
+    renderer,assets:=s.app.renderer,s.app.assets
+    ids:=make([dynamic]base.Asset_Id,context.temp_allocator)
+    host.entity_asset_ids(w,result.entity,&ids)
+    defer {
+        streams:=make([dynamic]Api_Texture_Stream,call.allocator)
+        seen:=make(map[base.Asset_Id]bool,context.temp_allocator)
+        for id in ids {
+            if id=={} || id in seen {continue}
+            seen[id]=true
+            ref,loaded:=assets.index[id]
+            if !loaded || ref.kind!=.Texture {continue}
+            stream:gpu.Texture_Inspect
+            if renderer!=nil {stream=gpu.renderer_texture_inspect(renderer,assets.textures[ref.index].handle)}
+            append(&streams,Api_Texture_Stream{api.clone_text(call.allocator,asset_path(s,id)),
+                stream.levels,stream.top,stream.target,stream.shown,stream.pinned})
+            if stream.top!=stream.target {result.textures_pending+=1}
+        }
+        result.textures=streams[:]
+    }
     if mesh==nil {return}
-    renderer:=s.app.renderer
+    live,_:=entity_get(w,result.entity,erender.Material_Live)
     count:=clamp(int(mesh.slot_count),1,len(mesh.slot_materials))
     result.materials=make([]Api_Render_Inspect_Material,count,call.allocator)
-    pending:[asset.MESH_MAX_SLOTS*len(gpu.DEFAULT_MATERIAL.textures)]gpu.Texture_Handle
     for &out,slot in result.materials {
         id:=erender.slot_material(shown,given,mesh,slot)
         desc:=gpu.DEFAULT_MATERIAL
@@ -181,18 +210,26 @@ api_render_inspect_materials :: proc(s:^Session,call:^api.Call,result:^Api_Rende
             desc=host.assets_material_values(s.app.assets,row)
             desc.base_color=values.base_color*tint
             desc.alpha_mode=asset.Alpha_Mode(values.alpha_mode)
+            desc.emission,desc.emission_mode=values.emission,asset.Emission_Mode(values.emission_mode)
             desc.metallic,desc.roughness=values.metallic,values.roughness
         case id!={}:
             if ref,loaded:=s.app.assets.index[id];loaded && ref.kind==.Material {desc.info=s.app.assets.materials[ref.index].info}
         }
         out={slot=slot,path=api.clone_text(call.allocator,asset_path(s,id)),program=api.clone_text(call.allocator,base.text_get(desc.program[:])),alpha_mode=desc.alpha_mode,base_color=desc.base_color,metallic=desc.metallic,roughness=desc.roughness}
-        if !held {continue}
-        textures: for texture in desc.textures {
-            stream:=gpu.renderer_texture_inspect(renderer,texture)
-            if stream.target==stream.top {continue}
-            for seen in pending[:result.textures_pending] {if seen==texture {continue textures}}
-            pending[result.textures_pending]=texture
-            result.textures_pending+=1
+        out.emission,out.emission_mode,out.unlit=desc.emission,desc.emission_mode,desc.unlit
+        program:=erender.surface_program(assets,desc.program_id)
+        parameters:=make([dynamic]Api_Render_Live,call.allocator)
+        for name,i in live.names[:min(int(live.count),len(live.names))] {
+            if int(live.slots[i])!=slot {continue}
+            append(&parameters,Api_Render_Live{api.clone_text(call.allocator,override_label(program,name)),live.values[i]})
+        }
+        out.live=parameters[:]
+        for texture,kind in desc.textures {
+            if texture!=0 && int(texture)<=len(assets.texture_assets) {
+                append(&ids,assets.texture_assets[texture-1])
+            } else {
+                append(&ids,asset.material_maps(&desc.maps)[kind].texture)
+            }
         }
     }
 }

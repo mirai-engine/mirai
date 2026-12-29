@@ -19,7 +19,7 @@ imported from (never shipped). Components and scenes name an asset by its id; co
 
 ## Import
 
-Put the file in `assets/`, in the folder of what it is for, and import it where it is:
+Import in place under `assets/` or use [--manifest](assets/manifest.md) for per-file options.
 ```sh
 mirai import assets/player/hero.glb     # its materials and prefab go to assets/player/hero/
 mirai import assets/arena/rock_n.png    # its texture is written as assets/arena/rock_n.tex

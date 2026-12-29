@@ -40,9 +40,10 @@ numbers on another workload; they do not replace the sustained run.
   can need a target the base materials omit.
 - **Lights.** Exact lists for cells that fit, shared with glass and probe hits, on a grid of the
   world, not of the camera: off-grid lighting cost more than the smaller grid saved.
-- **Water and glass.** Keep the general peel for layers that overlap. Water declared by its plugin
-  takes a single layer of its own, whatever its waves, ordered with the glass at each pixel. Each
-  pixel keeps its own surface response even where probe light is shared at 2×2. No SSR.
+- **Water and glass.** One layer holds the nearest glass; what overlaps behind it filters forward,
+  and blends that let no light through are forward too. Water declared by its plugin takes a single
+  layer of its own, whatever its waves, ordered with the glass at each pixel. Each pixel keeps its
+  own surface response even where probe light is shared at 2×2. No SSR.
 - **Shadows.** Cull by receiver tiles and by the finer sun rings. A cache of the moving sun atlas
   could skip only about 1% of raster triangles.
 - **Reconstruction.** TAA is the default and the reference. MetalFX won its own pass and still did
@@ -66,7 +67,8 @@ Tried and rejected, so do not repeat without new evidence:
   (`present_blit`) takes 0.020 ms at 1440x900, 0.030 at 1080p and 0.109 at 4K. It needs a second set
   of UI, debug and Post pipelines in BGRA8, and `renderer_capture` reads the image it leaves out.
 - Declaring that a Blend node draws only in front of the water. `water over` never asks for the wet
-  copies: particles that read `Water_Depth` do, and those of the raft are under the water.
+  copies: particles that read `Water_Depth` do, and those of the raft are under the water. They say
+  where they are (`Node_Desc.box`) and ask only while that lies behind the water.
 
 ## Open items
 

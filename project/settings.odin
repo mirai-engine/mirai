@@ -107,14 +107,17 @@ settings_under :: proc(layer:Settings_Layer) -> (under:Settings_Layers) {
     return
 }
 
+// Layouts generated from project sources before there is a library to reflect.
+Setting_Layouts :: struct {schema:^serial.Schema,types:map[string]serial.Type_Index}
+
 // Reads the sections of text into the settings they name. A file may hold
 // fields the settings no longer have, and they are left out; strict, for
 // what a person or an agent writes now, makes them an error.
-settings_parse :: proc(text:string,settings:[]Setting,strict:=false) -> (result:Error) {
+settings_parse :: proc(text:string,settings:[]Setting,strict:=false,layouts:=Setting_Layouts{}) -> (result:Error) {
     r:serial.Text_Reader
     serial.text_reader_init(&r,text,context.temp_allocator)
     defer serial.text_reader_destroy(&r)
-    if !sections_read(&r,settings,nil,strict=strict) || !serial.text_end(&r) {
+    if !sections_read(&r,settings,nil,strict=strict,layouts=layouts) || !serial.text_end(&r) {
         line,column:=serial.text_position(text,r.error.offset)
         return {code=.Text,text=r.error.code,line=line,column=column,detail=serial.text_error_message(&r,allocator=context.temp_allocator)}
     }
@@ -409,7 +412,7 @@ Kept_Section :: struct {name,text:string}
 // those no setting names into kept. strict: a field a setting does not have
 // is an error.
 @(private)
-sections_read :: proc(r:^serial.Text_Reader,settings:[]Setting,kept:^[dynamic]Kept_Section,read:=true,strict:=false) -> bool {
+sections_read :: proc(r:^serial.Text_Reader,settings:[]Setting,kept:^[dynamic]Kept_Section,read:=true,strict:=false,layouts:=Setting_Layouts{}) -> bool {
     if !serial.text_accept(r,'{') {return serial.text_fail(r,.Expected_Object)}
     if serial.text_accept(r,'}') {return true}
     for {
@@ -423,7 +426,15 @@ sections_read :: proc(r:^serial.Text_Reader,settings:[]Setting,kept:^[dynamic]Ke
         for setting,i in settings {
             if setting.name==name {found=i;break}
         }
-        if found>=0 && read {
+        if type,known:=layouts.types[name];known {
+            if layouts.schema==nil || !serial.type_valid(layouts.schema,type) {return serial.text_fail(r,.Invalid_Type)}
+            data,error:=make([]u8,int(layouts.schema.types[type].size),context.temp_allocator)
+            if error!=nil {return serial.text_fail(r,.Out_Of_Memory)}
+            if !struct_read(r,layouts.schema,type,data,!strict) {
+                serial.text_error_within(r,name)
+                return false
+            }
+        } else if found>=0 && read {
             s:=&settings[found]
             schema:serial.Schema
             serial.schema_init(&schema,context.temp_allocator)

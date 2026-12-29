@@ -184,7 +184,7 @@ pipeline_keys_reject_what_is_no_list :: proc(t: ^testing.T) {
 		{"a stage that cannot be one", H + "1 Cu/ll any -\n", -1},
 		{"a name too long", strings.concatenate({H, "1 ", long, " any -\n"}, context.temp_allocator), -1},
 		{"a constant that cannot be one", H + "1 Cull any - a.b\n", -1},
-		{"more constants than a shader has", H + "1 Cull any - a b c d e f g h i\n", -1},
+		{"more constants than a shader has", H + "1 Cull any - a b c d e f g h i j\n", -1},
 		{"more keys than a list holds", strings.to_string(many), -1},
 		{"bytes past the size of a list", strings.concatenate({H, strings.repeat("1 Cull any -\n", PIPELINE_KEYS_BYTES / 12, context.temp_allocator)}, context.temp_allocator), -1},
 		{"a zero byte", H + "1 Cull\x00 any -\n", -1},
@@ -351,8 +351,8 @@ pipeline_keys_ahead_of_a_start_take_the_tracer_it_makes :: proc(t: ^testing.T) {
 	r := keys_renderer(t)
 	defer keys_renderer_free(r)
 	r.hardware_rt_verified = true
-	front := r.shader_codes[.Glass_Light_Hw_Comp].constants[GLASS_LIGHT_COMP_FRONT]
-	text := fmt.tprintf("%s\n1 Glass_Light hardware - %s\n", PIPELINE_KEYS_HEADER, front)
+	front := r.shader_codes[.Layer_Light_Hw_Comp].constants[LAYER_LIGHT_COMP_FRONT]
+	text := fmt.tprintf("%s\n1 Layer_Light hardware - %s\n", PIPELINE_KEYS_HEADER, front)
 	hardware_jobs :: proc(r: ^Renderer, threads: ^Pipeline_Thread) -> (count: int) {
 		for job in threads.jobs {if job.state != .Free && job.featured && job.feature == .Glass && job.rays == .Hardware {count += 1}}
 		return

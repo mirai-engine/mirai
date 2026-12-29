@@ -107,24 +107,66 @@ ui_isolated_layers_apply_opacity_once_and_clip_all_children_to_rounded_bounds ::
     testing.expect_value(t,at(small,32,2,12),[4]u8{255,255,255,255})
 }
 
+// The scene is dark on the left and light on the right; the panel is translucent, rounded and
+// cut by a scissor, and a mark is drawn over it.
 @(test)
-ui_backdrop_blur_reads_the_parent_and_keeps_content_drawn_after_it_sharp :: proc(t:^testing.T) {
+ui_backdrops_blur_what_is_behind_their_panel_and_cost_nothing_unused :: proc(t:^testing.T) {
     f:Overlay_Fixture
-    if !overlay_fixture(t,&f,64,48) {return}
+    if !overlay_fixture(t,&f,128,96) {return}
     defer overlay_fixture_destroy(t,&f)
-    black,white:=quad(0,0,32,48,{0,0,0,1}),quad(32,0,32,48,{1,1,1,1})
+    black,white:=quad(0,0,64,96,{0,0,0,1}),quad(64,0,64,96,{1,1,1,1})
     background:[12]Ui_Vertex
     copy(background[:6],black[:]);copy(background[6:],white[:])
-    mark:=quad(28,20,8,8,{1,0,0,1})
-    commands:=[]Ui_Draw{{kind=.Begin_Layer},{count=6},{kind=.End_Layer}}
-    effects:=[]Ui_Effect{{bounds={8,8,48,32},radius=8,opacity=1,backdrop_blur=4}}
-    pixels:=captured(t,&f,{camera=EMPTY_CAMERA,ui={{vertices=background[:]},{vertices=mark[:],draws=commands,effects=effects}}})
-    defer delete(pixels)
-    left,right:=at(pixels,64,30,16),at(pixels,64,33,16)
-    testing.expect(t,left[0]>40 && left[0]<160 && right[0]>100 && right[0]<220,fmt.tprintf("both sides of the edge are blurred: %v %v",left,right))
-    testing.expect_value(t,at(pixels,64,31,24),[4]u8{255,0,0,255})
-    testing.expect_value(t,at(pixels,64,30,4),[4]u8{0,0,0,255})
-    testing.expect_value(t,at(pixels,64,33,4),[4]u8{255,255,255,255})
+    bounds:=[4]f32{16,16,96,64}
+    radii:=[4]f32{16,16,16,16}
+    shapes:=[]Ui_Shape{
+        {bounds=bounds,radii=radii,fill={1,1,1,1},params={0,4,0,0}},
+        {bounds=bounds,radii=radii,fill={0,0,1,0.25}},
+    }
+    panel,tint,mark:=shape_quad(15,15,98,66,0),shape_quad(15,15,98,66,1),quad(60,44,8,8,{1,0,0,1})
+    vertices:[18]Ui_Vertex
+    copy(vertices[:6],panel[:]);copy(vertices[6:12],tint[:]);copy(vertices[12:],mark[:])
+    // Without one the panel only tints: no target, no pass and no blur.
+    plain:=captured(t,&f,{camera=EMPTY_CAMERA,ui={{vertices=background[:]},{vertices=vertices[:],shapes=shapes,draws={{first=6,count=12}}}}})
+    defer delete(plain)
+    targets:=&f.renderer.main.targets
+    testing.expect_value(t,renderer_stats(f.renderer).ui_backdrops,u32(0))
+    for texture in targets.ui_blur {testing.expect_value(t,texture,rhi.Texture(0))}
+    for texture in targets.ui_layers {testing.expect_value(t,texture,rhi.Texture(0))}
+    testing.expect(t,near_color(at(plain,128,60,24),{0,0,64,255},3) && near_color(at(plain,128,67,24),{191,191,255,255},3),"the edge stays sharp")
+    for blur in ([]f32{4,12,40}) {
+        draws:=[]Ui_Draw{{kind=.Backdrop,count=6,scissor={0,0,128,72},blur=blur},{first=6,count=12}}
+        pixels:=captured(t,&f,{camera=EMPTY_CAMERA,ui={{vertices=background[:]},{vertices=vertices[:],shapes=shapes,draws=draws}}})
+        defer delete(pixels)
+        testing.expect_value(t,renderer_stats(f.renderer).ui_backdrops,u32(1))
+        // Red is the scene under a quarter of blue: an even ramp across the edge, whose slope the sigma gives.
+        previous:=-1
+        for x in 24..<104 {
+            red:=int(at(pixels,128,x,30)[0])
+            testing.expectf(t,red>=previous-1,"blur %v rises to the right: %v after %v at %v",blur,red,previous,x)
+            previous=red
+        }
+        for x in ([]int{-1,1}) {
+            // At one sigma from the edge a gaussian holds 16% or 84% of the light.
+            place:=64+x*int(min(blur,40))
+            if place<20 || place>107 {continue}
+            want:=(0.841 if x>0 else 0.159)*0.75*255
+            got:=f32(at(pixels,128,place,30)[0])
+            testing.expectf(t,abs(got-f32(want))<14,"blur %v at one sigma: %v, not %v",blur,got,want)
+        }
+        testing.expect_value(t,at(pixels,128,63,48),[4]u8{255,0,0,255})
+        // Past the corner and past the scissor the scene is as it was.
+        testing.expect_value(t,at(pixels,128,17,17),[4]u8{0,0,0,255})
+        testing.expect_value(t,at(pixels,128,110,17),[4]u8{255,255,255,255})
+        testing.expect_value(t,at(pixels,128,60,8),[4]u8{0,0,0,255})
+        testing.expect(t,near_color(at(pixels,128,60,76),{0,0,64,255},3),"only the tint under the scissor")
+    }
+    // A quarter of the surface each way, and no isolated layer.
+    for texture in targets.ui_blur {
+        testing.expect(t,texture!=0)
+    }
+    testing.expect_value(t,ui_backdrop_size(targets.output_width,targets.output_height),[2]u32{32,24})
+    for texture in targets.ui_layers {testing.expect_value(t,texture,rhi.Texture(0))}
 }
 
 @(test)
@@ -134,8 +176,8 @@ ui_composition_frames_reuse_shape_buffers_and_effect_targets_without_allocating 
     defer overlay_fixture_destroy(t,&f)
     shapes:=[]Ui_Shape{{bounds={12,12,32,24},radii={8,8,8,8},fill={0.3,0.2,0.8,0.8}}}
     vertices:=shape_quad(11,11,34,26,0)
-    commands:=[]Ui_Draw{{kind=.Begin_Layer},{count=6},{kind=.End_Layer}}
-    effects:=[]Ui_Effect{{bounds={4,4,56,40},radius=12,opacity=0.8,backdrop_blur=3}}
+    commands:=[]Ui_Draw{{kind=.Begin_Layer},{count=6},{kind=.End_Layer},{kind=.Backdrop,count=6,blur=3}}
+    effects:=[]Ui_Effect{{bounds={4,4,56,40},radius=12,opacity=0.8}}
     frame:=Frame_Desc{camera=EMPTY_CAMERA,ui={{vertices=vertices[:],draws=commands,shapes=shapes,effects=effects}}}
     for _ in 0..<4 {testing.expect(t,renderer_frame(f.renderer,frame),f.renderer.error)}
     // The variants asked ahead of time are made on the pipeline threads as the driver finishes

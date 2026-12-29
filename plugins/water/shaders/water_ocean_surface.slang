@@ -14,6 +14,7 @@
 //! parameter foam_grid {"default":[128,0.4,20,2.5],"min":0}
 //! parameter ripple_map {"default":4294967295}
 //! parameter ripple_corner {"default":4294967295}
+//! parameter shore_foam {"default":0,"min":0}
 #include <constants/plugins/water.slang>
 #include "water_ocean.slang"
 #include "water_ripple_surface.slang"
@@ -25,7 +26,7 @@ namespace Water_Ocean {
 // y the Jacobian under which foam is made, z how fast a second, w seconds it decays by 1/e in (the Water).
 // ripple_map: the heights of the ripples the bodies make on its plane (physics.fluid_ripples), ripple_corner
 // where their grid is and its cells.
-struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;uint4 moments;uint foam_map;uint foam_corner;float4 foam_grid;uint ripple_map;uint ripple_corner;};
+struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;uint4 moments;uint foam_map;uint foam_corner;float4 foam_grid;uint ripple_map;uint ripple_corner;float shore_foam;};
 static const uint NONE = 0xffffffffu;
 static const float WAKE_JACOBIAN = 1.15; // under which a fresh wake is foam: over 1, the still surface
 // An i32 of four RGBA8 bytes (water.ocean_record writes the corner of the grid so).
@@ -48,6 +49,14 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     for (uint c=0u;c<4u;c++) {
         if (p.maps_a[c]==NONE || p.maps_b[c]==NONE || p.moments[c]==NONE || !(p.sides[c]>0)) continue;
         float side=p.sides[c];
+        float span=footprint/side;
+        if (span>64.0) {
+            // Only the band power survives. Its uniform fourth channel follows
+            // changes of wind and amplitude without a new material row.
+            float power=mirai_load_texture(p.moments[c],int2(0,0)).w;
+            covariance.xy+=0.5*power;
+            continue;
+        }
         float2 shift=float2(origin_phase(ctx.origin,float3(1.0/side,0,0)),origin_phase(ctx.origin,float3(0,0,1.0/side)));
         // Texel i holds the field at i/256 of the patch and is sampled at its centre, (i + 0.5)/256.
         float2 uv=shift+rest/side+0.5/256.0;
@@ -61,7 +70,6 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         // interpolation between taps, not variation within the pixel. That
         // variance vanishes on every grid line and stripes the sun's reflection.
         // Bring in LEAN as the pixel starts to cover neighbouring samples.
-        float span=footprint/side;
         if (span>0.5) {
             float3 second=mirai_sample_texture_grad(p.moments[c],uv,dx,dy).xyz;
             covariance+=smoothstep(0.5,2.0,span)*
@@ -119,7 +127,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         }
     }
     // Foam lies over the glass as fibres that scatter white light.
-    float covered=saturate(foam*p.foam);
+    float covered=max(saturate(foam*p.foam),water_shore_foam(ctx,p.shore_foam));
     s.fuzz_weight=covered;
     s.fuzz_color=float3(1.0);
     s.fuzz_roughness=1.0;

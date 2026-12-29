@@ -136,7 +136,7 @@ with shadows at Low or Off.
 
 Deleted as comparisons that won nothing (within the noise, 0.05 ms, and physically worse): the
 sun and sky let in whole, the sun by the still surface, one caustic plane, the caustics of the
-detail waves under an ocean, Schlick for glass. The glass light pass compiles without the back
+detail waves under an ocean, Schlick for glass. The shading of glass compiles without the back
 while no glass in sight transmits diffusely: 26 to 11 ms over a sea, the same image.
 
 ### Against the sources

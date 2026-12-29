@@ -64,8 +64,10 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 `asset.material_layers` sets row `layers` bits. Surface programs add bits for fields written on
 `Mirai_Surface` and inherit [subsurface](#subsurface) only through the standard model. With
 `//! optional layers` a program adds none: it gives those its material or entity turns on.
+The row bit `Unlit` is of the material alone: an unlit material stays unlit under any program, and
+a program sets `s.unlit` per point on any material.
 `unlit` and `stylized` exclude all other layers. The `unlayered` specialization skips
-layer shading when no visible surface uses it. Glass selects its own layers variant.
+layer shading when no visible surface uses it.
 Stack order: fuzz over coat over base via
 `shading_layers` (shared by raster, glass, surface shading, GI, and studio).
 
@@ -142,7 +144,7 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 `host/assets_streaming.odin`); runtime/shared/extension textures keep uploaded levels.
 
 - **Feedback (`MIRAI_TEXTURE_FEEDBACK`):** visibility shading (rotating every
-  `TEXTURE_FEEDBACK_TURNS` frames, quiet on off turns), forward meshes, glass layers, probes,
+  `TEXTURE_FEEDBACK_TURNS` frames, quiet on off turns), forward meshes, the glass layer, probes,
   and material points write wave-atomic min mip (raster derivatives + bias, ray cones).
   `mirai_sample_texture_level`/`mirai_texture_size` pin all mips; `mirai_load_texture` skips
   feedback. UI images report the half-size gradients of their four taps once per pixel.
@@ -193,20 +195,21 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   it: they cut by the mask map (or opacity alone), so give such a material a mask map that
   approximates its program where that shows. Only `Gpu_Instance.tested` slots pay for mask reads;
   native BLAS isolates tested slots.
-- **Blend (`blend`):** Drawn in the [glass](#glass) layers like glass without transmission
-  (`translucent_in_layers`): the program evaluates the material into a layer and the shared
-  `glass_light.comp` lights it (sun per pixel, local lights and probes at one point of each 2x2)
-  and composites it in place over what is behind (no `scene_copy`, no `glass through`; inside a
-  medium `glass.comp` composites it from the copy). The layers keep per-pixel order with the
-  `Blend` stage (smoke behind a pane stays behind it). A view with lit blends and refracting glass
-  peels one more layer, so a blend never takes the layer of glass behind it. Past the layers it is
-  overflow: `Glass_Overflow` (`translucent.frag` with constant `lit`), made with the glass, sun
-  from the maps, local lights unshadowed, no ray. Outside a medium, any refracting pixel of the
-  2x2 requests the scene, even when a blend represents the point. A layer without such pixels
-  skips the scene copy and `glass through`. Skips casting, visibility writes and bounces.
+- **Blend (`blend`):** Drawn forward, back-to-front with the additive blends on each side of the
+  [glass](#glass) layer and the water, by `Translucent_Lit` (`translucent.frag` with constant
+  `lit`): sun from the maps, local lights unshadowed, probes, fog and its own way through water, no
+  ray. It covers what the water behind it scatters and adds that of the water in front
+  (`medium_scattered`). An instance whose blends are all `unlit` materials draws with the unlit base
+  stage, as additive ones; `s.unlit` of a program alone keeps the lit one. It takes no layer, scene
+  copy or `glass_points`. The `Blend` stage of extensions comes after the forward blends of its
+  side: smoke behind a pane of glass stays behind it, smoke behind a lit blend shows over it. Skips
+  casting, visibility writes and bounces.
 - **Additive (`additive`):** Forward pipeline writing alpha 0 (order-independent, feeds
   `Targets.reactive`, ignores `transmission`) that sends emission x coverage alone, unlit: the base
   `translucent.frag` has no lighting, so a program compiles no lighting for it.
+  Blends that only reflect light (`blend_lost`: no emission, additive, unlit, program, medium or
+  water) fade out from 4 to 2 times `instance_min_pixels` and are left out past
+  `Media_Visibility.faint`, where the fog around the eye leaves 1 % of them.
   Blended batch slots enter `batches_translucent` per instance. Glass draws them individually.
   `translucency_in_frustum` also counts draw capacity and checks for diffuse back lighting.
   One program takes a single draw. Several programs reserve at most one per mesh slot.
@@ -390,8 +393,8 @@ LODs arrive prebuilt from import
   refracts without ray tracing (closed mesh = slab; open mesh = `sheet_through` relief refraction)
   with Beer-Lambert `attenuation_color`/`attenuation_distance` and `scatter_color`. Screen
   refraction rejects foreground leaks and crossings onto another sheet instance.
-- **From inside (`glass_inside.comp`):** Picks smallest `material_solid` box containing or within
-  `GLASS_MEDIUM_NEAR` of eye (`GBUFFER_GLASS_EXIT` marks Snell window + TIR); immersed while eye is
+- **From inside (`glass_inside`):** Picks smallest `material_solid` box containing or within
+  `GLASS_MEDIUM_NEAR` of eye (`LAYER_TAG_EXIT` marks Snell window + TIR); immersed while eye is
   under box top or extension `frame_solid_top` ([water](../../mirai-world/references/water.md)).
   The extension supplies oriented cuts around the eye. The farthest exit starts the wet path,
   even with the surface outside the frustum. When a pane lies on that path, `glass.comp`
@@ -400,61 +403,55 @@ LODs arrive prebuilt from import
   Local in-scattering and the refracted view still contribute. The exit filters the view by the
   transmission and base color of the material, but for a row with `Material_Desc.clear_exit`
   (`surface_exit`), which loses only what Fresnel reflects.
-- **Light of a layer:** `glass_light.comp` lights the sun and emission per pixel;
-  `glass_points.comp` lights the local and extension lights at one point of each 2x2 (its first
-  lit pixel, lobes widened by the normal spread), over its reflectance, and reads the probes
-  there as incoming light (`glass_probes_read`: irradiance whatever the point diffuses, specular
-  along its unwidened lobe with its sky share). Each pixel takes the points of its instance on
-  its surface (`direct_surface`), as the opaque direct points do, and reflects their probe
-  light by its own lobes, with the sky share along its own direction (`probe_specular`), so foam
-  and crest glints stay per pixel. A coat, diffuse back transmission or no point on its surface
+- **Passes of a layer (`render/water.odin`):** The nearest glass and the nearest
+  [water](#water) are two layers drawn by the same passes, without a G-buffer. `layer_depth.frag`
+  writes a Z and the linear depth, whose last bits say which solid the surface is of
+  (`Pass.solids`: the waters, the medium and the nearest open solids of glass) and whether the view
+  leaves it (`layer_tagged`); a pane or any other closed solid is `LAYER_NONE`. `layer.frag` tests
+  that Z as `Equal` and lights each pixel once, forward, over a copy of the image.
+- **Light of a layer:** `layer.frag` lights the sun and emission per pixel. `layer_points.frag`
+  draws the material at one point of each 2x2 pixels, whose lobes widen by its derivatives, and
+  `layer_light.comp` gives each point the local and extension lights, over its reflectance, and the
+  probes as incoming light (`glass_probes_read`: irradiance whatever the point diffuses, specular
+  with its sky share). Both are skipped while nothing gives the points light (`params.points`). Each
+  pixel takes the points around it on its surface by depth (`layer_points_at`) and reflects their
+  probe light by its own lobes, with the sky share along its own direction (`probe_specular`), so
+  foam and crest glints stay per pixel. A coat, diffuse back transmission or no point on its surface
   reads the volume at the pixel. With sun maps and no diffuse back transmission, fronts
-  use the same filtered sunlight without a ray query (`glass_mapped`). Only the through
-  pass needs to distinguish a medium exit from an entry.
-- **Tiles:** `glass_points.comp` lists the 8x8 tiles each layer covers (`tiles_append`, after the
-  dispatches in `glass_dispatch`) and `glass_light.comp` shades those alone. A tile reads the 5x5
-  points of its pixels once into group memory (`glass_point_hold`). The `panes` constant drops
-  exits and sheets while the view is in no solid and sees no open one (`Pass.glass_sheets`).
-- **Layers, air & fog:** Closest layers sample `scene_copy`, copied while some pixel of the layer
-  displaces or blurs what is behind it (`GBUFFER_GLASS_THROUGH`: a solid, or roughness past
-  `MIRROR_ROUGHNESS`) or in a medium. A thin smooth pane reads its own pixel of the image instead.
-  Deeper surfaces filter forward. Culling the layers leaves
-  the path through an enclosing medium active. Each new snapshot refreshes all levels the
-  shader can read, since the coat and normal variation can widen a smooth material's lobe.
-  If a deeper layer made that copy in a medium, the nearest layer updates only through its
-  last occupied group row at each level. Outside those rows neither layer can change the scene.
+  use the same filtered sunlight without a ray query (`glass_mapped`).
+- **Air & fog:** The glass past its layer filters and lights forward (`Glass_Filter`,
+  `Translucent_Lit`), so panes that overlap still tint and reflect, without refraction. Culling the
+  layer leaves the path through an enclosing medium active. Each new snapshot refreshes all levels
+  the shader can read, since the coat and normal variation can widen a smooth material's lobe.
   `glass.comp` and `translucent.frag` apply aerial perspective (`SLOT_AERIAL`) and view media
-  (`SLOT_MEDIA`). Fog splits at the nearest glass. Blended effects use the water path
-  to their own layer, so the depth of an opaque wall cannot dim a nearer particle.
-  For water with effects, the scene copy preserves the raw background. A transient target
-  holds the filtered background during blending, then the contribution of the effects.
-  Rear distortion takes its own copy while the water needs the original.
-  The refracted taps carry the effects with the same depth rejection as the background.
+  (`SLOT_MEDIA`). Fog splits at the nearest glass. Blended effects use the water path to their own
+  layer, so the depth of an opaque wall cannot dim a nearer particle. With something blended in
+  water (`Pass.wet_blend`), the scene copy preserves the raw background. A transient target holds
+  the filtered background during blending, then the contribution of the blends. Rear distortion
+  takes its own copy while the water needs the original. The refracted taps carry the effects with
+  the same depth rejection as the background.
 - TAA reprojects an open, absorbing sheet at its own depth using the previous view. A thin
   pane keeps the background motion. Only one solid medium can enclose the camera per view.
   Forward overflow surfaces have no screen refraction. Glass has no dispersion.
 
 ### Water
 
-`render/water.odin` draws the surfaces an extension marks with `Instance_Desc.water`: open meshes
-of one solid glass (`Translucent.water`); any other keeps the glass layers. A pixel shows the
-nearest one alone, so the water takes no peel, G-buffer nor overflow.
+The surfaces an extension marks with `Instance_Desc.water`, open meshes of one solid glass
+(`Translucent.water`), have a [layer](#glass) of their own; any other solid keeps that of the glass.
+A pixel shows the nearest one alone, without overflow.
 
-- **Passes:** `water depth` writes its Z and the linear depth, whose last bits say which surface it
-  is and whether the view leaves the water (`water_tagged`). `water points` draws the material at
-  one point of each 2x2 pixels and `water light` gives those the lamps and probes. `water shade`
-  tests that Z as `Equal` and lights each pixel once, forward, with the optics of a sheet
-  (`sheet_through`).
-- **Order with glass:** `layer_split.comp` cuts the peeled layers by the water at each pixel. Those
-  behind it are shaded first (`Water_Side.Under`), with the wet way behind them already taken, and
-  the water then ends at them. Those in front go over it. Additive blends and the `Blend` stage run
-  in the intervals between. `water_may_cover` skips the first group.
+- **Order with glass:** The water goes first and the glass layer over it: `layer_shows` leaves out
+  of that layer what is behind the water, so the depth of each pixel of it is of glass in front, and
+  a window shows the water behind it bent and blurred. Glass behind the water is overflow of the
+  pass that draws it (`Glass_Filter`, `Translucent_Lit`), tinted and lit without refraction, with
+  its own way through the water (`blends_wet`). Forward blends and the `Blend` stage run before the
+  layer they are behind. `water_may_cover` spares the overflow while no glass lies behind.
 - Dry rooms take their part out of the wet way (`wet_path`).
-- **Constants of `water.frag` matter:** a fragment that holds the material, the read of the probe
+- **Constants of `layer.frag` matter:** a fragment that holds the material, the read of the probe
   volume and the view from inside costs twice as much on Apple GPUs without running them. Lamps are
   in the compute pass for the same reason.
 - One water shows at a pixel: a crest or a lake behind the nearest surface does not. Past
-  `WATER_SURFACES_MAX` (16) the farthest ones go to the glass layers.
+  `LAYER_SOLIDS_MAX - 1` (15) the farthest ones go to the glass layer.
 
 ### Glass in rays
 
@@ -466,4 +463,4 @@ project a colored image.
 
 No node-based material editor, virtual textures, iridescence, dispersion, or non-glass OpenPBR
 transmission. Subsurface is screen-space only (no thin-backlit spread; use diffuse transmission).
-[Residency by sampling](#residency-by-sampling) does not track `glass_inside.comp` or extensions.
+[Residency by sampling](#residency-by-sampling) does not track `glass.comp` or extensions.

@@ -82,3 +82,26 @@ import_world :: proc(t:^testing.T) -> ^core.World_Info {
     info^,ok=test_info(t,Prefab_World,context.temp_allocator)
     return info if ok else nil
 }
+
+@(test)
+scene_check_counts_shared_mesh_colliders_once :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types,context.temp_allocator)
+    scene:asset.Scene
+    asset.scene_init(&scene,&types,{1,1},context.temp_allocator)
+    collider:=phys.Collider{kind=.Mesh}
+    mesh:=render.Mesh_Renderer{mesh={1,2}}
+    settings:=phys.Physics_Settings{meshes=1}
+    said:=strings.builder_make(context.temp_allocator)
+    asset.scene_entity_add(&scene,4,0,"Parent")
+    parent:=core.TRANSFORM_IDENTITY
+    parent.scale={2,2,2}
+    asset.scene_set(&scene,4,"Transform",&parent)
+    for id in 1..=3 {
+        e:=base.Entity_Id(id)
+        asset.scene_entity_add(&scene,e,id==3?4:0,"Floor")
+        asset.scene_set(&scene,e,"Collider",&collider)
+        asset.scene_set(&scene,e,"Mesh_Renderer",&mesh)
+        testing.expect_value(t,check_mesh_budget(&scene,{{info=type_info_of(phys.Physics_Settings),value=&settings}},"level",&said),int(id==3))
+    }
+}

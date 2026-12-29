@@ -168,12 +168,7 @@ Options :: struct {
     cache_source:results.Source, // what gives the stages the store lacks and is told of those compiled, open while the generation runs; none: team_cache
     team_cache:results.Team_Cache_Open, // opens that source for the project once a stage has to be looked for (cook/kai.team_cache_open); nil: none
     team:    string, // the project whose team it is; "": project
-    unlayered:bool,  // no material of the project draws layers (build.program_uses): the variant LAYERS_VARIANT of a stage per Surface program is compiled for none, unless a Surface program writes layers itself. A draw that needs it is reported (render.program_missing) and an editor generates again
 }
-
-// The variant of a stage that writes the layers of the materials it draws
-// (asset.Material_Layers) into their target: <stem>_layers.
-LAYERS_VARIANT :: "layers"
 
 // What a Surface program is drawn as by the assets of a project.
 Program_Uses_Of :: struct {program:string,uses:abi.Program_Uses}
@@ -272,7 +267,6 @@ Generation :: struct {
     programs:     []abi.Program, // of the catalog
     interface:    u64, // what every stage of it binds and lays out against besides its own constants and program (job_abi)
     vfx:          []Vfx_Program_Uses, // the Vfx programs and their passes
-    unlayered:    bool, // no Surface program is compiled with its LAYERS_VARIANT stages (Options.unlayered)
     deferred:     abi.Deferred_Stages, // Options.deferred of a generation of a project
     vertex:       []string, // those of them with a function vertex: a stage marked `//! per vertex program` is compiled once for each
     sky:          []string, // the Sky programs: a stage marked `//! per sky program` is compiled once for each, and never alone
@@ -1006,7 +1000,6 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
         }
         for program in programs do for variant,i in choices {
             if per_surface && program.folder==SURFACE_FOLDER && surface_problem=="" && uses[i]&program.uses=={} {continue}
-            if per_surface && program.name!="" && g.unlayered && variant.name==LAYERS_VARIANT {continue}
             rays:=software[i]
             if program.folder==VFX_FOLDER {
                 used,needs_rays:=vfx_stage_uses(stem,variant.name,program.vfx)
@@ -1449,7 +1442,7 @@ generation_setup :: proc(g:^Generation,options:Options,scratch:runtime.Allocator
             return odin,"",fmt.aprintf("%s not found: %s",names[tool],hint,allocator=scratch)
         }
     }
-    request=request_digest(g,options.sources,odin,options.uses,options.every,options.unlayered,options.deferred if options.project!="" else {},scratch)
+    request=request_digest(g,options.sources,odin,options.uses,options.every,options.deferred if options.project!="" else {},scratch)
     return odin,request,""
 }
 
@@ -1559,10 +1552,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     g.includes,g.bases=includes,bases[:]
     g.programs=catalog.programs
     g.catalog,g.vfx,g.vertex,g.sky=catalog.fingerprint,catalog.vfx,catalog.vertex,catalog.sky
-    // A program that writes layers gives them to every material that draws it (render.gpu_material_values).
-    g.unlayered=options.unlayered
     if g.project!="" {g.deferred=options.deferred}
-    for program in catalog.programs {g.unlayered&&=program.domain!=.Surface || program.layers-{.Unlit}=={}}
     // The tools after Slang shape the Metal output of a shader, not what a
     // generation shares with the engine: they are of each shader's digest.
     {

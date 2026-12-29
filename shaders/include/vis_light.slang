@@ -147,6 +147,7 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     uint split = frame.shadowless_lights != 0u ? frame.shadowless_lights : frame.light_nodes;
     // A cell without room has no list: its lights come from their tree.
     bool crowded = list == LIGHT_GRID_LIST_WALK;
+    light_pool_least = frame.cut.y * (frame.footprint.x + frame.footprint.y * depth_distance(depth));
     if (!MIRAI_NO_LOCAL_LIGHTS && (sampled || listed)) {
         // One walk in the source, run again for the reflector and for the
         // other side, keeps the driver to one copy of it.

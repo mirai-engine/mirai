@@ -26,7 +26,7 @@ Image_Use :: enum u8 {
 
 // Of a model: what its blended materials become.
 Blend_Use :: enum u8 {
-    Auto, // masked where the format leaves the alpha open and it only cuts holes (alpha.odin)
+    Auto, // where the format leaves the alpha open, masked if it only cuts holes and opaque if it is solid (alpha.odin)
     Keep, // blended, as the source says
 }
 

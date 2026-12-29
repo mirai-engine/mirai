@@ -167,6 +167,7 @@ Environment :: struct {
 	sky_from_atmosphere: bool, // and what it changes from, of the same air
 	sky_tint, sky_from_tint: Vec3, // multipliers of atmospheric radiance for the two looks
 	air:            Air,  // of an atmosphere
+	sky_dimmed:     f32,  // 0 to 1, how much less of its light lights the scene than the view sees
 	background:     Vec3, // luminance behind the scene, nits; with an image, what multiplies its values
 	background_texture: Texture_Handle, // an image behind the scene, as sky_texture, turned as the sky; 0: background alone
 	use_background: bool, // the view, mirrors and glass show the background in place of the sky, which keeps lighting the scene; false: they show the sky
@@ -188,15 +189,15 @@ Translucent :: struct {
 	slots:           u8,  // mesh slots, capped at MESH_MAX_SLOTS, for render-pass command budget
 	multi_program:   bool, // more than one blended Surface program across its slots
 	forward, glass:  bool, // a blended material of it lets no light through (lit or additive); one does (refracts)
-	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend: the glass layers draw it (translucent_in_layers)
-	before:          bool, // of the view drawing it: nearer than every glass where it covers, so in front of the nearest layer
+	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend and not unlit: the forward pass lights it
+	before:          bool, // of the view drawing it: nearer than every glass where it covers
 	medium:          u32,  // the row plus one of a blended material of it with a medium (material_solid), 0 none: the camera can be in it
 	water:           bool, // the surface of a body of water (Instance_Desc.water)
-	single:          bool, // of the view drawing it: the pass of the water draws it (water.odin), not the glass layers
-	layered:         bool, // a material of it the glass layers may draw has layers: they keep them in a target
-	transmits:       bool, // a material of it the glass layers may draw may transmit diffusely (its own layers or its program's): glass_light lights its back
+	single:          bool, // of the view drawing it: the pass of the water draws it (water.odin), not the glass layer
+	transmits:       bool, // some glass of it may transmit diffusely (its own layers or its program's): layer.frag lights its back
+	glows:           bool, // a blended material of it may give light of its own: additive, unlit, with emission or a program
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
-	// Every material of it the glass layers (the forward pass) may draw shows
+	// Every material of it the glass layer (the forward pass) may draw shows
 	// only its front faces (fragment_blended): the raster leaves their back
 	// faces out (translucent_cull).
 	glass_front, forward_front: bool,
@@ -514,7 +515,6 @@ Scene_State :: struct {
 	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
 	programs_used:        u32, // ids with rows there
 	programs_arrived:     bool, // a program got its first row: the next frame asks for its pipelines (programs_ask)
-	water_programs:       [POINTS_PROGRAM_WORDS]u64, // the Surface programs a surface of water has shown: only they have stages of the water (programs_listed)
 	glass_arrived:        bool, // an instance with glass came: the next frame asks ahead for the pipelines of glass left for later (feature_ahead)
 	programmed_rows:      u32, // rows with a Surface program
 	mask_rows:            [POINTS_PROGRAM_CAPACITY]u32, // of program_rows, the masked ones
@@ -548,6 +548,7 @@ Scene_State :: struct {
 	tlas_scratch_refs:    [dynamic]u32,             // the reference of each of them
 	hw_instances:         [dynamic]rhi.Tlas_Instance, // of the native TLAS, one by instance; their BLAS when it is built (tlas_instances_record)
 	instances_dirty:      bool,
+	alone:                [dynamic]u32, // instances to keep out of the batches that stand in for others, since engine/render last looked (scene_instance_alone)
 	touched:              [dynamic]u64, // a bit by instance that goes to the GPU alone: changed since the last upload, or drawn in motion by it
 	touched_count:        int,
 	hidden_count:         int,          // instances of the set that are hidden, those absent too
@@ -726,6 +727,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.tlas_scratch_refs = make([dynamic]u32, a)
 	batches_init(r)
 	s.touched = make([dynamic]u64, a)
+	s.alone = make([dynamic]u32, a)
 	s.hw_instances = make([dynamic]rhi.Tlas_Instance, a)
 	s.tlas_members = make([dynamic]Tlas_Member, a)
 	s.lights = make([dynamic]Gpu_Light, a)
@@ -793,7 +795,8 @@ gpu_material_values :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row 
 		for program in renderer_programs(r) {
 			if program.id != m.program_id || program.domain != .Surface {continue}
 			if !program.standard {layers -= {.Subsurface}}
-			layers += program.layers
+			// The row says unlit of its material alone: a program says it of each point.
+			layers += program.layers - {.Unlit}
 			if .Time in program.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_CHANGING}
 
 			if program.gi {result.volume.flags |= abi.MATERIAL_PROGRAM_GI}
@@ -1172,7 +1175,6 @@ instance_lists_set :: proc(s: ^Scene_State, index: u32, a: Instance_Alpha) {
 	entry := a.translucent
 	entry.instance, entry.mesh = index, inst.meta.x & INSTANCE_MESH_MASK
 	entry.water = inst.meta.x & INSTANCE_WATER != 0 && entry.slots == 1 && entry.glass && entry.medium != 0 && s.meshes[entry.mesh].flags & MESH_FLAG_CLOSED == 0
-	if shown && entry.water {program_bit_set(&s.water_programs, entry.program)}
 	listed(s, &s.translucent, .Translucent, entry, shown && a.blended)
 	s.glass_arrived ||= shown && a.blended && entry.glass
 }
@@ -1192,7 +1194,7 @@ instances_classify :: proc(s: ^Scene_State) {
 	overlay_count_update(s)
 }
 
-@(private = "file")
+@(private)
 instance_classify :: proc(s: ^Scene_State, i: u32) {
 	inst := &s.instances[i]
 	if instance_absent(inst^) || int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {return}
@@ -1338,7 +1340,8 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
             m=asset.Alpha_Mode(values.alpha_mode)
             decal:=m==.Decal
             held:=&s.materials[row]
-            lit:=transmute(asset.Material_Layers)values.layers-{.Unlit}
+            layers:=transmute(asset.Material_Layers)values.layers
+            lit:=layers-{.Unlit}
             if asset.alpha_blended(m) {
                 if !blended_seen {
                     a.translucent.program = values.program_id
@@ -1346,22 +1349,17 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 } else if values.program_id != a.translucent.program {
                     a.translucent.multi_program = true
                 }
+                a.translucent.glows ||= m == .Additive || .Unlit in layers || values.emission != {} || values.program_id != 0
                 if values.transmission > 0 {
                     a.translucent.glass = true
                     a.translucent.glass_front &&= values.thickness > 0
                     if a.translucent.medium == 0 && values.thickness > 0 {a.translucent.medium = row + 1}
-                    a.translucent.layered ||= lit != {}
                     a.translucent.transmits ||= .Diffuse_Transmission in lit
                 } else {
                     a.translucent.forward = true
                     a.translucent.forward_front &&= values.two_sided == 0
                     a.translucent.additive ||= m == .Additive
-                    if m == .Blend {
-                        a.translucent.lit_blend = true
-                        a.translucent.glass_front &&= values.two_sided == 0
-                        a.translucent.layered ||= lit != {}
-                        a.translucent.transmits ||= .Diffuse_Transmission in lit
-                    }
+                    a.translucent.lit_blend ||= m == .Blend && .Unlit not_in layers
                 }
             } else if decal {
                 a.decals |= 1 << u32(k)
@@ -1397,12 +1395,11 @@ alpha_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
 	return (INSTANCE_FLAG_ALPHA_TESTED if a.tested != 0 else 0) | (INSTANCE_FLAG_TRANSLUCENT if a.blended else 0) | (INSTANCE_FLAG_BLENDED if a.glass else 0)
 }
 
-// The flags of Gpu_Instance.meta.x its materials give an instance: the glass
-// layers may draw one of them (glass or a lit blend), whose sight turns on
-// their passes (cull.comp); one of them is a decal.
+// The flags of Gpu_Instance.meta.x its materials give an instance: one of
+// them is glass, whose sight turns on its passes (cull.comp); one is a decal.
 @(private)
 instance_word_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
-	return (INSTANCE_FLAG_GLASS if a.translucent.glass || a.translucent.lit_blend else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
+	return (INSTANCE_FLAG_GLASS if a.translucent.glass else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
 }
 
 // Whether an instance whose mesh box is low to high is small under a
@@ -1619,10 +1616,11 @@ geometry_migrate :: proc(r: ^Renderer, hardware: bool) -> bool {
 	return true
 }
 
-// A refusal belongs to this mesh. Another, smaller build can still fit.
+// A refusal belongs to this mesh. Another, smaller build can still fit. Without a place in the
+// device for one more structure, the next one that goes leaves it, whatever its bytes.
 @(private)
-blas_refuse :: proc(s: ^Scene_State, m: ^Mesh_Record, triangles: int) {
-	m.blas_retry = s.released + max(u64(triangles) * BLAS_TRIANGLE_BYTES, POOL_RETRY_BYTES)
+blas_refuse :: proc(s: ^Scene_State, m: ^Mesh_Record, triangles: int, full := false) {
+	m.blas_retry = s.released + (1 if full else max(u64(triangles) * BLAS_TRIANGLE_BYTES, POOL_RETRY_BYTES))
 }
 
 // Reserve the native inputs before the pools are published. A deferred mesh
@@ -1798,7 +1796,7 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel,
 				blas = create(r.device, blas_desc(r, m, ray))
 			}
 			if blas == 0 {
-				blas_refuse(s, &m, int(ray.table_count))
+				blas_refuse(s, &m, int(ray.table_count), rhi.accels_full(r.device) > 0)
 				continue
 			}
 			if _, error := append(pending, blas); error != nil {
@@ -2679,6 +2677,7 @@ scene_set_instance_wet :: proc(r:^Renderer,descriptor:u32,wet:f32) -> bool {
     index:=descriptor
     inst:=&s.instances[index]
     if value:=clamp(wet,0,1);inst.wet!=value {
+        if inst.wet==0 {scene_instance_alone(r,descriptor)}
         inst.wet=value
         instance_touch(s, u32(index))
     }
@@ -3226,7 +3225,7 @@ light_refit :: proc(s: ^Scene_State, index: u32) {
 	if s.light_refits > LIGHT_REFITS_MAX {s.lights_dirty = true;return}
 	if !s.lights_dirty {range_add(&s.light_ranges, {index, 1})}
 	if leaf := s.light_leaves[index]; leaf != LIGHT_TREE_NONE {
-		s.light_tree_cost += light_tree_refit(s.light_tree[:], s.lights[:], leaf, nil if s.lights_dirty else &s.light_node_ranges)
+		s.light_tree_cost += light_tree_refit(s.light_tree[:], s.lights[:], leaf, nil if s.lights_dirty else &s.light_node_ranges, light_reach_cut(s.lights_scale))
 	}
 	if len(s.light_ranges) > LIGHT_RANGES_MAX || len(s.light_node_ranges) > LIGHT_RANGES_MAX {s.lights_dirty = true}
 }
@@ -3273,7 +3272,7 @@ scene_lights_settle :: proc(r: ^Renderer) -> bool {
 		r.gi_warm_spread = max(r.gi_warm_spread, ddgi_warm_frames(&r.ddgi, GI_BLACKOUT_UPDATES))
 	}
 	s.flux_seen = flux
-	if s.light_refits > LIGHT_REFITS_MAX && !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:])}
+	if s.light_refits > LIGHT_REFITS_MAX && !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:], light_reach_cut(s.lights_scale))}
 	s.light_refits = 0
 	if s.lights_stale || s.light_tree_cost > s.light_tree_built * LIGHT_TREE_REFIT_SLACK {
 		if !light_tree_rebuild(s, !r.settings.local_shadows) {set_error(r, "light tree of %d lights: out of memory", len(s.lights));return false}
@@ -3300,7 +3299,7 @@ lights_reserve :: proc(s: ^Scene_State, count: int) -> bool {
 // unshadowed. False without memory: it stays as it was.
 @(private = "file")
 light_tree_rebuild :: proc(s: ^Scene_State, unshadowed: bool) -> bool {
-	built := light_tree_build(&s.light_tree, &s.light_keys, &s.light_leaves, s.lights[:], s.light_shadowless[:], unshadowed) or_return
+	built := light_tree_build(&s.light_tree, &s.light_keys, &s.light_leaves, s.lights[:], s.light_shadowless[:], unshadowed, light_reach_cut(s.lights_scale)) or_return
 	s.light_tree_built, s.light_tree_cost = built, built
 	return true
 }
@@ -3321,7 +3320,7 @@ scene_light_scale :: proc(r: ^Renderer, sun: Sun_Desc, environment: Environment)
 		for &l in s.lights {l.color_intensity.w *= ratio}
 		s.light_flux *= ratio
 		s.flux_seen *= ratio
-		if !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:])}
+		if !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:], light_reach_cut(scale))}
 		s.lights_dirty = true
 	}
 	if s.light_scale > 0 && scale != s.light_scale {r.light_rescale = (r.light_rescale if r.light_rescale > 0 else 1) * scale / s.light_scale}
@@ -3826,6 +3825,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.tlas_scratch)
 	delete(s.tlas_scratch_refs)
 	delete(s.touched)
+	delete(s.alone)
 	delete(s.hw_instances)
 	delete(s.tlas_members)
 	delete(s.lights)

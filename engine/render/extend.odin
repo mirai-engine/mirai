@@ -483,6 +483,12 @@ colors_load :: proc(renderer:^Renderer,colors:[]u32) -> (Colors_Handle,bool) {
 colors_remove :: proc(renderer:^Renderer,colors:Colors_Handle) -> bool {
     return renderer!=nil && gpu.colors_remove(renderer,colors)
 }
+// Keeps an instance of the renderer out of the batches render_sync draws those
+// that stay as they are with, from the next frame on: for an extension whose
+// passes tell its pixels by its row or its object.
+instance_alone :: proc(renderer:^Renderer,index:int) {
+    if renderer!=nil && index>=0 {gpu.scene_instance_alone(renderer,u32(index))}
+}
 // The colors an instance of the renderer shows, by its index (instance_of),
 // while it keeps its identity and its mesh; 0 gives it back those of its
 // mesh. False for an index or colors the renderer does not have, or colors

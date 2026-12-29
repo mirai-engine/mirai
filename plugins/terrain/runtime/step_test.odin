@@ -13,6 +13,7 @@ import "mirai:core"
 import camera "mirai:engine/camera"
 import phys "plugins:physics/runtime"
 import render "mirai:engine/render"
+import scene "mirai:engine/scene"
 import "mirai:host"
 import gpu "mirai:render"
 import "mirai:rhi"
@@ -340,6 +341,7 @@ terrain_test_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alig
 Terrain_World :: struct {
     using world:Test_World,
     using terrain:Test_Terrain,
+    waits:scene.Load_Waits,
 }
 
 // With what its application holds for it.

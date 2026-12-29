@@ -128,6 +128,44 @@ a_body_that_changes_parent_where_it_is_is_no_teleport :: proc(t:^testing.T) {
     testing.expect(t,abs(world.position.x-5)<1e-3,"it stays where it was")
 }
 
+// Who hangs a body from another parent where it is and asks for its place leaves its Transform to
+// the physics. After a rollback every row reads as written, and that Transform is still no write of
+// another function: the simulation is that of a world that did not go back.
+@(test)
+a_body_placed_under_another_parent_goes_the_same_after_a_rollback :: proc(t:^testing.T) {
+    for character in ([2]bool{false,true}) {
+        hashes:[2]u64
+        for &hash,back in hashes {
+            f:=new(Physics_Test)
+            defer free(f)
+            if !physics_test_init(t,f) {return}
+            defer physics_test_destroy(f)
+            e:=physics_test_box(f,{5,0,0},{0.5,0.5,0.5},character?nil:RIGID_BODY_DYNAMIC)
+            if character {
+                core.add(&f.colliders,e,collider_character())
+                core.add(&f.characters,e,character_default())
+            }
+            section:=core.create(&f.entities)
+            core.add(&f.transforms,section,core.Transform{{10,0,0},1,{1,1,1}})
+            physics_test_step(f)
+            if back==1 {
+                saved:=new(Physics_State)
+                defer {physics_state_free(saved);free(saved)}
+                testing.expect(t,physics_state_copy(saved,&f.state) && physics_state_copy(&f.state,saved))
+            }
+            at,_:=core.world_of(&f.transforms,&f.parents,e)
+            core.add(&f.parents,e,core.Parent{entity=section})
+            physics_test_place(f,e,at.position,at.rotation)
+            physics_test_step(f)
+            testing.expect_value(t,f.state.stats.teleports,u64(1))
+            world,_:=core.world_of(&f.transforms,&f.parents,e)
+            testing.expect(t,abs(world.position.x-5)<1e-3,"it stays where it was")
+            hash=sim.world_hash(&f.state.world)
+        }
+        testing.expectf(t,hashes[0]==hashes[1],"character %v: the simulations differ",character)
+    }
+}
+
 // While it plays, a write that only turns a Character is not taken, and the
 // problem says how to turn it; one that puts it elsewhere is a teleport.
 @(test)

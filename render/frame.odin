@@ -94,30 +94,27 @@ Pass :: struct {
 	instance_count: u32,
 	batch_slots:    u32, // instance slots of the batches drawn, after the instances
 
-	draw, draw_forward, draw_glass, draw_water, draw_overlays: bool, // draw_water: the surfaces of water (water.odin); draw_glass: the glass layers, of glass and lit blends (translucent_in_layers)
-	glass_refracts: bool, // a visible entry of the layers lets light through (Translucent.glass): the layers read the scene from a copy
+	draw, draw_forward, draw_glass, draw_water, draw_overlays: bool, // draw_water: the surfaces of water (water.odin); draw_glass: the glass layer (translucent_in_layer)
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
 	draw_cursor, cluster_cursor: u32, // the draws and the clusters the passes of the view took so far of the lists of cluster_draws.odin
+	blend_faint: f32, // metres past which the media around the eye leave nothing of a blend (Media_Visibility.faint), 0 unknown
 	blend_draw_room: int, // upper bound on Surface programs across the visible blended instances
-	glass_transmits: bool, // a visible layer may take diffuse light from behind
-	glass_material_layers: bool,
-	glass_sheets: bool, // a visible layer may be an open solid, as the surface of water (GBUFFER_GLASS_SHEET)
-	glass_layers: int,          // the layers of glass it draws
+	glass_transmits: bool, // some visible glass may take diffuse light from behind
+	glass_sheets: bool, // the glass layer may hold an open solid, as the surface of water
 	blend:   bool,       // the view runs the Blend stage of extensions
 	depth_copied: bool, // the first blend testing against a sampled attachment copied it
-	blended: bool,       // a pass of it drew in reactive (Blend stage, additive forward blends): TAA reads the coverage drawn
+	blended: bool,       // a pass of it drew in reactive (Blend stage, forward blends): TAA reads the coverage drawn
 	composed: bool,      // this view wrote Composition in a translucent pass
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
 	layer_near, layer_limit: rhi.Texture, // the ends of the interval of a Lit or Blend pass: the layer it is behind or in front of, and the one its interval ends at (blend_depth.slang)
-	waters: [WATER_SURFACES_MAX]u32, // of translucent, the surfaces of water the view draws once a pixel, nearest first
-	water_count: int,
-	glass_under: bool, // some of the glass layers may lie behind the water
-	wet_blend: bool, // effects may draw between an open medium and the scene
+	solids: [LAYER_SOLIDS_MAX - 1]u32, // of translucent, what the passes of the layers tell apart: the surfaces of water the view draws once a pixel, nearest first, then solids of the glass layer (layer_solids)
+	water_count, solid_count: int,
+	wet_blend: bool, // something is blended between an open medium and the scene (blends_wet)
 	media_fields: Media_Fields, // offered in Mask and consumed by the media of this view
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
 	distortion_drawn: bool, // and that of some side of this frame
-	glass_layered: bool, // the layers of glass were drawn before the Lit stage, which runs on each side of them
-	glass_medium: u32, // instance plus one of the solid of glass the camera may be in (glass_layers), 0 none
+	glass_layered: bool, // the glass layer was drawn before the Lit stage, which runs on each side of it
+	glass_medium: u32, // instance plus one of the solid of glass the camera may be in (glass_layer), 0 none
 	glass_medium_row: u32, // the row of the material of its medium
 	glass_medium_top: f32, // the height of its surface over the camera: the top of its box, or what frame_solid_top said
 	glass_cuts: Solid_Cuts, // from the frame's origin into the air spaces around the camera
@@ -618,7 +615,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // What the extensions asked of this frame lasts for it alone.
     defer {
         r.node_count=0;r.node_stages={};r.node_uses={};r.lit_writes={}
-        r.blend_reads_depth=false
         r.blend_reads_opaque=false
         r.main_pipeline=0;r.decal_emission_asked=false;r.eye_medium_count=0;r.solid_top_count=0
         clear(&r.projected_decals)
@@ -743,7 +739,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     extension_readbacks_take(r,slot)
     r.stats.counters=r.counters.counters[:r.counters.count]
     r.stats.ui_vertices_dropped,r.stats.debug_vertices_dropped,r.stats.projected_decals_dropped=0,0,0
-    r.stats.ui_shapes_dropped,r.stats.ui_layers_dropped=0,0
+    r.stats.ui_shapes_dropped,r.stats.ui_layers_dropped,r.stats.ui_backdrops=0,0,0
     r.ui_shape_written,r.ui_shape_cache_count,r.ui_vertex_cache_count=0,0,0
     ui_written:=0
     s:=&r.scene
@@ -1059,6 +1055,7 @@ frame_sun_sky :: proc(f: ^Gpu_Frame, sun: Sun_Desc, environment: Environment, sc
 		f.sun_color = {light.x, light.y, light.z, disc if sun.disc else 0}
 		f.sun_shares = {sun.indirect, sun.scattering, 0, 0}
 	}
+	f.sun_shares.z = 1 - clamp(environment.sky_dimmed, 0, 1)
 	sky := environment.sky_tint if air && environment.sky_atmosphere else environment.sky * scale
 	f.sky_color = {sky.x, sky.y, sky.z, scale}
 	if weight := clamp(environment.sky_from_weight, 0, 1); weight > 0 {
@@ -1082,32 +1079,37 @@ sky_map :: proc(r: ^Renderer, texture: Texture_Handle, atmosphere: bool) -> Vec4
 	return {f32(texture_entry(index)), 0, math.floor(math.log2(f32(max(size[0], size[1], 1)))), 1}
 }
 
-// Tighten the camera's far plane only. The projection, the scene that rays
-// trace and the shadow caster lists still reach the whole world.
+// What the writer of the media of the view says of them around the eye.
 @(private)
-media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) {
+media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) -> (v: Media_Visibility) {
 	r := p.r
 	if .Media not_in r.node_uses || .Lit not_in p.plan.stages || view_inspected(p.inspection) ||
 	   p.camera.projection == .Orthographic || nested_requested(r) {return}
-	eye := f.camera_position.xyz
 	for &node in r.nodes[:r.node_count] {
-		if node.visibility == nil {continue}
-		v := node.visibility(eye + r.origin, node.user)
-		if v.loss > 0 && v.loss <= max(f32) && v.reach > 0 && v.reach <= max(f32) && f.detail_eye.xyz == eye {
-			f.detail_footprint.zw = {v.loss, v.reach}
-		}
-		// A displaced sample can read a different ray behind a refractor.
-		if p.glass_refracts || p.draw_water || p.glass_medium != 0 || !(v.opaque > 0) {continue}
-		if far := media_opaque_depth(v.opaque, r.settings.media); far > f.camera_position.w && far < f.camera_forward.w {
-			axis := f.camera_forward.xyz
-			f.frustum[4] = {-axis.x, -axis.y, -axis.z, linalg.dot(axis, eye) + far}
-		}
+		if node.visibility != nil {v = node.visibility(f.camera_position.xyz + r.origin, node.user)}
+	}
+	return
+}
+
+// Tighten the camera's far plane only. The projection, the scene that rays
+// trace and the shadow caster lists still reach the whole world.
+@(private)
+media_visibility_apply :: proc(p: ^Pass, f: ^Gpu_Frame, v: Media_Visibility) {
+	eye := f.camera_position.xyz
+	if v.loss > 0 && v.loss <= max(f32) && v.reach > 0 && v.reach <= max(f32) && f.detail_eye.xyz == eye {
+		f.detail_footprint.zw = {v.loss, v.reach}
+	}
+	// A displaced sample can read a different ray behind a refractor.
+	if p.draw_glass || p.draw_water || p.glass_medium != 0 || !(v.opaque > 0) {return}
+	if far := media_opaque_depth(v.opaque, p.r.settings.media); far > f.camera_position.w && far < f.camera_forward.w {
+		axis := f.camera_forward.xyz
+		f.frustum[4] = {-axis.x, -axis.y, -axis.z, linalg.dot(axis, eye) + far}
 	}
 }
 
 @(private)
 frame_cut :: proc "contextless" (settings: ^Settings) -> Vec4 {
-	return {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0,
+	return {settings.lod_error_pixels, settings.instance_min_pixels if settings.lod_error_pixels > 0 else 0,
 	        wind_distance(settings), settings.deformation_distance}
 }
 
@@ -1192,7 +1194,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 	f.origin = origin_cells(r.origin)
 	f.ground, f.ground_slabs, f.ground_table = ground_frame(r)
 	f.media = media_frame(r)
-	f.media.pattern_more.w = eye_medium_at(r, camera.position).clear
+	eye := eye_medium_at(r, camera.position)
+	f.media.pattern_more.w = eye.clear
 	f.scene_box = {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, 0}}
 	if !p.view.has_previous {p.view.prev_view_proj, p.view.prev_depth_plane, p.view.prev_eye = unjittered, f.depth_plane, camera.position}
 	f.prev_view_proj, f.prev_depth_plane = p.view.prev_view_proj, p.view.prev_depth_plane
@@ -1206,10 +1209,11 @@ view_begin :: proc(p: ^Pass) -> bool {
 	p.draw = p.instance_count + p.batch_slots > 0 && s.index_buffer != 0
 	// Modes of inspection show the opaque scene alone.
 	transparency := .Transparency in p.plan.stages && !view_inspected(p.inspection)
+	media := media_visibility(p, &f) if p.draw else {}
+	p.blend_faint = media.faint
 	if p.draw && transparency {
 		translucency_in_frustum(p, &f)
-		if p.draw_glass && !(ensure_glass_targets(p) && ensure_glass_tiles(p)) {return false}
-		if p.draw_water && !ensure_water_targets(p) {return false}
+		if (p.draw_glass || p.draw_water) && !ensure_layer_targets(p) {return false}
 	}
 	p.draw_overlays = p.draw && transparency && s.overlay_count > 0
 	p.blend = transparency && stage_asked(r, .Blend)
@@ -1224,12 +1228,11 @@ view_begin :: proc(p: ^Pass) -> bool {
 		shared_target_release(r, t.aux_depth)
 		t.aux_depth = 0
 	}
-	p.wet_blend &&= (p.draw_glass || p.draw_water) && r.blend_reads_depth && f.media.counts.x != 0 &&
-	                (p.glass_refracts || p.draw_water || p.glass_medium != 0)
 	t.glass_wet ||= p.wet_blend
-	if p.draw {media_visibility(p, &f)}
+	media_visibility_apply(p, &f, media)
 	scale := s.light_scale if s.light_scale > 0 else 1
 	frame_sun_sky(&f, s.sun, s.environment, scale, max(settings.sun_radius, SUN_RADIUS), r.air.built, settings.sun_shadows && !s.sun.shadowless)
+	media_zones_seen(r, &f, eye)
 	f.sky_map = sky_map(r, sky_image_of(r, 0, s.environment.sky_texture, s.environment.sky_program), s.environment.sky_atmosphere)
 	f.sky_from_map = sky_map(r, sky_image_of(r, 1, s.environment.sky_from_texture, s.environment.sky_from_program), s.environment.sky_from_atmosphere)
 	if s.environment.use_background {
@@ -1284,7 +1287,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	frame_exposure_copy(p, p.constants)
 	if !resolve_targets(p) {return false}
 	if t.needs_clear {
-		clear_textures(cmd, t.reactive, r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views)
+		clear_textures(cmd, t.reactive, r.dummy_texture, r.dummy_uint, r.dummy_views)
 		t.needs_clear = false
 	}
 	bind_scene_table(p)
@@ -1857,7 +1860,7 @@ frame_rays_needed :: proc(r: ^Renderer, frame: Frame_Desc) -> bool {
 	if .Indirect in stages && r.settings.gi_enabled && r.settings.contact_occlusion && r.settings.detail_rays {return true}
 	if .Transparency in stages {
 		if r.scene.overlay_count > 0 {return true}
-		for entry in r.scene.translucent {if translucent_in_layers(entry) {return true}}
+		for entry in r.scene.translucent {if translucent_in_layer(entry) {return true}}
 	}
 	return false
 }
@@ -2111,9 +2114,9 @@ inspect_opaque :: proc(p: ^Pass) {
 }
 
 // The Lit stage of extensions over the lit opaque scene. With glass in view
-// the layers of glass are drawn first, and the stage runs on each side of the
-// nearest one as Blend does: behind it here, before the glass reads what it
-// has behind, and in front of it over the lit glass (pass_transparent).
+// the glass layer is drawn first, and the stage runs on each side of it as
+// Blend does: behind it here, before the glass reads what it has behind, and
+// in front of it over the lit glass (pass_transparent).
 @(private)
 lit_run :: proc(p: ^Pass) -> bool {
 	if .Depth in p.r.lit_writes {
@@ -2125,7 +2128,7 @@ lit_run :: proc(p: ^Pass) -> bool {
 	inspect_opaque(p)
 	if view_inspected(p.inspection) || !stage_asked(p.r, .Lit) {return true}
 	if p.draw_glass || p.draw_water {
-		glass_layers(p)
+		glass_layer(p)
 		p.glass_layered = p.draw_glass || p.draw_water
 	}
 	if p.glass_layered {side_run(p, .Lit, .Behind, layer_nearest(p))} else {stage_run(p, .Lit)}
@@ -2146,20 +2149,16 @@ blend_depth :: proc(p: ^Pass, sampled: rhi.Texture) -> rhi.Texture {
 }
 
 // What is drawn over the lit opaque scene: overlays, glass and the Blend
-// stage of extensions. Each glass layer reads what was blended between it
-// and the next one. The rest goes over the nearest layer, after the
-// Lit stage in front of the glass and what the solid the camera is in takes.
+// stage of extensions. The glass and the water read what was blended behind
+// them. The rest goes over the nearest of them, after the Lit stage in front of the glass and what the solid the camera is in takes.
 @(private)
 pass_transparent :: proc(p: ^Pass) -> bool {
 	if p.draw_overlays {overlay_pass(p)}
 	distortion_targets_settle(p.r, p.t)
-	if (p.draw_glass || p.draw_water) && !p.glass_layered {glass_layers(p)}
+	if (p.draw_glass || p.draw_water) && !p.glass_layered {glass_layer(p)}
 	if p.draw_glass || p.draw_water {
-		if p.draw_water {
-			if p.draw_glass && p.glass_under && !glass_shade(p, .Under) {return false}
-			if !water_shade(p) {return false}
-		}
-		if p.draw_glass && !glass_shade(p, .Over if p.draw_water else .None) {return false}
+		if p.draw_water {layer_shade(p, true)}
+		if p.draw_glass {layer_shade(p, false)}
 		nearest := layer_nearest(p)
 		if p.glass_layered {side_run(p, .Lit, .Front, nearest)}
 		glass_inside(p)
@@ -2197,7 +2196,7 @@ side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side, near: rhi.Textu
 temporal_inputs :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	uses := p.plan.resolve_inputs
-	if (p.draw_glass && p.glass_refracts || p.draw_water) && (.Depth in uses || .Motion in uses) {
+	if (p.draw_glass || p.draw_water) && (.Depth in uses || .Motion in uses) {
 		rhi.cmd_timestamp(cmd, "temporal sheet")
 		// The sheet replaces hardware Z. Post and readback still need the opaque
 		// surface behind it. Blends have finished with their read-only copy.

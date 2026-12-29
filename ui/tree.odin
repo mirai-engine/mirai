@@ -66,6 +66,7 @@ Node_Style :: struct {
     shadow_color:Color,
     shadow_blur:f32,
     shadow_offset:[2]f32,
+    backdrop_blur:f32, // blurs what is behind its box, under its fill: the sigma; 0: none
     segments:u8, // linear Progress, 0 or 1 for continuous
     fill_mode:Progress_Fill,
     arc:[2]f32,     // of a Radial Progress: the turn it starts at, clockwise from the top, and how much of a turn it covers; negative: counterclockwise; 0: all
@@ -274,6 +275,7 @@ Node_Desc :: struct {
     bind_key:string,   // of a List: the field of its element that tells its items apart, a number, an entity or a text
     bind_image,bind_tint,bind_variant,bind_action,bind_watch:string,
     bind_target,bind_position:string,
+    bind_col,bind_row,bind_col_span,bind_row_span:string,
     marker:Marker,
     signal:Button_Signal,
     index,count,limit:u16,
@@ -302,6 +304,7 @@ tree_node_strings :: proc "contextless" (desc:^Node_Desc,page:bool) -> int {
         len(desc.bind_items)+len(desc.bind_key)+len(desc.bind_image)+len(desc.bind_tint)+
         len(desc.bind_variant)+len(desc.bind_action)+len(desc.bind_watch)+
         len(desc.bind_target)+len(desc.bind_position)+
+        len(desc.bind_col)+len(desc.bind_row)+len(desc.bind_col_span)+len(desc.bind_row_span)+
         len(desc.action)+len(desc.value)+fields
 }
 
@@ -359,7 +362,8 @@ tree_node :: proc(tree:^Widget_Tree,parent:i32,desc:Node_Desc) -> i32 {
     names:=[Binding]string{.Value=desc.bind_value,.Visible=desc.bind_visible,.Selected=desc.bind_selected,.Disabled=desc.bind_disabled,
         .Items=desc.bind_items,.Key=desc.bind_key,.Image=desc.bind_image,.Tint=desc.bind_tint,
         .Variant=desc.bind_variant,.Action=desc.bind_action,.Watch=desc.bind_watch,
-        .Target=desc.bind_target,.Position=desc.bind_position}
+        .Target=desc.bind_target,.Position=desc.bind_position,
+        .Col=desc.bind_col,.Row=desc.bind_row,.Col_Span=desc.bind_col_span,.Row_Span=desc.bind_row_span}
     for name,binding in names {node.binds[binding]=keep(tree,name)}
     node.value=keep(tree,desc.value)
     node.action_name=keep(tree,desc.action)
@@ -576,13 +580,14 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
             .Visible=&b.visible,.Selected=&b.selected,.Disabled=&b.disabled,
             .Image=&b.image,.Tint=&b.tint,.Variant=&b.variant,.Action=&b.action,
             .Target=&b.target,.Position=&b.position,.Watch=&b.watch,
+            .Col=&b.col,.Row=&b.row,.Col_Span=&b.col_span,.Row_Span=&b.row_span,
         }
         for field,key in fields {
             if field==nil {continue}
             source:=scoped(scope,&node,key)
             path:=name(tree,&node,key)
             kind:=bind_kind(key,node.kind)
-            if (key in Bindings{.Visible,.Selected,.Disabled,.Variant,.Watch}) {
+            if key in (Bindings{.Visible,.Selected,.Disabled,.Variant,.Watch}+CELL_BINDINGS) {
                 field^,o[key]=expr_bind(instance,source,path,kind)
             } else {
                 field^,o[key]=tree_bind_field(instance,source,path,kind)
@@ -787,7 +792,7 @@ style_gradient :: proc "contextless" (s:^Node_Style) -> Gradient {
 }
 @(private)
 tree_box :: proc(node:^Node,style:^Node_Style,id:Id) -> Box {
-    return {id=id,layout=node.layout,float=node.float,clip_x=node.clip,clip_y=node.clip,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,corners=style_corners(style),stroke_width=style.stroke_width if style.stroke_width>0 || style.stroke[3]==0 else 1,shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,layer=node.layer,block=node.block}
+    return {id=id,layout=node.layout,float=node.float,clip_x=node.clip,clip_y=node.clip,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,corners=style_corners(style),stroke_width=style.stroke_width if style.stroke_width>0 || style.stroke[3]==0 else 1,shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,backdrop_blur=style.backdrop_blur,layer=node.layer,block=node.block}
 }
 
 @(private)
@@ -969,7 +974,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     if instance.dirty_any {tree_kept_invalidate(tree,instance,false)}
     node:=&tree.nodes[index]
     next:=index+int(node.subtree)+1
-    bound:=instance.bounds[index]
+    bound:=&instance.bounds[index]
     slot:=int(instance.slots[index])+copy
     state:=&instance.slot[slot]
     state.last_build=instance.build_number
@@ -992,13 +997,15 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     selected:=predicate(instance,index,copy,.Selected,bound.selected,values) if bound.selected.bound else node.selected
     base_style:=tree.styles[node.style] if int(node.style)<tree.style_count else Node_Style{}
     local:Node=---
-    if node.responsive!={} || node.layout.tracks!=0 || node.layout.row_tracks!=0 {
+    cell:=node.parent>=0 && (bound.col.bound || bound.row.bound || bound.col_span.bound || bound.row_span.bound)
+    if cell || node.responsive!={} || node.layout.tracks!=0 || node.layout.row_tracks!=0 {
         local=node^
         node=&local
         if node.responsive!={} {
             state.container=b.container
             responsive_apply(tree,node,&base_style,b.surface,b.container)
         }
+        if cell {tree_cell(instance,bound,values,copy,&node.layout)}
         // Track rows in this tree follow any already used in the frame.
         for row in ([2]^u16{&node.layout.tracks,&node.layout.row_tracks}) {
             if row^!=0 {row^=u16(b.tracks+int(row^)) if b.tracks+int(row^)<=b.tracks_end else 0}
@@ -1184,7 +1191,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     tree_build_leaf(ctx,b,built,index,next,slot,node_id,values,copy,item,&base_style,style,variant,image_ref,content,selected,disabled,&value if playing else nil)
     if ctx.layout_started && ctx.layout.node_count>first_leaf {
         l:=&ctx.layout.nodes[first_leaf].layout
-        l.span,l.row_span,l.z_order=node.layout.span,node.layout.row_span,node.layout.z_order
+        l.col,l.row,l.col_span,l.row_span,l.z_order=node.layout.col,node.layout.row,node.layout.col_span,node.layout.row_span,node.layout.z_order
     }
     if node.float.to!=.None {box_end(ctx,holder)}
     tree_focus_links(ctx,node,node_id)
@@ -1200,6 +1207,22 @@ tree_program_input :: proc "contextless" (tree:^Widget_Tree,node:^Node) -> bool 
     return node.kind==.Box && .Draggable not_in node.flags && .Drop not_in node.flags &&
            (tree_program(tree,node.style)!=0 ||
             int(node.style)<tree.style_count && tree.styles[node.style].program[0]!=0)
+}
+
+CELL_BINDINGS :: Bindings{.Col,.Row,.Col_Span,.Row_Span}
+
+// The cell a node binds, over what its layout says: a negative column or row
+// flows, and a span is of at least one.
+@(private)
+tree_cell :: proc(instance:^Tree_Instance,bound:^Node_Bound,values:rawptr,copy:int,l:^Layout) {
+    whole :: proc(instance:^Tree_Instance,b:Bound,values:rawptr,copy:int,low,high:f64) -> int {
+        v:=expr_eval(instance,values,b,copy).number
+        return int(math.floor(clamp(v,low,high))) if v==v else int(low)
+    }
+    if bound.col.bound {l.col=grid_at(whole(instance,bound.col,values,copy,-1,f64(max(Grid_At))))}
+    if bound.row.bound {l.row=grid_at(whole(instance,bound.row,values,copy,-1,f64(max(Grid_At))))}
+    if bound.col_span.bound {l.col_span=u8(whole(instance,bound.col_span,values,copy,1,f64(max(u8))))}
+    if bound.row_span.bound {l.row_span=u8(whole(instance,bound.row_span,values,copy,1,f64(max(u8))))}
 }
 
 // The ui program that colors the fill of a style; 0 for none.
@@ -1274,7 +1297,7 @@ tree_build_box :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:int
     }
     // A List that builds what is in sight lays out its elements in a box of
     // its own layout. Padding keeps skipped rows in the transition coordinate system.
-    axis,virtual:=tree_list_axis(tree,node)
+    axis,virtual:=tree_list_axis(tree,node,index)
     items:Layout
     if virtual {
         holder:=&inner if scrolls else &box.layout
@@ -1336,10 +1359,21 @@ tree_scroll_axes :: proc "contextless" (node:^Node) -> Scroll_Axes {
 
 // The axis a List builds only what is in sight along (0 across, 1 down):
 // the one it scrolls when it clips, or the one the Scroll that holds it
-// scrolls when they go the same way. A Stack has no scrolling axis.
+// scrolls when they go the same way. A Stack has no scrolling axis, and the
+// rows of a Grid whose elements say their own cells are known only by building all.
 @(private)
-tree_list_axis :: proc(tree:^Widget_Tree,node:^Node) -> (axis:int,virtual:bool) {
-    if node.kind!=.List {return}
+tree_list_axis :: proc(tree:^Widget_Tree,node:^Node,index:int) -> (axis:int,virtual:bool) {
+    if node.kind!=.List || node.subtree==0 {return}
+    if node.layout.direction==.Grid {
+        child:=&tree.nodes[index+1]
+        if child.layout.col!=0 || child.layout.row!=0 {return}
+        for key in CELL_BINDINGS {if child.binds[key].length>0 {return}}
+        for run in child.responsive {
+            for &rule in tree.responsive[run.first:][:run.count] {
+                if rule.keys&{.Col,.Row,.Col_Span,.Row_Span}!={} {return}
+            }
+        }
+    }
     #partial switch node.layout.direction {
     case .Column,.Grid,.Wrap: axis=1
     case .Row:          axis=0
@@ -1532,7 +1566,7 @@ tree_list_window :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,slot,copy,a
     gap:=layout.gap
     if layout.direction==.Grid {
         tracks:=grid_columns(&ctx.layout,layout,built.w)
-        columns=tracks/clamp(int(child.layout.span),1,tracks)
+        columns=tracks/clamp(int(child.layout.col_span),1,tracks)
     } else if layout.direction==.Wrap {
         cell:=width
         if child.layout.width.kind==.Fixed {cell=child.layout.width.value}

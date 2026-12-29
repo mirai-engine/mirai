@@ -54,6 +54,10 @@ param_binding :: proc(nodes:[]ui.Tree_Node,param:^ui.Tree_Param) -> (target:ui.N
     case .Bind_Watch: binding=.Watch
     case .Bind_Target: binding=.Target
     case .Bind_Position: binding=.Position
+    case .Bind_Col: binding=.Col
+    case .Bind_Row: binding=.Row
+    case .Bind_Col_Span: binding=.Col_Span
+    case .Bind_Row_Span: binding=.Row_Span
     case: return
     }
     for &node,i in nodes {

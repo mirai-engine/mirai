@@ -274,3 +274,21 @@ mirai_kai_refuses_what_names_nothing_and_lists_before_it_resolves :: proc(t:^tes
     nested:=strings.concatenate({root,"/sub/nested"})
     testing.expect(t,command_run("",{"new",nested,"--store",store_root})==2 && !os.exists(nested),"new inside a workspace makes nothing")
 }
+
+@(test)
+project_option_occupies_the_project_position :: proc(t:^testing.T) {
+    Case :: struct {name:string,args:[]string,want:string}
+    for c in ([]Case{
+        {"capture",{"--plan","--project","demo"},"demo --plan"},
+        {"play",{"test","walk","--project","demo"},"test demo walk"},
+        {"session",{"start","--project","demo","--copy"},"start demo --copy"},
+        {"build",{"game","--release","--no-cook","--project","demo"},"game demo --release --no-cook"},
+        {"content",{"demo","--","--project","arg"},"demo -- --project arg"},
+        {"rpc",{"--project","demo","play.start"},"--project demo play.start"},
+        {"edit",{"--project","--release"},""},
+    }) {
+        args,ok:=project_position(c.name,c.args)
+        testing.expect_value(t,ok,c.want!="")
+        if ok {testing.expect_value(t,strings.join(args," ",context.temp_allocator),c.want)}
+    }
+}

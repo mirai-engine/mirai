@@ -84,7 +84,7 @@ struct Media_Frame {
     float4 pattern_more;    // x of plane 4; y m of the patches of the second reading, 0 one reading; z texels across it; w m from the eye of the view the bodies are clear to it (media_clear)
     float4 pattern_local;   // of the square what scales it covers: xy its lowest corner (x, z), z m across, 0 none; w 0
     float4 band;            // of the square the band of the waves covers: xy its lowest corner (x, z), z m across, 0 none; w m the waves reach over and under the still surface
-    uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal; y how many zones, z 1 when some body has maps; w how many places
+    uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal; y a bit for each zone, and over 16 bits for each the view can meet, z 1 when some body has maps; w how many places
     Media_Body bodies[MEDIA_BODIES];
     Media_Place places[MEDIA_BODIES + MEDIA_CUTS]; // of the bodies and the dry rooms, in priority order
     Media_Zone zones[MEDIA_ZONES]; // in the order they apply
@@ -156,13 +156,13 @@ struct Frame_Data {
     float4 volume_center;    // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
     float4 detail_eye;       // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of render.Frame_Detail
     float4 detail_footprint; // xy as footprint, zw mean extinction (1/m) and its reach (m)
-    float4 cut;              // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z and w the radii in metres of ambient wind and timed vertex programs respectively, 0 disables each
+    float4 cut;              // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance is not rasterized (Settings.instance_min_pixels); 0 draws every one. z and w the radii in metres of ambient wind and timed vertex programs respectively, 0 disables each
     uint4 batches;           // the batches drawn (scene.slang): x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
     uint4 moved;             // what casts shadows and changed since the frame before (occluder_changed of trace.slang): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits, w scattering changes
     float4 moved_boxes[OCCLUDER_CHANGES_MAX * 2]; // low (w: the instance, as bits; OCCLUDERS_MANY: several), then high, relative to the origin
     uint4 moved_lights[LIGHT_MOVES_MAX / 4];
     float4 scatter_changes[LIGHT_MOVES_MAX];
-    float4 sun_shares;       // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+    float4 sun_shares;       // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering), z what of the light of the sky lights the scene (1 - Environment.sky_dimmed); w 0
     float4 light_grid;       // minimum corner of the first cell, metres per side
     uint4 light_cells;       // xyz grid dimensions, w number of cells with a shadow table
     uint4 dynamic_lights;    // the lights an extension writes on the GPU (render.frame_dynamic_lights): x the index of their header in lights, 0: none; y the most of them; z the index of the first; w 0 (dynamic_light_count of lighting.slang)

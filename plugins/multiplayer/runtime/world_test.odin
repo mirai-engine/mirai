@@ -446,6 +446,7 @@ the_connections_and_the_messages_that_arrive_reach_the_first_tick_after_them :: 
         if resize(&p.blocks,((p.count+1)*size_of(core.Message(u32))+15)/16)!=nil {return}
         ([^]core.Message(u32))(raw_data(p.blocks))[p.count]={value=value,sender=4}
         p.count+=1
+        p.size=p.count*size_of(core.Message(u32))
     }
     append(&s.arrived,Connection_Event{kind=.Connected,connection=1})
     message(&s,10)
@@ -456,11 +457,17 @@ the_connections_and_the_messages_that_arrive_reach_the_first_tick_after_them :: 
     message(&s,11)
     append(&s.arrived,Connection_Event{kind=.Disconnected,connection=1,reason=.Timeout})
     message(&s,12)
+    // The input phase leaves them in the World, which the copy a tick runs again from has.
+    net_local(ref,&s,&world.outbox,&world.pending,world.time,nil)
+    entry:=slice.clone(world.pending.runs[:],context.temp_allocator)
+    entry_bytes:=slice.clone(world.pending.bytes[:],context.temp_allocator)
     testing.expect_value(t,tick(ref,&app,&s,&world,&seen,&arrived),[2]int{2,2})
     testing.expect_value(t,arrived[1],Connection_Event{kind=.Disconnected,connection=1,reason=.Timeout})
     second:=core.inbox(&world.messages,0,u32).items[1]
     testing.expect(t,second.value==12 && second.sender==4,"in the order they arrived, with who sent them")
     world.time.resimulating=true
+    append(&world.pending.runs,..entry)
+    append(&world.pending.bytes,..entry_bytes)
     append(&s.arrived,Connection_Event{kind=.Connected,connection=3})
     message(&s,13)
     testing.expect_value(t,tick(ref,&app,&s,&world,&seen,&arrived),[2]int{0,2})
@@ -491,7 +498,7 @@ a_typed_message_of_6_kb_with_4_kb_of_bytes_reaches_the_inbox_of_its_type_whole :
     index:=len(p.info.messages)-2
     for _ in 0..<60 {
         pair_frame(p)
-        messages_fill(&p.sessions[0],&server.messages)
+        messages_fill(&p.sessions[0],&server.pending,&server.messages)
         if items:=core.inbox(&server.messages,index,Net_Test_Big).items;len(items)>0 {
             testing.expect(t,len(items)==1 && items[0].value==value && Connection(items[0].sender)==connection && items[0].about==core.NONE,"whole, once, from its client")
             testing.expect_value(t,p.problems[0].count,0)
@@ -530,8 +537,8 @@ a_message_about_an_entity_is_read_after_the_state_of_its_tick :: proc(t:^testing
             sent+=int(send(&server.outbox,Net_Test_Said{level},about=thing))
         }
         pair_frame(p)
-        messages_fill(&p.sessions[1],&client.messages)
-        messages_fill(&p.sessions[0],&server.messages)
+        messages_fill(&p.sessions[1],&client.pending,&client.messages)
+        messages_fill(&p.sessions[0],&server.pending,&server.messages)
         for item in core.inbox(&server.messages,said,Net_Test_Said).items {
             testing.expect(t,item.about==thing && item.sender==0)
             local+=1
@@ -1073,10 +1080,6 @@ local_requests_arrive_once_next_tick_and_require_a_local_owner :: proc(t:^testin
         testing.expect(t,len(w.outbox.bytes)==0 && len(w.outbox.queue.items)==0)
         testing.expect(t,core.problem_find(&problems,prop,"net.event_owner")!=nil)
         testing.expect(t,core.problem_find(&problems,other,"net.event_owner")!=nil)
-        w.time.resimulating=true
-        net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
-        testing.expect(t,!send(&w.outbox,Net_Test_Late{8}) && len(w.messages.blocks)==0)
-        w.time.resimulating=false
         w.time.tick+=1
         net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
         req:=core.inbox(&w.messages,0,Net_Test_Value).items
@@ -1089,6 +1092,34 @@ local_requests_arrive_once_next_tick_and_require_a_local_owner :: proc(t:^testin
         w.time.tick+=1
         net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
         testing.expect(t,len(w.messages.blocks)==0)
+        net_tick_tail(ref,&s,&w.outbox,&w.made,&problems)
+        // What a frame sends reaches the next tick, and a tick that runs again from the copy it
+        // started from reads what it read and sends itself what it sent, and nobody else.
+        w.time.tick+=1
+        testing.expect(t,send(&w.outbox,Net_Test_Value{force=9}))
+        net_local(ref,&s,&w.outbox,&w.pending,w.time,&problems)
+        entry:Net_Test_World
+        if !testing.expect(t,core.world_init(&info,.World,&entry,context.allocator)) {return}
+        defer core.world_destroy(&info,.World,&entry)
+        testing.expect(t,core.world_copy(&info,&entry,&w))
+        left:u64
+        for again in ([2]bool{false,true}) {
+            if again {testing.expect(t,core.world_copy(&info,&w,&entry))}
+            w.time.resimulating=again
+            net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
+            asked:=core.inbox(&w.messages,0,Net_Test_Value).items
+            testing.expectf(t,len(asked)==1 && asked[0].value.force==9,"listen %v, again %v: %v",listen,again,asked)
+            testing.expect(t,send(&w.outbox,Net_Test_Late{6}) && send(&w.outbox,Net_Test_Late{7},to=3))
+            net_tick_tail(ref,&s,&w.outbox,&w.made,&problems)
+            testing.expect(t,len(w.outbox.queue.items)==0 && len(w.outbox.bytes)==0)
+            w.time.resimulating=false
+            hash,_:=core.world_state_hash_trace(&w,&info,nil)
+            if again {testing.expect_value(t,hash,left)} else {left=hash}
+        }
+        w.time.tick+=1
+        net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
+        notices=core.inbox(&w.messages,2,Net_Test_Late).items
+        testing.expect(t,len(notices)==1 && notices[0].value.level==6)
     }
 }
 
@@ -1114,7 +1145,7 @@ a_remote_owner_sends_the_same_request_through_the_server_inbox :: proc(t:^testin
     received:=0
     for _ in 0..<40 {
         pair_frame(p)
-        messages_fill(&p.sessions[0],&server.messages)
+        messages_fill(&p.sessions[0],&server.pending,&server.messages)
         for m in core.inbox(&server.messages,len(p.info.messages)-3,Net_Test_Late).items {
             testing.expect(t,m.about==body && m.value.level==7 &&
                 Connection(m.sender)==own_connection(core.ref(&p.sessions[1])))
@@ -1346,7 +1377,7 @@ explicit_cues_follow_scope_skip_the_predicted_owner_and_ignore_replay :: proc(t:
     for _ in 0..<40 {
         pair_frame(p)
         for &w,i in p.worlds {
-            messages_fill(&p.sessions[i],&w.messages)
+            messages_fill(&p.sessions[i],&w.pending,&w.messages)
             inbox:=core.inbox(&w.messages,index,Cue_Net)
             ref:=core.world_ref(&w,&p.info)
             net_sound_cues(ref,inbox,&heard[i],w.time)

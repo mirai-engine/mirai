@@ -13,7 +13,9 @@ import mm "mirai:std/math"
 // should be (section_state) and holds what it loaded (loaded); scene_sections
 // brings one to the other, loading apart in a job a few at a time and dropping
 // what is no longer wanted. A frame joins one and drops one at most: what
-// they cost does not add up as several end together. The game asks through
+// they cost does not add up as several end together. A Spatial one is asked
+// to go in the frame that drops it: until then streamed says what it still is,
+// and the streaming asks again. The game asks through
 // Section_Requests; with a network the server asks and the state travels with
 // the reference. Nothing settles while it goes through the references: what it adds, removes and
 // destroys settles once it ends.
@@ -134,7 +136,7 @@ scene_sections :: proc(
     es:=core.world_entities(world)
     waited:=core.take(&waits.assets) if waits!=nil else nil
     staying:=core.take(&stays.queue) if stays!=nil else nil
-    joined,dropped:core.Entity
+    joined,dropped:core.Entity // dropped: the one this frame drops, from when it is chosen
     if u:=core.world_storage_of(world,Unresolved_References);u!=nil {clear(&u.resolved)}
     for r in core.take(&requests.queue) {
         reference:=core.edit(references,r.entity)
@@ -143,6 +145,11 @@ scene_sections :: proc(
             continue
         }
         waiting:=section_waiting(reference^)
+        if r.streamed && r.state==.Unloaded && reference.loaded!={} {
+            // This frame drops another, or what shows in its place is not ready: the streaming asks again.
+            if dropped!=core.NONE && dropped!=r.entity || slice.contains(staying,r.entity) {continue}
+            dropped=r.entity
+        }
         if r.streamed {reference.streamed=r.state} else {reference.state=r.state}
         reference.failed={}
         if waiting!=section_waiting(reference^) {core.prediction_fence_section(world)}
@@ -218,7 +225,7 @@ scene_sections :: proc(
         stay:=reference.loaded==reference.scene && (slice.contains(staying,e) || joined==e)
         switch {
         case state==.Unloaded || reference.rule!=.With_Document && reference.loaded!={} && reference.loaded!=reference.scene:
-            if reference.loaded=={} || stay || dropped!=core.NONE {break}
+            if reference.loaded=={} || stay || dropped!=core.NONE && dropped!=e {break}
             dropped=e
             section_drop(world,documents,e)
             core.prediction_fence_section(world)

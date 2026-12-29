@@ -514,6 +514,29 @@ marker_and_button_records_validate_in_source_and_binary :: proc(t:^testing.T) {
 }
 
 @(test)
+grid_cells_and_what_binds_them_keep_in_source_and_binary :: proc(t:^testing.T) {
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    for keys in ([]string{`"col":2,"row":0,"col_span":2,"row_span":3`,
+        `"bind_col":"Pack.col","bind_row":"Pack.row","bind_col_span":"Pack.wide","bind_row_span":"Pack.high"`}) {
+        reading:=ui.Reading{raw=fmt.tprintf(`{{"version":1,"id":"00000000000000410000000000000002",
+            "nodes":[{{"kind":"Box","columns":6,"direction":"grid","children":[{{"kind":"Box",%s}}]}}]}}`,keys)}
+        data,_,ok:=ui.tree_source_read(&reading)
+        if !testing.expect(t,ok,reading.problem) {continue}
+        ui_check_same(t,&types,data,keys,true)
+        n:=&data.nodes[1]
+        if n.bind_col.length==0 {
+            testing.expect(t,n.layout.col==ui.grid_at(2) && n.layout.row==ui.grid_at(0) && n.layout.col_span==2 && n.layout.row_span==3)
+            continue
+        }
+        testing.expect_value(t,ui.tree_string(data.text,n.bind_row_span),"Pack.high")
+        n.bind_row_span.offset=max(u32)
+        ui_check_same(t,&types,data,keys,false)
+    }
+}
+
+@(test)
 fill_programs_survive_style_inheritance_and_cooking :: proc(t:^testing.T) {
     types:asset.Types
     asset.types_init(&types)
@@ -521,7 +544,7 @@ fill_programs_survive_style_inheritance_and_cooking :: proc(t:^testing.T) {
     reading:=ui.Reading{raw=`{"version":1,"id":"00000000000000410000000000000002",
         "styles":{"display":{"fill":"#50d9ff","program":"Ui_Phosphor",
                   "program_values":[0.4,64,0.2,0.3]},
-                  "glass":{"program":"Ui_Frosted_Glass","fill":"#adcfe440","blur":12,
+                  "glass":{"program":"Ui_Frosted_Glass","fill":"#adcfe440","backdrop_blur":12,
                   "program_values":[0.25,0.1,0.4,3]},
                   "reveal":{"extends":"display","program":"Ui_Hologram",
                   "program_values":[1,0.2,3,0.8]}},
@@ -551,7 +574,7 @@ fill_programs_survive_style_inheritance_and_cooking :: proc(t:^testing.T) {
         testing.expect_value(t,base.text_get(style.program[:]),c.name)
         testing.expect_value(t,style.program_values,c.values)
     }
-    testing.expect_value(t,tree.nodes[1].layer.backdrop_blur,f32(12))
+    testing.expect_value(t,tree.styles[tree.nodes[1].style].backdrop_blur,f32(12))
     testing.expect_value(t,tree.styles[tree.nodes[2].style].fill,ui.Color{80,217,255,255})
     for &v in data.styles[data.nodes[0].style].program_values {
         saved:=v

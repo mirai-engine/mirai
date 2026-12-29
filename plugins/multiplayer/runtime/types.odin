@@ -238,7 +238,19 @@ Net_Outbox :: struct {
     parts:[dynamic]Outgoing_Part, // in order for each connection, none waiting for another connection's
 
     replaying:bool `mirai:"readonly"`, // what runs now runs again (core.Time.resimulating): it sent the first time
+    local:bool `mirai:"readonly"`, // this end is alone or the server: what it sends itself is of the World, and sent again
 }
+
+// The messages for the next tick, in the order they came. Of the World: a tick that runs again
+// from a copy of it on an end that is alone or the server has those it had.
+@(storage)
+Net_Pending :: struct {
+    runs:[dynamic]Pending_Run,
+    bytes:[dynamic]u8,
+}
+
+// Records of one message, each a core.Message, one after another in Net_Pending.bytes.
+Pending_Run :: struct {event,count,at,size:int}
 
 // Client: ticks the client already simulated that a library learned were
 // different, from a reason the network does not compare, as a fracture of
@@ -388,9 +400,10 @@ predict_kept :: proc(spawns:^Net_Spawns,e:core.Entity) {core.push(&spawns.queue,
 // Sends a message, a @(net_message): from a server to one connection, or to every one
 // that has the entity it is about (to all when it is about none); from a
 // client, to the server. Local requests reach the next fixed tick with sender zero.
-// Owner requests need an entity. Replay never queues a second copy.
+// Owner requests need an entity. A tick that runs again sends nothing over the network: only
+// what this end sends itself, which its World went back with.
 send :: proc(outbox:^Net_Outbox,value:$T,about:=core.NONE,to:Connection=0) -> bool {
-    if outbox.replaying {return false}
+    if outbox.replaying && !outbox.local {return false}
     if about==core.NONE {
         for owner in outbox.owner_types {if owner==T {return false}}
     }

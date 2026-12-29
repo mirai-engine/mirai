@@ -162,8 +162,7 @@ shaders_that_cannot_be_generated_say_why_and_leave_what_was_published :: proc(t:
 
 // A job started to launch a run leaves idle the stages only the tools of an
 // editor run, with those the caller names, and publishes the others as the
-// output first; one started otherwise waits for the whole generation. A
-// project none of whose materials draws layers is generated unlayered.
+// output first; one started otherwise waits for the whole generation.
 @(test)
 shaders_of_a_launch_go_out_before_those_of_the_tools :: proc(t:^testing.T) {
     root:=base.test_folder(t,"build-shaders")
@@ -190,7 +189,6 @@ shaders_of_a_launch_go_out_before_those_of_the_tools :: proc(t:^testing.T) {
             for name in job.options.idle {idle||=name==stage}
             testing.expectf(t,idle==c.launch,"%s: %s idle: %v",c.name,stage,idle)
         }
-        testing.expectf(t,job.options.unlayered,"%s: no material draws layers",c.name)
         testing.expect(t,!shaders_published(job))
         shaders_destroy(job)
     }

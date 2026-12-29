@@ -428,7 +428,7 @@ pipeline_first_use_is_the_bind_of_a_pass :: proc(t: ^testing.T) {
 		}
 		// A frame of an empty scene composes its image and draws no glass.
 		if strings.has_prefix(name, r.shader_codes[.Vis_Shade_Comp].name) {composite ||= record.used != {}}
-		if strings.has_prefix(name, "glass") {glass ||= record.used != {}}
+		if strings.has_prefix(name, "layer") {glass ||= record.used != {}}
 	}
 	testing.expectf(t, used > 0 && used < count && composite && !glass, "after two frames %d of %d say a pass bound them; the composite %v, the glass %v", used, count, composite, glass)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))

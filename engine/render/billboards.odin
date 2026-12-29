@@ -1,7 +1,9 @@
 package render
 
+import "core:math/linalg"
 import "mirai:core"
 import "mirai:host"
+import mm "mirai:std/math"
 import abi "mirai:render/abi"
 
 // Quads and ribbons a game draws in a frame, blended over the lit image of
@@ -249,7 +251,15 @@ billboards_submit :: proc(given:^Billboards,drawn:^Billboards_Drawn,id:core.Worl
     }
     if app==nil || app.renderer==nil || drawn.quad_count+drawn.point_count==0 {return}
     drawn.renderer,drawn.world=app.renderer,id
-    frame_node(app.renderer,{stage=.Blend,name="billboards",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=billboards_record,user=drawn})
+    box:=mm.Aabb{max(f32),-max(f32)}
+    for q in drawn.quads[:drawn.quad_count] {
+        reach:=linalg.length([2]f32{q.center_width.w,q.axis_height.w})
+        box={linalg.min(box.min,q.center_width.xyz-reach),linalg.max(box.max,q.center_width.xyz+reach)}
+    }
+    for p in drawn.points[:drawn.point_count] {
+        box={linalg.min(box.min,p.position_width.xyz-p.position_width.w),linalg.max(box.max,p.position_width.xyz+p.position_width.w)}
+    }
+    frame_node(app.renderer,{stage=.Blend,name="billboards",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=billboards_record,user=drawn,box=box})
 }
 
 // The quads, then the ribbons, of the world of the pass, on its side of glass.

@@ -96,17 +96,6 @@ scene_open :: proc(p:^Project,f:^Scene_File,path:string,exists:bool) -> (problem
         if _,error=asset.scene_resolve(&resolver,&f.scene);error!=.None {
             return fmt.tprintf("%s: the prefabs it places could not be read (%v)",path,error)
         }
-        for t,i in f.info.tables {
-            v:=&f.ws.tables[i]
-            if !v.default_unavailable {continue}
-            table,found:=asset.scene_component(&f.scene,t.name)
-            if found {
-                column_hash:=f.scene.doc.hashes[f.scene.doc.tables[table].columns[1].type]
-                if column_hash!=v.hash && column_hash!=v.stored_hash {
-                    return fmt.tprintf("cannot migrate %s.%s without its default. Open it in the editor",t.library,t.name)
-                }
-            }
-        }
     } else {
         kind:=asset.scene_path_kind(path)
         id:=asset.content_id(p.name,"prefab" if kind==asset.KIND_PREFAB else "scene",path)
@@ -340,12 +329,17 @@ scene_target :: proc(f:^Scene_File) -> Scene_Target {
         text=proc(user:rawptr,out:^serial.Writer,node:Node,t:^core.Table_Info) {
             f:=(^Scene_File)(user)
             v:=scene_schema(f,t)
-            start:=scene_start(f,t,v)
-            value,found:=scene_value(f,t,v,base.Entity_Id(node),start)
             if v.default_unavailable {
-                serial.text_write(out,&f.ws.schema,v.type,value,.Line,omit_fields={.Transient,.Hidden})
+                // Without its default no value takes the layout of the game: it is said as the file keeps it.
+                table,_:=asset.scene_component(&f.scene,t.name)
+                image,_:=asset.scene_component_get(&f.scene,table,base.Entity_Id(node))
+                schema,type:=&f.scene.doc.schema,f.scene.doc.tables[table].columns[1].type
+                if f.scene.doc.hashes[type]==v.hash {schema,type=&f.ws.schema,v.type}
+                serial.text_write(out,schema,type,image,.Line,omit_fields={.Transient,.Hidden})
                 return
             }
+            start:=scene_start(f,t,v)
+            value,found:=scene_value(f,t,v,base.Entity_Id(node),start)
             serial.text_write_changed(out,&f.ws.schema,v.type,value if found else start,start,omit_fields={.Transient,.Hidden})
         },
         // A recipe is placed once on a world of the game, and its components kept as the file keeps them.

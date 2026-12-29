@@ -19,7 +19,7 @@ Cost_Row :: struct {
 	pixels:           u32, // of the visibility target it ends up owning
 	shadow_clusters:  u32, // the maps of the shadows of the view drew, once for each map
 	shadow_triangles: u32, // the raster of the maps drew of them
-	translucent_fragments: u32, // behind the peeled layers, once per filter and light pair
+	translucent_fragments: u32, // behind the glass layer, once per filter and light pair
 }
 #assert(size_of(Cost_Row) == abi.COST_ROW_WORDS * size_of(u32))
 #assert(offset_of(Cost_Row, instances) == abi.COST_INSTANCES * size_of(u32))
@@ -162,19 +162,16 @@ cost_pixels :: proc(p: ^Pass) {
 }
 
 // The stages of the passes of translucent_forward: the filter of the glass
-// beyond the layers and its light (Glass_Overflow, made with the glass), then
-// the additive blends, which the stage itself draws by their emission alone;
-// nil for a pass not drawn. Counting, the stage that counts, lit past the layers.
+// past the layer and its light, then the instances with lit blends and those of
+// additive ones alone, which send their emission; nil for a pass not drawn.
 @(private)
-translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]^rhi.Pipeline) {
+translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [4]^rhi.Pipeline) {
 	r := p.r
 	counting := p.cost != 0
 	cost_bind(r, p.cmd, SLOT_PASS7, p.cost)
-	if overflow {
-		stages[0] = &r.pipelines[.Glass_Filter]
-		stages[1] = pipeline_of(r, .Translucent_Cost, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT}) if counting else pipeline_of(r, .Glass_Overflow)
-	}
-	if p.draw_forward {stages[2] = pipeline_of(r, .Translucent_Cost if counting else .Translucent)}
+	lit := pipeline_of(r, .Translucent_Cost, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT}) if counting else pipeline_of(r, .Translucent_Lit)
+	if overflow {stages[0], stages[1] = &r.pipelines[.Glass_Filter], lit}
+	if p.draw_forward {stages[2], stages[3] = lit, pipeline_of(r, .Translucent_Cost if counting else .Translucent)}
 	return
 }
 

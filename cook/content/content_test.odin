@@ -396,6 +396,20 @@ materials_and_documents_are_written_from_typed_values :: proc(t:^testing.T) {
         testing.expect(t,error==.None && view.info.roughness==0.3 && base.text_get(view.info.program[:])=="rust_surface" && len(view.parameters)==1 && view.parameters[0].value[1]==0.5)
         asset.asset_close(&file)
     }
+    // One an import wrote stays its part: what the source gave, its origin and its owner.
+    given,source:=asset.MATERIAL_DEFAULTS,asset.Import_Info{source_hash=42}
+    base.text_set(source.name[:],"Chrome")
+    chrome:=fmt.tprintf("%s/surfaces/chrome.mat",w.root)
+    testing.expect_value(t,asset.material_save(chrome,&w.types,{id={3,4},owner={5,6},info=given,imported=&given,source=&source}),asset.Error.None)
+    asset.registry_scan(&w.registry)
+    testing.expect_value(t,material_write(&w,"surfaces/chrome.mat",info,{tint},"rust_surface"),base.Asset_Id{3,4})
+    header,kept,imported,_:=asset.import_peek(chrome,&w.types)
+    testing.expect(t,imported && kept==source && header.owner==base.Asset_Id{5,6})
+    if testing.expect_value(t,asset.asset_load(&file,chrome,context.temp_allocator),asset.Error.None) {
+        view,error:=asset.material_view(&file,&w.types)
+        testing.expect(t,error==.None && view.info.roughness==0.3 && len(view.parameters)==1 && view.imported!=nil && view.imported^==given)
+        asset.asset_close(&file)
+    }
     info.roughness=2
     testing.expect(t,material_write(&w,"surfaces/bad.mat",info)=={} && w.failed)
 

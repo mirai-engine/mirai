@@ -27,7 +27,7 @@ Api_Profile_Cost_Row :: struct {
     triangles:int `mirai:"label=Of those clusters"`,
     raster_triangles:int `mirai:"label=Of them the raster drew: those that may cover a pixel"`,
     pixels:int `mirai:"label=Opaque pixels its material shades"`,
-    translucent_fragments:int `mirai:"label=Fragments behind the glass layers, once per pair"`,
+    translucent_fragments:int `mirai:"label=Fragments behind the glass layer, once per pair"`,
     shadow_clusters:int `mirai:"label=The maps of the shadows drew, once for each map"`,
     shadow_triangles:int `mirai:"label=The raster of the maps drew of them"`,
 }

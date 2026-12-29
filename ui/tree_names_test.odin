@@ -75,7 +75,6 @@ a_node_takes_what_its_style_gives_now_of_its_layout_but_what_it_has_as_its_own :
     infos:=make([]Tree_Style_Info,2,context.temp_allocator)
     infos[1].layout={width=GROW,height=fixed(60),gap=10}
     infos[1].layout_keys={.Width,.Height,.Gap}
-    infos[1].blur=4
     // Its padding is what an older version of its style gave: the style gives none now.
     node:=Tree_Node{kind=.Box,style=1,layout={width=fixed(200),padding={1,2,3,4},direction=.Column},layout_own={.Width,.Direction}}
     nodes:=[]Tree_Node{node}
@@ -85,7 +84,6 @@ a_node_takes_what_its_style_gives_now_of_its_layout_but_what_it_has_as_its_own :
     testing.expect_value(t,nodes[0].layout.height,fixed(60))
     testing.expect_value(t,nodes[0].layout.padding,[4]f32{})
     testing.expect_value(t,nodes[0].layout.gap,f32(10))
-    testing.expect(t,nodes[0].layer.enabled && nodes[0].layer.backdrop_blur==4,"a style with a blur gives its node the layer that draws it")
 }
 
 @(test)
@@ -125,7 +123,6 @@ every_key_of_a_style_reaches_a_value_of_its_own :: proc(t:^testing.T) {
         switch k.place {
         case .Style:
         case .Layout: limit=size_of(Layout)
-        case .Info:   limit=size_of(Tree_Style_Info)
         }
         testing.expectf(t,int(k.offset)+int(k.size)<=limit,"%v is inside its struct",key)
         for other in Style_Key {
@@ -249,7 +246,7 @@ grid_source_sizes_both_axes_and_rejects_conflicting_or_invalid_input :: proc(t:^
         "row_tracks":[20,40],"children":[
         {"kind":"Box","name":"label","width":"grow","height":"grow","row_span":2},
         {"kind":"Box","name":"cell","width":"grow","height":"grow"},
-        {"kind":"Box","name":"wide","width":"grow","height":"grow","span":11},
+        {"kind":"Box","name":"wide","width":"grow","height":"grow","col_span":11},
         {"kind":"Box","name":"next","width":"grow","height":"grow"}]}]}`}
     data,_,ok:=tree_source_read(&reading)
     if !testing.expectf(t,ok,"%s",reading.problem) {return}

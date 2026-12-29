@@ -1,5 +1,5 @@
-// What the passes that light a layer of glass (glass_light.comp) and the
-// water (water.frag) share: the view that leaves a solid and the sun.
+// What layer.frag shows of a solid: the view that leaves it, the way of the
+// view across a closed one, and the sun on its surface.
 #ifndef MIRAI_GLASS_SURFACE_SLANG
 #define MIRAI_GLASS_SURFACE_SLANG
 #include "glass_pass.slang"
@@ -31,6 +31,51 @@ float3 glass_leave(int2 p, float2 uv, float depth, Glass g, Material m, Solid_Wa
     }
     float3 inside = around * way.through + way.sent;
     return face + covered * inside * reflection;
+}
+
+// The thickness of a solid that is a pane seen through one of its large
+// faces, and the direction across it that leaves that face: its mesh lies on
+// the two faces of its box across the axis that is thinner than a fifth of
+// the others. 0 for any other solid.
+float pane_thickness(uint instance, float3 normal, out float3 across) {
+    Instance inst = instances[instance];
+    Mesh mesh = meshes[instance_mesh(inst)];
+    float3 half_size = 0.5 * (mesh.bounds_max.xyz - mesh.bounds_min.xyz);
+    float thickness = FLT_MAX, sides = FLT_MAX;
+    uint thin = 0u;
+    across = 0.0;
+    [ForceUnroll]
+    for (uint i = 0u; i < 3u; i++) {
+        float3 axis = float3(inst.world[0][i], inst.world[1][i], inst.world[2][i]);
+        float scale = length(axis);
+        float extent = 2.0 * half_size[i] * scale;
+        sides = min(sides, max(thickness, extent));
+        if (extent < thickness) {
+            thickness = extent;
+            thin = i;
+            across = scale > 0.0 ? axis / scale : float3(0.0);
+        }
+    }
+    if (dot(across, normal) < 0.0) across = -across;
+    bool slab = ((mesh.slab_axes >> thin) & 1u) != 0u;
+    return slab && thickness <= 0.2 * sides && dot(across, normal) >= 0.98 ? thickness : 0.0;
+}
+
+// The way of the view across a closed solid: a slab as thick as its pane, or
+// else as its material says, under the face it entered, no farther than the
+// box of the instance. It leaves by the parallel face, in its original
+// direction; a face that would reflect it inside keeps the entry bend.
+float solid_exit(Material m, Glass g, uint instance, inout float3 direction, out float3 exit) {
+    float3 across;
+    float pane = pane_thickness(instance, g.normal, across);
+    if (!(pane > 0.0)) { pane = m.thickness; across = g.normal; }
+    Instance inst = instances[instance];
+    float path = min(pane / max(dot(direction, -across), 1e-3),
+                     glass_box_exit(g.position, direction, inst.bounds_min.xyz, inst.bounds_max.xyz));
+    exit = g.position + direction * path;
+    float3 outside = refract(direction, across, m.ior);
+    if (dot(outside, outside) > 0.0) direction = outside;
+    return path;
 }
 
 // Keep the local light tree out of the pixel bindings. The atlas answers

@@ -119,7 +119,10 @@ The same for simplified meshes. It does not depend on materials.
 - `--normal-green-down` is for normal maps of DirectX.
 - `--skeleton <id>` imports only clips, for a skeleton whose rest must match. A file of clips alone
   finds the one skeleton of the project that fits (`skeleton_resolve`); 32 zeros import it whole.
-- `--blend keep` keeps blended what would be [masked](#blended-cutouts).
+- A model needs the prefab decorators and types of an editor library. Unless the project declares an
+  importer or a decorator in its `editor/` or its own plugins, `mirai import` builds one of its
+  engine plugins alone (`project.import_project`): code that waits for its assets need not compile.
+- `--blend keep` keeps blended what would be [masked or opaque](#blended-cutouts).
 - `--srgb`, `--data`, `--normal`, `--vectors`, `--alpha-coverage` and `--cells` win over
   [what shows the image](#what-shows-an-image).
 - `--sound` chooses the smallest (default), without loss, or the file as it is.
@@ -160,8 +163,9 @@ original.
 
 A blended material whose format leaves its alpha open (`Imported_Material.alpha_open`) becomes
 masked when that alpha only cuts holes, with a warning (`model_alphas`): no transmission, opacity
-below 1, translucent vertex or soft gradient. `--blend keep` leaves it. A plugin format sets
-`alpha_open` only if its source does not tell the two apart.
+below 1, translucent vertex or soft gradient. One whose alpha is solid in every texel becomes
+opaque. `--blend keep` leaves both. A plugin format sets `alpha_open` only if its source does not
+tell them apart.
 
 ### Masked cards
 

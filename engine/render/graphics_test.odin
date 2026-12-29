@@ -363,7 +363,7 @@ applying_the_graphics_settings_writes_none_of_them :: proc(t:^testing.T) {
     sync:=new(Render_Sync)
     defer free(sync)
     own:=GRAPHICS_SETTINGS_DEFAULT
-    own.light_samples,own.glass_layers=31,2
+    own.light_samples=31
     low:=GRAPHICS_SETTINGS_DEFAULT
     graphics_preset_apply(&low,.Low)
     scaled:=low
@@ -387,6 +387,7 @@ textures_and_detail_set_the_limits_of_the_renderer_and_the_pool_follows_the_memo
         testing.expect_value(t,graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{}).texture_max_size,u32(4096))
     }
     testing.expect_value(t,s.lod_error_pixels,GRAPHICS_DETAIL_PIXELS[.Ultra])
+    testing.expect_value(t,s.instance_min_pixels,GRAPHICS_INSTANCE_PIXELS[.Ultra])
     testing.expect_value(t,s.texture_pool_megabytes,u32(2252))
     small:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Integrated,memory=256<<20})
     testing.expect_value(t,small.texture_pool_megabytes,GRAPHICS_TEXTURE_POOL_MIN)
@@ -521,7 +522,7 @@ each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T)
     Case :: struct{preset:Graphics_Quality,scale:u32,samples:u32,light:Indirect_Light,occlusion:Contact_Occlusion,subsurface:Subsurface,fog:Volumetric_Fog,shadows:Shadows,contact:bool,foliage:Foliage_Quality}
     cases:=[]Case{
         {.Low,50,1,.Probes,.Off,.Off,.Low,.Low,false,.Low},
-        {.Medium,67,7,.Probes,.Screen,.Low,.Medium,.Medium,true,.Medium},
+        {.Medium,67,7,.Probes,.Screen,.Low,.Medium,.Medium,false,.Medium},
         {.High,83,15,.Probes,.Screen,.High,.High,.High,true,.High},
         {.Ultra,100,31,.Probes,.Raytraced,.High,.Ultra,.Ultra,true,.Ultra},
     }

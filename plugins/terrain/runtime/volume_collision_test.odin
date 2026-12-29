@@ -486,6 +486,73 @@ no_tick_waits_for_the_ground_while_bodies_move_and_a_terrain_loads_beside :: pro
     }
 }
 
+// Bodies jump over several Volumes at once, to more tiles than there are slots, while some slots hold
+// what was built ahead of them. A tick run again finds other slots free, takes the tiles in other
+// batches, and still makes their entities in the order of the straight run.
+@(test)
+a_rollback_makes_the_tiles_of_a_jump_in_the_order_of_the_straight_run :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{351,352}
+    volume_scene_source(t,root,id)
+    VOLUMES :: 8
+    TICKS :: 3
+    JUMP :: 1
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    testing.expect(t,jobs.system_init(&app.jobs,{threads=1,allocator=runtime.heap_allocator()}))
+    defer jobs.system_destroy(&app.jobs)
+    w,stage:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    if !terrain_test_world_init(t,&stage) {return}
+    defer terrain_test_world_free(&stage)
+    defer work_wait(&stage.data)
+    defer work_wait(&w.data)
+    resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    w.settings={bodies=16,shapes=512,contacts=16,joints=1,characters=1,hulls=1,volumes=512,heightfields=16}
+    ref:=test_world_ref(&w.w)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,ref.info,TICKS)) {return}
+    defer core.prediction_destroy(&history)
+    bodies:[VOLUMES]core.Entity
+    for &body,i in bodies {
+        e:=core.create(&w.entities)
+        place:=core.TRANSFORM_IDENTITY
+        place.position.x=1000*f32(i)
+        core.add(&w.transforms,e,place)
+        core.add(&w.worlds,e,core.World_Transform{transform={position=place.position,rotation=1,scale=1}})
+        core.add(&w.terrains,e,Terrain{source=id,solid=true})
+        body=volume_scene_body(&w,{})
+    }
+    test_world_settle(&w.w)
+    hashes:[TICKS]u64
+    for again in 0..=TICKS {
+        from:=again==0?0:again-1
+        if again>0 && !testing.expect(t,core.prediction_restore(&history,from,ref,&stage.w)) {return}
+        for tick in from..<TICKS {
+            if again==0 {
+                core.revisions_moved(w.storage_revisions[:])
+                if !testing.expect(t,core.prediction_save(&history,tick,ref)) {return}
+                if tick==JUMP {
+                    for slot in w.data.work {if slot.kind!=.None {work_await(&w.data,w.data.jobs,&slot.counter)}}
+                    testing.expect(t,tiles_ahead(&w.data)>0 && core.count(&w.grounds)==0,"tiles are built ahead of the jump")
+                }
+            }
+            // Beside its Volume, where the tiles will be needed soon; then over it, each nearer to other tiles.
+            for body,i in bodies {
+                core.edit(&w.worlds,body).transform.position={1000*f32(i)+(tick<JUMP?-104:4+3*f32(i)),2,7-2*f32(i)}
+            }
+            test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems,{resident_distance=48,collision_distance=24},
+                {playing=true,dt=1.0/60,resimulating=again>0,tick=u64(tick)+1},meshes=&w.collision_meshes)
+            test_world_settle(&w.w)
+            hash:=core.world_state_hash(&w.w,ref.info)
+            if again==0 {hashes[tick]=hash} else {testing.expectf(t,hash==hashes[tick],"back to tick %d: tick %d differs",from,tick)}
+        }
+        testing.expectf(t,core.count(&w.grounds)>GROUND_SLOTS,"%d tiles collide",core.count(&w.grounds))
+    }
+    testing.expect_value(t,w.problems.count,0)
+}
+
 // What the simulation is about to touch collides in the call that finds it there; what is only within
 // reach waits for its turn, also for a diver over open water in a World where nothing collides yet: that
 // its tiles hold nothing is known since it opened. A dig is in its call wherever it is.

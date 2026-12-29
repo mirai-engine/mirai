@@ -1076,7 +1076,7 @@ layout_fit_grid :: proc(t:^Layout_Tree,n:^Layout_Node,kids:[]i32) {
     mem.zero_slice(t.grid_work[:2*len(tracks)])
     n.dim={0,top_bottom}
     n.min_dim={0,top_bottom}
-    g:=Grid_Cells{kids=kids,columns=columns}
+    g:=grid_cells(t,kids,columns)
     for {
         c,more:=grid_cell_next(t,&g)
         if !more {break}
@@ -1621,12 +1621,13 @@ layout_place :: proc(t:^Layout_Tree,index:i32,position,origin:[2]f32,ppu:f32) {
                 x:=position.x+l.padding[0]
                 for w,i in widths[:columns] {starts[i]=x;x+=w+l.gap}
             }
-            y:=position.y+l.padding[1]
-            row:=0
-            g:=Grid_Cells{kids=kids,columns=columns}
+            top:=position.y+l.padding[1]
+            y,row:=top,0
+            g:=grid_cells(t,kids,columns)
             for {
                 c,more:=grid_cell_next(t,&g)
                 if !more {break}
+                if c.row<row {y,row=top,0}
                 for row<c.row && row<rows {y+=heights[row]+l.gap;row+=1}
                 child:=&t.nodes[c.kid]
                 width:=grid_span_width(widths,cell,tracked,c.column,c.span,l.gap)
@@ -1767,7 +1768,7 @@ grid_columns :: #force_inline proc "contextless" (t:^Layout_Tree,l:^Layout,width
     return max(int(l.columns),1)
 }
 @(private)
-grid_span :: #force_inline proc "contextless" (n:^Layout_Node,columns:int) -> int {return clamp(int(n.layout.span),1,columns)}
+grid_span :: #force_inline proc "contextless" (n:^Layout_Node,columns:int) -> int {return clamp(int(n.layout.col_span),1,columns)}
 
 // The width of a cell of a Grid without tracks, from the width it was given.
 @(private)
@@ -1780,49 +1781,84 @@ grid_cell :: proc "contextless" (t:^Layout_Tree,n:^Layout_Node) -> f32 {
 // The cells of a Grid in the order of its children: each takes the next
 // columns that are free in its row, on the row below when the row has no
 // room left for it. A child of several rows keeps its columns in the rows
-// under it, and the children after it flow around them.
+// under it, and the children after it flow around them. A child with a row
+// takes the cell it says, moved left when its columns do not fit there: it
+// can cover another one that says so, and the others flow around it.
 @(private)
 Grid_Cells :: struct {
     kids:[]i32,
     columns:int,
     at,row,column:int,
     held:[]u16, // rows a column is taken for from above, this one included
+    placed:int, // the rows children with a row of their own reach down to
 }
 @(private)
 Grid_Cell :: struct {kid:i32,row,column,span,rows:int}
 @(private)
+grid_cells :: proc "contextless" (t:^Layout_Tree,kids:[]i32,columns:int) -> (g:Grid_Cells) {
+    g.kids,g.columns=kids,columns
+    for kid in kids {
+        if t.nodes[kid].layout.row==0 {continue}
+        c:=grid_cell_placed(t,kid,columns)
+        g.placed=max(g.placed,c.row+c.rows)
+    }
+    // No more rows than elements have a height.
+    g.placed=min(g.placed,len(t.nodes))
+    return
+}
+@(private)
+grid_cell_placed :: #force_inline proc "contextless" (t:^Layout_Tree,kid:i32,columns:int) -> Grid_Cell {
+    n:=&t.nodes[kid]
+    span:=grid_span(n,columns)
+    return {kid,int(n.layout.row)-1,clamp(int(n.layout.col)-1,0,columns-span),span,max(int(n.layout.row_span),1)}
+}
+@(private)
 grid_cell_next :: proc "contextless" (t:^Layout_Tree,g:^Grid_Cells) -> (cell:Grid_Cell,ok:bool) {
     if g.at>=len(g.kids) {return}
-    child:=&t.nodes[g.kids[g.at]]
+    kid:=g.kids[g.at]
+    child:=&t.nodes[kid]
+    g.at+=1
+    if child.layout.row!=0 {return grid_cell_placed(t,kid,g.columns),true}
     span:=grid_span(child,g.columns)
-    if child.layout.row_span>1 && g.held==nil {
+    rows:=max(int(child.layout.row_span),1)
+    pinned:=min(int(child.layout.col)-1,g.columns-span) // negative: any column
+    if rows>1 && g.held==nil {
         g.held=t.grid_held[:min(g.columns,len(t.grid_held))]
         mem.zero_slice(g.held)
     }
     held:=g.held
     place: for {
-        if g.column>0 && g.column+span>g.columns {
+        if g.column>0 && g.column+span>g.columns || pinned>=0 && g.column>pinned {
             g.row+=1
             g.column=0
             for &h in held {if h>0 {h-=1}}
             continue
         }
+        g.column=max(g.column,pinned)
         for c in g.column..<min(g.column+span,len(held)) {
             if held[c]>0 {
                 g.column=c+1
                 continue place
             }
         }
+        if g.row<g.placed {
+            for other in g.kids {
+                if t.nodes[other].layout.row==0 {continue}
+                p:=grid_cell_placed(t,other,g.columns)
+                if p.row<g.row+rows && g.row<p.row+p.rows && p.column<g.column+span && g.column<p.column+p.span {
+                    g.column=p.column+p.span
+                    continue place
+                }
+            }
+        }
         break
     }
-    rows:=max(int(child.layout.row_span),1)
     if rows>1 && g.column+span>len(held) {rows=1}
     if rows>1 {
         for c in g.column..<g.column+span {held[c]=u16(rows)}
     }
-    cell={g.kids[g.at],g.row,g.column,span,rows}
+    cell={kid,g.row,g.column,span,rows}
     g.column+=span
-    g.at+=1
     return cell,true
 }
 
@@ -1877,7 +1913,7 @@ grid_rows :: proc "contextless" (t:^Layout_Tree,n:^Layout_Node,kids:[]i32,height
     tracks:=grid_tracks_of(t,l.row_tracks)
     tracked:=0
     spans:=false
-    g:=Grid_Cells{kids=kids,columns=columns}
+    g:=grid_cells(t,kids,columns)
     for {
         c,more:=grid_cell_next(t,&g)
         if !more {break}
@@ -1896,7 +1932,7 @@ grid_rows :: proc "contextless" (t:^Layout_Tree,n:^Layout_Node,kids:[]i32,height
         }
     }
     if spans {
-        g={kids=kids,columns=columns}
+        g=grid_cells(t,kids,columns)
         for {
             c,more:=grid_cell_next(t,&g)
             if !more {break}
@@ -1947,7 +1983,7 @@ grid_widths :: proc(t:^Layout_Tree,n:^Layout_Node,kids:[]i32,widths:[]f32) -> (c
     inner:=max(n.dim.x-l.padding[0]-l.padding[2]-f32(columns-1)*l.gap,0)
     fits:=t.grid_work[len(t.sizes):][:columns]
     mem.zero_slice(fits)
-    g:=Grid_Cells{kids=kids,columns=columns}
+    g:=grid_cells(t,kids,columns)
     for {
         c,more:=grid_cell_next(t,&g)
         if !more {break}
@@ -1978,7 +2014,7 @@ layout_size_grid :: proc(t:^Layout_Tree,parent:^Layout_Node,x:bool) {
     if x {
         widths:=t.grid_work[:len(t.sizes)]
         columns,cell,tracked:=grid_widths(t,parent,kids,widths)
-        g:=Grid_Cells{kids=kids,columns=columns}
+        g:=grid_cells(t,kids,columns)
         for {
             c,more:=grid_cell_next(t,&g)
             if !more {break}
@@ -1996,7 +2032,7 @@ layout_size_grid :: proc(t:^Layout_Tree,parent:^Layout_Node,x:bool) {
     // The children the pass keeps in pending are those of a parent it is done with.
     heights:=grid_scratch(t.pending)
     rows:=grid_rows(t,parent,kids,heights,.Given,true)
-    g:=Grid_Cells{kids=kids,columns=grid_columns(t,l,parent.dim.x)}
+    g:=grid_cells(t,kids,grid_columns(t,l,parent.dim.x))
     for {
         c,more:=grid_cell_next(t,&g)
         if !more {break}

@@ -63,6 +63,7 @@ Assets_Problem :: enum u8 {
     Unsupported, // a texture larger than the device takes even at its smallest level, an array or a cube where a 2D image is sampled, a program the shaders do not have
     Rejected,    // the renderer did not take it: Renderer.error says why
     Capacity,    // no room for another asset of its kind
+    Parameter,   // a material gives a texture to a number of its program, or the other way: Assets_Error.parameter
 }
 
 Assets_Error :: struct {
@@ -70,6 +71,7 @@ Assets_Error :: struct {
     kind:Assets_Kind,
     problem:Assets_Problem,
     detail:asset.Error,
+    parameter:asset.Material_Name,
 }
 
 Assets_Mesh :: struct {
@@ -466,6 +468,10 @@ assets_error_text :: proc(a:^Assets,e:Assets_Error) -> string {
     buffer:[base.ASSET_ID_TEXT]u8
     name:=assets_name(a,e.id,&buffer)
     if e.detail==.Version {return fmt.tprintf("%s: %s.",name,asset.error_text(e.detail))}
+    if e.problem==.Parameter {
+        parameter:=e.parameter
+        return fmt.tprintf("Material %s: the value it gives %q of its program is not used, since one is a texture and the other a number. Declare kind:\"texture\" in the //! parameter of a texture, or give it a value of its kind.",name,base.text_get(parameter.name[:]))
+    }
     if e.kind==.Mesh {
         #partial switch e.problem {
         case .Missing: return fmt.tprintf("Missing mesh %s. Restore the mesh or update its reference.",name)
@@ -520,11 +526,11 @@ assets_row_changed :: proc(a:^Assets,row:u32) {
 }
 
 @(private="file")
-assets_fail :: proc(a:^Assets,id:base.Asset_Id,kind:Assets_Kind,problem:Assets_Problem,detail:=asset.Error.None) {
-    e:=Assets_Error{id,kind,problem,detail}
+assets_fail :: proc(a:^Assets,id:base.Asset_Id,kind:Assets_Kind,problem:Assets_Problem,detail:=asset.Error.None,parameter:=asset.Material_Name{}) {
+    e:=Assets_Error{id,kind,problem,detail,parameter}
     first:=assets_load_failure(e)
     for known in a.errors {
-        if known.id==id && known.kind==kind && known.problem==problem {return}
+        if known.id==id && known.kind==kind && known.problem==problem && known.parameter==parameter {return}
         if assets_load_failure(known) && (kind!=.Mesh || known.kind==.Mesh) {first=false}
     }
     if first {log.warn(assets_error_text(a,e))}
@@ -1756,13 +1762,17 @@ assets_material_program :: proc(a:^Assets,material:^Assets_Material,domain:rende
 
 // Writes over the parameters of a program the values a material stores for
 // itself (layer 0) or for one of its overlays, by name. A value of another
-// type than the program declares, or outside its range, leaves what was
-// there. Textures are loaded. Returns how many it wrote.
+// type than the program declares, which goes to the errors of the material id,
+// or outside its range, leaves what was there. Textures are loaded. Returns
+// how many it wrote.
 @(private="file")
-assets_program_parameters :: proc(a:^Assets,program:^render.Program,params:^[16]render.Vec4,stored:[]asset.Material_Parameter,layer:u32,waiting:^bool=nil) -> (written:int) {
+assets_program_parameters :: proc(a:^Assets,id:base.Asset_Id,program:^render.Program,params:^[16]render.Vec4,stored:[]asset.Material_Parameter,layer:u32,waiting:^bool=nil) -> (written:int) {
     for &value in stored {
         if value.overlay!=layer {continue}
-        if program_value(a,program,params,base.text_get(value.name[:]),value.kind,value.value,value.texture,waiting)==.None {written+=1}
+        #partial switch program_value(a,program,params,base.text_get(value.name[:]),value.kind,value.value,value.texture,waiting) {
+        case .None: written+=1
+        case .Kind: assets_fail(a,id,.Material,.Parameter,parameter={value.name})
+        }
     }
     return
 }
@@ -1803,6 +1813,9 @@ assets_material_desc :: proc(a:^Assets,material:^Assets_Material,id:base.Asset_I
     desc:=render.Material_Desc{info=material.info}
     waiting:=false
     defer material.waiting=waiting
+    #reverse for known,at in a.errors {
+        if known.id==id && known.problem==.Parameter {ordered_remove(&a.errors,at)}
+    }
     program:=assets_material_program(a,material,.Surface)
     if program==nil && material.info.program[0]!=0 && a.renderer!=nil && assets_material_program(a,material,.Postprocess)==nil && assets_material_program(a,material,.Sky)==nil {
         assets_fail(a,id,.Material,.Unsupported)
@@ -1816,7 +1829,7 @@ assets_material_desc :: proc(a:^Assets,material:^Assets_Material,id:base.Asset_I
     if program!=nil {
         desc.program_id=program.id
         desc.custom_params=render.program_defaults(program)
-        assets_program_parameters(a,program,&desc.custom_params,assets_material_parameters(a,material),0,&waiting)
+        assets_program_parameters(a,id,program,&desc.custom_params,assets_material_parameters(a,material),0,&waiting)
     }
     return desc
 }
@@ -2379,7 +2392,7 @@ assets_overlays :: proc(a:^Assets,id:base.Asset_Id,overlays:[]asset.Material_Ove
         row:=material.row
         if program:=assets_material_program(a,material,.Surface);program!=nil {
             values:=a.material_descs[row-1]
-            if owner!=nil && assets_program_parameters(a,program,&values.custom_params,assets_material_parameters(a,owner),overlay.id)>0 {
+            if owner!=nil && assets_program_parameters(a,id,program,&values.custom_params,assets_material_parameters(a,owner),overlay.id)>0 {
                 if derived,ok:=assets_material_derive(a,values);ok {row=derived}
             }
         }
@@ -2398,7 +2411,7 @@ assets_material_program_values :: proc(a:^Assets,id:base.Asset_Id,domain:render.
     if base.text_get(material.info.program[:])=="" {return nil,{},.No_Program}
     if program=assets_material_program(a,material,domain);program==nil {return nil,{},.Program}
     params=render.program_defaults(program)
-    assets_program_parameters(a,program,&params,assets_material_parameters(a,material),0)
+    assets_program_parameters(a,id,program,&params,assets_material_parameters(a,material),0)
     return program,params,.None
 }
 

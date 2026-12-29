@@ -44,6 +44,7 @@ image_paint :: proc(i:Image) -> Paint {
         p.corners,p.stroke,p.stroke_width,p.program_values=style_corners(l),l.stroke,l.stroke_width,l.program_values
         if i.mode!=.Color {p.fill2,p.gradient=l.fill2,style_gradient(l)}
         p.shadow,p.shadow_color,p.shadow_blur,p.shadow_offset=l.shadow,l.shadow_color,l.shadow_blur,l.shadow_offset
+        p.backdrop_blur=l.backdrop_blur
     }
     return p
 }

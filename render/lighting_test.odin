@@ -25,7 +25,7 @@ atmospheric_tints_are_unitless_and_leave_the_sun_alone :: proc(t: ^testing.T) {
 
 @(test)
 glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^testing.T) {
-	for id in ([]Shader_Id{.Glass_Points_Comp, .Glass_Points_Hw_Comp, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp}) {
+	for id in ([]Shader_Id{.Layer_Light_Comp, .Layer_Light_Hw_Comp, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp}) {
 		code := &SHADERS[id]
 		reads: bit_set[0 ..< rhi.MAX_BINDING_SLOTS; u64]
 		for b in code.bindings {
@@ -35,7 +35,7 @@ glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^te
 		testing.expect(t, SLOT_LIGHT_TREE in reads && SLOT_LIGHTS in reads)
 		testing.expect(t, SLOT_TLAS in reads || SLOT_TLAS_NODES in reads)
 		testing.expect(t, SLOT_PROBES in reads)
-		if id == .Glass_Points_Comp || id == .Glass_Points_Hw_Comp {
+		if id == .Layer_Light_Comp || id == .Layer_Light_Hw_Comp {
 			testing.expectf(t, SLOT_LAYERS in reads && SLOT_PASS5 not_in reads,
 				"%s reads the layers without the per-pixel sun atlas", code.name)
 		}

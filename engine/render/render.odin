@@ -522,6 +522,11 @@ Render_Sync :: struct {
     lit:[Light_Kind]core.Entity_Map(u32), // by entity with a light of the kind that shines: its light of the renderer
     sun:gpu.Sun_Desc,
     owned:[VIEW_SLOTS]core.Entity, // the bodies of View_Bodies the instances are marked with
+    stand_ins:[dynamic]Stand_In, // the batches that draw entities that stay as they are; one that went leaves its place free
+    fresh:[dynamic]core.Entity, // made since those were last looked for: they may join one
+    fresh_at,fresh_since:u32, // the round to look, once none came for STAND_IN_ROUNDS, and the first of them came
+    standing:[dynamic]Standing, // scratch: those of fresh a batch could draw
+    standing_instances:[dynamic]gpu.Batch_Instance, // scratch: those of one batch
     round:u32, // stamps the instances replaced, placed or given material values in a frame
     assets_structure,assets_appearance:u64,
     material_epoch:u64, // gpu.materials_epoch when the values of the deriving instances were last given
@@ -551,7 +556,38 @@ Drawn :: struct {
     lerp:bool,    // in lerping
     shifted:bool, // a generated origin follows the drawing when its owner moves
     changed:bool, // in changed
+    alone:bool,   // an extension needs its own row (instance_alone)
+    looked:u8,    // times it was found moving while fresh, up to STAND_IN_LOOKS
+    stand_in,member:u32, // 1 + the batch of stand_ins that draws it, 0 none, and its instance there
 }
+
+// A batch that draws entities in place of their instances, whose rows stay
+// hidden (render/stand_in.odin).
+Stand_In :: struct {
+    batch:gpu.Batch_Handle,
+    left:u32, // the instances still in it; 0: the place is free
+    checked:u32, // the round its materials were last asked for a change
+    shows:bool,  // what that said
+}
+
+@(private)
+Standing :: struct {
+    key:u64, // of desc and cell
+    at:u32,  // of drawn
+    cell:[3]i32,
+    desc:gpu.Batch_Desc,
+    instance:gpu.Batch_Instance,
+}
+
+// Entities of one look a batch takes together, at least, within a cell of
+// this many metres a side: its box stays tight enough for the views and the
+// maps of the sun to leave it out whole.
+STAND_IN_LEAST :: 8
+STAND_IN_CELL :: f32(48)
+// The frames an entity stays as it is before a batch draws it, and how many
+// times it is looked at again while it does not.
+STAND_IN_ROUNDS :: 60
+STAND_IN_LOOKS :: 4
 
 // What poses the mesh of an entity on the GPU without cloning its source mesh:
 // one shared Pose_Handle supporting ordered writers (skin + morphs -> external
@@ -883,6 +919,12 @@ render_sync :: proc(
         c.generated=core.changes(generated,&sync.seen.generated)
     }
     if shown || (whole || reloaded) && view.cut {gpu.scene_world(r,world_key(id),!shown)}
+    for index in r.scene.alone {
+        if int(index)>=len(sync.drawn.values) {continue}
+        sync.drawn.values[index].alone=true
+        stand_in_leave(sync,r,int(index))
+    }
+    clear(&r.scene.alone)
     sync.world,sync.synced=id,true
     // A visual instance of a mesh the renderer does not have is not drawn.
     #reverse for extra,i in app.extras.instances {
@@ -946,13 +988,23 @@ render_sync :: proc(
             for e in users {instance_changed(sync,e)}
             continue
         }
-        if change.kind==.Material && !whole && !reloaded && len(sync.deriving)>0 {
+        if change.kind==.Material && !whole && !reloaded && len(sync.deriving)+len(sync.stand_ins)>0 {
             if _,err:=map_insert(&sync.changed_materials,change.id,true);err!=nil {sync_fail(sync,r);return}
         }
     }
     if len(sync.changed_materials)>0 {
         for e in sync.deriving {
             if instance_shows(a,t,e,sync.changed_materials) {instance_changed(sync,e)}
+        }
+        // A material may blend or move its mesh now: those of a batch show the same ones.
+        for drawn,at in sync.drawn.values {
+            if drawn.stand_in==0 {continue}
+            stand_in:=&sync.stand_ins[drawn.stand_in-1]
+            if stand_in.checked!=sync.round+1 {
+                stand_in.checked=sync.round+1
+                stand_in.shows=instance_shows(a,t,sync.drawn.entities[at],sync.changed_materials)
+            }
+            if stand_in.shows {instance_changed(sync,sync.drawn.entities[at])}
         }
         clear(&sync.changed_materials)
     }
@@ -1001,7 +1053,14 @@ render_sync :: proc(
     for e in sync.changed {
         if drawn:=core.entity_map_get(&sync.drawn,e);drawn!=nil && drawn.changed {
             drawn.changed=false
-            push(sync,&sync.made,u32(instance_of(sync,e)))
+            at:=instance_of(sync,e)
+            stand_in_leave(sync,r,at)
+            push(sync,&sync.made,u32(at))
+            if !drawn.alone {
+                if len(sync.fresh)==0 {sync.fresh_since=sync.round}
+                drawn.looked,sync.fresh_at=0,sync.round+STAND_IN_ROUNDS
+                push(sync,&sync.fresh,e)
+            }
         }
     }
     clear(&sync.changed)
@@ -1020,6 +1079,9 @@ render_sync :: proc(
     }
     instances_moved(sync,t,c.worlds,frame,hierarchy,&app.jobs)
     if sync.starved {sync_fail(sync,r);return}
+    for at,i in sync.moved {
+        if sync.drawn.values[at].stand_in!=0 && gpu.scene_moves(r,at,sync.moved_transforms[i],sync.moved_anchors[i]) {stand_in_leave(sync,r,int(at))}
+    }
     // The renderer leaves where it is what did not move, and as it is what has the same tint.
     if len(sync.moved)>0 {gpu.scene_move(r,sync.moved[:],sync.moved_transforms[:],sync.moved_anchors[:])}
     if len(sync.tinted)>0 {gpu.scene_tint(r,sync.tinted[:],sync.tinted_colors[:],sync.tinted_emissions[:],sync.tinted_values[:])}
@@ -1051,6 +1113,9 @@ render_sync :: proc(
         sync.assets_appearance,sync.derived,sync.extra_rows=a.appearance,a.stats.derived,rows
     }
 
+    // Those that come over many frames, as a section streams in, are looked at together, but not put off for ever.
+    if len(sync.fresh)>0 && (sync.round>=sync.fresh_at || sync.round-sync.fresh_since>=STAND_IN_LOOKS*STAND_IN_ROUNDS) {stand_ins_find(sync,r,world_key(id))}
+
     lights_settle(sync,a,r,t,&c,sync.under[:shaded],extras)
     // The sun that lights the world: the one previewed, or else the first not hidden.
     // .ptr spelled out: a field reached through using in a ternary is loaded before its nil check (see ODIN_WORKAROUNDS).
@@ -1068,16 +1133,17 @@ render_sync :: proc(
     given.illuminance*=sun_height_factor(fade,view.position.y)
     environment_scale(&given,&environment,light_scale,preview)
     if given.enabled && given.illuminance==0 {given.shadowless=true}
-    if given!=sync.sun || environment!=sync.environment {gpu.scene_set_environment(r,given,environment)}
-    sync.sun=given
-    sync.environment=environment
-    gpu.scene_set_indirect(r,bounce_scale(bounces,hidden,parents))
-
     looked:=view.position
     if preview.ptr!=nil && preview.section!=core.NONE {
         if at,placed:=core.get(worlds,preview.section);placed {looked=at.position}
     }
     look:=view_volume_at(view_volumes,{volumes,worlds,parents,sections,splines},cameras,view.look,looked)
+    environment.sky_dimmed=1-clamp(look.sky_scale,0,1)
+    if given!=sync.sun || environment!=sync.environment {gpu.scene_set_environment(r,given,environment)}
+    sync.sun=given
+    sync.environment=environment
+    gpu.scene_set_indirect(r,bounce_scale(bounces,hidden,parents))
+
     exposure:=host.render_exposure(view_exposure_of(look))
     exposure.own=false
     gpu.scene_set_exposure(r,exposure)
@@ -1088,6 +1154,7 @@ render_sync :: proc(
     }
     view_postprocess_sync(a,r,0,look.layers,&sync.postprocess,view_volumes,problems)
     values_refused_report(problems,gpu.scene_values_refused(r))
+    material_parameters_report(problems,a)
     if sync.starved {sync_fail(sync,r)}
 }
 
@@ -1098,6 +1165,14 @@ render_sync :: proc(
 values_refused_report :: proc(problems:^core.Problems,refused:int) {
     if refused<=0 {return}
     core.report(problems,core.NONE,"render.instance_values","%d instances are drawn without the tint, the materials of slots or the values their entities give them: the index pool of the renderer has no room for them. Fewer sections loaded at once (Streaming_Settings) or fewer instances that override their mesh free it; renderer_problem of engine.status says what the pools hold",refused)
+}
+
+// The values of the parameters of materials their programs do not take, which draw as if not given.
+@(private)
+material_parameters_report :: proc(problems:^core.Problems,a:^host.Assets) {
+    for e in host.assets_errors(a) {
+        if e.problem==.Parameter {core.report(problems,core.NONE,"render.material_parameter","%s",host.assets_error_text(a,e))}
+    }
 }
 
 // The tables render_sync makes instances and lights from.
@@ -1160,6 +1235,8 @@ sync_changes :: proc(sync:^Render_Sync,t:Sync_Tables) -> (c:Sync_Changes,whole:b
 @(private)
 sync_forget :: proc(sync:^Render_Sync,r:^gpu.Renderer) {
     core.entity_map_clear(&sync.drawn)
+    stand_ins_clear(sync,r)
+    clear(&sync.fresh)
     sync.extras_first=-1
     for _,users in sync.mesh_users {delete(users)}
     clear(&sync.mesh_users)
@@ -1214,6 +1291,7 @@ lights_clear :: proc(r:^gpu.Renderer) {
 // frame gives it everything again.
 @(private)
 sync_fail :: proc(sync:^Render_Sync,r:^gpu.Renderer) {
+    stand_ins_clear(sync,r)
     gpu.scene_update(r,0,nil,true)
     sync.extras_first=-1
     sync.synced,sync.starved=false,false
@@ -1499,6 +1577,7 @@ values_settle_entity :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:
     derives:=!material_values_plain(&values) || live!={} || made.overlays.count>0
     if derives && !drawn.derives {push(sync,&sync.deriving,e)}
     drawn.derives=derives
+    stand_in_leave(sync,r,at)
     push(sync,&sync.tinted,u32(at));push(sync,&sync.tinted_colors,made.tint);push(sync,&sync.tinted_emissions,made.emission);push(sync,&sync.tinted_values,made.material_values)
 }
 
@@ -1537,6 +1616,7 @@ instance_materials_retain :: proc(a:^host.Assets,material:gpu.Material_Handle,sl
 @(private)
 instance_remove :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,at:int,frame:core.Frame_Time) -> bool {
     last:=len(sync.drawn.values)-1
+    stand_in_leave(sync,r,at);stand_in_leave(sync,r,last)
     mesh_user_remove(sync,sync.drawn.values[at].mesh,sync.drawn.entities[at])
     core.entity_map_remove_at(&sync.drawn,at)
     if at==last {return true}
@@ -1544,6 +1624,81 @@ instance_remove :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_
     if !made {return true}
     host.assets_commit(a)
     return gpu.scene_update(r,u32(at),{instance}) && gpu.scene_instance_was(r,u32(at),u32(last))
+}
+
+// The instance at `at` is drawn by its own row again, as it was: what changes
+// it comes after.
+@(private)
+stand_in_leave :: proc(sync:^Render_Sync,r:^gpu.Renderer,at:int) {
+    if at<0 || sync.drawn.values[at].stand_in==0 {return}
+    drawn:=&sync.drawn.values[at]
+    stand_in:=&sync.stand_ins[drawn.stand_in-1]
+    drawn.stand_in=0
+    stand_in.left-=1
+    if stand_in.left==0 {
+        gpu.batch_remove(r,stand_in.batch)
+    } else {gpu.batch_stand_in_drop(r,stand_in.batch,drawn.member)}
+    gpu.scene_stood_in(r,u32(at),false)
+}
+
+// The batches go; the rows they drew for are given again or go with them.
+@(private)
+stand_ins_clear :: proc(sync:^Render_Sync,r:^gpu.Renderer) {
+    for stand_in in sync.stand_ins {if stand_in.left>0 {gpu.batch_remove(r,stand_in.batch)}}
+    clear(&sync.stand_ins)
+    for &drawn in sync.drawn.values {drawn.stand_in=0}
+}
+
+// Batches for the entities of fresh that stay as they are for STAND_IN_ROUNDS: STAND_IN_LEAST or more of one mesh, materials, tint,
+// layers and shadows within a cell. Those alone are looked at, once, so a
+// scene at rest costs nothing here. One without room for its batch keeps its row.
+@(private)
+stand_ins_find :: proc(sync:^Render_Sync,r:^gpu.Renderer,world:u64) {
+    clear(&sync.standing)
+    kept:=0
+    for e in sync.fresh {
+        at:=instance_of(sync,e)
+        if at<0 {continue}
+        drawn:=&sync.drawn.values[at]
+        if drawn.stand_in!=0 || drawn.alone || drawn.derives || drawn.shifted || drawn.replaced!=0 {continue}
+        if drawn.lerp || sync.round-drawn.placed<STAND_IN_ROUNDS {
+            if drawn.looked<STAND_IN_LOOKS {drawn.looked+=1;sync.fresh[kept]=e;kept+=1}
+            continue
+        }
+        desc,instance,fits:=gpu.scene_stand_in(r,u32(at))
+        if !fits {continue}
+        found:=Standing{at=u32(at),desc=desc,instance=instance}
+        for &c,axis in found.cell {c=i32(math.floor(clamp(instance.position[axis]/STAND_IN_CELL,-1e9,1e9)))}
+        look:=[10]u32{u32(desc.mesh),u32(desc.material),transmute(u32)desc.tint.x,transmute(u32)desc.tint.y,transmute(u32)desc.tint.z,desc.layers,u32(transmute(u8)desc.flags),u32(found.cell.x),u32(found.cell.y),u32(found.cell.z)}
+        found.key=base.hash64(mem.ptr_to_bytes(&look))~base.hash64(mem.slice_to_bytes(found.desc.slot_materials[:]))
+        push(sync,&sync.standing,found)
+    }
+    base.truncate(&sync.fresh,kept)
+    sync.fresh_since,sync.fresh_at=sync.round,sync.round+STAND_IN_ROUNDS
+    slice.sort_by(sync.standing[:],proc(a,b:Standing) -> bool {return a.key<b.key || a.key==b.key && a.at<b.at})
+    for first:=0;first<len(sync.standing); {
+        head:=&sync.standing[first]
+        clear(&sync.standing_instances)
+        end:=first
+        for ;end<len(sync.standing) && sync.standing[end].key==head.key && sync.standing[end].cell==head.cell && sync.standing[end].desc==head.desc;end+=1 {
+            push(sync,&sync.standing_instances,sync.standing[end].instance)
+        }
+        members:=sync.standing[first:end]
+        first=end
+        if len(members)<STAND_IN_LEAST {continue}
+        place:=0
+        for place<len(sync.stand_ins) && sync.stand_ins[place].left>0 {place+=1}
+        if place==len(sync.stand_ins) {push(sync,&sync.stand_ins,Stand_In{})}
+        if sync.starved {return}
+        batch,problem:=gpu.batch_set(r,0,world,head.desc,sync.standing_instances[:])
+        if problem!="" {return}
+        sync.stand_ins[place]={batch=batch,left=u32(len(members))}
+        for member,k in members {
+            drawn:=&sync.drawn.values[member.at]
+            drawn.stand_in,drawn.member=u32(place+1),u32(k)
+            gpu.scene_stood_in(r,member.at,true)
+        }
+    }
 }
 
 // The instances the renderer has: those of the meshes of the world, then the
@@ -2276,6 +2431,7 @@ render_release :: proc(sync:^Render_Sync,id:core.World_Id,renderer:^Renderer) {
     if sync.world!=id {return}
     sync.world,sync.synced={},false
     if renderer!=nil {
+        stand_ins_clear(sync,renderer)
         gpu.scene_update(renderer,0,nil,true)
         lights_clear(renderer)
     }

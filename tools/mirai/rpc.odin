@@ -13,7 +13,7 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-RPC_USAGE :: "rpc <method> [key=value...|json|-|--file F] [--select FIELDS] [--wait-until CONDITION] | rpc describe [plugin|method|prefix|method...|--search word...] [--offline] [--project P|--port N] [--timeout S] [--client NAME]"
+RPC_USAGE :: "rpc [--project P|--port N] <method> [key=value...|json|-|--file F] [--select FIELDS] [--wait-until CONDITION] | rpc describe [plugin|method|prefix|method...|--search word...] [--offline] [--project P|--port N] [--timeout S] [--client NAME]"
 
 RPC_RESTART_PAUSE :: 250*time.Millisecond // between the calls of a --wait-until whose editor restarts
 RPC_WAIT_MARGIN_MS :: 5000 // a --wait-until reads the answer past its limit: the server says what it last saw
@@ -66,7 +66,7 @@ connection_args :: proc(args:[]string,agent:Agent_Environment) -> (connection:Co
             if args[i]=="--port" {connection.port=value} else {connection.timeout_ms,connection.timed=value*1000,true}
             i+=1
         case "--project":
-            if i+1>=len(args) || args[i+1]=="" {return}
+            if folder!="" || i+1>=len(args) || args[i+1]=="" || !positional(args[i+1]) {return}
             folder=args[i+1]
             i+=1
         case "--client":

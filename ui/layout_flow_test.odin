@@ -168,11 +168,11 @@ a_grid_takes_the_widths_of_its_tracks_and_children_span_columns :: proc(t:^testi
             test_leaf(ctx,"b",0,{width=fixed(70),height=fixed(10)})
             test_leaf(ctx,"c",0,{width=GROW,height=fixed(10)})
             test_leaf(ctx,"d",0,{width=GROW,height=fixed(10)})
-            test_leaf(ctx,"wide",0,{width=GROW,height=fixed(20),span=3})
-            test_leaf(ctx,"next",0,{width=GROW,height=fixed(10),span=2})
+            test_leaf(ctx,"wide",0,{width=GROW,height=fixed(20),col_span=3})
+            test_leaf(ctx,"next",0,{width=GROW,height=fixed(10),col_span=2})
         }
         if box(ctx,{id=id(ctx,"equal"),width=fixed(320),height=FIT,direction=.Grid,columns=3,gap=10,track=true,float={to=.Surface,offset={0,200}}}) {
-            test_leaf(ctx,"pair",0,{width=GROW,height=fixed(10),span=2})
+            test_leaf(ctx,"pair",0,{width=GROW,height=fixed(10),col_span=2})
             test_leaf(ctx,"single",0,{width=GROW,height=fixed(10)})
         }
     }
@@ -292,7 +292,7 @@ a_grid_uses_flat_tracks_and_refits_columns_at_the_exact_gap_threshold :: proc(t:
     for &size in sizes {size=fixed(10)}
     if box(&ctx,{direction=.Grid,tracks=grid_tracks_add(&ctx,sizes[:]),row_tracks=grid_tracks_add(&ctx,[]Size{fixed(12),fixed(8),fixed(12)}),width=fixed(700)}) {
         for i in 0..<70 {test_leaf(&ctx,"wide",i,{width=GROW,height=fixed(12),row_span=2 if i==69 else 1})}
-        test_leaf(&ctx,"after",0,{width=GROW,height=fixed(12),span=70})
+        test_leaf(&ctx,"after",0,{width=GROW,height=fixed(12),col_span=70})
     }
     frame_end(&ctx)
     testing.expect_value(t,test_rect(t,&ctx,id(&ctx,"wide",69)),Rect{690,0,10,12})

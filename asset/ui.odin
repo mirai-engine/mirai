@@ -30,7 +30,7 @@ import uf "mirai:std/ui_format"
 // loads them, and this one stores them as it does any typed table. What the
 // structure of both is judged by is in std/ui_format. Only cook/uitree writes these tables.
 
-UI_VERSION :: 26
+UI_VERSION :: 28
 
 UI_TABLE_STATES :: "states"
 UI_TABLE_SETS :: "sets"
@@ -68,6 +68,7 @@ UI_TABLE_TEXT :: "text"
     bind_value,bind_visible,bind_selected,bind_disabled:uf.Tree_String,
     bind_items,bind_key,bind_image,bind_tint,bind_variant,bind_action,bind_watch:uf.Tree_String,
     bind_target,bind_position:uf.Tree_String,
+    bind_col,bind_row,bind_col_span,bind_row_span:uf.Tree_String,
     marker:uf.Marker,
     signal:uf.Button_Signal,
     nav:[4]uf.Tree_String,

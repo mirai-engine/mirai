@@ -31,7 +31,8 @@ disabled. A cycle is refused with its path.
 
 - **When it loads:** `With_Document`, `Manual` or `Spatial`. `Loaded` is mounted but disabled,
   except its root `@(component,far)` entities, which get ready; `Active` runs. A frame joins one
-  section and drops one at most.
+  section and drops one at most. `Scene_Reference.streamed` says `Unloaded` only once
+  what the section loaded goes.
 - **A body that enters an unloaded section** is held still until it loads, unless
   `Section_Settings.wait` is `Free`. Each fixed tick checks the current seat and body position
   before physics. The opening view checks readiness even on frames without a tick. A failed load

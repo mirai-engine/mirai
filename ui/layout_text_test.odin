@@ -207,7 +207,7 @@ text_built_out_of_order_or_from_numbers_that_are_none_ends_no_frame :: proc(t:^t
         tracks:=grid_tracks_add(ctx,oversized[:])
         rows:=grid_tracks_add(ctx,[]Size{{kind=.Grow,value=nan},percent(nan)})
         if box(ctx,{width=fixed(100),height=fixed(nan),direction=.Grid,tracks=tracks,row_tracks=rows}) {
-            for _ in 0..<5 {element_leaf(ctx,{layout={width=GROW,height=GROW,span=255,row_span=255}})}
+            for _ in 0..<5 {element_leaf(ctx,{layout={width=GROW,height=GROW,col_span=255,row_span=255}})}
         }
         if box(ctx,{width=FIT,height=FIT,direction=.Grid,columns=3,align_y=.Baseline,row_tracks=9999}) {
             for i in 0..<7 {element_leaf(ctx,{layout={width=fixed(10),height=fixed(nan if i==3 else 10),row_span=u8(i*40)}})}
@@ -306,9 +306,9 @@ a_grid_takes_the_heights_of_its_row_tracks_and_children_span_rows :: proc(t:^tes
             if box(ctx,{id=id(ctx,"tall"),width=GROW,height=fixed(50),row_span=2,track=true}) {}
             test_leaf(ctx,"b",0,{width=GROW,height=fixed(10)})
             test_leaf(ctx,"c",0,{width=GROW,height=fixed(12)})
-            test_leaf(ctx,"wide",0,{width=GROW,height=fixed(10),span=2})
+            test_leaf(ctx,"wide",0,{width=GROW,height=fixed(10),col_span=2})
             test_leaf(ctx,"next",0,{width=GROW,height=fixed(10)})
-            if box(ctx,{id=id(ctx,"filled"),width=GROW,height=GROW,row_span=2,span=2,track=true}) {}
+            if box(ctx,{id=id(ctx,"filled"),width=GROW,height=GROW,row_span=2,col_span=2,track=true}) {}
             test_leaf(ctx,"last",0,{width=GROW,height=fixed(20)})
         }
         // Rows of a fixed height, of the height of their children and of what is left by their weights.

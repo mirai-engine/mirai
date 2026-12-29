@@ -20,7 +20,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),24) {return}
+    if !testing.expect_value(t,len(rows),23) {return}
     // The rows of a section follow one another, as their cards show them.
     for row,i in rows[1:] {
         if row.section==rows[i].section {continue}
@@ -58,7 +58,6 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
         {"Light samples",proc(g:^erender.Graphics_Settings) {g.light_samples=31},"31","Lighting"},
         {"Light samples",proc(g:^erender.Graphics_Settings) {g.light_samples=20},"","Lighting"},
         {"Light resolution",proc(g:^erender.Graphics_Settings) {g.light_half_resolution=false},"Full","Lighting"},
-        {"Glass layers",proc(g:^erender.Graphics_Settings) {g.glass_layers=2},"2","Lighting"},
         {"Textures",proc(g:^erender.Graphics_Settings) {g.textures=.Ultra},"8K","Detail"},
         {"Wind",proc(g:^erender.Graphics_Settings) {g.wind=false},"Off","Detail"},
         {"Frame limit",proc(g:^erender.Graphics_Settings) {g.frame_limit=0},"Off","Frames"},
@@ -98,7 +97,7 @@ a_plugin_row_goes_to_the_section_it_names :: proc(t:^testing.T) {
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),25) {return}
+    if !testing.expect_value(t,len(rows),24) {return}
     at:=-1
     for row,i in rows {if row.label=="Plugin updates" {at=i}}
     if !testing.expect(t,at>0,"a row Plugin updates") {return}

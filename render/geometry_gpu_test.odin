@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:math"
+import "core:math/linalg"
 import "core:fmt"
 import "core:time"
 import "core:mem"
@@ -528,7 +529,7 @@ gpu_nested_rounds_keep_depth_and_grow_the_raster_lists :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
-// An instance of a batch smaller on the screen than Settings.batch_min_pixels
+// An instance, of the scene or of a batch, smaller on the screen than Settings.instance_min_pixels
 // is not rasterized; one twice as large is, and without the setting every one.
 // A batch behind the eye or past its cull distance lists no slot for the cull
 // by instance; one that straddles the frustum lists its own and draws those in it.
@@ -558,9 +559,27 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	}
 	testing.expect_value(t, drawn(t, r, cube, tiny[:], camera), [2]u32{0, 0})
 	testing.expect_value(t, drawn(t, r, cube, large[:], camera), [2]u32{1, 0})
-	settings.batch_min_pixels = 0
+	// Of the scene the same, and the probe of the cull says why.
+	scene_drawn :: proc(t: ^testing.T, r: ^Renderer, mesh: Mesh_Handle, size: f32, camera: Camera) -> (u32, Instance_Cull) {
+		scene_given(r, {{object_id = 1, mesh = mesh, transform = linalg.matrix4_translate(Vec3{0, 0, 1000}) * linalg.matrix4_scale(Vec3(size)), tint = 1}}, nil, {}, {})
+		renderer_probe_set(r, 0)
+		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		rhi.device_wait_idle(r.device)
+		renderer_stats_of_last_frame(r)
+		found, _ := renderer_instance_inspect(r, 0)
+		count := r.stats.visible_kinds[.Static].instances
+		renderer_probe_set(r, -1)
+		scene_given(r, nil, nil, {}, {})
+		return count, found.cull
+	}
+	for size, i in ([2]f32{2, 60}) {
+		count, cull := scene_drawn(t, r, cube, size, camera)
+		testing.expectf(t, count == u32(i) && cull == (Instance_Cull.Small if i == 0 else .None), "%.0f m: %d drawn, %v", size, count, cull)
+	}
+	settings.instance_min_pixels = 0
 	testing.expect(t, renderer_apply_settings(r, settings))
 	testing.expect_value(t, drawn(t, r, cube, tiny[:], camera), [2]u32{1, len(indices) / 3})
+	if count, cull := scene_drawn(t, r, cube, 2, camera); true {testing.expectf(t, count == 1 && cull == .None, "without the least: %d, %v", count, cull)}
 	grid: [100]Batch_Instance
 	for &instance, k in grid {instance = batch_instance({f32(k % 10) - 4.5, f32(k / 10) - 4.5, 20}, 1, 0.5)}
 	straddles := [2]Batch_Instance{batch_instance({8, 0, 20}, 1, 1), batch_instance({-1000, 0, 20}, 1, 1)}

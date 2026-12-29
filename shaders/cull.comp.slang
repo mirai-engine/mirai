@@ -39,14 +39,14 @@ void cull_start(uint i) {
 }
 
 // What the view draws of what has that box: in its layers, not of the body it
-// leaves out nor faded out whole by its values or, of a batch, by its
-// distance and size (batch_faded of its row), in its frustum and not all
+// leaves out nor faded out whole by its values, by its size or, of a batch,
+// by its distance (batch_faded of its row), in its frustum and not all
 // behind its clip plane. The box of a batch holds those of its instances:
 // where it fails, every instance fails.
 bool view_draws_box(Instance inst, bool batched, Instance row, float3 low, float3 high) {
     float3 clipped = lerp(low, high, step(float3(0.0), frame.clip_plane.xyz));
     bool own = max(view_body_fade(inst.meta.w), material_values_fade(inst.material_values)) >= 1.0;
-    bool gone = batched && batch_faded(row, low, high) >= 1.0;
+    bool gone = !MIRAI_CULL_VIEWMODEL && (batched ? batch_faded(row, low, high) : box_small_faded(low, high)) >= 1.0;
     return (inst.meta.w & INSTANCE_FLAG_HIDDEN) == 0u && !own && !gone && (MIRAI_CULL_VIEWMODEL || view_draws_layers(inst.meta.w >> INSTANCE_LAYERS_SHIFT, inst.meta.w))
         && dot(frame.clip_plane.xyz, clipped) + frame.clip_plane.w >= 0.0 && frustum_visible(low, high);
 }
@@ -111,7 +111,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     if (params.phase == 0u) {
         bool in_frustum = view_draws_box(inst, batched, row, inst.bounds_min.xyz, inst.bounds_max.xyz);
         if (probed) {
-            uint seen = CULL_PROBE_TESTED | (in_frustum ? CULL_PROBE_DRAWS : 0u) | (frustum_visible(inst.bounds_min.xyz, inst.bounds_max.xyz) ? CULL_PROBE_FRUSTUM : 0u);
+            uint seen = CULL_PROBE_TESTED | (in_frustum ? CULL_PROBE_DRAWS : 0u) | (frustum_visible(inst.bounds_min.xyz, inst.bounds_max.xyz) ? CULL_PROBE_FRUSTUM : 0u)
+                | (box_small_faded(inst.bounds_min.xyz, inst.bounds_max.xyz) >= 1.0 ? CULL_PROBE_SMALL : 0u);
             InterlockedOr(stats[0].probe[0], seen);
         }
         float3 before_low, before_high;

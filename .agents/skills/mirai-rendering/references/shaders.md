@@ -115,10 +115,9 @@ sets Details card); parameters pack into a fixed reflected block.
   `mirai_dual_ops` only in program headers/probes (avoids Slang overload overhead on engine stages).
 - **Stage expansion:** `//! per surface program <uses>` (`opaque`, `mask`, `blend`, `glass`,
   `overlay`, `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `glass` is what the glass
-  layers draw, transmissive and blended, with `glass_layer`/`glass_filter` of its own, `blend`
-  additive), `//! per vertex program [only]`, and `//! per sky program`. `Options.unlayered` skips
-  `layers` variants when no project material/program uses layers. Editing one program recompiles
-  only its domain stages.
+  layers draw, transmissive and blended, with `layer`/`layer_points`/`glass_filter` of its own,
+  `blend` additive), `//! per vertex program [only]`, and `//! per sky program`. Editing one program
+  recompiles only its domain stages.
 - **Program uses (`build.program_uses`):** Inferred from project materials, overlays, plugin
   `program_uses` (`mesh` only for an asset that depends on a `.mesh` or has a row that renders as
   `Mesh`), `//! use <uses>`, and editor `preview`. Missing runtime use falls back to plain

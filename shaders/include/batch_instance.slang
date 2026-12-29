@@ -1,6 +1,7 @@
 // An instance of a batch as the pool holds it (render.Batch_Instance),
 // BATCH_WORDS words: its position, its rotation (quat_pack of std/math, 10
-// bits) and its scale along its x, y and z, half floats in two words.
+// bits), its scale along its x, y and z, half floats in two words, and in the
+// high half of the last 5 more bits of each component of the rotation.
 // Decoded here alone: by the scene, and by the instances of the native TLAS;
 // encoded on the GPU here alone, by the extensions that fill a batch
 // (batch_instance_write), as render.batch_instance encodes it on the CPU.
@@ -10,9 +11,12 @@
 #include <shared_constants.slang>
 
 // A rotation of quat_pack (std/math) with 10 bits a component: the index of
-// the largest one, and the other three in order.
-float4 batch_rotation(uint packed) {
-    float3 three = (float3(float((packed >> 20u) & 1023u), float((packed >> 10u) & 1023u), float(packed & 1023u)) - 511.0) * (0.70710678 / 511.0);
+// the largest one, and the other three in order. fine: what those leave out,
+// in 32nds of a level (render.batch_rotation_fine); 0: nothing.
+float4 batch_rotation(uint packed, uint fine) {
+    float3 levels = float3(float((packed >> 20u) & 1023u), float((packed >> 10u) & 1023u), float(packed & 1023u)) - 511.0;
+    levels += float3(int3(int(fine << 17u), int(fine << 22u), int(fine << 27u)) >> 27) / 32.0;
+    float3 three = levels * (0.70710678 / 511.0);
     float sum = dot(three, three);
     float largest = sqrt(max(1.0 - sum, 0.0));
     uint at = packed >> 30u;
@@ -21,7 +25,7 @@ float4 batch_rotation(uint packed) {
 }
 
 // The axes of an instance, turned by its packed rotation, and its packed
-// scales along them (x | y << 16, then z).
+// scales along them (x | y << 16, then z, under the rest of the rotation).
 struct Batch_Axes {
     float3 x, y, z;
     float3 scale;
@@ -29,7 +33,7 @@ struct Batch_Axes {
 
 [ForceInline]
 Batch_Axes batch_instance_axes(uint rotation, uint2 packed) {
-    float4 q = batch_rotation(rotation);
+    float4 q = batch_rotation(rotation, packed.y >> 16u);
     Batch_Axes a;
     // Positive half floats, without the 16-bit types a device may lack: the
     // bits of the half moved into those of a float, times 2^112.

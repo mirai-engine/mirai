@@ -255,27 +255,61 @@ driver_read :: proc(n:Net_Tables,e:core.Entity) -> (value:Driver_State) {
 }
 
 // A connection batches messages by type until the tick takes them.
-Pending_Messages :: struct {blocks:[dynamic]u128,count:int}
+Pending_Messages :: struct {blocks:[dynamic]u128,count,size:int}
+
+// The messages that arrived go to the World, which hands them to its next tick. Those of a
+// message with PENDING_EVENTS waiting there stay for the one after.
+@(private)
+messages_take :: proc(s:^Net_Session,pending:^Net_Pending) {
+    for &arrived,event in s.received {
+        if arrived.count==0 {continue}
+        waiting:=arrived.count
+        for run in pending.runs {if run.event==event {waiting+=run.count}}
+        if waiting>PENDING_EVENTS {continue}
+        at:=len(pending.bytes)
+        _,no_bytes:=append(&pending.bytes,..mem.slice_to_bytes(arrived.blocks[:])[:arrived.size])
+        _,no_run:=append(&pending.runs,Pending_Run{event,arrived.count,at,arrived.size})
+        if no_bytes!=nil || no_run!=nil {
+            base.truncate(&pending.bytes,at)
+            messages_lost(s)
+        }
+        arrived.count=0
+    }
+}
 
 @(private)
-messages_fill :: proc(s:^Net_Session,m:^core.Net_Messages) {
+messages_lost :: proc(s:^Net_Session) {
+    core.report(s.problems,core.NONE,"net.memory","the messages that arrived were dropped: out of memory to hand them to the tick; free memory")
+}
+
+// Hands a tick its messages. again: it runs again, with those its World went back to.
+@(private)
+messages_fill :: proc(s:^Net_Session,pending:^Net_Pending,m:^core.Net_Messages,again:=false) {
     clear(&m.types);clear(&m.blocks)
-    blocks:=0
-    for pending in s.received {if pending.count>0 {blocks+=len(pending.blocks)}}
-    if resize(&m.types,len(s.received))!=nil || resize(&m.blocks,blocks)!=nil {
-        clear(&m.types)
-        core.report(s.problems,core.NONE,"net.memory","the messages that arrived were dropped: out of memory to hand them to the tick; free memory")
-        for &pending in s.received {pending.count=0}
+    if !again {
+        messages_take(s,pending)
+        parts_clear(&s.parts)
+        s.parts,s.parts_next=s.parts_next,s.parts
+    }
+    defer {clear(&pending.runs);clear(&pending.bytes)}
+    // Those of each message start at a block.
+    if resize(&m.types,len(s.received))!=nil || resize(&m.blocks,len(pending.bytes)/size_of(u128)+len(s.received))!=nil {
+        clear(&m.types);clear(&m.blocks)
+        messages_lost(s)
         return
     }
     first:=0
-    for &pending,event in s.received {
-        m.types[event]={first,pending.count}
-        if pending.count>0 {first+=copy(m.blocks[first:],pending.blocks[:])}
-        pending.count=0
+    for &type,event in m.types {
+        type={first,0}
+        out,used:=mem.slice_to_bytes(m.blocks[first:]),0
+        for run in pending.runs {
+            if run.event!=event {continue}
+            used+=copy(out[used:],pending.bytes[run.at:][:run.size])
+            type.count+=run.count
+        }
+        first+=(used+size_of(u128)-1)/size_of(u128)
     }
-    parts_clear(&s.parts)
-    s.parts,s.parts_next=s.parts_next,s.parts
+    base.truncate(&m.blocks,first)
 }
 
 // A message a client holds: of the server's tick it was sent in, about
@@ -351,12 +385,18 @@ message_reserve :: proc(s:^Net_Session,event,stride:int) -> []u8 {
         return nil
     }
     pending.count+=1
+    pending.size=used+stride
     return ([^]u8)(raw_data(pending.blocks))[used:][:stride]
 }
 
-// Local messages share the remote inbox limit and ordering.
+// Whether what this end sends reaches itself: it is alone, or the server.
 @(private)
-local_messages :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox) {
+sends_itself :: proc "contextless" (s:^Net_Session) -> bool {return !s.host_ready || s.mode==.Server}
+
+// Local messages share the remote inbox limit and ordering. again: of a tick that runs again,
+// whose others the network carried the first time.
+@(private)
+local_messages :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,pending:^Net_Pending,again:bool) {
     if !s.host_ready {
         for part in outbox.parts {delete(part.bytes)}
         clear(&outbox.parts)
@@ -368,7 +408,7 @@ local_messages :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox) {
             if m.type==item.type {event=i;break}
         }
         if event<0 || w.info.messages[event].from==.Server {
-            if s.host_ready && item.to!=LOCAL_HOST {
+            if s.host_ready && item.to!=LOCAL_HOST && (!again || item.local_done) {
                 outbox.queue.items[kept]=item
                 outbox.queue.items[kept].local_done=true
                 kept+=1
@@ -390,10 +430,11 @@ local_messages :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox) {
         mem.zero_slice(record)
         copy(record[:m.info.size],outbox.bytes[item.at:])
         (^core.Entity)(&record[sender+8])^=item.about
-        s.stats.events_received+=1
+        if !again {s.stats.events_received+=1}
     }
     base.truncate(&outbox.queue.items,kept)
     if kept==0 {clear(&outbox.bytes)}
+    if pending!=nil {messages_take(s,pending)}
 }
 
 @(private)

@@ -26,6 +26,7 @@ renderer_probe_set :: proc(r: ^Renderer, instance: int) {
 Instance_Cull :: enum u8 {
 	None,     // drawn
 	Hidden,   // hidden, out of the layers of the view, behind its clip plane or faded out
+	Small,    // its box is fewer pixels across than Settings.instance_min_pixels
 	Frustum,  // its box is out of the frustum
 	Occluded, // its box is behind what the depth pyramid holds
 	Untested, // no view culled it while it was probed
@@ -77,6 +78,7 @@ renderer_instance_inspect :: proc(r: ^Renderer, instance: int) -> (found: Instan
 	middle := (inst.bounds_min + inst.bounds_max.xyz) * 0.5 - r.probe.eye
 	found.distance = linalg.length(middle)
 	switch {
+	case !found.hidden && bits & (abi.CULL_PROBE_DRAWS | abi.CULL_PROBE_FRUSTUM | abi.CULL_PROBE_SMALL) == abi.CULL_PROBE_FRUSTUM | abi.CULL_PROBE_SMALL: found.cull = .Small
 	case found.hidden || bits & (abi.CULL_PROBE_DRAWS | abi.CULL_PROBE_FRUSTUM) == abi.CULL_PROBE_FRUSTUM: found.cull = .Hidden
 	case bits & abi.CULL_PROBE_DRAWS == 0: found.cull = .Frustum
 	case bits & abi.CULL_PROBE_VISIBLE == 0: found.cull = .Occluded

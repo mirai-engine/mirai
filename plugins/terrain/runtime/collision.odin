@@ -956,6 +956,10 @@ volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
             due+=1
         }
     }
+    // They are taken in batches as large as the free slots, which a rollback does not repeat. In the
+    // order grounds_take gives a batch, their entities are made in one order whatever the batches.
+    for &want in wants[:due] {want.near,want.far=0,0}
+    slice.sort_by(wants[:due],split_before)
     ahead :: #force_inline proc "contextless" (slot:^Work_Slot,pass:u32) -> bool {return slot.kind==.Ground && slot.private && slot.due!=pass}
     for k:=0;k<due; {
         want:=wants[k]

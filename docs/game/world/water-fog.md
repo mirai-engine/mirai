@@ -56,13 +56,14 @@ $P scene.write '{"entities":[
   pool, 2 by default, 3 or 4 on ground 15 m deep or more. `caustics_speed` is how fast they move,
   which the waves of `Fluid_Waves` do not change; a spectral ocean makes and moves its own. Through
   the API, `{}` adds it at its starting value, `water.WATER_DEFAULT`.
+- Set `Water.shore_foam` to the depth in metres where you want foam against opaque ground
+  and objects. The default is zero. The built-in glass surfaces measure depth along the view.
 - Spectral oceans show foam on folding crests. High and Ultra Detail also keep foam trails
   around the camera. Underwater views skip the foam simulation on a single screen.
   At Low and Medium volumetric fog, Auto keeps the shafts of sunlight and the caustics on the
   seabed while omitting the caustic pattern from the shafts.
-- `start_distance` of `Water` keeps what is nearer than it to a camera under the surface clear, and
-  the water hides what lies past it as gradually as from the eye: a murky sea where the hands, the
-  sand and the fish close by stay crisp. The light under the water and its look from above stay.
+- Set `Water.start_distance` to 1.5 to keep the first 1.5 metres clear underwater. Fog builds
+  gradually beyond that distance. Underwater lighting and views from above stay the same.
 - Code: `phys.Fluid{density=1025}` with `volume.plane()` is a sea, `phys.FLUID_DEFAULT` with
   `volume.outline(depth)` and a `volume.Spline` a lake, with `volume.box(half)` a pool, and
   `phys.Fluid{priority=1}` with `volume.box(half)` a dry box.

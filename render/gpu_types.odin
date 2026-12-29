@@ -71,13 +71,13 @@ Gpu_Frame :: struct {
 	volume_center:    Vec4, // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
 	detail_eye:       Vec4, // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of Frame_Detail
 	detail_footprint: Vec4, // xy as footprint, zw mean extinction (1/m) and its reach (m)
-	cut:              Vec4, // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z and w the radii in metres of ambient wind and timed vertex programs respectively, 0 disables each
+	cut:              Vec4, // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance is not rasterized (Settings.instance_min_pixels); 0 draws every one. z and w the radii in metres of ambient wind and timed vertex programs respectively, 0 disables each
 	batches:          [4]u32, // the batches drawn: x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
 	moved:            [4]u32, // what casts shadows and changed since the frame before (Occluder_Changes): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits, w scattering changes
 	moved_boxes:      [OCCLUDER_CHANGES_MAX][2]Vec4, // low (w: the instance, as bits; OCCLUDERS_MANY: several) and high, relative to the origin
 	moved_lights:     [LIGHT_MOVES_MAX / 4][4]u32,
 	scatter_changes:  [LIGHT_MOVES_MAX]Vec4, // xyz center, w range before or after a light edit
-	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering), z what of the light of the sky lights the scene (1 - Environment.sky_dimmed); w 0
 	light_grid:       Vec4, // first cell's minimum corner in xyz, metres per cell in w
 	light_cells:      [4]u32, // xyz grid dimensions, w shadowed table rows before the weights
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
@@ -123,7 +123,7 @@ Gpu_Media :: struct {
 	pattern_more:     Vec4,   // x of plane 4; y m of the patches (0 one reading); z texels across; w m from the eye of the view the bodies are clear to it (frame_eye_medium)
 	pattern_local:    Vec4,   // of the square what scales it covers: xy its lowest corner, z m across (0 none)
 	band:             Vec4,   // of the square of the band of the waves: xy its lowest corner, z m across (0 none); w m the waves reach
-	band_texture:     [4]u32, // x in the texture table; y zones, in the order they apply; z 1 when some body has maps; w places
+	band_texture:     [4]u32, // x in the texture table; y a bit for each zone, in the order they apply, and over 16 bits for each the view can meet; z 1 when some body has maps; w places
 	bodies:           [abi.MEDIA_BODIES]Gpu_Media_Body,
 	places:           [abi.MEDIA_BODIES + abi.MEDIA_CUTS]Gpu_Media_Place, // of the bodies and the dry rooms, in priority order
 	zones:            [abi.MEDIA_ZONES]Gpu_Media_Zone,

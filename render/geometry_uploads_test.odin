@@ -3,6 +3,7 @@ package mirai_render
 import "base:runtime"
 import "core:mem"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:rhi"
@@ -601,6 +602,41 @@ urgent_geometry_paces_ready_blas_inputs_across_submissions :: proc(t: ^testing.T
 		}
 		testing.expect(t, !renderer_geometry_needs_drain(r))
 	}
+}
+
+// A device whose places for structures are all taken refuses the BLAS of a mesh, says so and not
+// that its memory ran out, and the place a pose leaves shows the mesh.
+@(test)
+a_mesh_without_a_place_for_its_blas_takes_the_one_a_pose_leaves :: proc(t: ^testing.T) {
+	g, built := uploads_grid(2)
+	r := uploads_renderer()
+	defer uploads_free(r)
+	defer r.device = nil
+	device := new(rhi.Device, context.temp_allocator)
+	device.accels.items = make(type_of(device.accels.items), 2, context.temp_allocator)
+	device.accels.used = 2
+	r.hardware_rt = true
+	s := &r.scene
+	mesh, ok := mesh_add_geometry(r, g, nil)
+	if !testing.expect(t, built && ok) {return}
+	defer s.meshes[mesh].rays[0].blas = 0
+	s.meshes[mesh].rays[0].table_count, s.meshes[mesh].rays[0].input_indices = 8, 24
+	if !testing.expect(t, scene_given(r, []Instance_Desc{{mesh = mesh, object_id = 1, transform = 1}}, nil, {}, {})) {return}
+	r.device = device
+	create :: proc(d: ^rhi.Device, desc: rhi.Blas_Desc) -> rhi.Accel {return 0 if rhi.accels_full(d) > 0 else 7}
+	pending := make([dynamic]rhi.Accel, context.temp_allocator)
+	for _ in 0 ..< 2 {testing.expect(t, geometry_blases_prepare(r, &pending, create))}
+	said: [1024]u8
+	problem := geometry_refused_problem(r, said[:])
+	testing.expect(t, len(pending) == 0 && s.hidden_count == 1 && strings.contains(problem, "holds its 2 acceleration structures"), problem)
+	// The pose that goes gives its place back.
+	pose := Pose_Slot{blas = 9, triangle_count = 1}
+	r.device = nil
+	pose_ray_release(r, &pose)
+	r.device, device.accels.used = device, 1
+	testing.expect(t, geometry_blases_prepare(r, &pending, create))
+	testing.expect(t, len(pending) == 1 && s.hidden_count == 0 && s.meshes[mesh].rays[0].blas == 7)
+	testing.expect_value(t, geometry_refused_problem(r, said[:]), "")
 }
 
 // More generated chunks than slots, each small enough to pair by bytes

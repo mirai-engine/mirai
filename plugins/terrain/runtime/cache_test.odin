@@ -4,6 +4,7 @@ import "core:testing"
 import "core:fmt"
 import "mirai:asset"
 import "mirai:core"
+import scene "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/base"
 
@@ -124,6 +125,85 @@ prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
         testing.expect(t,shown>0,"the live cut survived a multi-tick correction")
     }
     for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&problem))}
+}
+
+// A section begins to wait for a terrain, whose source a job reads, joins, or is no longer wanted, all
+// between two ticks: a tick run again finds the loads of now, and leaves the World as it did the first
+// time, whichever the load, and asks nothing of what waits.
+@(test)
+a_tick_run_again_does_not_follow_the_sections_that_load_now :: proc(t:^testing.T) {
+    TICKS :: 6
+    root:=base.test_folder(t,"terrain")
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=32})) {return}
+    defer host.assets_destroy(&assets)
+    id:=base.Asset_Id{73,74}
+    source:Source
+    if !testing.expect(t,source_make(&source,.Heightfield,{9,1,9},1,4)) {return}
+    defer source_destroy(&source)
+    source.revision=1
+    testing.expect_value(t,source_save(&source,fmt.tprintf("%s/source.terrain",root),id,&assets.types),asset.Error.None)
+    testing.expect(t,host.assets_scan(&assets))
+    for joins in ([2]bool{true,false}) {
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        defer host.app_content_destroy(&app)
+        w,stage:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        if !terrain_test_world_init(t,&stage) {return}
+        defer terrain_test_world_free(&stage)
+        w.settings={bodies=64,shapes=64,heightfields=64,volumes=64}
+        resident:Terrain_Resident
+        defer terrain_resident_free(&resident)
+        ref:=test_world_ref(&w.w)
+        history:core.Prediction_History
+        if !testing.expect(t,core.prediction_init(&history,ref.info,TICKS)) {return}
+        defer core.prediction_destroy(&history)
+        job:scene.Load_Job
+        job.names=make([dynamic]base.Asset_Id,context.temp_allocator)
+        append(&job.names,id)
+        loads:scene.Section_Loads
+        hashes:[TICKS]u64
+        content:[TICKS]u32
+        for tick in 0..<TICKS {
+            // The frame between two ticks: the waits of the ticks before it are taken.
+            waited:=len(core.take(&w.waits.assets))
+            testing.expectf(t,waited==(tick==2?1:0),"before tick %d: %d waits",tick,waited)
+            switch tick {
+            case 1: job.phase,loads.items[0].job=.Waiting,&job
+            case 2: host.app_content_adopt(&app)
+            case 4:
+                loads={}
+                if joins {
+                    owner:=core.create(&w.entities)
+                    core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)
+                    core.add(&w.terrains,owner,Terrain{source=id,solid=true})
+                    core.add(&w.worlds,owner,core.World_Transform{transform={rotation=1,scale=1}})
+                    test_world_settle(&w.w)
+                }
+            }
+            content[tick]=host.content_generation(&app)
+            core.revisions_moved(w.storage_revisions[:])
+            if !testing.expect(t,core.prediction_save(&history,tick,ref)) {return}
+            // The tick, and again from each tick since the last section change up to it.
+            for again in 0..=tick+1 {
+                from:=again==0?tick:again-1
+                if joins && tick>=4 && from<4 {continue}
+                if again>0 && !testing.expect(t,core.prediction_restore(&history,from,ref,&stage.w)) {return}
+                for at in from..=tick {
+                    if again>0 && app.content!=nil {app.content.replay=content[at]}
+                    test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems,{},
+                        {playing=true,dt=1.0/60,resimulating=again>0,tick=u64(at)},view=core.VIEW_DEFAULT,cold=true,
+                        loads=core.ref(&loads),waits=&w.waits)
+                    test_world_settle(&w.w)
+                    hash:=core.world_state_hash(&w.w,ref.info)
+                    if again==0 {hashes[at]=hash} else {testing.expectf(t,hash==hashes[at],"joins %v, at tick %d back to %d: tick %d differs",joins,tick,from,at)}
+                }
+                if app.content!=nil {app.content.replay=nil}
+            }
+        }
+        testing.expect_value(t,len(w.data.entries),joins?1:0)
+    }
 }
 
 @(test)

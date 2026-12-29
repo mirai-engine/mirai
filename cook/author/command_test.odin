@@ -387,6 +387,14 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     checked_theme:=on(&p,.Ui,"check","hud/theme.ui")
     testing.expect(t,checked_theme.code==0 && strings.contains(checked_theme.err,
         "hud/theme.ui: style 'tab': warning: focus overrides selected"),checked_theme.err)
+    // A cell is of a grid: anywhere else nothing reads it.
+    for direction in ([]string{"grid","row"}) {
+        put:=on(&p,.Ui,"write","hud/score.ui",fmt.tprintf(
+            `{{"nodes":[{{"name":"bag","kind":"Box","direction":"%s","children":[{{"name":"item","kind":"Box","col":1,"row":2}}]}}]}}`,direction))
+        testing.expect(t,put.code==0,put.err)
+        result:=on(&p,.Ui,"check","hud/score.ui")
+        testing.expectf(t,result.code==0 && strings.contains(result.err,"node 'item': warning: col, row")==(direction=="row"),"%s: %v",direction,result)
+    }
     // A check reports what the game would not load and exits non-zero.
     testing.expect(t,os.remove(project.path(root,"assets/menu/theme.ui",allocator=context.temp_allocator))==nil)
     testing.expect_value(t,asset.registry_refresh(&p.registry,{"menu/theme.ui"}),asset.Error.None)
@@ -399,7 +407,9 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     testing.expect(t,os.make_directory_all(build_folder)==nil)
     keys:=project.path(build_folder,SCENE_KEYS_FILE,allocator=context.temp_allocator)
     on(&p,.Scene,"check")
-    types:=scene_types_key(&p)
+    data,_:=serial.file_read(project.settings_file(.Project,p.root,"",context.temp_allocator),context.temp_allocator)
+    types:=scene_types_key(&p,data)
+    testing.expect(t,types!=scene_types_key(&p,[]u8{1}),"settings affect cached scene checks")
     said:=make([dynamic]Scene_Checked,context.temp_allocator)
     recipes:=0
     for shown,entry in scene_keys_read(keys,types,context.temp_allocator) {
@@ -477,7 +487,7 @@ a_section_written_without_extents_takes_those_of_its_scene :: proc(t:^testing.T)
     }
     advice :: proc(p:^Project) -> string {
         said:=strings.builder_make(context.temp_allocator)
-        sections_advise(p.assets,"arena/world.scene",&said,"arena/world.scene")
+        scene_advise(p,"arena/world.scene",&said,"arena/world.scene",nil,{})
         return strings.to_string(said)
     }
     room :: `{{"entities":[{{"name":"Floor","position":[%d,0,0],"components":{{"Mesh_Renderer":{{"shape":"Cube"}}}},"children":[{{"name":"Lamp","position":[0,3,0]}}]}}]}}`
@@ -1312,6 +1322,38 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     mismatch:=author_run("--project",root,"--engine",engine,"scene","read",scene)
     testing.expect(t,mismatch.code==0 && strings.contains(mismatch.out,`"rank":42`),mismatch.err)
     testing.expect(t,!os.is_file(project.project_library(root,"editor")))
+}
+
+// A component whose default needs compiled code, stored with an older layout, does not migrate
+// offline: it is read as the file keeps it, and an edit of anything else leaves it there.
+@(test)
+a_component_that_cannot_migrate_offline_stops_only_its_own_edits :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"portable-stored")
+    if !copied {return}
+    context.allocator=context.temp_allocator
+    game:=project.path(root,"game/score.odin")
+    scene:="arena/main.scene"
+    patch :: proc(root,engine,scene,document:string) -> Run_Result {
+        file:=project.path(root,"patch.json")
+        _=os.write_entire_file(file,document)
+        return author_run("--project",root,"--engine",engine,"scene","patch",scene,file)
+    }
+    testing.expect(t,os.write_entire_file(game,"package game\n@(component) Unresolved :: struct {number:i32}")==nil)
+    made:=patch(root,engine,scene,`{"entities":[{"name":"Proof","components":{"Unresolved":{"number":7}}},{"name":"Other"}]}`)
+    if !testing.expect(t,made.code==0,made.err) {return}
+    testing.expect(t,os.write_entire_file(game,`package game
+@(component) Unresolved :: struct {number:i32,more:i32}
+unresolved_default :: proc() -> Unresolved {return {42,compiled()}}
+compiled :: proc() -> i32 {return 3}
+`)==nil)
+    edited:=patch(root,engine,scene,`{"entities":[{"name":"Other","position":[2,4,8]},{"name":"Proof","components":{"Status":{"hits":17}}}]}`)
+    testing.expect(t,edited.code==0,edited.err)
+    before:=file_bytes_at(root,"assets/arena/main.scene")
+    refused:=patch(root,engine,scene,`{"entities":[{"name":"Proof","components":{"Unresolved":{"number":8}}}]}`)
+    testing.expect(t,refused.code!=0 && strings.contains(refused.err,"Unresolved default offline"),refused.err)
+    testing.expect(t,slice.equal(before,file_bytes_at(root,"assets/arena/main.scene")))
+    got:=author_run("--project",root,"--engine",engine,"scene","read",scene)
+    testing.expect(t,got.code==0 && strings.contains(got.out,`"Unresolved":{"number":7}`) && strings.contains(got.out,`"hits":17`),got.err)
 }
 
 @(test)

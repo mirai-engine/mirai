@@ -73,6 +73,7 @@ Tree_Node :: struct {
     bind_variant:Tree_String, // a text or an enum: the name of the variant
     bind_action:Tree_String, // input action name of a Prompt
     bind_target,bind_position:Tree_String,
+    bind_col,bind_row,bind_col_span,bind_row_span:Tree_String, // in place of its cell in a Grid: whole numbers, the first column and row 0
     marker:Marker,
     signal:Button_Signal,
     bind_watch:Tree_String, // expression for change events, defaults to bind_value
@@ -103,19 +104,18 @@ TREE_FIELD_NAME_CAPACITY :: 32
 Style_Family :: enum u8 {Box, Text, Control}
 
 // What is known of a style by its row: its name and what its names resolve
-// to when a tree is written and linked (tree_settle). Only its layout and
-// blur reach the nodes, at load.
+// to when a tree is written and linked (tree_settle). Only its layout
+// reaches the nodes, at load.
 Tree_Style_Info :: struct {
     name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // empty: no style, the own look of the node that has it, or the override of the style it extends
     family:Style_Family,
     defaults:Node_Kinds, // the kinds whose new nodes take this style; a kind is in one style of a file at most
     from:u16, // row plus one of the component whose file has the style of this name: this row is that style once linked; 0: its own
     extends:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // the style it takes what it does not set from, here or in a file its tree links; empty: none
-    sets:Style_Keys, // what it sets itself, with an extends; its layout and blur also without
+    sets:Style_Keys, // what it sets itself, with an extends; its layout also without
     layout:Layout,   // of the nodes that take it, in what layout_keys says
     responsive:Style_Rules,
     layout_keys:Style_Keys, // what of layout it gives: what it sets and what it extends
-    blur:f32,        // of what is behind the nodes that take it
 }
 // A value of a file by name: changing it reaches every style that names it.
 Tree_Token :: struct {
@@ -146,6 +146,7 @@ Tree_Param :: struct {
 Tree_Param_Field :: enum u8 {
     Text,Style,Data,Bind_Value,Bind_Visible,Bind_Selected,Bind_Disabled,Bind_Items,Bind_Key,
     Bind_Image,Bind_Tint,Bind_Variant,Variant,Action,Tag,Accepts,Bind_Action,Bind_Watch,Bind_Target,Bind_Position,
+    Bind_Col,Bind_Row,Bind_Col_Span,Bind_Row_Span,
 }
 Tree_Font :: struct {
     font:base.Asset_Id, // a .font
@@ -333,6 +334,7 @@ BIND_NAMES :: [Binding]string{
     .Disabled="bind_disabled",.Items="bind_items",.Key="bind_key",.Image="bind_image",
     .Tint="bind_tint",.Variant="bind_variant",.Action="bind_action",.Watch="bind_watch",
     .Target="bind_target",.Position="bind_position",
+    .Col="bind_col",.Row="bind_row",.Col_Span="bind_col_span",.Row_Span="bind_row_span",
 }
 
 // Human-readable explanation of a Tree_Problem for CLI, editor and tests.
@@ -535,7 +537,7 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
     }
     for &node,i in data.nodes {
         if int(node.style)>=max(len(data.styles),1) || int(node.image)>len(data.images) || int(node.anims)>len(data.anim_sets) {return false}
-        if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return false}
+        if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius) {return false}
         if !tree_finite(node.hold,node.range[0],node.range[1],node.range[2],node.delay) || node.hold<0 || node.delay<0 {return false}
         added:=tree_node(tree,node.parent,tree_node_desc(&node,data.text))
         if int(added)!=i || !uf.node_actions_valid(&node,len(data.sets)) {return false}
@@ -622,6 +624,8 @@ tree_node_record :: proc(text:^[dynamic]u8,parent:i32,desc:Node_Desc) -> (node:T
     node.marker,node.signal=desc.marker,desc.signal
     node.bind_target=tree_string_add(text,desc.bind_target)
     node.bind_position=tree_string_add(text,desc.bind_position)
+    node.bind_col,node.bind_row=tree_string_add(text,desc.bind_col),tree_string_add(text,desc.bind_row)
+    node.bind_col_span,node.bind_row_span=tree_string_add(text,desc.bind_col_span),tree_string_add(text,desc.bind_row_span)
     node.bind_watch=tree_string_add(text,desc.bind_watch)
     node.action=tree_string_add(text,desc.action)
     for side in 0..<4 {node.nav[side]=tree_string_add(text,desc.nav[side])}
@@ -644,6 +648,8 @@ tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
         bind_items=tree_string(text,node.bind_items),bind_key=tree_string(text,node.bind_key),bind_image=tree_string(text,node.bind_image),bind_tint=tree_string(text,node.bind_tint),bind_variant=tree_string(text,node.bind_variant),
         marker=node.marker,signal=node.signal,bind_target=tree_string(text,node.bind_target),
         bind_position=tree_string(text,node.bind_position),
+        bind_col=tree_string(text,node.bind_col),bind_row=tree_string(text,node.bind_row),
+        bind_col_span=tree_string(text,node.bind_col_span),bind_row_span=tree_string(text,node.bind_row_span),
         bind_action=tree_string(text,node.bind_action),bind_watch=tree_string(text,node.bind_watch),
         index=node.index,count=node.count,segments=node.segments,value=tree_string(text,node.value),back=node.back,limit=node.limit,delay=node.delay,particle=node.particle,
         drop_mode=node.drop_mode,tag=tree_string(text,node.tag),accepts=tree_string(text,node.accepts),ghost=tree_string(text,node.ghost),draw=tree_string(text,node.draw),
@@ -656,7 +662,7 @@ tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
 tree_style_valid :: proc "contextless" (s:Node_Style) -> bool {
     if s.fill_mode>max(Progress_Fill) || !tree_finite(s.chamfer.x,s.chamfer.y,s.chamfer.z,s.chamfer.w) {return false}
     for cut in s.chamfer {if cut<0 {return false}}
-    return s.cursor<=max(Cursor) && s.gradient<=max(Fill_Gradient) && tree_finite(s.radius[0],s.radius[1],s.radius[2],s.radius[3],s.transition,s.layout_transition,s.stroke_width,s.shadow_blur,s.shadow_offset.x,s.shadow_offset.y,s.text.size,s.text.line_height,s.text.outline,s.text.shadow.x,s.text.shadow.y,s.text.letter_spacing,s.move.x,s.move.y,s.scale,s.rotate,s.skew,s.arc.x,s.arc.y,s.gradient_angle,s.stops[0],s.stops[1],s.stops[2],s.stops[3],
+    return s.backdrop_blur>=0 && s.cursor<=max(Cursor) && s.gradient<=max(Fill_Gradient) && tree_finite(s.radius[0],s.radius[1],s.radius[2],s.radius[3],s.transition,s.layout_transition,s.stroke_width,s.shadow_blur,s.backdrop_blur,s.shadow_offset.x,s.shadow_offset.y,s.text.size,s.text.line_height,s.text.outline,s.text.shadow.x,s.text.shadow.y,s.text.letter_spacing,s.move.x,s.move.y,s.scale,s.rotate,s.skew,s.arc.x,s.arc.y,s.gradient_angle,s.stops[0],s.stops[1],s.stops[2],s.stops[3],
         s.program_values[0],s.program_values[1],s.program_values[2],s.program_values[3])
 }
 @(private)

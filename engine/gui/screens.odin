@@ -10,6 +10,7 @@ import inp "mirai:engine/input"
 import render "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 import "mirai:host/uitree"
 import "mirai:ui"
@@ -61,7 +62,8 @@ Instance :: struct {
     blocking:bool,     // it asked for the seats it covers to be blocked
     entered:bool,      // it asked for the seats it covers to enter its input context
     player:int,
-    placed:[2]u64,     // of a World_Widget: the stamps of its row and of its World_Transform
+    placed:u64,        // of a World_Widget: the stamp of its row
+    drawn:mm.Transform, // and where its entity was drawn
     revision:u64,      // advances with each change of what it shows
 }
 
@@ -169,7 +171,7 @@ screen_owner :: proc(seats:^core.Table(inp.Seat,.Read),seat_state:core.Ref(inp.S
 Widget_Candidate :: struct {
     entity:core.Entity,
     row:int,      // of the widget
-    placed:int,   // of its World_Transform
+    drawn:mm.Transform, // where the frame draws its entity
     player:int,   // the context
     distance:f32, // from the camera
 }
@@ -180,9 +182,10 @@ Widget_Candidate :: struct {
 // camera of a local player sees its mesh. Of those a context sees, the
 // nearest WIDGET_CAPACITY are built and the rest left out and reported; one
 // out of sight keeps its instance, and one on a mesh its texture, without
-// being built.
+// being built. Each is where the frame draws its entity (render.drawn_entity),
+// as the mesh it hangs from.
 @(private)
-plan_widgets :: proc(gui:^Gui,app:^host.App,drawn:^render.Render_Sync,world:core.World_Read,widgets:^core.Table(World_Widget,$A),worlds:^core.Table(core.World_Transform,$B),meshes_of:^core.Table(render.Mesh_Renderer,$C),hidden:^core.Table(render.Hidden,$D),parents:^core.Table(core.Parent,$E),time:core.Time,players:int,problems:^core.Problems,preview:=false) {
+plan_widgets :: proc(gui:^Gui,app:^host.App,drawn:^render.Render_Sync,world:core.World_Read,widgets:^core.Table(World_Widget,$A),worlds:^core.Table(core.World_Transform,$B),meshes_of:^core.Table(render.Mesh_Renderer,$C),hidden:^core.Table(render.Hidden,$D),parents:^core.Table(core.Parent,$E),time:core.Time,frame:core.Frame_Time,draws:core.Ref(render.Draw_Transforms),players:int,problems:^core.Problems,preview:=false) {
     clear(&gui.candidates)
     split:=players>1 && gui.views[1].known
     for row in 0..<core.count(widgets) {
@@ -190,7 +193,8 @@ plan_widgets :: proc(gui:^Gui,app:^host.App,drawn:^render.Render_Sync,world:core
         placed:=core.row_of(worlds,e)
         widget:=core.at(widgets,row)
         if placed<0 || widget.size.x<=0 || widget.size.y<=0 || preview && !widget.preview || render.is_hidden(hidden,parents,e) {continue}
-        position:=core.at(worlds,placed).transform.position
+        shown:=render.drawn_entity(core.at(worlds,placed),frame,parents,worlds,e,draws)
+        position:=shown.position
         first,last:=0,0
         if widget.target==.Overlay && split {first,last=1,players}
         if widget.target==.Mesh {
@@ -200,7 +204,7 @@ plan_widgets :: proc(gui:^Gui,app:^host.App,drawn:^render.Render_Sync,world:core
                 distance,in_sight:=mesh_seen(app.renderer,drawn,&gui.views[p],e,position)
                 if in_sight {nearest,seen=min(nearest,distance),true}
             }
-            if seen {append(&gui.candidates,Widget_Candidate{entity=e,row=row,placed=placed,player=0,distance=nearest});continue}
+            if seen {append(&gui.candidates,Widget_Candidate{entity=e,row=row,drawn=shown,player=0,distance=nearest});continue}
             // Out of sight its texture keeps what it showed, and the mesh goes on showing it.
             if instance:=instance_find(gui,e,instance_slot(true,0));instance!=nil {instance.seen=gui.frame}
             for &mesh in gui.meshes {if mesh.entity==e && mesh.texture!=0 {mesh.planned=gui.frame}}
@@ -209,7 +213,7 @@ plan_widgets :: proc(gui:^Gui,app:^host.App,drawn:^render.Render_Sync,world:core
         for p in first..=last {
             distance,seen:=widget_seen(&gui.views[p],widget,position,gui.settings,gui.preferences.scale)
             if seen {
-                append(&gui.candidates,Widget_Candidate{entity=e,row=row,placed=placed,player=p,distance=distance})
+                append(&gui.candidates,Widget_Candidate{entity=e,row=row,drawn=shown,player=p,distance=distance})
             } else if instance:=instance_find(gui,e,instance_slot(true,p));instance!=nil {
                 instance.seen=gui.frame
             }
@@ -241,20 +245,18 @@ plan_widgets :: proc(gui:^Gui,app:^host.App,drawn:^render.Render_Sync,world:core
             meshes+=1
         }
         built[c.player]+=1
-        stamps:=[2]u64{core.stamp(widgets,c.row),core.stamp(worlds,c.placed)}
-        if stamps!=instance.placed {instance.placed,instance.changed=stamps,true}
+        if stamp:=core.stamp(widgets,c.row);stamp!=instance.placed || c.drawn!=instance.drawn {instance.placed,instance.drawn,instance.changed=stamp,c.drawn,true}
         instance.player=c.player
-        transform:=core.at(worlds,c.placed)
         // On a mesh: its plane is where the ray meets it when the mesh cannot
         // say, and its text is rasterized for the texels of its texture.
         facing,density:=widget.facing,f32(0)
         if widget.target==.Mesh {facing,density=.Fixed,widget.pixels>0?widget.pixels:MESH_TEXELS}
-        rotation:=panel_rotation(transform.rotation)
+        rotation:=panel_rotation(c.drawn.rotation)
         append(&gui.plan,Planned{
             entity=c.entity,instance=index,content=content,player=c.player,world=true,passive=true,interactive=widget.input==.Interactive,
             mesh=mesh,variant=ui.style_variant(base.text_get(widget.variant[:])),
             panel={
-                position=transform.position,rotation=rotation,size=widget.size,facing=facing,sizing=widget.sizing,
+                position=c.drawn.position,rotation=rotation,size=widget.size,facing=facing,sizing=widget.sizing,
                 unit=widget_unit(&gui.views[c.player],widget,gui.settings,gui.preferences.scale) if widget.target==.Overlay else widget.scale,pivot=widget.pivot,density=density,depth_test=widget.depth_test,passive=widget.passive,offscreen=widget.target==.Mesh,
             },
         })

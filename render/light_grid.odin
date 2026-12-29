@@ -101,18 +101,18 @@ light_grid_holds :: proc "contextless" (l: Gpu_Light, i: int, shadowless: []bool
 	return shadowed, !shadowed
 }
 
-// The grid around the ranges of the lights, each with its record: the lights
+// The grid around what the lights reach (light_reach, by cut), each with its record: the lights
 // whose samples trace rays, and those that cast no shadows, which take no
 // entries but the lists of the cells. The lights of shadowless that are true
 // cast none.
-light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows := true) -> (grid: Light_Grid) {
+light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows := true, cut: f32 = 0) -> (grid: Light_Grid) {
 	lo, hi := Vec3{max(f32), max(f32), max(f32)}, Vec3{-max(f32), -max(f32), -max(f32)}
 	for l, i in lights {
 		shadowed, listed := light_grid_holds(l, i, shadowless, shadows)
 		grid.shadowed ||= shadowed
 		grid.shaped ||= light_rect(l) || l.size.y > 0 || transmute(u32)l.size.w & GPU_LIGHT_TEXTURE != 0
 		if !shadowed && !listed {continue}
-		range := min(l.position_range.w, LIGHT_GRID_REACH_MAX)
+		range := min(light_reach(l, cut), LIGHT_GRID_REACH_MAX)
 		reach := Vec3{range, range, range}
 		lo, hi = linalg.min(lo, l.position_range.xyz - reach), linalg.max(hi, l.position_range.xyz + reach)
 	}
@@ -143,7 +143,7 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 		for l, i in lights {
 			shadowed, listed := light_grid_holds(l, i, shadowless, shadows)
 			if !shadowed && !listed {continue}
-			range := min(l.position_range.w, LIGHT_GRID_REACH_MAX)
+			range := min(light_reach(l, cut), LIGHT_GRID_REACH_MAX)
 			if listed {range += grid.cell * LIGHT_LIST_MARGIN}
 			a := linalg.clamp(linalg.floor((l.position_range.xyz - range - grid.origin) / grid.cell), Vec3{}, last)
 			b := linalg.clamp(linalg.floor((l.position_range.xyz + range - grid.origin) / grid.cell), Vec3{}, last)
@@ -220,7 +220,7 @@ light_grid_stats_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 light_grid_update :: proc(r: ^Renderer) -> bool {
 	s := &r.scene
 	if s.light_grid_stale {
-		s.light_grid = light_grid_place(s.lights[:], s.light_shadowless[:], r.settings.local_shadows)
+		s.light_grid = light_grid_place(s.lights[:], s.light_shadowless[:], r.settings.local_shadows, light_reach_cut(s.lights_scale))
 		s.light_grid_stale = false
 		s.light_grid_dirty = true
 		s.light_grid_placed += 1

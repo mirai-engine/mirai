@@ -12,6 +12,7 @@ import render "mirai:engine/render"
 import volume "mirai:engine/volume"
 import "mirai:host"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:ui"
 
 // What a HUD on the body of a player shows.
@@ -57,6 +58,8 @@ Players_Fixture :: struct {
     contexts:inp.Input_Contexts,
     context_requests:inp.Context_Requests,
     problems:core.Problems,
+    frame:core.Frame_Time,
+    draws:render.Draw_Transforms,
 }
 
 // One frame of the interfaces of the world, as the loop runs its ui phase.
@@ -73,7 +76,7 @@ players_frame :: proc(f:^Players_Fixture) {
         bindings=core.ref(&f.bindings),actions=core.ref(&f.actions),cameras=core.read(&w.cameras),
         view_volumes=core.read(&w.view_volumes),
         requests=&f.requests,effects=&f.effects,sounds=&f.sounds,gui=&f.gui,app=&f.app,
-        problems=&f.problems,
+        problems=&f.problems,frame=f.frame,draws=core.ref(&f.draws),
     },false)
     widgets_build(test_world_ref(w),&f.gui,&f.app,&f.problems)
 }
@@ -242,6 +245,7 @@ players_init :: proc(t:^testing.T,f:^Players_Fixture,hud:string) -> bool {
     testing.expect(t,host.assets_init(&f.assets,{root=root,capacity=8})) or_return
     host.assets_scan(&f.assets)
     f.app={assets=&f.assets,allocator=context.allocator,drawable={800,400},density=1}
+    f.frame.alpha=1
     f.app.ui_input={size={800,400},scale=1,dt=1.0/60,pointer_absent=true}
     testing.expect(t,ui.font_init(&f.app.ui_font,nil,nil,1,f.app.allocator,on_demand=true)) or_return
     test_world_init(t,&f.w) or_return
@@ -251,6 +255,7 @@ players_init :: proc(t:^testing.T,f:^Players_Fixture,hud:string) -> bool {
 
 @(private="file")
 players_destroy :: proc(f:^Players_Fixture) {
+    render.draw_transforms_free(&f.draws)
     gui_free(&f.gui)
     delete(f.requests.items);delete(f.effects.items);delete(f.seat_requests.items)
     delete(f.context_requests.items);delete(f.signals.items)
@@ -320,6 +325,39 @@ screen_and_world_buttons_send_signals_to_live_targets :: proc(t:^testing.T) {
                 clear(&f.signals.items)
             }
         }
+    }
+}
+
+// A panel in the world is where the frame draws its entity: between the ticks around it, and with
+// the placement the frame gives it, as a bone of the arms in view, or gives what it hangs from.
+@(test)
+a_world_widget_is_where_the_frame_draws_its_entity :: proc(t:^testing.T) {
+    hud :: `{"version":1,"id":"000000000000004d0000000000000001","nodes":[{"kind":"Box","width":10,"height":10}]}`
+    f:=new(Players_Fixture)
+    defer free(f)
+    defer players_destroy(f)
+    if !players_init(t,f,hud) {return}
+    w:=&f.w
+    f.app.camera={forward={0,0,-1},up={0,1,0},fov_y=90}
+    bone,panel:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.widgets,panel,World_Widget{asset=HUD_ID,size={80,40},pivot=.Center,facing=.Billboard,scale=0.01})
+    core.add(&w.parents,panel,core.Parent{entity=bone})
+    at :: proc(x:f32) -> mm.Transform {return {position={x,0,-2},rotation=1,scale=1}}
+    core.add(&w.worlds,bone,core.World_Transform{transform=at(0.2),previous=at(0)})
+    core.add(&w.worlds,panel,core.World_Transform{transform=at(0.3),previous=at(0.1)})
+    test_world_settle(w)
+    for c in ([]struct {alpha:f32,drawn:core.Entity,x,want:f32}{
+        {1,core.NONE,0,0.3},{0.5,core.NONE,0,0.2},{0.5,panel,0.7,0.7},{0.5,bone,0.6,0.7},
+    }) {
+        f.frame.alpha=c.alpha
+        core.entity_map_clear(&f.draws.roots)
+        if c.drawn!=core.NONE {core.entity_map_put(&f.draws.roots,c.drawn,render.Draw_Transform{transform=at(c.x)})}
+        players_frame(f)
+        if testing.expect_value(t,len(f.gui.plan),1) {
+            testing.expectf(t,abs(f.gui.plan[0].panel.position.x-c.want)<1e-5,"%v: %v",c,f.gui.plan[0].panel.position)
+        }
+        testing.expect(t,f.gui.surfaces[0].open,"one that moved is built again")
+        players_frame_end(f)
     }
 }
 

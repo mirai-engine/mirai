@@ -398,7 +398,16 @@ the_light_under_a_water_reads_its_caustics_and_its_band :: proc(t:^testing.T) {
         p:=r.media_pattern
         testing.expectf(t,r.media_count==1 && p.body==0 && p.planes==state.ocean_textures.caustics && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS && p.side==state.caustic_side && p.shafts_even==c.even,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
         band:=r.media_band
-        testing.expectf(t,(band.texture!=0)==c.band && (!c.band || band.body==0 && band.low==state.band_low && band.side==BAND_TEXELS*BAND_TEXEL),"%s: band %v",c.name,band)
+        testing.expectf(t,(band.texture!=0)==c.band && (!c.band || band.body==0 && band.low==state.band_low && band.side==BAND_SIDE),"%s: band %v",c.name,band)
+    }
+}
+
+@(test)
+the_wave_band_keeps_its_extent_at_every_detail :: proc(t:^testing.T) {
+    for detail in render.Detail {
+        size,texel:=band_size(detail)
+        testing.expect_value(t,size,u32(detail<=.Medium?128:256))
+        testing.expect_value(t,f32(size)*texel,f32(128))
     }
 }
 

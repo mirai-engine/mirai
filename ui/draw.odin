@@ -470,6 +470,25 @@ shape_emit :: proc(ctx:^Context,shape:Shape,padding:f32,kind:=Quad_Kind.Shape) {
     d.shapes[d.shape_count]=shape;d.shape_count+=1
 }
 
+BACKDROP_BLUR_MAX :: f32(64)
+
+// What is behind a rounded rectangle, blurred by a gaussian of sigma blur in
+// layout units, for what is drawn over it to tint: all that was drawn before
+// in its surface, and on the screen the scene too. Each one blurs its own
+// part of the surface once. A panel of the scene has nothing behind to read
+// and draws none.
+draw_backdrop :: proc(ctx:^Context,r:Rect,radii:[4]f32,blur:f32,opacity:f32=1) {
+    d:=&ctx.draw
+    if r.w<=0 || r.h<=0 || !(blur>0) || !(opacity>0) || !d.layered {return}
+    at:=d.command_count
+    d.dirty,d.split=true,true
+    shape_emit(ctx,{bounds={r.x,r.y,r.w,r.h},radii=shape_corners(r,radii),fill={1,1,1,min(opacity,1)},params={0,SHAPE_BACKDROP,0,0}},d.pixel)
+    if d.command_count==at {return}
+    scale:=math.sqrt(abs(d.m[0,0]*d.m[1,1]-d.m[0,1]*d.m[1,0]))
+    d.commands[at].kind,d.commands[at].blur=.Backdrop,min(blur,BACKDROP_BLUR_MAX)*scale
+    d.dirty=true
+}
+
 draw_rounded_corners :: proc(ctx:^Context,r:Rect,radii:[4]f32,color:Color) {
     draw_shape(ctx,r,{fill=color,radii=radii})
 }

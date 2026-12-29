@@ -64,7 +64,7 @@ Render_Resource :: enum u8 {
 	Image_Next,   // Post: the next image, to write, which is the image from then on (pass_resource)
 	Media,        // the media of the view (media.odin), which the extension that has media writes in Lit
 	Nested_Views, // indices of extra cameras, written by Mask nodes that call pass_nested_add
-	Glass,        // the layers of glass of the view but the depth of the nearest (Water_Depth): the stages alone
+	Glass,        // the Z of the layers of water and glass of the view (Water_Depth is their linear depth): the stages alone
 	Glass_Dispatch, // indirect work for glass, from culling
 	Meter,          // exposure histogram
 	Change,       // 1 where the light changed without motion (a moving shadow caster), for a temporal resolve: the stages alone
@@ -254,7 +254,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 	case .Lit:
 		reads(pass, .Opaque_Depth, .Display)
 		optional(pass, .Depth, .Normal, .Motion, .Hiz, .Shadow_Atlas, .Probes)
-		// With glass in view its layers are drawn first, which the Lit stage runs on each side of.
+		// With glass in view its layer is drawn first, which the Lit stage runs on each side of.
 		writes(pass, .Depth, .Opaque_Depth, .Motion, .Normal, .Display, .Glass, .Water_Depth, .Reactive)
 	case .Transparency:
 		reads(pass, .Depth, .Opaque_Depth, .Normal, .Display)

@@ -70,5 +70,6 @@ it; nested views clip at [opening](views.md#nested-views)).
 ## Capacities
 
 `Renderer_Desc.{ui_vertex,ui_shape,debug_vertex}_capacity` and `ui_layer_depth` (0 = defaults;
-overflows increment `Stats.*_dropped`). Isolated/blur targets allocate on start/resize only; stable
+overflows increment `Stats.*_dropped`). Isolated layers and the quarter-size backdrop blur are
+made the first time a frame uses them (`ui_targets`), so UI without either costs no memory; stable
 frames allocate nothing.

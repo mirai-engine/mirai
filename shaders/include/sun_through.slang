@@ -67,12 +67,16 @@ struct Media_Water {
     float2 light;   // what the light of the sun (x) and the light around of the sky (y) are times in it
 };
 
-// Whether some water of the frame changes from place to place, by zones or by maps.
-// A pass that knows it does not (MIRAI_MEDIA_EVEN) holds none of the walks.
-#ifndef MIRAI_MEDIA_EVEN
+// The zones a pass takes, a bit each. One that declares MIRAI_MEDIA_EVEN (no water of its view changes from
+// place to place, media_even) shades what the camera sees: the zones that can meet it (render.media_zones_seen).
+// The others, whose light lasts over frames, take all of the frame.
+#ifdef MIRAI_MEDIA_EVEN
+uint media_zones() { return MIRAI_MEDIA_EVEN ? 0u : frame.media.band_texture.y >> 16u; }
+#else
 #define MIRAI_MEDIA_EVEN false
+uint media_zones() { return frame.media.band_texture.y & 0xffffu; }
 #endif
-bool media_varies() { return !MIRAI_MEDIA_EVEN && any(frame.media.band_texture.yz != 0u); }
+bool media_varies() { return !MIRAI_MEDIA_EVEN && (media_zones() != 0u || frame.media.band_texture.z != 0u); }
 bool media_mapped(int body) { return !MIRAI_MEDIA_EVEN && body >= 0 && any(frame.media.bodies[body].maps.xy != MEDIA_MAP_NONE); }
 
 float4 media_map(int body, uint which, float3 position) {
@@ -96,43 +100,64 @@ int media_body_at(float3 position) {
     return MEDIA_AIR;
 }
 
-// By the maps of the body, then the weight of each zone there: it replaces
-// what is below, or adds what it takes and scatters to it and dims the light
-// over it.
-Media_Water media_water_at(Media_Water w, int body, float3 position) {
-    if (media_mapped(body)) {
-        if (frame.media.bodies[body].maps.x != MEDIA_MAP_NONE) {
-            float4 texel = media_map(body, 0u, position);
-            w.loss = texel.rgb;
-            w.scatter = texel.rgb * frame.media.bodies[body].albedo.rgb;
-            w.pattern *= texel.a;
-        }
-        if (frame.media.bodies[body].maps.y != MEDIA_MAP_NONE) {
-            float4 texel = media_map(body, 1u, position);
-            w.scatter = min(texel.rgb, w.loss);
-            w.light.x *= texel.a;
-        }
+// By the maps of the body alone.
+Media_Water media_mapped_at(Media_Water w, int body, float3 position) {
+    if (!media_mapped(body)) return w;
+    if (frame.media.bodies[body].maps.x != MEDIA_MAP_NONE) {
+        float4 texel = media_map(body, 0u, position);
+        w.loss = texel.rgb;
+        w.scatter = texel.rgb * frame.media.bodies[body].albedo.rgb;
+        w.pattern *= texel.a;
     }
+    if (frame.media.bodies[body].maps.y != MEDIA_MAP_NONE) {
+        float4 texel = media_map(body, 1u, position);
+        w.scatter = min(texel.rgb, w.loss);
+        w.light.x *= texel.a;
+    }
+    return w;
+}
+
+// Metres of a stretch of a ray (direction of length 1) in a zone, each by its weight there: exact where the
+// weight is one ramp or the ray crosses the border square on, and without a jump as the ray comes to touch the zone.
+float media_zone_metres(Gpu_Volume v, float3 origin, float3 direction, float from, float to) {
+    float3 o = volume_local(v, origin), d = transform_vector(v.to_local, direction);
+    float2 span = clamp(shape_interval(v.kind.x, o, d, v.shape.xyz), from, to);
+    float part = 0.5 * (span.y - span.x);
+    if (!(part > 0.0)) return 0.0;
+    float middle = volume_fade(v, shape_depth(v.kind.x, o + d * (span.x + part), v.shape.xyz));
+    float2 ramp = middle - float2(volume_fade(v, shape_depth(v.kind.x, o + d * span.x, v.shape.xyz)),
+                                  volume_fade(v, shape_depth(v.kind.x, o + d * span.y, v.shape.xyz)));
+    return 2.0 * part * middle - 0.5 * dot(ramp, min(abs(ramp) * v.shape.w, part));
+}
+
+// The water of w with the zones over it, by the weight of each: that at origin or, of a stretch from `from`
+// to `to`, its mean. A zone replaces what is below, or adds what it takes and scatters to it and dims the
+// light over it. For sunlight, weight the pattern and light at the receiver
+// while integrating the loss and scatter over the whole wet stretch.
+Media_Water media_zoned(Media_Water w, float3 origin, float3 direction = float3(0.0),
+                        float from = 0.0, float to = 0.0, bool point_light = false) {
     [loop]
-    for (uint i = 0u; i < frame.media.band_texture.y; i++) {
-        Media_Zone z = frame.media.zones[i];
-        float weight = volume_weight(z.volume, position);
-        if (!(weight > 0.0)) continue;
+    for (uint left = media_zones(); left != 0u; left &= left - 1u) {
+        Media_Zone z = frame.media.zones[firstbitlow(left)];
+        float weight = to > from ? media_zone_metres(z.volume, origin, direction, from, to) / (to - from) : volume_weight(z.volume, origin);
+        float influence = point_light ? volume_weight(z.volume, origin) : weight;
+        if (!(weight > 0.0 || influence > 0.0)) continue;
         if (z.volume.kind.y != 0u) {
             w.loss += z.loss.rgb * weight;
             w.scatter += z.scatter.rgb * weight;
-            w.pattern += z.scatter.w * weight;
-            w.light *= lerp(float2(1.0), z.light.xy, weight);
+            w.pattern += z.scatter.w * influence;
+            w.light *= lerp(float2(1.0), z.light.xy, influence);
         } else {
             w.loss = lerp(w.loss, z.loss.rgb, weight);
             w.share = lerp(w.share, z.loss.w, weight);
             w.scatter = lerp(w.scatter, z.scatter.rgb, weight);
-            w.pattern = lerp(w.pattern, z.scatter.w, weight);
-            w.light = lerp(w.light, z.light.xy, weight);
+            w.pattern = lerp(w.pattern, z.scatter.w, influence);
+            w.light = lerp(w.light, z.light.xy, influence);
         }
     }
     return w;
 }
+Media_Water media_water_at(Media_Water w, int body, float3 position) { return media_zoned(media_mapped_at(w, body, position), position); }
 
 // For short lamp and probe paths sample the middle first. The distance to
 // the boundary changes by at most the distance travelled. Only a path that
@@ -155,12 +180,14 @@ float media_path_weight(Gpu_Volume v, float3 middle, float3 direction, float rad
 }
 
 // Loss of a beam, or for ambient the diffuse loss and sky factor at the point.
+// A lamp can stand past what the view sees: its beam takes every zone.
 float4 media_loss_at(int body, float3 position, bool ambient, float3 direction = float3(0.0), float radius = 0.0) {
     float4 loss = frame.media.bodies[body].loss;
     if (frame.media.bodies[body].maps.x != MEDIA_MAP_NONE) loss.rgb = media_map(body, 0u, position).rgb;
     float around = 1.0;
     [loop]
-    for (uint i = 0u; i < frame.media.band_texture.y; i++) {
+    for (uint left = ambient ? media_zones() : frame.media.band_texture.y & 0xffffu; left != 0u; left &= left - 1u) {
+        uint i = firstbitlow(left);
         float weight = media_path_weight(frame.media.zones[i].volume, position, direction, radius);
         float4 by = frame.media.zones[i].loss;
         bool add = frame.media.zones[i].volume.kind.y != 0u;
@@ -180,78 +207,26 @@ Media_Water media_water(float3 loss, float share) {
     return w;
 }
 
-// Split at both faces of a blend shell. A long stretch of uniform water must
-// never move the samples out of the ramp. Only intersect the core from inside
-// the outer volume. Shrinking a capsule keeps its straight section unchanged.
-float media_walk_end(float3 origin, float3 direction, float at, float to, out bool zoned, out bool fading) {
-    zoned = fading = false;
-    [loop]
-    for (uint i = 0u; i < frame.media.band_texture.y; i++) {
-        Gpu_Volume v = frame.media.zones[i].volume;
-        float3 o = volume_local(v, origin), d = transform_vector(v.to_local, direction);
-        bool shell = false;
-        [loop]
-        for (uint edge = 0u; edge < 2u; edge++) {
-            float2 span = shape_interval(v.kind.x, o, d, v.shape.xyz);
-            if (span.y <= max(span.x, at) || span.x >= to) break;
-            if (span.x > at) {
-                to = span.x;
-                break;
-            }
-            to = min(to, span.y);
-            zoned = true;
-            shell = edge == 0u && v.shape.w > 0.0 && v.kind.x != SHAPE_UNBOUNDED;
-            if (!shell) break;
-            if (v.kind.x == SHAPE_PLANE) o.y += v.shape.w;
-            else {
-                v.shape.xyz -= v.shape.w;
-                if (any(v.shape.xyz <= 0.0)) break;
-            }
-        }
-        fading = fading || shell;
-    }
-    return to;
-}
-// A ray enters and leaves each zone and its fully weighted core at most once.
-#define MEDIA_WALK_STEPS (4u * MEDIA_ZONES + 1u)
-#define MEDIA_ZONE_POINTS 4u
-// Where the k-th part of a stretch starts, of its length. A map has no end the
-// walk stops at, so its parts grow: what is near is of the water that is near.
-float media_walk_part(uint k, uint points, bool mapped) {
-    float at = float(k) / float(points);
-    return mapped ? at * at : at;
-}
+#define MEDIA_MAP_READS 4u // of the maps of a water along a way: no end of theirs stops it, as that of a zone does
 
 // What a water takes of the light along a ray from `from` to `to`, in units
 // of a direction of length 1, with the maps of its body (MEDIA_AIR: none known)
 // and the zones on the way: of a beam, and of diffuse light coming down.
 struct Media_Taken { float3 beam, diffuse, scatter; };
 Media_Taken media_taken(Media_Water own, int body, float3 origin, float3 direction, float from, float to) {
-    Media_Taken taken;
-    taken.beam = own.loss * (to - from);
-    taken.diffuse = taken.beam * own.share;
-    taken.scatter = own.scatter * (to - from);
-    if (!media_varies()) return taken;
-    bool mapped = media_mapped(body);
-    taken.beam = taken.diffuse = taken.scatter = float3(0.0);
+    Media_Taken taken = (Media_Taken)0;
+    // The parts of a map grow: what is near is of the water that is near.
+    uint parts = media_mapped(body) ? MEDIA_MAP_READS : 1u;
+    float start = from;
     [loop]
-    for (uint i = 0u; i < MEDIA_WALK_STEPS && from < to; i++) {
-        bool zoned, fading;
-        float end = media_walk_end(origin, direction, from, to, zoned, fading);
-        uint points = fading || mapped ? MEDIA_ZONE_POINTS : 1u;
-        float start = from;
-        [loop]
-        for (uint k = 0u; k < points; k++) {
-            float next = lerp(from, end, media_walk_part(k + 1u, points, mapped));
-            float part = next - start;
-            Media_Water w = own;
-            if (zoned || mapped) w = media_water_at(own, body, origin + direction * (start + 0.5 * part));
-            start = next;
-            taken.beam += w.loss * part;
-            taken.diffuse += w.loss * (w.share * part);
-            taken.scatter += w.scatter * part;
-        }
-        from = end;
+    for (uint k = 1u; k <= parts; k++) {
+        float end = k == parts ? to : lerp(from, to, float(k * k) / float(parts * parts));
+        Media_Water w = own;
+        if (media_varies()) w = media_zoned(media_mapped_at(own, body, origin + direction * (0.5 * (start + end))), origin, direction, start, end);
+        taken.beam += w.loss * (end - start);
+        taken.diffuse += w.loss * (w.share * (end - start));
+        taken.scatter += w.scatter * (end - start);
+        start = end;
     }
     return taken;
 }
@@ -401,10 +376,9 @@ struct Sun_Through {
 // sun bent by the surface over it (Snell, Tessendorf eq. 56-60), what each
 // body it crosses takes (the highest-priority one at each point), the share
 // the surface it leaves lets in (Fresnel, eq. 61-62) and the sun pattern
-// where it crossed the surface of the body the pattern is of. Under the band
-// of the waves a body reaches, the mean surface, the displaced surface of
-// frame.media.band placing the crossing (its pattern and Fresnel); in the
-// band, that displaced surface; past the square of that map but within the
+// where it crossed the surface of the body the pattern is of. Under the wave
+// band use the mean surface. In the band use the displaced surface of
+// frame.media.band. Past the square of that map but within the
 // reach of its waves, a surface (the sheet of the water far away, what floats
 // there) is where its surface is, and a point of a medium under the mean
 // surface.
@@ -451,22 +425,22 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
     float ior = frame.media.bodies[max(held, 0)].surface.w;
     float3 toward = -refract(-sun, float3(0.0, 1.0, 0.0), 1.0 / ior);
     float rise = max(toward.y, 0.2);
-    // Over the map of the band, the surface where the way back crosses it:
-    // in the band the top the way leaves; under it, where the pattern and the
-    // Fresnel of the crossing are read, the way keeping the mean surface.
-    float crossing_top = band_top;
-    if (band >= 0 && (banded || held == band)) {
+    // Refine the crossing only within reach of the waves.
+    if (banded) {
         float under = band_top - position.y;
         float3 normal;
         float height;
         if (media_band_at(position.xz + toward.xz * (under / rise), height, normal)) {
-            crossing_top = height;
+            band_top = height;
             band_normal = normal;
-            if (banded) band_top = height;
         }
     }
     float3 optical = 0.0, diffuse = 0.0, forward = 0.0;
     float entering = 1.0;
+    float strength = frame.media.pattern_map.w;
+    float sunlight = 1.0;
+    Media_Water column = (Media_Water)0;
+    bool sampled = false;
     float at = 0.0;
     int last = -1; // the last body the way leaves
     [loop]
@@ -481,12 +455,28 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
             }
             float4 loss = frame.media.bodies[through].loss;
             float4 albedo = frame.media.bodies[through].albedo;
-            Media_Water water = media_water(loss.rgb, loss.w);
-            water.scatter = loss.rgb * albedo.rgb;
-            Media_Taken taken = media_taken(water, through, position, toward, at, end);
-            forward += taken.scatter * albedo.w;
-            optical += taken.beam;
-            diffuse += taken.diffuse;
+            // One sample of each map at the receiver, shared across dry
+            // cuts. Another body on the way has its own maps.
+            Media_Water w = media_water(loss.rgb, loss.w);
+            w.scatter = loss.rgb * albedo.rgb;
+            if (media_varies()) {
+                if (through == held && sampled) w = column;
+                else {
+                    w.pattern = frame.media.pattern_map.w;
+                    float3 place = through == held ? position : position + toward * (0.5 * (at + end));
+                    w = media_mapped_at(w, through, place);
+                    if (through == held) { column = w; sampled = true; }
+                }
+                w = media_zoned(w, position, toward, at, end, true);
+                if (through == held) {
+                    strength = w.pattern;
+                    sunlight = w.light.x;
+                }
+            }
+            float metres = end - at;
+            forward += w.scatter * (metres * albedo.w);
+            optical += w.loss * metres;
+            diffuse += w.loss * (w.share * metres);
         }
         if (!(end < FLT_MAX)) break;
         at = end;
@@ -508,17 +498,10 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
         r.down = entering * min(forward, optical) * mean;
     }
     int patterned_body = int(frame.media.counts.y) - 1;
-    float strength = frame.media.pattern_map.w;
-    if (media_varies() && wet) {
-        Media_Water w = media_water(float3(0.0), 0.0);
-        w.pattern = strength;
-        w = media_water_at(w, held, position);
-        strength = w.pattern;
-        r.beam *= w.light.x;
-        r.down *= w.light.x;
-    }
+    r.beam *= sunlight;
+    r.down *= sunlight;
     if (patterned && receiver_up > 0.0 && last >= 0 && last == patterned_body) {
-        float under = (last == band ? crossing_top : frame.media.bodies[last].surface.x) - position.y;
+        float under = (last == band ? band_top : frame.media.bodies[last].surface.x) - position.y;
         // The horizontal projection stretches on steep faces. Fade both the bright
         // and dark parts back to the unpatterned beam, even at strengths above one.
         float pattern = media_pattern(position.xz + toward.xz * (under / rise), under, strength);

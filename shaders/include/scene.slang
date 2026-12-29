@@ -361,10 +361,10 @@ float3 sky_mixed(float3 dir, float spread, float below_last) {
     return light;
 }
 
-// The light of the sky from a direction. `spread` is how much of the sky the
-// ray stands for: 0 a pixel that looks at it, 1 a ray that gathers light.
+// What the sky gives the scene from a direction. `spread` is how much of the
+// sky the ray stands for: 0 a sharp reflection, 1 a ray that gathers light.
 float3 sky_radiance(float3 dir, float spread = 1.0) {
-    return sky_mixed(dir, spread, -1.0);
+    return sky_mixed(dir, spread, -1.0) * frame.sun_shares.z;
 }
 
 // What the sky gives a surface with that normal, as the luminance of the
@@ -372,7 +372,7 @@ float3 sky_radiance(float3 dir, float spread = 1.0) {
 // read from a level a few texels across, about what a hemisphere gathers, or
 // the hemisphere of the air.
 float3 sky_irradiance(float3 normal) {
-    return sky_mixed(normal, 1.0, 2.0);
+    return sky_mixed(normal, 1.0, 2.0) * frame.sun_shares.z;
 }
 
 // No pixel of the sun is brighter than this many times its light: the disc is
@@ -380,10 +380,11 @@ float3 sky_irradiance(float3 normal) {
 static const float SUN_DISC_MAX = 400.0;
 
 // The sky as the eye sees it: with the disc of the sun and the glow around
-// it. Rays that gather light take sky_radiance: the sun reaches what they hit
+// it, whatever part of it lights the scene. Rays that gather light take
+// sky_radiance: the sun reaches what they hit
 // as the light it is.
 float3 sky_seen(float3 dir) {
-    float3 sky = sky_radiance(dir, 0.0);
+    float3 sky = sky_mixed(dir, 0.0, -1.0);
     float radius = frame.sun_color.w;
     if (frame.sun_direction.w < 0.5 || radius <= 0.0) return sky;
     float angle = acos(clamp(dot(dir, frame.sun_direction.xyz), -1.0, 1.0));
@@ -577,11 +578,11 @@ float box_faded(float3 low, float3 high, float fade, float cull) {
     return saturate((length(eye - clamp(eye, low, high)) - start) / max(cull - start, 1e-4));
 }
 
-// How much of an instance of a batch with that box its size on the screen
-// fades out: 1 where the diagonal of its box spans frame.cut.y pixels or
-// fewer, 0 from twice that, between them the pattern of the fade.
-float box_small_faded(float3 low, float3 high) {
-    float least = frame.cut.y;
+// How much of an instance with that box its size on the screen fades out: 1
+// where the diagonal of its box spans `times` frame.cut.y pixels or fewer, 0
+// from twice that, between them the pattern of the fade.
+float box_small_faded(float3 low, float3 high, float times = 1.0) {
+    float least = times * frame.cut.y;
     if (least <= 0.0) return 0.0;
     float3 eye = frame.detail_eye.xyz;
     float distance = max(length(eye - clamp(eye, low, high)), frame.detail_eye.w);
@@ -590,7 +591,7 @@ float box_small_faded(float3 low, float3 high) {
 }
 
 // How much of an instance of a batch with that box the raster fades out: 1 at
-// its cull distance, or as small on the screen as Settings.batch_min_pixels,
+// its cull distance, or as small on the screen as Settings.instance_min_pixels,
 // where it is no longer drawn. Rays meet it all the same.
 float batch_faded(Instance row, float3 low, float3 high) {
     return max(box_faded(low, high, batch_fade(row), batch_cull(row)), box_small_faded(low, high));
@@ -1372,14 +1373,16 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
     values.metallic = saturate(result.metallic); values.roughness = clamp(result.roughness, MIN_ROUGHNESS, 1.0);
     values.occlusion = saturate(result.occlusion); values.emission = result.emission + added_emission;
     normal = normalize(result.normal);
-    // The layers a program gives, where the row says it may give them.
+    // The layers a program gives, where the row says it may give them. An unlit
+    // material stays so under any program, and a program says it of any material.
     Material_Layers l = material_layers_none();
-    l.bits = result.unlit ? MATERIAL_LAYER_UNLIT : 0u;
-    if (!result.unlit && result.stylized && (m.layers & MATERIAL_LAYER_STYLIZED) != 0u) {
+    bool unlit = result.unlit || (m.layers & MATERIAL_LAYER_UNLIT) != 0u;
+    l.bits = unlit ? MATERIAL_LAYER_UNLIT : 0u;
+    if (!unlit && result.stylized && (m.layers & MATERIAL_LAYER_STYLIZED) != 0u) {
         l.bits = MATERIAL_LAYER_STYLIZED;
         l.stylized_softness = saturate(result.stylized_softness);
         l.stylized_shade = saturate(result.stylized_shade);
-    } else if (!result.unlit) {
+    } else if (!unlit) {
         l.coat = saturate(result.coat_weight); l.coat_roughness = saturate(result.coat_roughness); l.coat_color = saturate(result.coat_color);
         l.coat_ior = max(result.coat_ior, 1.0); l.coat_normal = normalize(result.coat_normal);
         l.fuzz = saturate(result.fuzz_weight); l.fuzz_color = saturate(result.fuzz_color); l.fuzz_roughness = saturate(result.fuzz_roughness);
@@ -1390,7 +1393,7 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
         l.bits = (l.coat > 0.0 ? MATERIAL_LAYER_COAT : 0u) | (l.fuzz > 0.0 ? MATERIAL_LAYER_FUZZ : 0u) | (l.anisotropy > 0.0 ? MATERIAL_LAYER_ANISOTROPY : 0u)
             | (l.diffuse_transmission > 0.0 ? MATERIAL_LAYER_DIFFUSE_TRANSMISSION : 0u) | (l.subsurface > 0.0 ? MATERIAL_LAYER_SUBSURFACE : 0u);
     }
-    l.bits &= material_layers_allowed(m.layers);
+    l.bits &= material_layers_allowed(m.layers) | MATERIAL_LAYER_UNLIT;
     material_layers_settle(l);
     if ((l.bits & MATERIAL_LAYER_COAT) == 0u) l.coat = 0.0;
     if ((l.bits & MATERIAL_LAYER_FUZZ) == 0u) l.fuzz = 0.0;

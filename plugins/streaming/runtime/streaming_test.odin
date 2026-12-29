@@ -20,6 +20,7 @@ import mm "mirai:std/math"
 Streaming_World :: struct {
     using world:Test_World,
     references:core.Table(scene.Scene_Reference),
+    ids:core.Table(core.Id),
     worlds:core.Table(core.World_Transform),
     motions:core.Table(core.Motion),
     owners:core.Table(Crossing_Test_Body),
@@ -588,6 +589,67 @@ moving_sources_and_edited_sections_keep_the_same_residents_as_all_boxes :: proc(
         }
         testing.expect_value(t,next,len(requests))
         if stage==9 {testing.expect(t,next>0)}
+    }
+}
+
+// The player leaves several sections at once: each says it is not loaded in the frame what it loaded
+// goes, one a frame, and until then what it was, also while its far mesh is not ready. Those the
+// player comes back to before their turn never went.
+@(test)
+a_section_says_it_is_not_loaded_once_what_it_loaded_goes :: proc(t:^testing.T) {
+    ROOM :: base.Asset_Id{7,1}
+    Case :: struct {name:string,stays,back:int,left:[5]int} // frames the first is kept, the frame the player is back in, sections left after each
+    for c in ([]Case{
+        {"one a frame",0,-1,{2,1,0,0,0}},
+        {"the first waits for its far mesh",3,-1,{2,1,1,0,0}},
+        {"the player comes back",0,1,{2,2,2,2,2}},
+    }) {
+        w:Streaming_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        assets:host.Assets
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        world:=test_world_ref(&w)
+        sections,rooms:[3]core.Entity
+        for &e,i in sections {
+            e,rooms[i]=core.create(&w.entities),core.create(&w.entities)
+            core.add(&w.ids,e,core.Id{base.Entity_Id(i+1)})
+            core.add(&w.references,e,scene.Scene_Reference{scene=ROOM,loaded=ROOM,extents={5,5,5},rule=.Spatial})
+            core.add(&w.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
+            core.add(&w.parents,rooms[i],core.Parent{e,0})
+        }
+        test_world_settle(&w)
+        seen:Streaming_Seen
+        defer streaming_seen_free(&seen)
+        stays:scene.Section_Stays
+        defer delete(stays.queue.items)
+        problems:core.Problems
+        sources:=scene.Streaming_Sources{count=1}
+        frame :: proc(w:^Streaming_World,app:^host.App,world:core.World_Ref,seen:^Streaming_Seen,sources:^scene.Streaming_Sources,stays:^scene.Section_Stays,problems:^core.Problems,x:f32) {
+            if x!=sources.items[0].position.x {
+                sources.revision+=1
+                sources.items[0]={position={x,0,0},ahead={x,0,0}}
+            }
+            app.stats.frames+=1
+            streaming_sections(core.ref(sources),core.read(&w.references),core.read(&w.worlds),{},seen,&w.requests,{})
+            scene.scene_sections(world,app,&w.references,&w.requests,core.ref(sources),core.read(&w.worlds),core.read(&w.ids),nil,nil,{},{},nil,stays,problems)
+            test_world_settle(w)
+        }
+        for _ in 0..<2 {frame(&w,&app,world,&seen,&sources,&stays,&problems,1)}
+        for want,at in c.left {
+            if at<c.stays {scene.section_stay(&stays,sections[0])}
+            frame(&w,&app,world,&seen,&sources,&stays,&problems,c.back>=0 && at>=c.back?1:1000)
+            left:=0
+            for e,i in sections {
+                r,_:=core.get(&w.references,e)
+                there:=core.alive(&w.entities,rooms[i])
+                left+=int(there)
+                // One that went is asked again once the player is back, and nothing loads here.
+                testing.expectf(t,(r.streamed!=.Unloaded)==(there || c.back>=0 && at>=c.back) && (r.loaded!={})==there,"%s, frame %d: section %d says %v with what it loaded there: %v",c.name,at,i,r.streamed,there)
+            }
+            testing.expectf(t,left==want,"%s, frame %d: %d left, not %d",c.name,at,left,want)
+        }
+        testing.expect_value(t,problems.count,0)
     }
 }
 

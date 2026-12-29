@@ -37,16 +37,16 @@ or start with [complete examples](look.md). [Responsive rules](layout.md) adapt 
   (`sides`, `turn`, e.g. 6 and 0.0833 for a flat hexagon), `Ui_Radial_Gradient` (`color`, `reach`),
   `Ui_Rays` (`count`, `turn`, `speed`, `fade`), `Ui_Shine`, `Ui_Gradient_Sweep`, `Ui_Dissolve`
   and `Ui_Radial_Wipe`. An `Image` takes `shadow`, `radius`, `stroke` and `program` as a `Box` does.
-  A `Scroll` draws its bar `bar` wide, `knob` (`mark` under the pointer) over `track`, with
-  `radius`.
+  The bar of a `Scroll` is `bar` wide: `knob` (`mark` when hovered) over `track`, with `radius`.
 - States merge per field in order from `selected` through `hover`, `focus` (keys or gamepad),
   `over`, `pressed` and `disabled`. A state can inherit with `"focus":{"extends":"hover"}`.
   If `selected` sets `fill` and `color`, a later fill keeps that color. `mirai ui check` warns
   about the contrast risk. Set both colors in the later state or use a stroke for focus.
-- `move_x`, `move_y` and `scale` animate with `transition`. Layout and hit areas stay in place.
-  The pointer follows `rotate` (radians clockwise) and `skew` (right per unit up).
-  Use `layout_transition` in seconds to animate layout changes, including keyed list reorders.
-  `blur` softens the backdrop. Set the [cursor](cursor.md) with `cursor`.
+- `move_x`, `move_y` and `scale` animate with `transition`; layout and hit areas stay in place. The
+  pointer follows `rotate` (radians clockwise) and `skew` (right per unit up). `layout_transition`
+  takes seconds for layout changes. Set the [cursor](cursor.md) with `cursor`.
+- `backdrop_blur` (8 to 24) frosts what is behind a panel with a translucent `fill`. Avoid it on
+  each cell of a list: every box with it costs its own blur.
 - Layout goes in a style too: `width`, `height`, `direction`, `gap`, `padding`, `align_x`,
   `align_y`, `justify` and `z_order`. A node only needs to specify what differs.
   Set `responsive` on a style or a node to match a surface or container breakpoint.

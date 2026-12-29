@@ -51,6 +51,9 @@ simulation for shadow visibility. Gravity and wind volumes matter only within th
 reach and only when gravity or drag respectively is enabled. Non-silent [channels](channels.md)
 use simulation and pair replayed births with those already shown.
 
+Particles go over a mesh of `alpha_mode` `Blend` even when they are behind it. Give a pane that must
+stay in front of its smoke a `transmission` over 0: glass keeps its order with them at each pixel.
+
 Moving a world-space emitter or exceeding eight live birth windows after grouping keeps the
 layer stateful until restart. Promotion carries over live births at their current ages.
 

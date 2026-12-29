@@ -355,3 +355,26 @@ game_captures_use_the_play_clock_and_reject_scene_options :: proc(t:^testing.T) 
     }
     testing.expect(t,strings.contains(CAPTURE_USAGE,"--of Game") && strings.contains(CAPTURE_USAGE,"HUD"))
 }
+
+@(test)
+capture_game_views_keep_step_parameters_and_strict_diagnostics :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    views:Capture_Views
+    text:=`{"profile":true,"views":[{"name":"walk","scene":"level.scene","threshold":0.95,
+        "of":"Game","steps":[{"for":"1s","keys":["W"]},{"segments":[{"for":1}]}]}]}`
+    problem:=capture_views_parse(text,&views)
+    if !testing.expect(t,problem=="" && len(views.plan.views)==1,problem) {return}
+    steps:=views.plan.views[0].steps
+    testing.expect(t,views.plan.profile && len(steps)==2 && string(steps[0])==`{"for":"1s","keys":["W"]}`)
+    for bad in ([]string{`"of":"Game","steps":[1]`,`"steps":[{}]`,`"of":"Other"`}) {
+        invalid:Capture_Views
+        testing.expect(t,capture_views_parse(fmt.tprintf(`{{"views":[{{"name":"x","scene":"x.scene","threshold":1,%s}}]}}`,bad),&invalid)!="")
+    }
+    for fragment,i in ([]string{`{}`,`{"validation":{"loader_errors":1}}`,`{"console":{"counts":{"Error":1}}}`,
+        `{"problems":[{"world":"play","entries":[{"code":"broken"}]}]}`}) {
+        d:Capture_Diagnostics
+        testing.expect_value(t,serial.text_decode(fragment,&d,context.temp_allocator,skip_unknown=true),"")
+        testing.expect_value(t,capture_strict(d,false),i==0)
+    }
+    testing.expect(t,!capture_strict({},true))
+}

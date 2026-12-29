@@ -39,7 +39,7 @@
     },
     "dim": {
       "extends": "menu_back",
-      "blur": 6
+      "backdrop_blur": 6
     },
     "title": {
       "font": "semibold",
@@ -409,7 +409,7 @@
       "gap": 9,
       "fill": "glass",
       "fill2": "backing",
-      "blur": 6,
+      "backdrop_blur": 6,
       "program": "Ui_Frosted_Glass",
       "program_values": [
         0.15,

@@ -3,6 +3,7 @@ package author
 import "core:fmt"
 import "core:io"
 import "core:mem/virtual"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -731,8 +732,26 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
             append(&scenes,Named{strings.clone(path,kept),strings.clone(recipe.path,kept),strings.clone(recipe.path,kept)})
         }
     }
+    settings:=make([dynamic]project.Setting,kept)
+    for storage in run.p.info.storages {
+        if storage.setting==.None {continue}
+        bytes,error:=mem.alloc_bytes(storage.info.size,storage.info.align,kept)
+        if error!=nil {run_fail(run,"","no memory for settings");return}
+        append(&settings,project.Setting{name=storage.name,info=storage.info,value=raw_data(bytes),
+            default=storage.default,named=run.p.info.schema.schema.named})
+    }
+    project.settings_default(settings[:])
+    file:=project.settings_file(.Project,run.p.root,"",kept)
+    data,read:=serial.file_read(file,kept)
+    if read!=.Not_Found && read!=.None {run_fail(run,file,"cannot read settings");return}
+    if read==.None {
+        if error:=project.settings_parse(string(data),settings[:],true);error.code!=.None {
+            run_fail(run,file,fmt.tprintf("line %d column %d: %s",error.line,error.column,error.detail))
+            return
+        }
+    }
     keys:=project.path(project.folder_path(run.p.root,.Generated,context.temp_allocator),"build",SCENE_KEYS_FILE,allocator=context.temp_allocator)
-    types:=scene_types_key(run.p) if whole else 0
+    types:=scene_types_key(run.p,data) if whole else 0
     previous:=scene_keys_read(keys,types,kept)
     checked:=make([dynamic]Scene_Checked,kept)
     closure:=make([dynamic]u32,context.temp_allocator)
@@ -760,7 +779,7 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
             if flat:=far.far_flat_blends(&run.p.registry,found.id);flat>0 {
                 fmt.sbprintfln(&said,"%s: advice: %d blended surfaces lie flat on opaque ones: give their materials alpha_mode Decal, which changes the surface under them before it is lit, in one pass, shadowed as it is",scene.shown,flat)
             }
-            sections_advise(run.p.assets,scene.path,&said,scene.shown)
+            problems+=scene_advise(run.p,scene.path,&said,scene.shown,settings[:],found.id)
             left:=make([dynamic]far.Far_Left_Out,context.temp_allocator)
             far.far_decals_left_out(&run.p.registry,found.id,&left,context.temp_allocator)
             for each in left {
@@ -780,7 +799,7 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
 
 // Raise it when the check says something else of the same scenes and types: every key moves.
 @(private="file")
-SCENE_KEYS_VERSION :: 6
+SCENE_KEYS_VERSION :: 7
 // In the build folder of the project: what the last check of all its scenes said of each.
 SCENE_KEYS_FILE :: "scenes.keys"
 
@@ -806,12 +825,13 @@ scene_key :: proc(p:^Project,path,file:string,types:u64,closure:^[dynamic]u32) -
 
 // The types of the game a scene is checked against; 0: unknown.
 @(private)
-scene_types_key :: proc(p:^Project) -> u64 {
+scene_types_key :: proc(p:^Project,settings:[]u8=nil) -> u64 {
     if p.info==nil || p.info.schema==nil {return 0}
     w:serial.Writer
     serial.writer_init(&w,allocator=context.temp_allocator)
     serial.schema_write(&w,&p.info.schema.schema)
     key:=base.hash_combine(SCENE_KEYS_VERSION,base.hash64(serial.writer_bytes(&w)))
+    if settings!=nil {key=base.hash_combine(key,base.hash64(settings))}
     for t in p.info.tables {key=base.hash_combine(base.hash_combine(key,base.name_hash(t.name)),base.name_hash(t.was))}
     return key|1
 }

@@ -24,7 +24,9 @@ Stage_Output main(float4 pixel_position : SV_Position) {
     for (uint i = 0u; i < water.count; i++) {
         Water_Body b = bodies[i];
         bool plane = b.surface.y == MEDIA_PLANE;
-        float top = plane ? water_surface_at(b, lens.xz) : b.surface.x;
+        float3 normal;
+        float least;
+        float top = plane ? water_surface_at(b, lens.xz, normal, least, int(i) == water.band_body) : b.surface.x;
         float3 on_lens = float3(lens.x, top, lens.z);
         bool over_column = plane || boxed_holds(b.surface.y, b.to_box, on_lens);
         // A fixed centimetre can cover most of the image at a short near

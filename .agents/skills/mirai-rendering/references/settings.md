@@ -11,11 +11,10 @@
   tracer, antialiasing, and frame generation with cause. Switching tracer builds missing
   pipelines/structures ([BVH](gi.md#bvh-and-acceleration-structures)); Metal is hardware-only.
 - **Minimal rebuild on change:** Only affected resources recreate so slider drags keep histories/
-  probes — main targets on `resolution`, glass targets on `glass_layers` (only these wait for
-  device); probe volume on shape/`sun_shadows` (gather-only on `light_budget`/`sun_radius`); TAA on
-  `sun_shadows`; texture levels on `texture_max_size`/`texture_pool_megabytes`; the
-  shadow atlas when `sun_distance` (`Graphics_Settings.shadows`) changes its shape.
-  `page_pool_bytes` recreates nothing.
+  probes — main targets on `resolution` (only these wait for device); probe volume on
+  shape/`sun_shadows` (gather-only on `light_budget`/`sun_radius`); TAA on `sun_shadows`; texture
+  levels on `texture_max_size`/`texture_pool_megabytes`; the shadow atlas when `sun_distance`
+  (`Graphics_Settings.shadows`) changes its shape. `page_pool_bytes` recreates nothing.
 - **Light probes (`Graphics_Settings.light_probes`):** Low 128x64, Medium 256x96, High 256x128
   (grid 24), Ultra 512x256 (grid 32 + `detail_rays` for contact occlusion and traced sun
   transmission). `texture_memory`/`geometry_memory` at 0 are automatic (untouched by presets):
@@ -38,9 +37,9 @@
   no independent scale. The editor reports explicit resolution alongside the matched preset.
 - Texture side limits are 1024, 2048, 4096 and 4096 pixels from Low through Ultra.
 - **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
-  coarse cinematic diffusion. Low keeps shadow maps and the smallest probe budget, with one light
-  sample and no contact occlusion, contact shadows or cinematic diffusion. No preset changes
-  antialiasing, resolution, dynamic resolution, frame limit or VSync.
+  coarse cinematic diffusion. Only High and Ultra enable contact shadows. Low keeps shadow maps
+  and the smallest probe budget, with one light sample and no contact occlusion or cinematic
+  diffusion. No preset changes antialiasing, resolution, dynamic resolution, frame limit or VSync.
 - **Default preset by GPU class:** `graphics_settings_for_device` picks the preset of
   `graphics_gpu_index` against `GRAPHICS_GPU_INDEX_PRESETS` (Medium 25, High 60, Ultra 200):
   Apple M-series by generation and tier from the device name (M1 15, +5 per generation, Pro x1.8,

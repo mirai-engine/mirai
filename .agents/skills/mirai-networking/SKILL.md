@@ -118,7 +118,8 @@ neither the data world nor physics. A replicated object is an opaque game id plu
 - **Repeatable rollback and `Time.resimulating`.** Corrections restore a slot of
   `core.Prediction_History` and replay via `host.app_tick_replay` with `Time.resimulating` set.
   External state (`Net_Session`, `Journal`) survives rollback and replays deterministically.
-  Sinks respect `Time.resimulating` and `Net_Outbox` skips re-sending.
+  Sinks respect `Time.resimulating` and `Net_Outbox` skips re-sending,
+  except what an end that is alone or the server sends itself (`Net_Pending`, of the World).
 - **Monotonic clocks and smooth timelines:** once synchronized, client simulation and display
   ticks never move backward (bounded dilation, forward-only jumps). Corrections and
   predicted/interpolated switches fade through `Smoothing` without visual pops.

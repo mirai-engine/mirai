@@ -64,6 +64,7 @@ Net_Test_Tables :: struct {
     bindings:inp.Input_Map,
     remote:Remote_Inputs,
     messages:core.Net_Messages,
+    pending:Net_Pending,
     made:Net_Spawns,
     outbox:Net_Outbox,
     request:Session_Request,

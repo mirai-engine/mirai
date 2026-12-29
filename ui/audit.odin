@@ -150,7 +150,7 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
             peer:=&rows[j]
             other:=&tree.nodes[j]
             if j+int(other.subtree)>=i || peer.widget.layer!=w.layer ||
-               !audit_same_plane(tree,j,i) {continue}
+               !audit_same_plane(tree,inst,j,i) {continue}
             if hit,intersects:=audit_overlap(w.area,peer.widget.area);!overlap && intersects {
                 // Two narrow decorative strokes can cross without obscuring a panel.
                 if node.kind==.Box && other.kind==.Box && hit.w<=2 && hit.h<=2 {continue}
@@ -173,14 +173,21 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
 }
 
 // Whether two non-ancestor/descendant nodes share the same stacking plane at their
-// diverging sibling ancestors (z_order is sibling-relative).
+// diverging sibling ancestors (z_order is sibling-relative). A Stack layers its children on
+// purpose. Siblings whose bind_visible audit_sweep took to open them may never show together:
+// only their values, in ui.audit, say so.
 @(private)
-audit_same_plane :: proc "contextless" (tree:^Widget_Tree,a,b:int) -> bool {
+audit_same_plane :: proc(tree:^Widget_Tree,inst:^Tree_Instance,a,b:int) -> bool {
+    opened :: proc(tree:^Widget_Tree,inst:^Tree_Instance,i:int) -> bool {
+        return tree.nodes[i].binds[.Visible].length>0 && !inst.bounds[i].visible.bound
+    }
     ca,cb:=a,b
     for ca>=0 && cb>=0 {
         pa,pb:=int(tree.nodes[ca].parent),int(tree.nodes[cb].parent)
         if pa==pb {
             na,nb:=&tree.nodes[ca],&tree.nodes[cb]
+            if pa>=0 && tree.nodes[pa].layout.direction==.Stack ||
+               opened(tree,inst,ca) && opened(tree,inst,cb) {return false}
             return na.float.layer==nb.float.layer && na.layout.z_order==nb.layout.z_order
         }
         if pa>pb {ca=pa} else {cb=pb}

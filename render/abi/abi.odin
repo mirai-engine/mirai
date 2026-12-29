@@ -98,7 +98,7 @@ SKY_BAKE_WIDTH :: 2048
 // The constants of a frame (Gpu_Frame).
 VIEW_CAPACITY        :: 4
 NESTED_VIEW_CAPACITY :: 4
-WATER_SURFACES_MAX   :: 16 // surfaces of water a view draws once a pixel (render/water.odin)
+LAYER_SOLIDS_MAX     :: 16 // solids of glass the passes of a view tell apart by the depth of a pixel, the last none (render/water.odin)
 VOLUME_CASCADES_MAX  :: 6
 OCCLUDER_CHANGES_MAX :: 16
 LIGHT_MOVES_MAX      :: 16
@@ -220,6 +220,8 @@ GPU_LIGHT_RECT             :: -3.0
 // No sphere or capsule of light is narrower than this radius, metres: a light
 // of radius 0 is one of this, in its light, its highlight and its shadow.
 LIGHT_RADIUS_MIN           :: f32(0.01)
+// A blend that only reflects light is left out under this many times Settings.instance_min_pixels across.
+BLEND_SMALL                :: f32(2)
 // The bit of the image word of a light (Gpu_Light.size.w) whose other bits
 // are the entry of the texture table it projects; without it, those of a
 // rectangle are the material row whose emission it shows.
@@ -437,12 +439,13 @@ CULL_PHASE_BATCHES      :: 2
 
 // How cull.comp treated the instance it probes (Gpu_Cull_Stats.probe): phase 0
 // tested it, the view draws its box (not hidden, in its layers, in front of its
-// clip plane, in its frustum), its box is in the frustum, and a phase found it
-// not hidden by the depth pyramid.
+// clip plane, in its frustum), its box is in the frustum, a phase found it not
+// hidden by the depth pyramid, and its box is too few pixels across to draw.
 CULL_PROBE_TESTED  :: 1
 CULL_PROBE_DRAWS   :: 2
 CULL_PROBE_FRUSTUM :: 4
 CULL_PROBE_VISIBLE :: 8
+CULL_PROBE_SMALL   :: 16
 
 // What the raster of the visibility target draws of the visible clusters
 // (raster_lists.slang): a vertex is RASTER_VERTEX_WORDS, where it is in the
@@ -634,8 +637,8 @@ Shader_Catalog :: struct {
 // compiles for a program only when it is built for one of their uses: by the
 // assets of the project that draw it so, or by `//! use <uses>` in its source.
 // Opaque: the rows of opaque and masked materials; Blend: those of additive
-// ones; Glass: those the layers of glass draw, transmissive ones, opaque or
-// blended, and blended ones (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
+// ones and of lit blends; Glass: those of transmissive ones, opaque or
+// blended (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
 // Mesh: the mesh instances a plugin draws directly (the meshes of an effect;
 // the micro layers of a pcg graph are batches of the scene, whose rows draw as
 // Opaque); Preview: the previews and thumbnails of the editor; Impostor: the
@@ -697,7 +700,7 @@ render_features_parse :: proc(text:string) -> (features:Render_Features) {
 // which the layers of glass draw too.
 material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Features {
     if m.alpha_mode==.Decal {return {.Decals}}
-    if m.transmission>0 && m.alpha_mode==.Opaque || m.alpha_mode==.Blend {return {.Glass}}
+    if m.transmission>0 && (m.alpha_mode==.Opaque || m.alpha_mode==.Blend) {return {.Glass}}
     return {}
 }
 

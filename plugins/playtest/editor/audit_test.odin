@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:cook/author"
 import img "mirai:cook/image"
 import "mirai:core"
 import "mirai:editor"
@@ -35,7 +36,7 @@ the_audit_tells_a_trap_from_what_a_game_means :: proc(t:^testing.T) {
     Material_Case :: struct {material:asset.Material_Info,black:bool,what:string}
     for c in ([]Material_Case{{black,true,"black dielectric"},{textured,false,"textured"},{metal,false,"metal"},{glowing,false,"emissive"},{unlit,false,"unlit"},{glass,false,"glass"},{grey,false,"grey"}}) {
         m:=c.material
-        testing.expectf(t,audit_black(&m)==c.black,"%s: black %v",c.what,!c.black)
+        testing.expectf(t,(author.material_advice(&m,false)[0]!="")==c.black,"%s: black %v",c.what,!c.black)
     }
     Blend_Case :: struct {meshes,blended:int,ratio:f32,heavy:bool}
     for c in ([]Blend_Case{{19,19,0.25,false},{20,5,0.25,true},{20,4,0.25,false},{100,0,0,false},{40,40,1,true}}) {
@@ -483,4 +484,20 @@ camera_player_distance_reports_distance_when_present_and_omits_when_absent :: pr
     testing.expect(t,present_ok && strings.contains(string(present_bytes),`"camera_player_distance": 4.5`),string(present_bytes))
     absent_bytes,absent_ok:=serial.text_encode(Audit_Summary{},.Line,context.temp_allocator,sparse=true)
     testing.expect(t,absent_ok && !strings.contains(string(absent_bytes),"camera_player_distance"),string(absent_bytes))
+}
+
+@(test)
+daylight_and_render_pressure_warnings :: proc(t:^testing.T) {
+    m:=asset.MATERIAL_DEFAULTS
+    m.emission={1,2,3}
+    m.maps.base_color.texture={1,1}
+    notes:=author.material_advice(&m,true)
+    testing.expect(t,notes[1]!="" && notes[2]!="")
+    m.maps.emission.texture={2,2}
+    testing.expect(t,author.material_advice(&m,false)=={})
+    a:=Audit{allocator=context.temp_allocator,flags=make([dynamic]Audit_Flag,context.temp_allocator)}
+    audit_pressure(&a,100,16)
+    testing.expect_value(t,len(a.flags),0)
+    audit_pressure(&a,101,17)
+    testing.expect_value(t,a.totals[.Warn],2)
 }

@@ -14,12 +14,14 @@ audit_reports_visible_content_in_the_completed_layout :: proc(t:^testing.T) {
         code:string,
         width,height:f32,
         overlay:u8,
-        stack,clip,dim,duplicate,warning,texture,layered:bool,
+        stack,pulled,clip,dim,duplicate,warning,texture,layered:bool,
     }
     for c in ([]Case{
         {width=80,height=32},
-        {code="overlap",width=80,height=32,stack=true},
+        {width=80,height=32,stack=true},
         {width=80,height=32,stack=true,layered=true},
+        {code="overlap",width=80,height=32,pulled=true},
+        {width=80,height=32,pulled=true,layered=true},
         {code="clipped",width=220,height=32,clip=true},
         {code="parent_overflow",width=220,height=32},
         {code="viewport_overflow",width=420,height=32},
@@ -39,7 +41,7 @@ audit_reports_visible_content_in_the_completed_layout :: proc(t:^testing.T) {
         light,_:=tree_style(&tree,{text={size=14,color={255,255,255,255}}})
         dark,_:=tree_style(&tree,{text={size=14,color={40,40,40,255}}})
         root:=tree_node(&tree,-1,{kind=.Box,style=surface,clip=c.clip,
-            layout={width=fixed(200),height=fixed(90),direction=.Stack if c.stack else .Column}})
+            layout={width=fixed(200),height=fixed(90),direction=.Stack if c.stack else .Column,gap=-20 if c.pulled else 0}})
         if c.texture {tree.image_count=1;tree.nodes[root].image=1}
         tree_node(&tree,root,{kind=.Button,text="Start",style=light,layout={width=fixed(80),height=fixed(32)}})
         label:=dark if c.dim else light
@@ -100,6 +102,53 @@ audit_selects_nested_bound_pages_at_each_size :: proc(t:^testing.T) {
     }
     _,invalid:=audit_sweep(&ctx,&s.tree,&s.instance,{{0,720}})
     testing.expect(t,!invalid)
+}
+
+// The sweep opens roots whatever their bind_visible says: two it opened may never show together. With
+// the values of a Play, those that do are compared.
+@(test)
+audit_compares_the_roots_it_opened_only_as_their_values_show_them :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,context_init(&ctx,TEST_SMALL)) {return}
+    defer context_destroy(&ctx)
+    for c in ([]struct {visible:[2]string,swept,live:int}{
+        {{"Test.page == 0","Test.page == 1"},0,0},
+        {{"Test.page == 0","Test.used == 0"},0,1},
+        {{"Test.page == 0",""},1,1},
+        {{"",""},1,1},
+    }) {
+        s:Test_Kinds
+        serial.schema_init(&s.schema)
+        defer serial.schema_destroy(&s.schema)
+        s.type,_=serial.schema_add(&s.schema,Test_Bag)
+        if !testing.expect(t,tree_init(&s.tree)) {return}
+        defer tree_destroy(&s.tree)
+        fill,_:=tree_style(&s.tree,{fill={20,20,20,255}})
+        for visible in c.visible {
+            tree_node(&s.tree,-1,{kind=.Box,style=fill,bind_visible=visible,
+                layout={width=fixed(100),height=fixed(48)},float={to=.Surface}})
+        }
+        host:=test_host(&s.host,&s.schema,s.type,&s.values)
+        for live in ([2]bool{true,false}) {
+            if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,host)) {return}
+            defer tree_instance_destroy(&s.instance)
+            issues:[]Audit_Issue
+            ok:bool
+            if live {
+                tree_values_refresh(&s.instance,host,0)
+                frame_begin(&ctx,{size={400,300},pointer_absent=true,dt=1})
+                tree_build(&ctx,&s.tree,&s.instance,{track=true,passive=true,changed=true})
+                frame_end(&ctx)
+                frame:Audit_Frame
+                frame,ok=audit_frame(&ctx,&s.tree,&s.instance,{0,0,400,300})
+                issues=frame.issues
+            } else {
+                frames:[]Audit_Frame
+                if frames,ok=audit_sweep(&ctx,&s.tree,&s.instance,{{400,300}});ok {issues=frames[0].issues}
+            }
+            testing.expectf(t,ok && len(issues)==(c.live if live else c.swept),"%v, live %v: %v",c.visible,live,issues)
+        }
+    }
 }
 
 @(test)

@@ -484,6 +484,37 @@ the_grid_of_the_lights_fits_its_rows_however_far_they_reach :: proc(t: ^testing.
 	}
 }
 
+// A dim light whose range goes far past what it lights takes the cells and the
+// reach in the tree of what it lights alone. One that shows an image, or that
+// lights to its range, keeps the range.
+@(test)
+a_light_reaches_no_farther_than_it_gives_light :: proc(t: ^testing.T) {
+	SCALE :: f32(0.25)
+	cut := light_reach_cut(SCALE)
+	lamp :: proc(candela, range: f32, image: u32 = 0) -> Gpu_Light {
+		return {position_range = {0, 0, 0, range}, color_intensity = {1, 0.5, 0.2, candela / math.PI * SCALE}, direction_cone = {0, 0, 0, GPU_LIGHT_POINT}, size = {0.05, 0, 0, transmute(f32)image}}
+	}
+	dim := lamp(1, 5000)
+	reach := light_reach(dim, cut)
+	testing.expectf(t, abs(1 / ((reach - 0.05) * (reach - 0.05)) - LIGHT_REACH_LUX) < 1e-2 * LIGHT_REACH_LUX, "one candela reaches %v m", reach)
+	testing.expect_value(t, light_reach(lamp(1, 20), cut), 20)
+	testing.expect_value(t, light_reach(lamp(1, 5000, 3), cut), 5000)
+	testing.expect_value(t, light_reach(dim, 0), 5000)
+	lights := [2]Gpu_Light{dim, lamp(1000, 20)}
+	nodes: [dynamic]Gpu_Light_Node
+	keys: [dynamic]Light_Key
+	leaves: [dynamic]u32
+	defer {delete(nodes);delete(keys);delete(leaves)}
+	light_tree_build(&nodes, &keys, &leaves, lights[:], cut = cut)
+	leaf := nodes[leaves[0]]
+	testing.expect(t, leaf.power_reach.w == reach && leaf.range_high == 5000, "its falloff keeps its range")
+	lights[0].color_intensity.w *= 4
+	light_tree_refit(nodes[:], lights[:], leaves[0], nil, cut)
+	testing.expect_value(t, nodes[leaves[0]].power_reach.w, light_reach(lights[0], cut))
+	whole, tight := light_grid_place(lights[:]), light_grid_place(lights[:], cut = cut)
+	testing.expectf(t, tight.cell < 0.1 * whole.cell && tight.origin.x <= -light_reach(lights[0], cut), "cells of %v m, of %v by the ranges", tight.cell, whole.cell)
+}
+
 // A floor through the origin must choose the same sampling table on both
 // sides of the depth reconstruction error. Keep both ends of the range.
 @(test)

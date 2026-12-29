@@ -211,3 +211,13 @@ a_game_build_certifies_only_its_own_executable_and_cook :: proc(t:^testing.T) {
         }
     }
 }
+
+@(test)
+link_only_finishes_without_writing_the_shipping_folder :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"link-only")
+    if root=="" {return}
+    folder:=project.path(root,"ship",allocator=context.temp_allocator)
+    job:=Job{target=.Game,no_cook=true,published=project.path(folder,"game",allocator=context.temp_allocator)}
+    job_target_done(&job,.Built)
+    testing.expect(t,job.result.status==.Built && !os.exists(folder) && job.cook.keys=="")
+}

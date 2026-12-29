@@ -83,8 +83,25 @@ to the frame buffer, so callers can reuse a formatting buffer between spans.
 ### Screen composition
 
 `Box.layer` (`Layer_Style`) isolates a subtree in a transparent surface with group opacity, rounded
-clip and optional `backdrop_blur`. It needs the screen or an `offscreen` panel without rotation, and
-is dropped on scene world panels. Floats escape the composition of their parent.
+clip. It needs the screen or an `offscreen` panel without rotation, and is dropped on scene world
+panels. Floats escape the composition of their parent. The renderer makes one target per level of
+nesting, the first time a frame reaches it.
+
+### Backdrop blur
+
+`backdrop_blur` of `Box`, `Node_Style` and the `.ui` styles (`draw_backdrop` for a canvas) blurs
+what is behind a box, under its shadow, fill, gradient, program and border. The value is the sigma
+in layout units, as in CSS, up to `BACKDROP_BLUR_MAX`.
+
+- **What it reads.** All that its surface holds so far: on the screen the finished scene and the UI
+  drawn before it; in an `offscreen` panel only that panel. A panel in the scene has nothing to
+  read and keeps its fill alone. Inside a composition layer it reads that layer, but the box that
+  owns the layer reads what is behind it, faded by `opacity`.
+- **Shape.** Corners, chamfers, scissors, clips, `rotate`, `skew` and tint apply as to a fill.
+- **Cost.** Nothing while no box asks for it: no target, pass or pipeline switch. Each box costs
+  three passes over its own area at a quarter of the resolution or less, and splits the UI pass, so
+  put it on the panel and never on each cell of a list. `Stats.ui_backdrops` of the renderer counts
+  them. The two targets add 1/8 of the memory of the window's image and stay until it resizes.
 
 ## Font
 
@@ -257,8 +274,13 @@ original game declaration: never infer ordinals from reordered members.
   binds RGBA bytes or linear floats.
 - `Image.vector` takes SVG path commands in either case, a `view` as [w,h] or [x,y,w,h], a stroke
   width and a fill flag. It is flattened once at load.
-- Grid takes `tracks`, `row_tracks`, `span`, `row_span` and `auto_fit_min`; a track can be
-  `{"minmax":[80,"grow"]}`. Auto-fit keeps at least one column.
+- Grid takes `tracks`, `row_tracks` and `auto_fit_min`; a track can be `{"minmax":[80,"grow"]}`.
+  Auto-fit keeps at least one column.
+- **Cells.** A child of a Grid takes `col_span` by `row_span` cells, at `col` and `row` (from 0;
+  `grid_at` in Odin) or where the flow has room. The flow goes around the placed ones, which may
+  overlap. Columns clamp to the grid keeping the span; rows follow `row_tracks`, then fit.
+  `bind_col`, `bind_row`, `bind_col_span` and `bind_row_span` take numbers or expressions; a
+  negative column or row flows. A `List` whose element says its cell builds every element.
 - The assets-only `ui_controls` plugin mounts `tabs`, `collapsible`, `table` and `tree_view`. The
   game orders rows and supplies visible tree rows with depth and open state. See
   [controls](../../../../docs/game/ui/controls.md#reusable-widgets).

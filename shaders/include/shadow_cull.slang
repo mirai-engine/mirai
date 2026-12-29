@@ -20,8 +20,13 @@ struct Params_Block {
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // A caster narrower than this many texels of a map, where it comes nearest
 // its light, is not drawn into it: the filter of the map leaves nothing of
-// what it would hide.
-#define SHADOW_CASTER_TEXELS 1.0
+// what it would hide. One of the finest levels, and from 1.5 to 2 in the
+// coarse ones, by the pixels an instance of the view shows from (frame.cut.y).
+float shadow_caster_texels(Shadow_Map m) {
+    float finest = shadow_map_texel(sun_level(0u));
+    float coarse = frame.cut.y > 0.0 ? clamp(frame.cut.y, 1.5, 2.0) : 1.0;
+    return lerp(1.0, coarse, smoothstep(2.0 * finest, 8.0 * finest, shadow_map_texel(m)));
+}
 
 // The level and the distance fade of the caster travel together from the
 // instance cull through the cluster list to the tested raster.
@@ -119,7 +124,7 @@ bool shadow_map_draws(uint level, Shadow_Map m, float3 low, float3 high, bool ti
     float texel = shadow_map_texel(m);
     // Motion over half a texel already passed the size test. Tighten only
     // the overlap tests, never drop a small caster as its wind fades.
-    if (!tightened && 2.0 * max(e.x, e.y) < SHADOW_CASTER_TEXELS * texel) return false;
+    if (!tightened && 2.0 * max(e.x, e.y) < shadow_caster_texels(m) * texel) return false;
     if (shadow_inside_inner(m, c.xy, e)) return false;
     if (!shadow_received(level, m, c.xy - e, c.xy + e)) return false;
     return !shadow_unseen_by_view(center, half_size, shadow_filter_reach(m));

@@ -308,6 +308,17 @@ play_audit_uses_the_report_verdict_and_uncapped_counts :: proc(t:^testing.T) {
     testing.expect(t,!passed && strings.has_prefix(summary,"FAIL demo: 1 error, 2 warnings;"),summary)
 }
 
+// An explicit resolution, which a preset leaves as it is, does not make it another one.
+@(test)
+a_reported_preset_is_that_of_its_name_whatever_the_resolution :: proc(t:^testing.T) {
+    for c in ([]struct{label,preset:string,same:bool}{
+        {"Medium","Medium",true},{"Medium (Native)","Medium",true},{"Medium (1080p)","Medium",true},{"Ultra (720p)","ultra",true},
+        {"High (Native)","Medium",false},{"Custom","Medium",false},{"Custom (Native)","Medium",false},{"","Medium",false},
+    }) {
+        testing.expectf(t,graphics_preset_is(c.label,c.preset)==c.same,"%q asked for as %s",c.label,c.preset)
+    }
+}
+
 @(test)
 capture_and_audit_request_the_same_graphics_presets :: proc(t:^testing.T) {
     for preset in ([]string{"Low","Medium","High","Ultra"}) {

@@ -16,6 +16,7 @@ render_inspect_says_why_an_entity_is_not_drawn_before_any_frame :: proc(t:^testi
     defer spatial_close(f)
     core.add(&f.w.disabled,f.crate,core.Disabled{})
     core.add(&f.w.hidden,f.boulder,{})
+    core.add(&f.w.live,f.boulder,{count=1,names={0=base.name_hash("emission")},values={0={2,1,3,0}}})
     test_world_settle(&f.w)
     method:=api.Method{params_id=Api_Render_Inspect_Params,result_id=Api_Render_Inspect_Result}
     params:Api_Render_Inspect_Params
@@ -37,6 +38,10 @@ render_inspect_says_why_an_entity_is_not_drawn_before_any_frame :: proc(t:^testi
         testing.expectf(t,near3(result.aabb_min,c.low) && near3(result.aabb_max,c.high),"%s: box %v %v",c.name,result.aabb_min,result.aabb_max)
         testing.expectf(t,result.name==c.name && result.id!=0,"%s: %s",c.name,result.name)
         testing.expectf(t,len(result.materials)==(c.mesh?1:0),"%s: %d materials",c.name,len(result.materials))
+        if c.name=="Boulder" && len(result.materials)==1 {
+            live:=result.materials[0].live
+            testing.expect(t,len(live)==1 && live[0].name=="emission" && live[0].value=={2,1,3,0})
+        }
     }
     core.remove(&f.w.meshes,f.lid)
     core.add(&f.w.generated,f.lid,{renderer={shape=.Cube},origin={2,-1,3}})

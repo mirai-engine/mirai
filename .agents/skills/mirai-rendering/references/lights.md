@@ -59,6 +59,10 @@
   ceiling leaks).
 - **Shadowless tree (`light_tree_shadowless`):** Appended after shadowed tree (empty shadowed root
   = `LIGHT_NODE_NONE`); evaluated without rays via tile [lists](#lists-of-a-cell) or directly.
+- **Reach (`light_reach`):** Nodes and grid cells take a light as far as it gives
+  `LIGHT_REACH_LUX` (2.5e-4 lx), at most its range, so a dim light of huge range costs what it
+  lights. The falloff keeps the range. Lights with an image keep their range. Views drop pools of
+  light under `instance_min_pixels` across (`light_pool_shown`); probes and media do not.
 - **Updates:** Same count/classes refit incrementally (`scene_light_update`, `light_tree_refit`,
   full rebuild past `LIGHT_REFITS_MAX` or `LIGHT_TREE_REFIT_SLACK`); structural changes bump
   `light_revision`.
@@ -91,8 +95,8 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
   overlays, probe hits and fog read one list texture across views. Each lamp contributes its own
   share for bounces or scattering. `grid_lights_lighting` adds GPU lights from their own hash
   grid.
-- **Forward blends (`translucent.frag`):** Lit blends go through the glass layers; what lies
-  past them (`Glass_Overflow`, constant `lit`) takes up to `min(light_budget, TRANSLUCENT_LIGHTS)`
+- **Forward blends (`translucent.frag`):** Lit blends and the glass past the glass layer
+  (`Translucent_Lit`, constant `lit`) take up to `min(light_budget, TRANSLUCENT_LIGHTS)`
   brightest lights of the same grid unshadowed and the sun from 1 map texel, tracing no ray
   (`MIRAI_NO_SHADOW_RAYS`, no hardware variant).
 
@@ -158,15 +162,14 @@ frame from camera + sun + this frame's depth (zero temporal state):
   the eye. A level nobody reads draws nothing. When the boxes cover all squares of all active
   levels, skip the depth and air dispatches. They can only add squares.
 - **Independent cull & raster (`shadow_maps.comp`, `shadow_clusters.comp`):** Culls by level
-  volume, caster size > `SHADOW_CASTER_TEXELS`, view-frustum shadow projection
-  (`shadow_unseen_by_view`), inner finer-level coverage (`sun_level_inner`) and the receiver
-  mask (`shadow_received`) — never by the camera depth pyramid as an occluder (off-camera casters
-  still cast shadows). `raster_vertices` also drops a placed triangle if all its candidate
-  texels lie inside the finer levels with filter room to spare (`shadow_inside_inner`).
-  Overflow drops casters for 1 frame
-  and grows lists. Closed meshes (`MESH_FLAG_CLOSED`) without a mask draw only faces toward the
-  sun (the first face a light line meets, so the depth is unchanged); open or tested ones draw
-  both.
+  volume, caster size > `shadow_caster_texels` (1 texel, 1.5-2 in coarse levels), view-frustum
+  shadow projection (`shadow_unseen_by_view`), inner finer-level coverage (`sun_level_inner`) and
+  the receiver mask (`shadow_received`) — never by the camera depth pyramid as an occluder
+  (off-camera casters still cast shadows). `raster_vertices` also drops a placed triangle if all its
+  candidate texels lie inside the finer levels with filter room to spare (`shadow_inside_inner`).
+  Overflow drops casters for 1 frame and grows lists. Closed meshes (`MESH_FLAG_CLOSED`) without a
+  mask draw only faces toward the sun (the first face a light line meets, so the depth is
+  unchanged); open or tested ones draw both.
 - **Reading (`sun_level_seen`).** Use 4 to 12 spiral taps rotated by screen pattern over a world
   disc (`sun_radius * SHADOW_SUN_SOFT`, clamped `SHADOW_SOFT_MIN..MAX` texels, normal + slope
   offset, no blocker search). Read `Shadow_Stats` through `engine.status` with `detail:true`

@@ -623,9 +623,17 @@ Import_Library_Held :: struct {
 // The formats of models and the importers of whole sources the plugins of
 // the project at root add, prepared with the store s, and the types of its
 // game, from the library of its editor (sources.Library): what mirai import
-// imports its sources with.
+// imports its sources with. From that of its engine plugins alone while the
+// tool leaves it (project.import_project).
 import_library :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> (imports:sources.Library_Imports) {
-    path:=project.project_library(root,"editor",context.temp_allocator)
+    alone:=project.import_project(root,context.temp_allocator)
+    from:=alone if os.is_file(project.path(alone,project.PROJECT_FILE,allocator=context.temp_allocator)) else root
+    return import_library_of(from,root,s,allocator)
+}
+
+@(private="file")
+import_library_of :: proc(from,root:string,s:^store.Store,allocator:mem.Allocator) -> (imports:sources.Library_Imports) {
+    path:=project.project_library(from,"editor",context.temp_allocator)
     if !os.is_file(path) {
         imports.problem="the project has no built editor library, where the importers of its plugins and the types of its game are: mirai build editor builds it"
         return
@@ -691,7 +699,7 @@ import_library_built :: proc(root:string,s:^store.Store,allocator:mem.Allocator)
         if text=="" {text=fmt.tprintf("%v",result.failure)}
         return {problem=fmt.aprintf("the library of its editor, where the importers of its plugins are, could not be built (%s): fix that and run mirai build editor %s",text,root,allocator=allocator)}
     }
-    return import_library(root,s,allocator)
+    return import_library_of(root,root,s,allocator)
 }
 
 // The importer of a plugin that claims source whole.

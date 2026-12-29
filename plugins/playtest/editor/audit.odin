@@ -6,6 +6,7 @@ import "core:math/linalg"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import "mirai:cook/author"
 import img "mirai:cook/image"
 import "mirai:core"
 import "mirai:editor"
@@ -33,8 +34,6 @@ import "mirai:std/serial"
 
 AUDIT_FLAGS :: 64
 @(private) AUDIT_BLEND_MESHES :: 20      // mesh entities from which the share of blended ones counts
-@(private) AUDIT_BLACK :: f32(0.02)       // the brightest channel of a base color that draws black
-@(private) AUDIT_DIELECTRIC :: f32(0.05)  // metallic under which a material is not a metal
 @(private) AUDIT_COSTS :: 3               // costliest parts a frame over budget names
 @(private) AUDIT_STATUS_ANSWER :: 256*1024
 // A frame is crushed when this share of it is under img.BLACK_LUMA (0.02
@@ -199,7 +198,18 @@ audit_world :: proc(a:^Audit,blend_ratio:f32) {
     a.summary.entities=len(editor.api_entities_ordered(a.w))
     audit_problems(a)
     audit_non_finite(a)
-    audit_materials(a,blend_ratio)
+    sunlit:=false
+    if suns:=core.world_table_of(a.w,erender.Sun);suns!=nil {
+        for sun,row in suns.values[:core.count(suns)] {
+            if core.row_off(suns,row) || sun.illuminance<=0 {continue}
+            sunlit ||= sun.illuminance>=10000
+            if !sun.shadows && sun.indirect==0 {
+                audit_add(a,{severity=.Warn,area=.Render,code="render.sun_flat",entity=audit_entity(a,suns.entities[row]),
+                    message="Sun has neither shadows nor indirect light",fix="Enable shadows or increase indirect"})
+            }
+        }
+    }
+    audit_materials(a,blend_ratio,sunlit)
     audit_placeholders(a)
     audit_interactions(a)
     audit_shadow_lights(a)
@@ -273,14 +283,6 @@ audit_non_finite :: proc(a:^Audit) {
         fix="play.history with trace finds the tick and the function that wrote it: guard divisions by a zero length and normalizations of a zero vector"})
 }
 
-// Whether a material draws black under any light: a base color near zero
-// that no texture, emission or program changes, and no metal to reflect.
-@(private)
-audit_black :: proc "contextless" (m:^asset.Material_Info) -> bool {
-    if m.unlit || m.transmission>0 || m.maps.base_color.texture!={} || max(m.emission.r,m.emission.g,m.emission.b)>0 || m.program[0]!=0 {return false}
-    return max(m.base_color.r,m.base_color.g,m.base_color.b)<AUDIT_BLACK && m.metallic<AUDIT_DIELECTRIC
-}
-
 // Whether so many of the mesh entities draw blended that the scene is: it
 // sorts per object, casts no proper shadow and costs the most.
 @(private)
@@ -308,7 +310,8 @@ audit_mesh :: proc(assets:^host.Assets,id:base.Asset_Id) -> ^host.Assets_Mesh {
 }
 
 @(private)
-audit_materials :: proc(a:^Audit,blend_ratio:f32) {
+audit_materials :: proc(a:^Audit,blend_ratio:f32,sunlit:=false) {
+    seen:=make(map[base.Asset_Id]bool,context.temp_allocator)
     renderers:=core.world_table_of(a.w,erender.Mesh_Renderer)
     if renderers==nil {return}
     assets:=a.s.app.assets
@@ -330,7 +333,16 @@ audit_materials :: proc(a:^Audit,blend_ratio:f32) {
             if m==nil {continue}
             if m.info.alpha_mode==.Blend {blended=true}
             if known && audit_program_missing(assets,m,.Surface) {audit_count(&unbuilt,Black{id,e,1,m.info})}
-            if !audit_black(&m.info) {continue}
+            notes:=author.material_advice(&m.info,sunlit)
+            if id not_in seen {
+                seen[id]=true
+                for note,j in notes[1:] {
+                    if note!="" {audit_add(a,{severity=.Warn,area=.Material,entity=audit_entity(a,e),
+                        code="material.flat_emission" if j==0 else "material.dim_emission",
+                        message=fmt.aprintf("%s: %s",editor.asset_path(a.s,id),note,allocator=a.allocator)})}
+                }
+            }
+            if notes[0]=="" {continue}
             known:=false
             for &b in black {
                 if b.id==id {b.count+=1;known=true;break}
@@ -812,8 +824,15 @@ api_play_audit :: proc(s:^editor.Session,call:^api.Call) {
         if r,_=editor.api_play_run(s,call,p.player);r==nil {api.call_failf(call,api.SERVER_ERROR,"The game ended during the %d ticks of the audit",p.ticks);return}
     }
     // Capture viewport frame_ms and GPU stats BEFORE api_audit_frame renders the 256px thumbnail.
+    draws,overlap:u32
     viewport_frame_ms:=s.app.stats.frame_ms
     status:=audit_status(call)
+    if renderer:=s.app.renderer;renderer!=nil {
+        for pass in renderer.stats.timings {
+            if pass.name=="translucent" {draws+=pass.commands.draws+pass.commands.indirect_draws}
+        }
+        overlap=renderer.stats.light_lists.longest
+    }
     frame,measured:=editor.api_audit_frame(s,call,r,AUDIT_FRAME_SIZE,AUDIT_FRAME_FILE)
     if call.failed {return}
     defer if measured {delete(frame.pixels,s.app.allocator)}
@@ -826,6 +845,7 @@ api_play_audit :: proc(s:^editor.Session,call:^api.Call) {
     a.summary.host_memory=status.gpu_memory.host_memory
     a.summary.rigs=len(rigs)
     audit_world(&a,p.blend_ratio_warn)
+    audit_pressure(&a,draws,overlap)
     audit_vram(&a,status.gpu_memory)
     audit_ui(&a,r)
     if status.textures.pending>0 {
@@ -1235,4 +1255,18 @@ audit_step :: proc(s:^editor.Session,call:^api.Call,r:^editor.Run,ticks,player:i
         audit_rigs_watch(s,after,tick,rigs,call.allocator)
     }
     return watch(s,after,playtest_run(s,after)),true
+}
+
+@(private)
+audit_pressure :: proc(a:^Audit,draws,lights:u32) {
+    if draws>100 {
+        audit_add(a,{severity=.Warn,area=.Render,code="render.translucent_draws",
+            message=fmt.aprintf("%d translucent draws in one frame",draws,allocator=a.allocator),
+            fix="Use Mask for cutouts and Opaque for solid surfaces"})
+    }
+    if lights>16 {
+        audit_add(a,{severity=.Warn,area=.Render,code="render.overlapping_lights",
+            message=fmt.aprintf("%d lights overlap one light grid cell",lights,allocator=a.allocator),
+            fix="Reduce local light ranges or remove redundant fill lights"})
+    }
 }

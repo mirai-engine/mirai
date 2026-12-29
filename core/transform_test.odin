@@ -1,7 +1,10 @@
 package core
 
+import "base:runtime"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
+import "core:slice"
 import "core:testing"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
@@ -103,6 +106,41 @@ react_reads_simulated_subtrees_and_end_keeps_the_tick_start :: proc(t:^testing.T
     }
 }
 
+// The first pass with more rows than any before makes room for them: what moved the tick before
+// still stops. What the list held before it grew is overwritten, as whoever takes it next does.
+@(test)
+what_moved_stops_in_the_tick_whose_rows_need_more_room :: proc(t:^testing.T) {
+    f:Hierarchy_Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    defer f.propagation.moving,f.propagation.spare=nil,nil
+    scribble:=runtime.Allocator{proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        if mode==.Free {return nil,nil}
+        if mode!=.Resize && mode!=.Resize_Non_Zeroed {return mem.alloc_bytes(size,alignment,context.temp_allocator,loc)}
+        grown,error:=mem.alloc_bytes(size,alignment,context.temp_allocator,loc)
+        if error!=nil {return nil,error}
+        old:=([^]byte)(old_memory)[:old_size]
+        copy(grown,old)
+        slice.fill(old,0xff)
+        return grown,nil
+    },nil}
+    f.propagation.moving,f.propagation.spare=make([dynamic]Entity,scribble),make([dynamic]Entity,scribble)
+    body:=create(&f.entities)
+    add(&f.locals,body,TRANSFORM_IDENTITY)
+    test_world_settle(&f)
+    fixture_propagate(&f,.Fixed)
+    edit(&f.locals,body).position={1,0,0}
+    fixture_propagate(&f,.Fixed)
+    moving,_:=get(&f.worlds,body)
+    testing.expect(t,moving.previous.position=={} && moving.position==[3]f32{1,0,0})
+    for _ in 0..<64 {add(&f.locals,create(&f.entities),TRANSFORM_IDENTITY)}
+    test_world_settle(&f)
+    room:=cap(f.propagation.moving)
+    fixture_propagate(&f,.Fixed)
+    stopped,_:=get(&f.worlds,body)
+    testing.expect(t,room<65 && stopped.previous==stopped.transform)
+}
+
 @(test)
 propagating_writes_only_the_world_transforms_that_change :: proc(t:^testing.T) {
     for initial in ([]struct{body_x,hand_y,other_x:f32}{{0,0,0},{1,1,5}}) {
@@ -202,6 +240,46 @@ a_restored_world_stops_what_last_moved_in_its_tick :: proc(t:^testing.T) {
         again,_:=get(&f.worlds,e)
         testing.expect_value(t,again.previous,again.transform)
     }
+}
+
+// Moves every block it resizes and writes over what it lets go, for a slice of a freed block to show.
+@(private="file")
+scribbling_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+    owner:=(^runtime.Allocator)(data)
+    #partial switch mode {
+    case .Resize,.Resize_Non_Zeroed:
+        if old_memory==nil || size==0 {break}
+        made,error:=owner.procedure(owner.data,.Alloc,size,alignment,nil,0,loc)
+        if error!=nil {return nil,error}
+        copy(made,mem.byte_slice(old_memory,old_size))
+        mem.set(old_memory,0xdd,old_size)
+        _,error=owner.procedure(owner.data,.Free,0,0,old_memory,old_size,loc)
+        return made,error
+    }
+    return owner.procedure(owner.data,mode,size,alignment,old_memory,old_size,loc)
+}
+
+// A body stops in the tick in which more entities join than the lists of the propagation have room for.
+@(test)
+what_stops_in_a_tick_that_grows_the_world_is_drawn_where_it_is :: proc(t:^testing.T) {
+    owner:=context.allocator
+    context.allocator={scribbling_allocator,&owner}
+    f:Hierarchy_Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    body:=create(&f.entities)
+    add(&f.locals,body,TRANSFORM_IDENTITY)
+    test_world_settle(&f)
+    fixture_propagate(&f,.Fixed)
+    edit(&f.locals,body).position.x=1
+    fixture_propagate(&f,.Fixed)
+    moving,_:=get(&f.worlds,body)
+    testing.expect(t,moving.position.x==1 && moving.previous.position.x==0)
+    for _ in 0..<1000 {add(&f.locals,create(&f.entities),TRANSFORM_IDENTITY)}
+    test_world_settle(&f)
+    fixture_propagate(&f,.Fixed)
+    still,_:=get(&f.worlds,body)
+    testing.expect_value(t,still.previous,still.transform)
 }
 
 @(test)

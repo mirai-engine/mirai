@@ -50,6 +50,7 @@ binding_slots :: proc "contextless" (n:^Tree_Node) -> [Binding]^Tree_String {
         .Disabled=&n.bind_disabled,.Items=&n.bind_items,.Key=&n.bind_key,
         .Image=&n.bind_image,.Tint=&n.bind_tint,.Variant=&n.bind_variant,
         .Action=&n.bind_action,.Watch=&n.bind_watch,.Target=&n.bind_target,.Position=&n.bind_position,
+        .Col=&n.bind_col,.Row=&n.bind_row,.Col_Span=&n.bind_col_span,.Row_Span=&n.bind_row_span,
     }
 }
 
@@ -288,7 +289,7 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
             }
         }
         if int(node.style)>=max(len(e.data.styles),1) || int(node.image)>len(e.data.images) || int(node.anims)>len(e.data.anim_sets) {return -1,false}
-        if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return -1,false}
+        if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius) {return -1,false}
         if e.count>=TREE_EXPANDED_NODES {return -1,false}
         if e.output!=nil && data!="" && !tree_data_paths(&node,e.text,data,e.data.provider_roots) {return -1,false}
         node.parent=destination_parent

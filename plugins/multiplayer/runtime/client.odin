@@ -1641,7 +1641,7 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
         s.stats.resimulated+=1
     }
     clock.resimulating=false
-    outbox_follow(w)
+    outbox_follow(s,w)
     if input:=core.world_storage_of(w,core.Input);input!=nil {input^=present_input}
     if sources:=core.world_storage_of(w,scene.Streaming_Sources);sources!=nil {sources^=present_sources}
     for &x in c.replicas[:c.replica_high] {
@@ -1705,7 +1705,7 @@ client_sync_test :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App) {
         clock.resimulating=true
         host.app_tick_replay(app,w.data,frame.content)
         clock.resimulating=false
-        outbox_follow(w)
+        outbox_follow(s,w)
         s.stats.sync_tested+=1
         // The network gave the tick something else: a state of the server that came after it ran.
         if c.sync_fed[c.history]!=c.sync_fed[int(tick)%c.history] {

@@ -553,6 +553,35 @@ a_zone_of_a_lake_keeps_the_sky_out :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+@(test)
+shore_foam_covers_only_shallow_contacts :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	shoal := gpu.Instance_Desc{object_id = 10, mesh = f.cube,
+		transform = mm.transform_matrix({{0, 3.49, 0}, mm.QUAT_IDENTITY, {2, 1, 2}})}
+	look := WATER_DEFAULT
+	testing.expect_value(t, look.shore_foam, f32(0))
+	samples: [2][2][3]i32
+	for width, i in ([2]f32{look.shore_foam, 0.5}) {
+		look.shore_foam = width
+		core.add(&w.waters, sea, look)
+		pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, {shoal})
+		if !ok {return}
+		samples[i] = {pixel_at(pixels, WIDTH / 2, HEIGHT / 2), pixel_at(pixels, WIDTH / 4, HEIGHT / 2)}
+		delete(pixels)
+	}
+	testing.expectf(t, differs(samples[0][0], samples[1][0]), "over the shoal %v", samples)
+	testing.expectf(t, !differs(samples[0][1], samples[1][1]), "in deep water %v", samples)
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // Water.opacity hides the seabed from above and nothing of the sky from below: the window of the view up
 // through the surface is as bright as that of clear water.
 @(test)
@@ -875,6 +904,46 @@ far_geometry_fades_into_the_open_water_of_its_maps :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A zone anywhere between the eye and a wall takes of the light of the wall what its water does over its own
+// metres, its blend counting half, however far the wall is; behind the eye it leaves the view as it was.
+@(test)
+a_zone_across_a_view_takes_its_own_metres :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea, zone := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.waters, sea, Water{attenuation_color = {0.9, 0.9, 0.9}, attenuation_distance = 10, sun_scale = 1, ambient_scale = 1})
+	core.add(&w.volumes, zone, volume.box({5, 40, 40}))
+	murk := Water{attenuation_color = {0.7, 0.8, 0.9}, attenuation_distance = 3, sun_scale = 1, ambient_scale = 1, zone = {mode = .Add, blend = 4}}
+	camera := gpu.Camera{position = {0, 2, 0}, forward = {1, 0, 0}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 1000, exposure = gpu.UNIT_EXPOSURE}
+	for distance in ([]f32{25, 60}) {
+		clear: [3]f32
+		for at in ([]f32{0, -60, 9, 14}) { // the middle of the zone; 0: none
+			core.add(&w.transforms, zone, core.Transform{{at, 0, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+			core.add(&w.worlds, zone, core.World_Transform{transform = {{at, 0, 0}, 1, 1}})
+			if at != 0 {core.add(&w.waters, zone, murk)} else {core.remove(&w.waters, zone)}
+			// Of two albedos the difference: what the water sends on its own is the same.
+			seen: [3]f32
+			for tint, i in ([2]f32{0.9, 0.1}) {
+				wall := gpu.Instance_Desc{object_id = 23, mesh = f.cube, tint = tint, transform = mm.transform_matrix({{distance + 1, 0, 0}, mm.QUAT_IDENTITY, {2, 400, 400}})}
+				pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, {wall}, camera = camera)
+				if !ok {return}
+				delete(pixels)
+				seen += (1 if i == 0 else -1) * light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+			}
+			if at == 0 {clear = seen; continue}
+			kept := linalg.exp(-absorption(murk) * 6) if at > 0 else 1
+			testing.expectf(t, linalg.length(seen / clear - kept) < 0.03, "a zone at %v m before a wall at %v m leaves %v of it, not %v", at, distance, seen / clear, kept)
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A round room that pierces the surface opens a round hole in it: in the corners of its box the sea goes on.
 @(test)
 a_round_room_opens_a_round_hole_in_the_surface :: proc(t: ^testing.T) {
@@ -1054,6 +1123,53 @@ a_pane_on_each_side_of_the_surface_filters_what_lies_behind_it :: proc(t: ^testi
 		}
 	}
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
+// A blend under the water loses its own way to the surface, and has the light that scatters over it alone,
+// not over the bed under it, as an opaque card there does; the water takes of its background apart (Pass.wet_blend) only once there is one.
+@(test)
+a_blend_under_the_surface_loses_its_own_way_to_it :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 6, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.waters, sea, Water{attenuation_color = {0.3, 0.6, 0.8}, attenuation_distance = 3, scatter_color = {0.1, 0.4, 0.6}, sun_scale = 1, ambient_scale = 1})
+	blend := host.assets_material_values(&f.assets, 0)
+	blend.alpha_mode, blend.opacity, blend.roughness, blend.base_color = .Blend, 1, 1, {0.8, 0.8, 0.8}
+	solid := blend
+	solid.alpha_mode = .Opaque
+	rows: [2]gpu.Material_Handle
+	for desc, i in ([2]gpu.Material_Desc{solid, blend}) {
+		row, ok := host.assets_material_derive(&f.assets, desc)
+		if !testing.expect(t, ok) {return}
+		rows[i] = gpu.Material_Handle(row)
+	}
+	light := Frame_Light{sun = linalg.normalize([3]f32{0.1, 1, 0.05}), sky = {1, 1, 1}}
+	// A black card shows the light scattered over it alone. A white one also what the water takes of its own;
+	// an opaque surface adds to that the sun the water scatters ahead (Sun_Through.down), a blend does not.
+	seen: [3][3]f32
+	for tint in ([2]f32{0, 1}) {
+		for y, k in ([3]f32{8, 5, 1}) {
+			for row, i in rows {
+				card := gpu.Instance_Desc{object_id = 31, mesh = f.cube, material = row, tint = tint, transform = mm.transform_matrix({{0, y, 0}, mm.QUAT_IDENTITY, {3, 0.05, 3}})}
+				pixels, ok := water_frame(t, f, light, {card})
+				if !ok {return}
+				delete(pixels)
+				got := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+				if i == 0 {seen[k] = got; continue}
+				testing.expectf(t, linalg.length(got - seen[k]) < (0.01 if tint == 0 else 0.1) * linalg.length(seen[k]), "a blend of %v at %v m, the surface at 6: %v, an opaque card %v", tint, y, got, seen[k])
+				// What the water takes of its background is taken apart from the first blend under it on.
+				testing.expect_value(t, f.renderer.main.targets.glass_wet, k > 0 || tint > 0)
+			}
+		}
+	}
+	testing.expectf(t, seen[1].r > 1.5 * seen[2].r && seen[2].g > seen[2].r, "the deeper one is dimmer and bluer: %v", seen)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
 // The view into a dry room under the sea loses only the water over its roof,
@@ -1345,7 +1461,7 @@ the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 		light := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
 		testing.expectf(t, light.r > 0.1 && abs(light.r - light.b) < 0.05 * light.b, "%v, sky reflection %v", mode, light)
 		// F0, before the view angle and the reflection of the sky.
-		surface := f.renderer.main.targets.water_points[0]
+		surface := f.renderer.main.targets.points[0]
 		COLUMNS, ROWS :: (WIDTH + 1) / 2, (HEIGHT + 1) / 2
 		texels := make([][4]u32, COLUMNS * ROWS, context.temp_allocator)
 		if !testing.expect(t, rhi.texture_read(f.device, surface, slice.to_bytes(texels)),
@@ -1549,6 +1665,8 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 			a, b := words[2 * first:][:2], words[2 * (first + OCEAN_GRID):][:2]
 			got := [8]f64{half(a[0] & 0xffff), half(a[0] >> 16), half(a[1] & 0xffff), half(b[0] >> 16), half(b[0] & 0xffff), half(a[1] >> 16), half(b[1] & 0xffff), half(b[1] >> 16)}
 			moments := words[2 * (first + 2 * OCEAN_GRID):][:2]
+			power := f64(f.state.ocean.slopes[c] * s.amplitude)
+			testing.expect(t, abs(half(moments[1] >> 16) - power) < 1e-7 + 1e-3 * power)
 			second := [3]f64{half(moments[0] & 0xffff), half(moments[0] >> 16), half(moments[1] & 0xffff)}
 			for v, i in ([3]f64{want[4] * want[4], want[5] * want[5], want[4] * want[5]}) {
 				testing.expectf(t, abs(second[i] - v) <= 2e-7 + 3e-3 * abs(v), "cascade %v texel %v moment %v: got %v, want %v", c, texel, i, second[i], v)
@@ -2206,6 +2324,7 @@ the_passes_of_the_ocean_are_timed :: proc(t: ^testing.T) {
 	s := phys.Fluid_Spectrum{wind = {32, 0}, amplitude = 1, fetch = 1.5e5, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 2, seed = 3}
 	s.sigma = phys.spectrum_measure(&s)
 	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = s}})) {return}
+	gpu.scene_set_environment(&f.renderer, {direction = {0, 1, 0}, color = 1, illuminance = 3, enabled = true}, {})
 	FRAMES :: 60
 	for c in ([]struct {name: string, camera: gpu.Camera}{
 		{"across", {position = {0, 6, 0}, forward = {0, -0.3, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}},
@@ -2262,8 +2381,8 @@ ocean_foam_after :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera, away: gpu.Camer
 }
 
 // The ocean writes for a frame only what its views read. Seen across, its maps, all their levels, its foam
-// and its sheet; from deep under it looking down, level 0 of its maps alone, which the light under the water
-// reads; looking up at the sky from over it, nothing of it. Seen again it keeps none of the foam of before:
+// and its sheet. Deep under it looking down, only the caustic cascade in daylight.
+// Looking up at the sky from over it, nothing of it. Seen again it keeps none of the foam of before:
 // only the crests folding then foam, not the trails of the crests that folded before.
 @(test)
 the_ocean_writes_only_what_its_views_read :: proc(t: ^testing.T) {
@@ -2288,13 +2407,33 @@ the_ocean_writes_only_what_its_views_read :: proc(t: ^testing.T) {
 		{"across", across, true, true, {0, 1, 2, 3, 4}},
 		{"looking up underwater", gpu.Camera{position = deep.position, forward = sky.forward, up = sky.up, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}, true, true, {0, 1, 2, 4}},
 		{"deep", deep, false, true, {0, 1}},
+		{"night", deep, false, true, {}},
 		{"sky", sky, false, false, {}},
 	}) {
+		gpu.scene_set_environment(&f.renderer, {direction = {0, 1, 0}, color = 1, illuminance = 3, enabled = c.name != "night"}, {})
+		caustic_only := !c.drawn && c.passes != {}
+		before: []u32
+		if caustic_only {
+			rhi.device_wait_idle(f.device)
+			words, ok := ocean_map_words(t, f)
+			if !ok {return}
+			before = words
+		}
 		if !ocean_frames(t, f, c.camera, 6) {return}
 		timings: [len(OCEAN_PASSES)]f64
 		if !ocean_frames(t, f, c.camera, 6, &timings) {return}
 		o := f.state.ocean
 		if !testing.expect(t, o != nil && f.state.ocean_ready, c.name) {return}
+		if caustic_only {
+			rhi.device_wait_idle(f.device)
+			after, ok := ocean_map_words(t, f)
+			if !ok {return}
+			for cascade in 0 ..< phys.SPECTRUM_CASCADES {
+				at := 2 * cascade * OCEAN_MAPS * OCEAN_GRID
+				same := slice.equal(before[at:][:2 * OCEAN_GRID], after[at:][:2 * OCEAN_GRID])
+				testing.expectf(t, same == (cascade != CAUSTIC_CASCADE), "deep cascade %d unchanged %v", cascade, same)
+			}
+		}
 		testing.expectf(t, o.drawn == c.drawn && o.read == c.read, "%s: drawn %v and read %v", c.name, o.drawn, o.read)
 		testing.expectf(t, written(timings) == c.passes, "%s: the passes timed are %v, not %v", c.name, written(timings), c.passes)
 	}

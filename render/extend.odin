@@ -29,12 +29,12 @@ Frame_Stage :: enum u8 {
 	Blended,  // each view, after what is blended and before the temporal resolve: dispatches over the image at the size it is drawn (Image, read and written in place), which the resolve and what takes its place read
 }
 
-// Lit splits the view at the nearest glass. Blend runs behind each peel
-// before it reads the scene, then over the nearest one. In a view without
+// Lit splits the view at the nearest glass. Blend runs behind the glass layer
+// and the water before they read the scene, then over the nearest. In a view without
 // glass each runs once. Water_Depth bounds each interval (blend_depth.slang).
 Glass_Side :: enum u8 {
 	All,    // no glass in view
-	Behind, // behind this layer, up to the next one when drawing between panes
+	Behind, // behind this layer, up to what is next behind it
 	Front,  // in front of it
 }
 
@@ -101,11 +101,12 @@ Stage_Proc :: #type proc(s: ^Stage_Pass, user: rawptr)
 Post_After_Proc :: #type proc(world: u64, fragment: string, user: rawptr) -> string
 
 // A writer of Media can bound visibility before geometry. The mean loss guides
-// detail only. A positive opaque distance must hold for every ray from the eye.
+// detail only. A positive opaque or faint distance must hold for every ray from the eye.
 Media_Visibility :: struct {
 	loss:   f32, // mean extinction per metre
 	reach:  f32, // metres over which the estimate applies
 	opaque: f32, // metres to complete extinction, or zero if unknown
+	faint:  f32, // metres past which less than a hundredth of the light gets to the eye, or zero if unknown
 }
 Media_Visibility_Proc :: #type proc(eye: Vec3, user: rawptr) -> Media_Visibility
 
@@ -120,6 +121,7 @@ Node_Desc :: struct {
 	user:   rawptr,
 	visibility: Media_Visibility_Proc,
 	post_after: Post_After_Proc,
+	box:    Maybe(mm.Aabb), // Blend with Water_Depth: where in the world it draws; nil: anywhere. What the water takes of its background costs a pass only while it may lie behind some
 }
 
 @(private)
@@ -129,6 +131,7 @@ Frame_Node :: struct {
 	user:      rawptr,
 	visibility: Media_Visibility_Proc,
 	post_after: Post_After_Proc,
+	box:       Maybe(mm.Aabb),
 	uses:      [RENDER_USE_CAPACITY]Render_Use,
 	use_count: u8,
 	name:      [NODE_NAME_CAPACITY]u8,
@@ -181,14 +184,16 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 			return false
 		}
 	}
-	for node in r.nodes[:r.node_count] {
-		if node.stage == desc.stage && node.record == desc.record && node.user == desc.user {return true}
+	for &node in r.nodes[:r.node_count] {
+		if node.stage != desc.stage || node.record != desc.record || node.user != desc.user {continue}
+		if node.box != desc.box {node.box = nil}
+		return true
 	}
 	if r.node_count >= len(r.nodes) {return false}
 	node := &r.nodes[r.node_count]
 	node^ = {
 		stage = desc.stage, record = desc.record, user = desc.user, use_count = u8(len(desc.uses)),
-		visibility = desc.visibility, post_after = desc.post_after,
+		visibility = desc.visibility, post_after = desc.post_after, box = desc.box,
 	}
 	copy(node.uses[:], desc.uses)
 	node.name_size = u8(copy(node.name[:NODE_NAME_CAPACITY - 1], desc.name))
@@ -197,7 +202,6 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 	for use in desc.uses {
 		r.node_uses += {use.resource}
 		if desc.stage == .Lit && use.access == .Write {r.lit_writes += {use.resource}}
-		if desc.stage == .Blend && use.resource == .Water_Depth {r.blend_reads_depth = true}
 		if desc.stage == .Blend && (use.resource == .Opaque_Depth || use.resource == .Depth) {
 			r.blend_reads_opaque = true
 		}
@@ -530,7 +534,8 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 		}
 		m.zones[i].volume.to_local = origin_from_world(z.volume.to_local, origin)
 	}
-	m.band_texture.y = u32(r.media_zone_count)
+	// Until a view says which its rays can meet (media_zones_seen), all.
+	m.band_texture.y = (1 << u32(r.media_zone_count) - 1) * 0x10001
 	if p := r.media_pattern; p.planes[0] != 0 {
 		texels := f32(texture_size(r, p.planes[0]).x)
 		if texels > 0 && texture_size(r, p.planes[1]).x > 0 {
@@ -561,6 +566,74 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 		m.counts.z = u32(m.places[b.body].room.z)
 	}
 	return
+}
+
+#assert(MEDIA_ZONES <= 16) // of a half of Gpu_Media.band_texture.y
+
+// Whether no zone the view can meet nor map changes a water of the frame: MIRAI_MEDIA_EVEN of its passes.
+@(private)
+media_even :: proc "contextless" (m: ^Gpu_Media) -> bool {return m.band_texture.y >> 16 == 0 && m.band_texture.z == 0}
+
+// The optical depth past which a water lets under a thousandth of the light through.
+@(private = "file")
+MEDIA_DARK :: f32(7)
+// m a zone is kept past where the view stops meeting it, for the waves that bend its ways.
+@(private)
+MEDIA_ZONE_SPARE :: f32(20)
+
+// The box of a volume, from the place its rows are from; without end for a plane and the whole world.
+@(private = "file")
+media_zone_box :: proc "contextless" (v: abi.Gpu_Volume) -> (box: mm.Aabb, ends: bool) {
+	if v.shape.xyz == {} {return}
+	center, half: Vec3
+	for row, j in v.to_local { // turned and moved, not scaled: its transpose goes back
+		center -= row.xyz * row.w
+		half += linalg.abs(row.xyz) * v.shape[j]
+	}
+	return {center - half, center + half}, true
+}
+
+// The zones of the frame the shading of a view can meet, a bit each. The probes and the fog keep
+// them all, so what they hold over frames stays as the camera turns. A zone counts in three places:
+// in itself; under it along the bent light of the sun, as far as the water leaves any or the scene
+// goes; and over it, up to its image in the surface, where a ray the surface bends or turns back
+// into it leaves the frustum. Under the water it also has to be nearer than the water hides.
+@(private)
+media_zones_seen :: proc(r: ^Renderer, f: ^Gpu_Frame, eye: Eye_Medium) {
+	m := &f.media
+	all := m.band_texture.y & 0xffff
+	// The nested views share the constants of their shaders with the view.
+	if all == 0 || nested_requested(r) {return}
+	least :: proc "contextless" (v: Vec3) -> f32 {return min(v.x, v.y, v.z)}
+	top, loss, ior := -max(f32), max(f32), max(f32)
+	for b in m.bodies[:m.counts.x] {
+		top, ior = max(top, b.surface.x + b.surface.y), min(ior, b.surface.w)
+		loss = min(loss, least(b.loss.xyz) if b.maps.x == abi.MEDIA_MAP_NONE else 0)
+	}
+	for z in m.zones[:r.media_zone_count] {
+		if z.volume.kind.y == 0 {loss = min(loss, least(z.loss.xyz))}
+	}
+	reach := MEDIA_DARK / max(loss, 1e-6)
+	sun := f.sun_direction.xyz
+	bent := Vec3{sun.x, 0, sun.z} / ior
+	bent.y = math.sqrt(max(1 - linalg.dot(bent, bent), 0.04))
+	seen: u32
+	for z, i in m.zones[:r.media_zone_count] {
+		box, ends := media_zone_box(z.volume)
+		if ends && m.counts.x != 0 {
+			low, high := box.min, box.max
+			if sun.y > 0 {
+				under := bent * min(reach, max(high.y - f.scene_box[0].y, 0) / bent.y)
+				box.min, box.max = linalg.min(low, low - under), linalg.max(high, high - under)
+			}
+			box.max.y = max(box.max.y, 2 * top - low.y)
+			box.min, box.max = box.min - MEDIA_ZONE_SPARE, box.max + MEDIA_ZONE_SPARE
+			away := linalg.length(linalg.max(linalg.max(box.min - f.camera_position.xyz, f.camera_position.xyz - box.max), Vec3{}))
+			if !mm.frustum_overlaps_aabb(transmute(mm.Frustum)f.frustum, box) || eye.depth > 0 && away > eye.clear + reach {continue}
+		}
+		seen |= 1 << u32(i)
+	}
+	m.band_texture.y = all | seen << 16
 }
 
 // The lights an extension writes on the GPU, at most DYNAMIC_LIGHTS_MAX of a

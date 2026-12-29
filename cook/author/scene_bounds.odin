@@ -11,6 +11,7 @@ import erender "mirai:engine/render"
 import escene "mirai:engine/scene"
 import "mirai:engine/volume"
 import "mirai:host"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 import mm "mirai:std/math"
@@ -164,10 +165,25 @@ section_extents_fill :: proc(a:Assets,schema:^serial.Schema,type:serial.Type_Ind
 // What the check says of the boxes of the sections of a scene: those a
 // player streams by that have none, and those their scene reaches out of.
 @(private)
-sections_advise :: proc(a:Assets,path:string,said:^strings.Builder,shown:string) {
+scene_advise :: proc(p:^Project,path:string,said:^strings.Builder,shown:string,settings:[]project.Setting,scene:base.Asset_Id) -> (problems:int) {
+    a:=p.assets
     bytes,read:=asset.registry_read(a.registry,path,context.temp_allocator)
     s:asset.Scene
     if read!=.None || asset.scene_read(&s,a.types,bytes,context.temp_allocator)!=.None {return}
+    files:asset.Registry_Prefabs
+    asset.registry_prefabs_init(&files,a.registry,context.temp_allocator)
+    defer asset.registry_prefabs_destroy(&files)
+    resolver:asset.Prefab_Resolver
+    asset.resolver_init(&resolver,a.types,asset.registry_prefab_files(&files),context.temp_allocator)
+    defer asset.resolver_destroy(&resolver)
+    if _,error:=asset.scene_resolve(&resolver,&s);error!=.None {return}
+    for &storage in p.info.storages {
+        if !host.provider_is(&storage,.Editor,Scene_Check_Provider) {continue}
+        provider:Scene_Check_Provider
+        storage.default(&provider)
+        if provider.check!=nil {problems+=provider.check(&s,settings,shown,said)}
+    }
+    scene_materials(a,&s,scene,said,shown)
     if _,has:=asset.scene_component(&s,"Scene_Reference");!has {return}
     names:=asset.scene_names(&s)
     for id,row in asset.scene_ids(&s) {
@@ -185,4 +201,52 @@ sections_advise :: proc(a:Assets,path:string,said:^strings.Builder,shown:string)
             fmt.sbprintfln(said,"%s: advice: the scene of the section %s reaches out of its box, extents %v: %v hold it, and [0,0,0] written takes them",shown,name,reference.extents,linalg.max(extents,reference.extents))
         }
     }
+    return
+}
+
+Scene_Check_Provider :: struct {
+    check:proc(scene:^asset.Scene,settings:[]project.Setting,path:string,out:^strings.Builder) -> int,
+}
+
+scene_materials :: proc(a:Assets,s:^asset.Scene,scene:base.Asset_Id,said:^strings.Builder,shown:string) {
+    sunlit:=false
+    for id,i in asset.scene_ids(s) {
+        sun,has:=asset.scene_get(s,id,"Sun",erender.Sun)
+        if !has || sun.illuminance<=0 || asset.scene_component_off(s,id,base.name_hash("Sun")) {continue}
+        sunlit ||= sun.illuminance>=10000
+        if !sun.shadows && sun.indirect==0 {
+            fmt.sbprintfln(said,"%s: advice: %s Sun has neither shadows nor indirect light",shown,serial.text_field(asset.scene_names(s)[i][:]))
+        }
+    }
+    closure:=make([dynamic]u32,context.temp_allocator)
+    asset.registry_closure(a.registry,scene,&closure)
+    for index in closure {
+        record:=&a.registry.files[index]
+        if record.kind!=asset.KIND_MATERIAL {continue}
+        bytes,read:=asset.registry_read(a.registry,record.path,context.temp_allocator)
+        file:asset.Asset
+        if read!=.None || asset.asset_take(&file,bytes,context.temp_allocator)!=.None {continue}
+        defer asset.asset_close(&file)
+        view,error:=asset.material_view(&file,a.types)
+        if error!=.None {continue}
+        for note in material_advice(view.info,sunlit) {
+            if note!="" {fmt.sbprintfln(said,"%s: advice: %s: %s",shown,record.path,note)}
+        }
+    }
+}
+
+material_advice :: proc(m:^asset.Material_Info,sunlit:bool) -> (notes:[3]string) {
+    if m.program[0]!=0 {return}
+    peak:=max(m.emission.r,m.emission.g,m.emission.b)
+    if peak<=0 && !m.unlit && m.transmission<=0 && m.maps.base_color.texture=={} &&
+       max(m.base_color.r,m.base_color.g,m.base_color.b)<0.02 && m.metallic<0.05 {
+        notes[0]="black dielectric: check base_color and its texture"
+    }
+    if peak>0 && m.maps.base_color.texture!={} && m.maps.emission.texture=={} {
+        notes[1]="flat emission over textured albedo: set maps.emission.texture to preserve detail"
+    }
+    if sunlit && peak>0 && peak<10 && m.emission_mode==.Physical {
+        notes[2]="physical emission below 10 nits may disappear in daylight"
+    }
+    return
 }

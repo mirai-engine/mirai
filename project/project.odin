@@ -337,6 +337,14 @@ project_library :: proc(root,name:string,allocator:=context.allocator) -> string
     return path(folder_path(root,.Generated,context.temp_allocator),library_file(name,context.temp_allocator),allocator=allocator)
 }
 
+// Under a project, the one mirai import makes of its engine plugins alone: its editor library has
+// the prefab decorators and the types a model is written with, and none of the code of the project,
+// which may not compile until its assets are imported. While its manifest is there the import loads
+// that library.
+import_project :: proc(root:string,allocator:=context.allocator) -> string {
+    return path(folder_path(root,.Generated,context.temp_allocator),"import",allocator=allocator)
+}
+
 // Beside a library of the project (.mirai/editor.plugins), the libraries of
 // plugins its last build linked, a line each: the file, the build
 // (LIBRARY_BUILD) in hex, the collection and the packages, separated by

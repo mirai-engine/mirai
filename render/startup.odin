@@ -10,8 +10,6 @@ Startup_Screen :: struct {
 	target: rhi.Texture, // the UI, of the size of the window
 	size:   [2]u32,
 	materials: rhi.Buffer, // a row of the material table, for what binds it: the UI reads it only for previews
-	layers: [UI_LAYER_DEPTH_CAPACITY]rhi.Texture, // none: an isolated layer of the UI is not drawn
-	blur:   [2]rhi.Texture,
 }
 
 // A frame of the window from Renderer_Desc.on_pipelines, while renderer_init
@@ -50,7 +48,8 @@ renderer_startup_frame :: proc(r: ^Renderer, ui: []Ui_Layer, width, height: u32,
 		pass.colors[0] = {texture = s.target, load = .Clear, store = .Store, clear = clear}
 		rhi.cmd_begin_render_pass(cmd, &pass)
 		rhi.cmd_set_viewport(cmd, 0, 0, f32(width), f32(height))
-		ui_layers_pass(r, cmd, {s.target, s.layers[:], s.blur[:], width, height}, slot, &written, ui, points, f32(width) / points.x, r.dummy_texture)
+		// No isolated layers and no blur, whose pipelines may not be there yet.
+		ui_layers_pass(r, cmd, {s.target, nil, nil, width, height}, slot, &written, ui, points, f32(width) / points.x, r.dummy_texture)
 		rhi.cmd_end_render_pass(cmd)
 	}
 	swap := rhi.swapchain_texture(d)

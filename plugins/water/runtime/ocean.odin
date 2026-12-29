@@ -54,6 +54,7 @@ Gpu_Ocean_Mode :: struct {
 Gpu_Ocean_Params :: struct {
     turn,choppiness:f32,
     step:u32,
+    slope:f32, // mean square slope of the cascade at this amplitude
     gain:f32, // sqrt(A): the modes are of A = 1 (phys.spectrum_gain)
 }
 
@@ -86,7 +87,7 @@ Ocean_Textures :: struct {
     ripples_corner:render.Texture_Handle,       // RGBA8 3 x 1: the lowest world cell of their grid, x and z as i32, and the metres of a cell as f32; 0 none
     caustics:[2]render.Texture_Handle,          // RGBA16F CAUSTIC_TEXELS^2: the caustic pattern, planes 0 to 3 and 4 (render.Media_Pattern)
     focus:[2]render.Texture_Handle,             // RGBA16F RIPPLE_FOCUS_TEXELS^2: the focus of the ripples at the depths of those planes
-    band:render.Texture_Handle,                 // RGBA16F BAND_TEXELS^2: the band of the waves around the camera (render.Media_Band)
+    band:render.Texture_Handle,                 // RGBA16F: the band of the waves around the camera (render.Media_Band)
     renderer:^render.Renderer,                  // the textures are of
     pipelines:[4]render.Pipeline,               // rows, columns, foam, levels
 }
@@ -106,7 +107,7 @@ Water_Ocean :: struct {
     kept:[dynamic]phys.Spectrum_Mode, // the modes the physics keeps (phys.spectrum_modes_kept)
     now:[dynamic]phys.Spectrum_Now,   // as many: scratch of phys.spectrum_surface_at
     upload:bool,                  // the modes changed since they were uploaded
-    slopes:[phys.SPECTRUM_CASCADES]f32, // mean square slope at A = 1 for caustic blur
+    slopes:[phys.SPECTRUM_CASCADES]f32, // mean square slope at A = 1 for caustics and distant glints
     slot:int,                     // the ocean among the bodies of the frame, plus one; 0 none
     time:f64,                     // s of the waves of the frame
     written:f64,                  // s the foam was last written at; NaN: never
@@ -301,6 +302,13 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     if !o.keep_foam {o.placed=false}
     if !o.read {return}
     t:=o.shared
+    first,end:=0,phys.SPECTRUM_CASCADES
+    if !o.drawn {
+        // Geometry runs before the views, so the pass itself has no sun.
+        sun:=render.sunlight(t.renderer)
+        if !sun.enabled || !(sun.direction.y>0) {return}
+        first,end=CAUSTIC_CASCADE,CAUSTIC_CASCADE+1
+    }
     modes,spectra,foam:=ocean_buffers()
     bound,made:=render.pass_buffer(pass,0,modes)
     if !bound {return}
@@ -312,16 +320,16 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     s:=&o.spectrum
     turn:=o.time/f64(s.repeat)
     turn-=math.floor(turn)
-    params:=Gpu_Ocean_Params{turn=f32(turn),choppiness=s.choppiness,gain=phys.spectrum_gain(s)}
+    params:=Gpu_Ocean_Params{step=u32(first),turn=f32(turn),choppiness=s.choppiness,gain=phys.spectrum_gain(s)}
     size:=u32(phys.SPECTRUM_SIZE)
     render.pass_timestamp(pass,"water ocean rows")
     render.pass_pipeline(pass,t.pipelines[0])
     if !render.pass_params(pass,&params,size_of(params)) {return}
-    render.pass_dispatch(pass,size,phys.SPECTRUM_CASCADES)
+    render.pass_dispatch(pass,size,u32(end-first))
     render.pass_timestamp(pass,"water ocean columns")
     render.pass_pipeline(pass,t.pipelines[1])
-    for c in 0..<phys.SPECTRUM_CASCADES {
-        params.step=u32(c)
+    for c in first..<end {
+        params.step,params.slope=u32(c),o.slopes[c]*s.amplitude
         for m in 0..<OCEAN_MAPS {if !render.pass_texture_bind(pass,u32(2+m),t.maps[c*OCEAN_MAPS+m],0) {return}}
         if !render.pass_params(pass,&params,size_of(params)) {return}
         render.pass_dispatch(pass,size)
@@ -345,7 +353,7 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
             }
         }
     }
-    for texture in t.maps {render.pass_texture_settle(pass,texture)}
+    for texture in t.maps[first*OCEAN_MAPS:end*OCEAN_MAPS] {render.pass_texture_settle(pass,texture)}
     if !o.keep_foam {return}
     // The grid of foam around the camera.
     fresh:bool

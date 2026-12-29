@@ -38,6 +38,9 @@ parameters or sun change: a few milliseconds, not something to do every frame.
 - To blend between authored skies use `render.activate` with a duration.
 - Clouds that drift: turn the entity of the `Sky` slowly; turning it draws nothing again.
 - A painted backdrop that does not light the world: `use_background` with a `background_image`.
+  `background_over_air` shows it over a lit atmosphere too (space, a dark interior).
+- Less sky light in a cave, a ship or a windowless room: a `View_Volume` around it with `sky_scale`
+  below 1, over `zone.blend`, while the view of the game is in it. The sky outside looks the same.
 
 ## Haze
 

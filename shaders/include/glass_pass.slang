@@ -1,4 +1,4 @@
-// Shared peel, point lighting and scene inputs for glass.
+// Shared layer, point lighting and scene inputs for glass.
 #ifndef MIRAI_GLASS_PASS_SLANG
 #define MIRAI_GLASS_PASS_SLANG
 #include "glass.slang"
@@ -9,124 +9,66 @@
 #include "media_grid.slang"
 #include "solid_cuts.slang"
 
-// The passes of the water (MIRAI_WATER) draw their surface: they read no layer but its depth.
-#ifndef MIRAI_WATER
-[[vk::binding(SLOT_LAYERS, 0)]] [[vk::image_format("unknown")]]
-Texture2D<uint4> glass_layer_values : register(MIRAI_REGISTER(t, SLOT_LAYERS), space0);
-// Only the unlit bit survives when the pass skips material layers.
-Material_Layers glass_layers_at(int2 p, uint bits) {
-    bits = material_layers_allowed(bits);
-    Material_Layers l = material_layers_none();
-    l.bits = bits & MATERIAL_LAYER_UNLIT;
-    if ((bits & MATERIAL_LAYERS_HELD) != 0u) {
-        l = gbuffer_layers_unpack(glass_layer_values.Load(int3(p, 0)), bits);
-    }
-    return l;
-}
-#endif
-
-// light_budget: lights of a point of the layer (glass_points.comp);
+// light_budget: lights of a point of the layer (layer_light.comp);
 // snapshot: 0 integrates the path from the eye, 1 copies the scene,
 // 2 integrates the background in place, 3 preserves it before wet effects.
-// tile_word: the dispatch of the 8x8 tiles the layer covers and their count,
-// tile_list: the tiles, x and y in 16 bits each; 0: the pass covers the view.
-// slot: of the layer among those dispatches; side: which of the glass layers
-// the pass shades (render.Water_Side); waters: surfaces of water in view;
-// can_exit: the camera may see the inside face of the solid it is in; panes:
-// glass layers may lie behind the water; water_pass: the layer is the water.
-// water: the row and the instance of each surface, two an element.
+// layered: the view draws a layer; waters: it draws water; water_pass: the layer is the water;
+// can_exit: the camera may see the inside face of the solid it is in.
 // medium: the instance plus one of the solid the camera
 // may be in, 0 none, and medium_row the row of its material.
+// solids: the row and the instance of each solid the passes tell apart
+// (render.layer_solids), two an element, the first solid_count of them given.
 struct Params_Block {
     uint light_budget; uint points; float max_distance; uint snapshot;
-    uint medium; uint layers; uint medium_row; float medium_top;
-    uint layer; uint copy_word; uint copy_levels; uint wet_blend;
-    uint tile_word; uint tile_list; uint slot; uint side;
-    uint waters; uint can_exit; uint panes; uint water_pass;
+    uint medium; uint layered; uint medium_row; float medium_top;
+    uint wet_blend; uint waters; uint can_exit; uint water_pass;
+    uint solid_count; uint3 pad;
     Solid_Cuts cuts;
     Media_Grid media;
-    uint4 water[WATER_SURFACES_MAX / 2u];
+    uint4 solids[LAYER_SOLIDS_MAX / 2u];
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-#ifndef MIRAI_WATER
-[[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba32ui")]]
-Texture2D<uint4> layer_surface : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
-// RG32 or, with emission, RGBA32 (render.transient_format): missing words read (0, 1).
-[[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("unknown")]]
-Texture2D<uint4> layer_meta : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-#endif
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
-#ifndef MIRAI_WATER
-[[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-[[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] [[vk::image_format("rg8")]] RWTexture2D<float2> composition : register(MIRAI_REGISTER(u, SLOT_DIRECT_BLOCKERS), space0);
+// The water behind the glass layer, 0 for none; behind the water there is no layer.
+[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> water_depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
+float water_behind(int2 p) { return params.waters != 0u && params.water_pass == 0u ? water_depth.Load(int3(p, 0)).r : 0.0; }
 
-// Red follows all coverage back to front. Only the nearest sheet can
-// supply motion, and only in proportion to its own visible contribution.
-void glass_coverage(int2 p, float covered, bool sheet = false) {
-    float weight = saturate(covered);
-    float total = lerp(composition[p].r, 1.0, weight);
-    composition[p] = float2(total, sheet && params.layer == 0u ? weight : 0.0);
+// The depth of a layer (layer_depth.frag) says in its last bits, under what
+// any test of it tells apart, which of the solids its surface is of and
+// whether the view leaves the solid there. The last one is none: a pane, a
+// closed solid the camera is out of, or one past those a view tells apart.
+static const uint LAYER_TAG_EXIT = 1u;
+static const uint LAYER_TAG = 2u * LAYER_SOLIDS_MAX - 1u;
+static const uint LAYER_NONE = LAYER_SOLIDS_MAX - 1u;
+uint layer_tag(float depth) { return asuint(depth) & LAYER_TAG; }
+bool layer_exits(float depth) { return (asuint(depth) & LAYER_TAG_EXIT) != 0u; }
+float layer_tagged(float depth, uint solid, bool leaving) {
+    return asfloat((asuint(depth) & ~LAYER_TAG) | (solid << 1u) | (leaving ? LAYER_TAG_EXIT : 0u));
 }
-#endif
-
-// The depth of the water (water_depth.frag) says in its last bits, under
-// what any test of it tells apart, whose surface it is and whether the view
-// leaves the water there.
-static const uint WATER_TAG_EXIT = 1u;
-static const uint WATER_SIDE_UNDER = 1u; // render.Water_Side
-static const uint WATER_TAG = 2u * WATER_SURFACES_MAX - 1u;
-// Whether a medium may lie behind the layer: the solid the camera may be in,
-// or the water a layer behind its surface is in. The layer then shows a copy
-// with what that medium takes.
-bool layer_in_medium() { return params.medium != 0u || params.side == WATER_SIDE_UNDER; }
-uint water_tag(float depth) { return asuint(depth) & WATER_TAG; }
-bool water_exits(float depth) { return (asuint(depth) & WATER_TAG_EXIT) != 0u; }
-float water_tagged(float depth, uint surface, bool leaving) {
-    return asfloat((asuint(depth) & ~WATER_TAG) | (surface << 1u) | (leaving ? WATER_TAG_EXIT : 0u));
+uint2 layer_solid(uint i) {
+    uint4 two = params.solids[i >> 1u];
+    return (i & 1u) != 0u ? two.zw : two.xy;
 }
-uint2 water_row(uint surface) {
-    uint4 two = params.water[surface >> 1u];
-    return (surface & 1u) != 0u ? two.zw : two.xy;
+uint layer_solid_of(uint instance) {
+    [loop]
+    for (uint i = 0u; i < params.solid_count; i++) if (layer_solid(i).y == instance) return i;
+    return LAYER_NONE;
 }
-// The row and the instance of the water at a pixel, as layer_meta holds them.
-uint2 water_ids(float depth) { return water_row(water_tag(depth) >> 1u); }
-
-uint glass_bits(uint4 surface) { return surface.w >> 20u; }
-float glass_roughness(uint4 surface) { return float(surface.w & 1023u) / 1023.0; }
-#ifndef MIRAI_WATER
-float3 glass_normal(int2 p) { return unpack_normal(layer_surface.Load(int3(p, 0)).z); }
-
-Glass glass_of(int2 p, float2 uv, float depth, uint4 surface, uint4 meta) {
-    float4 albedo = unpack_rgba8(surface.x);
-    float4 specular = unpack_rgba8(surface.y);
-    Glass g;
-    g.position = position_from_depth(uv, depth);
-    g.normal = unpack_normal(surface.z);
-    g.view = -view_direction(uv);
-    g.base_color = srgb_to_linear(albedo.rgb);
-    g.alpha = float((surface.w >> 10u) & 1023u) / 1023.0;
-    g.metallic = albedo.a;
-    g.roughness = glass_roughness(surface);
-    g.emission = float3(half_value(meta.z & 0xffffu), half_value(meta.z >> 16u),
-                        half_value(meta.w >> 16u));
-    g.occlusion = 1.0;
-    g.f0 = srgb_to_linear(specular.rgb);
-    g.f90 = specular.a;
-    g.layers = glass_layers_at(p, glass_bits(surface));
-    return g;
+// The row and the instance of the solid of the layer at a pixel, INVALID for none.
+uint2 layer_ids(float depth) {
+    uint solid = layer_tag(depth) >> 1u;
+    return solid != LAYER_NONE ? layer_solid(solid) : uint2(INVALID);
 }
-#endif
+bool solid_open(uint instance) { return (meshes[instance_mesh(instances[instance])].flags & MESH_FLAG_CLOSED) == 0u; }
 
-// The points of the light of a layer around it (glass_points.comp): one for
-// each 2x2 pixels, at the first of them in this order the layer lights.
+// The points of the light of a layer (layer_points.frag), one for each 2x2 pixels.
 int2 glass_points_size() { return (int2(frame.resolution) + 1) / 2; }
-int2 glass_point_pixel(uint i) { return int2(int(i & 1u), int(i >> 1u)); }
 // What a point holds its light over, as the opaque points do theirs
 // (vis_direct in vis_light.slang), and what it lets through diffusely.
 float3 glass_point_reflectance(Shading s) { return max(s.diffuse + specular_albedo(s) + s.transmit, float3(0.02)); }
 
-// The light of the probe volume at a point (glass_points.comp) for the pixels
-// around it (glass_light.comp), as it arrives: the irradiance around its
+// The light of the probe volume at a point (layer_light.comp) for the pixels
+// around it (layer.frag), as it arrives: the irradiance around its
 // normal whatever the point diffuses, so foam beside a point without any
 // still takes it; and the light around the dominant direction of its
 // specular lobe of `roughness`, not widened, with w the share of it from the
@@ -159,12 +101,8 @@ Indirect glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specula
 }
 
 #ifndef GLASS_POINTS
-#ifdef MIRAI_WATER
-// The glass layers behind the water, which it shows in place of what lies past them.
-[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> panes_behind : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
-#endif
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> scene : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);          // everything behind the layer, lit
-#if defined(GLASS_LIGHT) || defined(MIRAI_WATER)
+#ifdef GLASS_LIGHT
 [[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> wet_effect : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
 #else
 [[vk::binding(SLOT_PASS6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> wet_effect : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
@@ -173,11 +111,10 @@ Indirect glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specula
 
 [[vk::binding(SLOT_MEDIA, 0)]] Texture3D<float4> view_media : register(MIRAI_REGISTER(t, SLOT_MEDIA), space0);
 
-// One segment of an enclosing medium. The foreground is applied after
+// One segment of the solid the camera may be in. The foreground is applied after
 // shading glass. A window samples the segment behind it before refraction.
-// sunk: the segment starts in the medium of ids (its row and its instance)
-// under its surface at `top`, wherever the eye is.
-float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool leaving, uint2 ids, float top, bool sunk) {
+float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool leaving) {
+    float top = params.medium_top;
     float3 origin = view_origin(uv);
     float3 ray = view_ray(uv);
     float stretch = length(ray);
@@ -188,18 +125,18 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
     bool empty = opaque && depth_empty(raw);
     if (opaque) to = empty ? frame.camera_forward.w : depth_distance(raw);
     float far = to * stretch;
-    if (!leaving && !sunk && origin.y > top) {
+    if (!leaving && origin.y > top) {
         if (eye.y >= 0.0) return color;
         float enter = (top - origin.y) / eye.y;
         if (!solid_cut_contains(params.cuts, origin + enter * eye)) return color;
         start = max(start, enter);
     }
-    if (!leaving && !sunk && eye.y > 0.0) far = min(far, (top - origin.y) / eye.y);
+    if (!leaving && eye.y > 0.0) far = min(far, (top - origin.y) / eye.y);
     if (far <= start) return color;
     Ray_Gap gap = solid_gap(params.cuts, origin, eye, start, far);
     if (gap.span.x <= start && gap.span.y >= far) return color;
-    uint instance = ids.y;
-    Material m = material_row(ids.x, material_values_of(instance));
+    uint instance = params.medium - 1u;
+    Material m = material_row(params.medium_row, material_values_of(instance));
     // The volumetric light is already integrated all the way to the eye.
     float4 fog = float4(0.0, 0.0, 0.0, 1.0);
     if (params.media.valid != 0u) fog = media_seen_from(view_media, params.media, uv, from, to, empty);
@@ -209,7 +146,7 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
         float path = (cut ? gap.span.x : far) - start;
         if (path > 0.0) {
             float lens = max(start, stretch * frame.camera_position.w);
-            if (!leaving && !sunk && eye.y >= 0.0 && origin.y + lens * eye.y >= top) break;
+            if (!leaving && eye.y >= 0.0 && origin.y + lens * eye.y >= top) break;
             Solid_Way way = solid_way(m, instance, origin + start * eye, eye, path, top);
             float sky = 1.0;
             if (fog.a < 0.999) sky = media_seen_from(view_media, params.media, uv, from, (start + way.along) / stretch, false).a;
@@ -221,10 +158,6 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
         gap = gap.more ? solid_gap(params.cuts, origin, eye, start, far) : (Ray_Gap)0;
     }
     return lerp(fog.rgb, color, through) + sent;
-}
-// That of the solid the camera may be in.
-float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool leaving) {
-    return solid_segment(p, uv, color, from, to, leaving, uint2(params.medium_row, params.medium - 1u), params.medium_top, false);
 }
 
 // Metres of a way through the solid the camera may be in that no dry room
@@ -248,31 +181,14 @@ float wet_path(uint instance, float3 origin, float3 direction, float path) {
 // of its GGX alpha.
 static const float SCATTER_SPREAD = 0.6;
 
-// How far what a layer shows at a pixel lies: the opaque scene or, behind the
-// water, a glass layer in front of it.
+// How far what a layer shows at a pixel lies.
 float scene_depth_at(int2 p) {
     float raw = opaque_depth_at(g_depth, p);
-    float depth = depth_empty(raw) ? frame.camera_forward.w : depth_distance(raw);
-#ifdef MIRAI_WATER
-    if (params.panes != 0u) {
-        float pane = panes_behind.Load(int3(p, 0)).r;
-        if (pane > 0.0) depth = min(depth, pane);
-    }
-#endif
-    return depth;
+    return depth_empty(raw) ? frame.camera_forward.w : depth_distance(raw);
 }
 float opaque_depth(float2 uv) {
     return scene_depth_at(clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1));
 }
-// Whether the layer at a pixel is of a sheet, by its instance plus one or, of the water, its tag plus one.
-bool sheet_holds(int3 tap, float layer, uint sheet) {
-#ifdef MIRAI_WATER
-    return water_tag(layer) + 1u == sheet;
-#else
-    return layer_meta.Load(tap).y + 1u == sheet;
-#endif
-}
-
 // What lies behind the layer around uv spread over a disc `radius` pixels
 // wide, the same every frame: four taps half the disc out, each from the
 // level of the scene (glass_levels.comp) about half the disc wide, which
@@ -322,7 +238,7 @@ float4 refracted_sample(float2 uv, float depth, uint sheet, float3 exit, float3 
         if (sheet != 0u) {
             // Each tap has its own surface depth, including on steep slopes.
             float layer = layer_depth.Load(tap).r;
-            if (!(layer > 0.0) || !sheet_holds(tap, layer, sheet) || behind < layer) continue;
+            if (!(layer > 0.0) || layer_tag(layer) + 1u != sheet || behind < layer) continue;
         } else {
             float3 hit = position_from_depth((float2(p) + 0.5) * frame.inv_resolution, behind) - exit;
             if (behind < depth || dot(hit, direction) <= 0.0 || hit.y * direction.y < 0.0) continue;
@@ -398,11 +314,7 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance, float3 s
     Sheet_Seen seen;
     float behind = opaque_depth(uv);
     seen.travelled = length(position_from_depth(uv, behind) - g.position);
-#ifdef MIRAI_WATER
-    uint sheet = water_tag(layer_depth.Load(int3(int2(uv * frame.resolution), 0)).r) + 1u;
-#else
-    uint sheet = instance + 1u;
-#endif
+    uint sheet = layer_tag(layer_depth.Load(int3(int2(uv * frame.resolution), 0)).r) + 1u;
     bool integrated = params.wet_blend != 0u;
     float ior = m.ior;
     float3 flat = abs(g.normal.y) > 0.3 ? float3(0.0, g.normal.y >= 0.0 ? 1.0 : -1.0, 0.0) : g.normal;
@@ -439,7 +351,8 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance, float3 s
     // Clear water close to the surface preserves detail. Only light scattered
     // along this path widens the lobe beyond the roughness of the interface.
     seen.radiance = sheet_filtered(m, g.roughness, at, behind, sharp, seen.travelled, seen.absorbed);
-    if (integrated) seen.radiance = max(0.0, seen.radiance * (1.0 - effect.a) + effect.rgb);
+    // A blend takes back the scattering it hides (translucent.frag), which this sheet adds whole.
+    if (integrated) seen.radiance = max(-seen.scattered, seen.radiance * (1.0 - effect.a) + effect.rgb);
     return seen;
 }
 

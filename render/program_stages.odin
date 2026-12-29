@@ -31,20 +31,11 @@ program_missing :: proc(r: ^Renderer, stage: string, program: u32) {
 	for each in r.programs.surface_stages {if each.name == stage {uses = each.uses}}
 	p := program_of_id(r, program)
 	if uses == {} || p == nil {return}
-	// Compiled for what it is drawn as, the program lacks the stage that
-	// writes the layers of materials, which a generation leaves out while no
-	// material of the project has any (shaders.Options.unlayered).
-	dot := strings.index_byte(stage, '.')
-	layers := dot > 0 && strings.has_suffix(stage[:dot], "_layers")
-	if p.uses & uses != {} && !layers {return}
+	if p.uses & uses != {} {return}
 	for miss in r.program_misses[:r.program_miss_count] {if miss.program == program && miss.uses == uses {return}}
 	if r.program_miss_count < PROGRAM_MISSES {
 		r.program_misses[r.program_miss_count] = {program, uses}
 		r.program_miss_count += 1
-	}
-	if p.uses & uses != {} {
-		r.program_problem = fmt.bprintf(r.program_problem_buffer[:], "the program %s draws a material with layers, which no material of the project had when its shaders were generated: its stage %s was not compiled, and it draws as its material until they are generated again", p.name, stage)
-		return
 	}
 	names := abi.PROGRAM_USE_NAMES
 	first: abi.Program_Use
@@ -156,12 +147,9 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 		for item in list.items[:list.count] {
 			if !stages {break}
 			// Not those that count the cost of what a frame draws, which a request asks for.
-			// Dark glass peels serve non-emissive rows alone; any Surface program widens meta (glass_emits).
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
 			// The bin of a program that cuts its masks draws both faces.
 			if item.id == .Visibility_Tested || item.id == .Visibility_Tested_Clip {continue}
-			if item.id == .Glass_Layer_Dark || item.id == .Glass_Layer_Layers_Dark {continue}
-			if water_program_stage(item.id) && !program_bit_has(&r.scene.water_programs, program.id) {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
 			if code == nil {continue}
 			entry, found := program_graphics_entry(r, item.target, program.id)
@@ -195,12 +183,13 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 }
 
 // The stages the materials of a row are drawn with on the camera: count of
-// ids. Glass and the lit blends are drawn in the glass layers.
+// ids.
 @(private)
-row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id, count: int) {
+row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [5]Pipeline_Id, count: int) {
 	switch {
-	case alpha_blended(row.alpha_mode) && (row.transmission > 0 || row.alpha_mode == u32(asset.Alpha_Mode.Blend)):
-		return {.Glass_Layer, .Glass_Filter, .Glass_Overflow}, 3
+	case alpha_blended(row.alpha_mode) && row.transmission > 0: return {.Layer, .Layer_Mapped, .Layer_Points, .Glass_Filter, .Translucent_Lit}, 5
+	case row.alpha_mode == u32(asset.Alpha_Mode.Blend) && .Unlit not_in transmute(asset.Material_Layers)row.layers:
+		return {0 = .Translucent_Lit}, 1
 	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
 	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
 	}

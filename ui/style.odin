@@ -28,6 +28,7 @@ Style_Field :: enum u8 {
     Skew,         // Node_Style.skew
     Text_Spacing, // Text_Style.letter_spacing
     Chamfer,
+    Backdrop_Blur, // Node_Style.backdrop_blur
     Gradient,     // how fill goes through its colors: gradient, gradient_angle, fill3, fill4 and stops
 }
 Style_Fields :: bit_set[Style_Field; u32]
@@ -61,6 +62,7 @@ style_patch :: proc "contextless" (style:^Node_Style,patch:^Style_Patch) {
     if .Radius in patch.fields {style.radius=v.radius}
     if .Stroke_Width in patch.fields {style.stroke_width=v.stroke_width}
     if .Shadow in patch.fields {style.shadow=v.shadow;style.shadow_color=v.shadow_color;style.shadow_blur=v.shadow_blur;style.shadow_offset=v.shadow_offset}
+    if .Backdrop_Blur in patch.fields {style.backdrop_blur=v.backdrop_blur}
     if .Move in patch.fields {style.move=v.move}
     if .Scale in patch.fields {style.scale=v.scale}
     if .Cursor in patch.fields {style.cursor=v.cursor}
@@ -139,7 +141,7 @@ STYLE_STATES_NAMED :: u8(1<<len(Style_State)-1)
 Style_Look :: struct {
     fill,fill2,fill3,fill4,stroke,track,knob,mark,text,shadow_color:Color,
     shadow_offset,move:[2]f32,
-    scale,rotate,skew,gradient_angle:f32,
+    scale,rotate,skew,gradient_angle,backdrop_blur:f32,
 }
 // Where that look is on its way: from what was shown when the state changed
 // to what the new one resolves to.
@@ -154,13 +156,13 @@ Style_Transition :: struct {
 // Returns true while it is on its way.
 style_transition :: proc "contextless" (t:^Style_Transition,style:^Node_Style,seconds,dt:f32) -> bool {
     s:=style
-    target:=Style_Look{s.fill,s.fill2,s.fill3,s.fill4,s.stroke,s.track,s.knob,s.mark,s.text.color,s.shadow_color,s.shadow_offset,s.move,s.scale if s.scale>0 else 1,s.rotate,s.skew,s.gradient_angle}
+    target:=Style_Look{s.fill,s.fill2,s.fill3,s.fill4,s.stroke,s.track,s.knob,s.mark,s.text.color,s.shadow_color,s.shadow_offset,s.move,s.scale if s.scale>0 else 1,s.rotate,s.skew,s.gradient_angle,s.backdrop_blur}
     if !t.seen {t^={from=target,to=target,time=seconds,seen=true}}
     if target!=t.to {t.from,t.to,t.time=style_look_mix(t.from,t.to,min(t.time/seconds,1)),target,0}
     k:=min(t.time/seconds,1)
     c:=style_look_mix(t.from,t.to,k)
     s.fill,s.fill2,s.fill3,s.fill4,s.stroke,s.track,s.knob,s.mark,s.text.color,s.shadow_color=c.fill,c.fill2,c.fill3,c.fill4,c.stroke,c.track,c.knob,c.mark,c.text,c.shadow_color
-    s.shadow_offset,s.move,s.scale,s.rotate,s.skew,s.gradient_angle=c.shadow_offset,c.move,c.scale,c.rotate,c.skew,c.gradient_angle
+    s.shadow_offset,s.move,s.scale,s.rotate,s.skew,s.gradient_angle,s.backdrop_blur=c.shadow_offset,c.move,c.scale,c.rotate,c.skew,c.gradient_angle,c.backdrop_blur
     t.time+=dt
     return k<1
 }
@@ -182,6 +184,7 @@ style_look_mix :: proc "contextless" (a,b:Style_Look,k:f32) -> (out:Style_Look) 
     out.rotate=a.rotate+(b.rotate-a.rotate)*k
     out.skew=a.skew+(b.skew-a.skew)*k
     out.gradient_angle=a.gradient_angle+(b.gradient_angle-a.gradient_angle)*k
+    out.backdrop_blur=a.backdrop_blur+(b.backdrop_blur-a.backdrop_blur)*k
     return
 }
 
@@ -293,7 +296,7 @@ responsive_rule_valid :: proc(rule:^Responsive_Rule) -> bool {
     for lo,i in rule.low {
         if !tree_finite(lo,rule.high[i]) || lo<0 || lo>rule.high[i] {return false}
     }
-    return rule.keys!={} && rule.keys&{.Program,.Blur}=={} &&
+    return rule.keys!={} && .Program not_in rule.keys &&
         transmute(u128)rule.keys>>(u32(max(Style_Key))+1)==0 &&
         tree_layout_finite(rule.layout,{}) && tree_style_valid(rule.values)
 }

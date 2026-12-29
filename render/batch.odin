@@ -2,6 +2,7 @@ package mirai_render
 
 import "base:intrinsics"
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "mirai:asset"
 import "core:math/linalg"
@@ -82,23 +83,41 @@ Batch_Desc :: struct {
 	// given, not packed: a batch of one drawn exactly where a transform of the
 	// world says. Zero: each instance its own.
 	basis:          matrix[3, 3]f32,
+	stands_in:      bool, // it draws instances of the scene as they were (stand_in.odin): it comes and goes without a change of the light, and picking meets the entities of those
 }
 
 // An instance of a batch as the GPU reads it, 24 bytes: where it is, its
-// rotation (quat_pack of std/math, 10 bits a component, under 0.3 degrees)
-// and its scale along its own x, y and z, half floats. A position of the
+// rotation (quat_pack of std/math, 10 bits a component, under 0.3 degrees,
+// which batch_instance brings under 0.01 with 5 more bits each) and its scale
+// along its own x, y and z, half floats. A position of the
 // world in f32, as every transform of the renderer; the pool keeps it
 // relative to the anchor of its batch. A scale of 0 along an axis hides it
 // (batch_instance_hidden).
 Batch_Instance :: struct {
 	position: Vec3,
 	rotation: u32,
-	scale:    [4]u16, // x, y and z; the fourth is 0
+	scale:    [4]u16, // x, y and z; the fourth is what rotation leaves out (batch_rotation_fine), 0 for nothing
 }
 #assert(size_of(Batch_Instance) == BATCH_WORDS * 4)
 
 batch_instance :: proc "contextless" (position: Vec3, rotation: mm.Quat, scale: Vec3) -> Batch_Instance {
-	return {position = position, rotation = u32(mm.quat_pack(rotation, 10)), scale = {mm.half_pack(scale.x), mm.half_pack(scale.y), mm.half_pack(scale.z), 0}}
+	packed := u32(mm.quat_pack(rotation, 10))
+	return {position = position, rotation = packed, scale = {mm.half_pack(scale.x), mm.half_pack(scale.y), mm.half_pack(scale.z), batch_rotation_fine(rotation, packed)}}
+}
+
+// What the 10 bits of each component of a packed rotation leave out of it, in
+// 32nds of a level, 5 bits each with a sign, in their order.
+@(private = "file")
+batch_rotation_fine :: proc "contextless" (q: mm.Quat, packed: u32) -> (fine: u16) {
+	components := [4]f32{q.x, q.y, q.z, q.w}
+	largest := packed >> 30
+	sign: f32 = -1 if components[largest] < 0 else 1
+	for c, i in components {
+		if u32(i) == largest {continue}
+		level := clamp(c * sign * math.SQRT_TWO, -1, 1) * 511
+		fine = fine << 5 | u16(i32(clamp(math.round((level - math.round(level)) * 32), -16, 15)) & 31)
+	}
+	return
 }
 
 // Whether an instance has a scale of 0 along an axis, which a game gives one
@@ -122,7 +141,19 @@ batch_instance_stored :: proc "contextless" (given: Batch_Instance, anchor: Vec3
 
 // The rotation and the scale an instance holds, as the GPU reads them.
 batch_instance_unpack :: proc "contextless" (b: Batch_Instance) -> (rotation: mm.Quat, scale: Vec3) {
-	return mm.quat_unpack(u64(b.rotation), 10), {mm.half_unpack(b.scale[0]), mm.half_unpack(b.scale[1]), mm.half_unpack(b.scale[2])}
+	components: [4]f32
+	sum: f32
+	largest, shift := b.rotation >> 30, uint(3)
+	for &c, i in components {
+		if u32(i) == largest {continue}
+		shift -= 1
+		fine := i32(u32(b.scale[3]) >> (shift * 5) << 27) >> 27
+		c = (f32(b.rotation >> (shift * 10) & 1023) - 511 + f32(fine) / 32) / 511 * (1 / f32(math.SQRT_TWO))
+		sum += c * c
+	}
+	components[largest] = math.sqrt(max(1 - sum, 0))
+	q := mm.Quat(quaternion(w = components[3], x = components[0], y = components[1], z = components[2]))
+	return linalg.normalize(q) if sum > 1 else q, {mm.half_unpack(b.scale[0]), mm.half_unpack(b.scale[1]), mm.half_unpack(b.scale[2])}
 }
 
 // The transform of an instance, the rows of a 3x4 matrix, as the shaders make it (batch_placement).
@@ -357,7 +388,7 @@ rows_bounds :: proc "contextless" (rows: [3]Vec4, low, high: Vec3) -> (Vec3, Vec
 // ray meets it, and the maps of the sun, drawn every frame, keep no history.
 @(private)
 batch_changed_near :: proc(r: ^Renderer, record: ^Batch_Record) {
-	if record.count == 0 || record.filled || record.world != r.world_key {return}
+	if record.count == 0 || record.filled || record.desc.stands_in || record.world != r.world_key {return}
 	offset := batch_offset(r, record)
 	probes_see := probes_see_ray_class(batch_classes(record.desc.flags, record.small))
 	if probes_see {scene_changed_seen(&r.scene, record.bounds_min + offset, record.bounds_max + offset, min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * record.reach))}
@@ -443,9 +474,9 @@ scene_row :: proc "contextless" (s: ^Scene_State, index: u32) -> ^Gpu_Instance {
 
 // Appends to visible the blended instances of the batches drawn that the
 // view of frame sees, each with its distance from the eye squared: in its
-// layers, in the frustum and nearer than the cull distance of its batch.
+// layers, in the frustum, nearer than the cull distance of its batch and not lost (blend_lost).
 @(private)
-batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]Translucent) {
+batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]Translucent, faint: f32) {
 	s := &r.scene
 	b := &s.batch
 	if b.blended == 0 {return}
@@ -465,7 +496,7 @@ batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]
 			low, high := rows_bounds(batch_rows(&record.desc, batch_instance_at(s, record, k)), mesh.bounds_min, mesh.bounds_max)
 			low, high = low + offset, high + offset
 			if cull > 0 && linalg.length(eye - linalg.clamp(eye, low, high)) >= cull {continue}
-			if !mm.frustum_overlaps_aabb(frustum, {low, high}) {continue}
+			if !mm.frustum_overlaps_aabb(frustum, {low, high}) || blend_lost(s, frame, entry, {low, high}, row.material_values, faint) {continue}
 			between := (low + high) * 0.5 - eye
 			entry.instance, entry.distance, entry.box = u32(len(s.instances)) + record.slot + k, linalg.dot(between, between), {low, high}
 			entry.mirrored = rows_mirrored(batch_rows(&record.desc, batch_instance_at(s, record, k)))
@@ -1156,7 +1187,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach + reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), widest}},
 		prev_world = basis,
 		// Rays meet the instances of a batch in the cut its mesh always has.
-		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT) | (INSTANCE_FLAG_GLASS if a.translucent.lit_blend else 0), material, u32(desc.object_id), flags},
+		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT), material, u32(desc.object_id), flags},
 		bounds_min = low,
 		tested = a.tested,
 		bounds_max = {high.x, high.y, high.z, bits(u32(desc.kind))},
@@ -1638,7 +1669,7 @@ batch_ray :: proc(r: ^Renderer, world: u64, origin, direction: Vec3, max_distanc
 	inverse := Vec3{1 / d.x, 1 / d.y, 1 / d.z}
 	nearest := max_distance
 	for &record, index in s.batch.records {
-		if !record.used || record.staged || record.gone || record.filled || record.world != world || record.count == 0 || .Rays_Only in record.desc.flags {continue}
+		if !record.used || record.staged || record.gone || record.filled || record.world != world || record.count == 0 || record.desc.stands_in || .Rays_Only in record.desc.flags {continue}
 		if int(record.desc.mesh) >= len(s.meshes) || s.meshes[record.desc.mesh].vertex_count == 0 || mesh_pending(s, u32(record.desc.mesh)) {continue}
 		origin := origin_point(origin, record.anchor)
 		if t, crossed := mm.ray_aabb_fast(origin, inverse, {record.bounds_min, record.bounds_max}, nearest); !crossed || t > nearest {continue}

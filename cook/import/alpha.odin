@@ -11,7 +11,8 @@ import "mirai:cook/textures"
 // masks at all. A blended leaf casts no shadow, rays do not see it and it is
 // drawn back to front, so a material whose reader leaves its alpha open
 // (Imported_Material.alpha_open) becomes masked when its alpha only cuts
-// holes: Import_Settings.blend keeps it blended.
+// holes and opaque when it is solid everywhere: Import_Settings.blend keeps
+// it blended.
 
 // Of the alpha of a texel: below and above these it is empty or solid.
 @(private="file")
@@ -25,23 +26,27 @@ CUT_EDGE :: 2
 @(private="file")
 CUT_SOFT :: 100
 
-// Whether an alpha only cuts holes: texels empty and solid, and between them
-// their smoothed edges, which are less than what is solid.
+// How an alpha shows whole: opaque when every texel is solid; masked when it
+// only cuts holes: texels empty and solid, and between them their smoothed
+// edges, which are less than what is solid; else blended.
 @(private)
-alpha_cuts :: proc(source:textures.Source,channels:textures.Channels) -> bool {
+alpha_shows :: proc(source:textures.Source,channels:textures.Channels) -> asset.Alpha_Mode {
     Kind :: enum u8 {Empty,Between,Solid}
     w,h:=source.width,source.height
-    if w<=0 || h<=0 || source.layers>1 {return false}
+    if w<=0 || h<=0 || source.layers>1 {return .Blend}
     kinds,no_room:=make([]Kind,w*h,context.temp_allocator)
-    if no_room!=nil {return false}
+    if no_room!=nil {return .Blend}
     counts:[Kind]int
+    lowest:=f32(1)
     transfer:=textures.transfer_make(false)
     for &kind,at in kinds {
         alpha:=image_alpha_at(source,channels,at,&transfer)
         kind=.Empty if alpha<CUT_LOW else .Solid if alpha>CUT_HIGH else .Between
         counts[kind]+=1
+        lowest=min(lowest,alpha)
     }
-    if counts[.Empty]==0 || counts[.Solid]==0 || counts[.Between]>counts[.Solid] {return false}
+    if lowest>1-0.5/255 {return .Opaque}
+    if counts[.Empty]==0 || counts[.Solid]==0 || counts[.Between]>counts[.Solid] {return .Blend}
     soft:=0
     for kind,at in kinds {
         if kind!=.Between {continue}
@@ -53,9 +58,9 @@ alpha_cuts :: proc(source:textures.Source,channels:textures.Channels) -> bool {
         }
         if near[.Empty] && near[.Solid] {continue}
         soft+=1
-        if soft*CUT_SOFT>counts[.Between]+counts[.Solid] {return false}
+        if soft*CUT_SOFT>counts[.Between]+counts[.Solid] {return .Blend}
     }
-    return true
+    return .Mask
 }
 
 // The alpha the texture of an image keeps at texel `at` of its source.
@@ -85,12 +90,12 @@ image_source :: proc(r:^Reader,image:int) -> (source:textures.Source,ok:bool) {
 
 @(private)
 model_alphas :: proc(r:^Reader) {
-    cuts:=make(map[int]bool,context.temp_allocator)
+    modes:=make(map[int]asset.Alpha_Mode,context.temp_allocator)
     for &m,row in r.materials {
         if !m.alpha_open || m.info.alpha_mode!=.Blend || m.info.opacity<1 || m.info.transmission>0 || r.options.settings.blend==.Keep {continue}
         image,_:=material_mask_image(&m)
         if image<0 || !material_vertices_opaque(r,row) {continue}
-        cut,known:=cuts[image]
+        mode,known:=modes[image]
         if !known {
             // The texels of an image that stays blended are not needed again.
             scratch:mem.Dynamic_Arena
@@ -99,16 +104,24 @@ model_alphas :: proc(r:^Reader) {
             {
                 context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
                 source,read:=image_source(r,image)
-                cut=read && alpha_cuts(source,r.images[image].channels)
+                mode=alpha_shows(source,r.images[image].channels) if read else .Blend
             }
-            cuts[image]=cut
+            modes[image]=mode
         }
-        if !cut {continue}
-        m.info.alpha_mode,m.info.alpha_cutoff=.Mask,0.5
+        if mode==.Blend {continue}
+        m.info.alpha_mode=mode
+        if mode==.Opaque {continue}
+        m.info.alpha_cutoff=0.5
         warn(r,"material %s: its alpha only cuts holes, so it is masked and not blended; import it with --blend keep to blend it",m.name)
     }
     for &m,row in r.materials {
-        if alpha_mode:=m.info.alpha_mode;m.images[.Mask]>=0 && asset.alpha_blended(alpha_mode) && m.alpha_open {opacity_merge(r,&m,row)}
+        if m.images[.Mask]<0 || !m.alpha_open {continue}
+        // An opaque material reads no opacity.
+        if alpha_mode:=m.info.alpha_mode;asset.alpha_blended(alpha_mode) {opacity_merge(r,&m,row)} else if alpha_mode==.Opaque {
+            mask:=m.images[.Mask]
+            m.images[.Mask],m.info.maps.mask=-1,asset.MATERIAL_MAP_DEFAULT
+            images_drop(r,mask)
+        }
     }
 }
 

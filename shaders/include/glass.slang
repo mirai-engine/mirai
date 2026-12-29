@@ -117,11 +117,10 @@ float3 glass_direct(Shading s, uint light_budget, uint which, bool front) {
     return color;
 }
 
-// Forward overflow lights the whole surface.
+// Forward overflow lights the whole surface. Not of an unlit one, which sends its emission alone.
 float3 glass_light(Glass g, Shading s, float faint, uint light_budget) {
     float covered = saturate(g.alpha);
     if (!(covered > 0.0)) return float3(0.0);
-    if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return g.emission * covered;
     float3 color = glass_direct(s, light_budget, LIGHTS_SUN | LIGHTS_LOCAL | LIGHTS_EXTENSION, false);
     color += glass_indirect(g, s, faint, covered);
     return (color + g.emission) * covered;
@@ -155,10 +154,34 @@ float3 solid_scatter(Material m, uint instance, float3 around, float3 origin, fl
     return solid_scattered(around, materials[m.row].volume.scatter * loss, loss, loss * max(solid_top(instance, top) - origin.y, 0.0), direction, path);
 }
 
+// What the waters of the frame between two places along a ray send towards the first, as solid_way of
+// their surface: what a surface that covers them has in front of it, or hides behind it.
+float3 medium_scattered(float3 origin, float3 direction, float from, float to) {
+    float3 sent = float3(0.0), through = float3(1.0);
+    if (frame.media.counts.x == 0u) return sent;
+    float3 around = solid_around();
+    [loop]
+    for (uint step = 0u; step <= MEDIA_STEPS && from < to; step++) {
+        float end = to;
+        bool left;
+        int body = media_next(origin, direction, from, end, left);
+        if (body >= 0) {
+            float4 loss = frame.media.bodies[body].loss;
+            Media_Water w = media_water(loss.rgb, loss.w);
+            w.scatter = loss.rgb * frame.media.bodies[body].albedo.rgb;
+            w = media_zoned(media_mapped_at(w, body, origin + direction * (0.5 * (from + end))), origin, direction, from, end);
+            float depth = max(frame.media.bodies[body].surface.x - origin.y - direction.y * from, 0.0);
+            sent += through * solid_scattered(around * w.light.y, w.scatter, w.loss, w.loss * depth, direction, end - from);
+            through *= exp(-w.loss * (end - from));
+        }
+        from = end;
+    }
+    return sent;
+}
+
 // What `path` of a solid along a ray lets through of what lies behind it, and
 // what it sends towards the eye. The sheet of a water takes its maps and the zones over it
-// where they are on the way (media_walk_end), each stretch dimming what the ones
-// past it send; a closed solid is of one matter. along: metres to where half of what it sends comes from.
+// in a few stretches, each dimming what the ones past it send; a closed solid is of one matter. along: metres to where half of what it sends comes from.
 struct Solid_Way { float3 through, sent; float along; };
 // Halfway through the response of a path that loses `loss` (1/m, of what the eye weighs) on it and on the
 // way down to it: it stays finite as the ray approaches the horizon.
@@ -185,40 +208,30 @@ Solid_Way solid_way(Material m, uint instance, float3 origin, float3 direction, 
     top = solid_top(instance, top);
     // The body near the start: far along a ray to the sky or reflected into the deep, a lake has ended.
     int body = frame.media.band_texture.z != 0u ? media_body_at(origin + direction * min(0.5 * path, 1.0)) : MEDIA_AIR;
-    // The parts of a mapped water are as long as what it takes there allows, whatever ends the path: what
-    // stands far away shows the water the horizon beside it does. In a clear one they span the map.
+    // Set the two stretches by the loss at the eye, independent of a distant
+    // wall or the sky. In clear water limit their reach to the map.
     bool mapped = media_mapped(body);
-    float clearest = mapped ? 0.5 * float(MEDIA_ZONE_POINTS * MEDIA_ZONE_POINTS) * max(frame.media.bodies[body].map_place.z, frame.media.bodies[body].map_place.w) : 0.0;
-    float weights = 0.0;
+    Media_Water first = media_mapped_at(own, body, origin);
+    float floor_loss = mapped ? 2.0 * max(frame.media.bodies[body].map_place.z, frame.media.bodies[body].map_place.w) : 1e-6;
+    float span = (mapped ? 0.5 : 1.0) / max(luminance(first.loss), floor_loss);
+    float weights = 0.0, start = 0.0;
     way.along = 0.0;
-    float at = 0.0;
     [loop]
-    for (uint i = 0u; i < MEDIA_WALK_STEPS && at < path; i++) {
-        bool zoned, fading;
-        float end = media_walk_end(origin, direction, at, path, zoned, fading);
-        uint points = fading || mapped ? MEDIA_ZONE_POINTS : 1u;
-        float start = at;
-        float span = 0.0; // of the next part, by the water of the one before: the first, of no length, only reads it
-        [loop]
-        for (uint k = mapped ? 0u : 1u; k <= points && start < end; k++) {
-            float next = mapped ? min(start + span, end) : lerp(at, end, float(k) / float(points));
-            float middle = 0.5 * (next - start);
-            if (k == points) next = end;
-            float part = next - start;
-            float3 from = origin + direction * start;
-            Media_Water w = own;
-            if (zoned || mapped) w = media_water_at(own, body, from + direction * middle);
-            // As in an even water, the way down is through the water of here.
-            float3 sent = way.through * solid_scattered(around * w.light.y, w.scatter, w.loss, w.loss * max(top - from.y, 0.0), direction, part);
-            float loss = luminance(w.loss), weight = luminance(sent);
-            way.sent += sent;
-            way.along += weight * (start + solid_along(loss, direction, part));
-            weights += weight;
-            way.through *= exp(-w.loss * part);
-            start = next;
-            span = (float(k) + 0.5) / max(loss, clearest);
-        }
-        at = end;
+    for (uint k = 0u; k < 2u && start < path; k++) {
+        float next = min(start + span, path);
+        Media_Water w = first;
+        if (k != 0u && mapped) w = media_mapped_at(own, body, origin + direction * (0.5 * (start + next)));
+        w = media_zoned(w, origin, direction, start, next);
+        if (k != 0u) next = path;
+        // As in an even water, the way down is through the water of here.
+        float3 sent = way.through * solid_scattered(around * w.light.y, w.scatter, w.loss, w.loss * max(top - origin.y - direction.y * start, 0.0), direction, next - start);
+        float loss = luminance(w.loss), weight = luminance(sent);
+        way.sent += sent;
+        way.along += weight * (start + solid_along(loss, direction, next - start));
+        weights += weight;
+        way.through *= exp(-w.loss * (next - start));
+        start = next;
+        span *= mapped ? 3.0 : 2.0;
     }
     way.along /= max(weights, 1e-12);
     return way;

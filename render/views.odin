@@ -145,7 +145,6 @@ texture_views_count :: proc(r:^Renderer) {
             count+=1
             bytes+=rhi.texture_bytes(r.device,texture)
         }
-        bytes+=rhi.texture_bytes(r.device,state.targets.glass_zbuffer)
         bytes+=rhi.texture_bytes(r.device,state.wide)
         for resource in state.resources {
             if !resource.owned {continue}

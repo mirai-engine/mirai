@@ -36,6 +36,10 @@ Self_Align :: enum u8 {Parent,Start,Center,End,Stretch}
 // the Grid that names it by Box.row_tracks: Fixed, Percent, Fit or Grow, whose
 // value is its weight (0 is 1). The rows after them are as high as their highest child.
 Grid_Tracks :: struct {first,count:u32}
+// A column or a row of a Grid, plus one: grid_at gives it. 0: the flow of the Grid decides.
+Grid_At :: distinct u16
+// The column or the row at index, the first one 0; a negative index flows.
+grid_at :: proc "contextless" (index:int) -> Grid_At {return Grid_At(clamp(index,-1,int(max(Grid_At))-1)+1)}
 
 // A point of a rectangle: where a floating element hangs from, and which of
 // its own points hangs there.
@@ -68,8 +72,10 @@ Layout :: struct {
     auto_fit_min:f32,      // minimum width of equal columns, zero uses columns
     columns:u16,           // of a Grid; 0 is 1
     tracks:u16,            // of a Grid: grid_tracks_add for column widths, 0 for equal columns
-    span:u8,               // columns of a Grid it takes; 0 is 1
-    row_span:u8,     // rows of a Grid it takes; 0 is 1
+    // Of a Grid, the cell it starts at: col alone goes down its column to the next free row, and row
+    // alone starts at the first column. The others flow around what has a row.
+    col,row:Grid_At,
+    col_span,row_span:u8, // columns and rows of a Grid it takes; 0 is 1
     row_tracks:u16,  // of a Grid: what grid_tracks_add gave for the heights of its first rows; 0: each as high as its highest child
     self_x,self_y:Self_Align,
     aspect:f32,            // width over height it keeps, the axis that fits giving the other; 0: none
@@ -96,6 +102,7 @@ Box :: struct {
     shadow_color:Color,
     shadow_blur:f32,
     shadow_offset:[2]f32,
+    backdrop_blur:f32, // blurs what is behind it, under its fill: the sigma, up to BACKDROP_BLUR_MAX; 0: none
     layer:Layer_Style, // isolated composition; enable with enabled=true, opacity=1
     image:Quad,      // drawn instead of the fill, tinted by it (white when transparent)
     image_border,image_border_uv:[4]f32, // nine slice: see draw_nine_slice
@@ -146,8 +153,8 @@ box_begin :: proc(ctx:^Context,b:Box) {
             program=b.program,program_values=b.program_values}
     }
     pp:^Paint
-    if b.layer.enabled || b.image.kind!=.Solid || b.fill[3]>0 || gradient_on(b.fill2,b.gradient) || b.stroke[3]>0 || b.shadow || b.program!=0 {
-        paint.layer=b.layer
+    if b.layer.enabled || b.image.kind!=.Solid || b.fill[3]>0 || gradient_on(b.fill2,b.gradient) || b.stroke[3]>0 || b.shadow || b.backdrop_blur>0 || b.program!=0 {
+        paint.layer,paint.backdrop_blur=b.layer,b.backdrop_blur
         pp=paint_add(ctx,paint)
         element.custom=pp
         if pp!=nil && b.layer.enabled {

@@ -134,6 +134,8 @@ layout_paint :: proc(ctx:^Context) {
             p:=cast(^Paint)n.custom
             if p.hidden {continue}
             paint_select(ctx,p.surface,p.scope)
+            // Before its own layer, which starts empty.
+            if p.backdrop_blur>0 {draw_backdrop(ctx,r,paint_radii(p),p.backdrop_blur,p.layer.opacity if p.layer.enabled else 1)}
             if p.layer.enabled {
                 composition_begin(ctx,r,p.layer)
                 if p.effect_clip!=0 {ctx.effects[p.effect_clip].suppressed=ctx.draw.suppressed>0}

@@ -66,6 +66,7 @@ Paint :: struct {
     shadow_color:Color,
     shadow_blur:f32,
     shadow_offset:[2]f32,
+    backdrop_blur:f32,       // of what is behind it, under all it draws: draw_backdrop
     layer:Layer_Style,
     effect_clip:u16,
     clip_data:Clip,

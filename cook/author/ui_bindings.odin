@@ -535,7 +535,7 @@ interface_prepare :: proc(c:^Checked_Interface,types:^Bind_Types,allocator:runti
     textures:=make([]u32,len(linked.images),context.temp_allocator)
     fonts:=make([]u8,len(linked.fonts),context.temp_allocator)
     if !ui.tree_load(tree,linked,{textures=textures,fonts=fonts},context.temp_allocator) {return fail(out,.Load,load_why(a,data,imports))}
-    if warnings.procedure!=nil {style_warnings(warnings,doc_path(a,id),data.style_infos,linked,tree)}
+    if warnings.procedure!=nil {tree_warnings(warnings,doc_path(a,id),data.style_infos,linked,tree)}
     if check_actions && info!=nil {count=action_names_check(info,linked,tree,out)}
     host_of:=bind_types_host(types,info,allocator)
     local:=Bind_Rows{assets=a}
@@ -670,7 +670,7 @@ bind_problem_text :: proc(a:Assets,problem:^Bind_Problem) -> string {
 }
 
 @(private)
-style_warnings :: proc(out:io.Writer,file:string,styles:[]ui.Tree_Style_Info,linked:ui.Tree_Data,tree:^ui.Widget_Tree) {
+tree_warnings :: proc(out:io.Writer,file:string,styles:[]ui.Tree_Style_Info,linked:ui.Tree_Data,tree:^ui.Widget_Tree) {
     contrast :: proc(out:io.Writer,file,kind,name:string,unpaired:ui.Style_States) {
         for state in ui.DOC_STATES {
             if state.states&unpaired!={} {
@@ -687,10 +687,14 @@ style_warnings :: proc(out:io.Writer,file:string,styles:[]ui.Tree_Style_Info,lin
             node:=&tree.nodes[at]
             shadow,unpaired:=ui.tree_style_warnings(tree,node.style,node.variant,node.kind==.Text)
             if int(node.style)<len(seen) {seen[node.style]=true}
-            if !shadow && unpaired=={} {continue}
+            lost:=ui.tree_cell_ignored(tree,at)
+            if !shadow && unpaired=={} && !lost {continue}
             problem:Bind_Problem
             bind_problem_name(&problem,linked,row,node.name)
             name:=serial.text_field(problem.name[:])
+            if lost {
+                fmt.wprintfln(out,"%s: node '%s': warning: col, row and their spans need a parent with direction grid.",file,name)
+            }
             if shadow {
                 fmt.wprintfln(out,"%s: node '%s': warning: shadow draws a box behind transparent Text. Use text_shadow for glyphs.",file,name)
             }

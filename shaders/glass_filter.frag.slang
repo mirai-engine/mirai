@@ -1,6 +1,6 @@
 #include "native.slang"
 //! per surface program glass
-// What a blended surface behind the per-pixel glass layers leaves of the
+// What glass behind the glass layer leaves of the
 // scene behind it, multiplied into the color target; translucent.frag then
 // adds the light of the surface. It adds nothing to the reactive target of
 // the pass.
@@ -9,7 +9,7 @@
 
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> last_layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-// The water those in front of it end at (translucent.frag).
+// The water or the layer those in front of it end at (translucent.frag).
 struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> far_layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
@@ -26,7 +26,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     int2 p = int2(pixel_position.xy);
     float opaque = opaque_depth_at(g_depth, p);
     if (!behind_layer(fragment_depth(input), last_layer_depth.Load(int3(p, 0)).r)
-        || params.far_layer != 0u && behind_layer(fragment_depth(input), far_layer_depth.Load(int3(p, 0)).r)
+        || params.far_layer != 0u && !before_layer(fragment_depth(input), far_layer_depth.Load(int3(p, 0)).r, true)
         || !fragment_forward(input, fragment_material(input), opaque, true)) discard;
     Fragment f = fragment_evaluate(input, opaque);
     output.out_filter = float4(glass_filter(f.material, fragment_glass(f, input.in_world)), 1.0);

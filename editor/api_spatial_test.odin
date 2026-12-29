@@ -20,6 +20,7 @@ Spatial_World :: struct {
     using world:Test_World,
     using scene_tables:Test_Scene,
     meshes:core.Table(erender.Mesh_Renderer),
+    live:core.Table(erender.Material_Live),
     generated:core.Table(erender.Generated_Mesh),
     hidden:core.Table(erender.Hidden),
 }

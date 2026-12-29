@@ -45,6 +45,7 @@ End_World :: struct {
     time:core.Time,
     spawns:multiplayer.Net_Spawns,
     outbox:multiplayer.Net_Outbox,
+    pending:multiplayer.Net_Pending,
     connections:multiplayer.Net_Connections,
     root:scene.Scene_Root,
 }

@@ -28,10 +28,14 @@ Simulated fluids are the external plugin `fluids`
 - **Rivers** are a `Spline` with a `Fluid` and carry their current. Basins draw no walls: the ground
   does.
 - **Spectral ocean:** one per world draws, the first `Fourier` plane, on the GPU with the modes of
-  the CPU. Out of view it stops, except the light under the water while the eye is in it.
+  the CPU. Out of view it stops, except for the single cascade that makes caustics in sunlight
+  underwater.
 - **Line on the lens** (`water_over`): the vertex stage finds the surface at the corners of 48 x 27
   cells of the near plane and drops those it cannot cross (`water_crosses`); pixels find it only in
-  the rest. A cell near a fold always draws, since Newton jumps between sheets there.
+  the rest. Both stages use the same wave band when available, otherwise Newton. A cell near
+  a fold always draws, since Newton jumps between sheets there. The band spans 128 m. Low and
+  Medium Detail use 1 m cells and the first three Fourier cascades, High and Ultra use 0.5 m
+  cells and all four.
 - **Light under the water** is one: `render.frame_media` gives the engine the bodies, the caustics
   and the waves, and it refracts and dims the sun and lamps for everything
   ([hooks](../../mirai-rendering/references/views.md#extension-hooks-and-constants)). The scattering
@@ -46,15 +50,17 @@ Simulated fluids are the external plugin `fluids`
   takes, scatters and gets of the sun and of the sky without probes (`ambient_scale`), at each point
   by its weight. They go to `frame_media`, which the glass of the surface, the fog, `sun_through`
   and `medium_through` read. A dry room in one keeps its light. The 16 nearest go, by distance:
-  never cull them by the frustum, since each one that comes or goes restarts the light kept over
-  frames in its bounds. The view only breaks ties of distance past 16.
+  never cull them here by the frustum, since each one that comes or goes restarts the light kept
+  over frames in its bounds. The view only breaks ties of distance past 16. The renderer leaves out
+  of the shading of each view, and of nothing else, those it cannot meet (`media_zones_seen`).
 - **Maps** (`Water.loss_map`, `scatter_map`, `map_bounds`): the same by `x` and `z`, one read of
   each `.tex` at a point (`media_map`), under the zones. Without a size they take the box of a fluid
   that ends (`water_map_bounds`). `media_water_at` is the one place that
   puts both together; `optics_at` of `zones_test.odin` is what the tests hold the pixels to. What
   knows a water only by where it is (its glass, its fog, the eye) finds it with `media_body_at`.
-  `solid_way` spaces its samples by the loss it reads on the way, never by the length of the view:
-  else distant geometry and the open water beside it read other places and a seam shows.
+  `solid_way` spaces its stretches by the loss, never by the length of the view: else distant
+  geometry and the open water beside it read other places and a seam shows. Each stretch takes a
+  zone by its metres of it (`media_zone_metres`), one look for each zone and no walk of the faces.
 
 ## What physics shows
 

@@ -1,8 +1,7 @@
 # The look of one entity
 
-`render.Material_Values` is what one entity shows of its materials: a color, a light and values
-by name. The material file does not change, nor any other entity that shows it.
-
+Use `maps.emission.texture` for textured glow. Check mips and overrides in `render.inspect_entity`.
+`render.Material_Values` changes one entity's appearance without editing its materials.
 ```odin
 import "mirai:core"
 import "mirai:engine/render"
