@@ -19,11 +19,17 @@ import mm "mirai:std/math"
 // collides in place of the shape, and the child only draws. The child shows
 // the Material_Values of the shape.
 //
+// corner_radius rounds the corners of the polygon in its plane, those that
+// stick out and those that go in, in what it draws and in what it collides
+// with. An arc takes at most half of each side it joins, and stops short of
+// what else of the shape lies within its corner.
+//
 // A bevel rounds or cuts the front and back rims of the polygon: its caps are
 // inset by bevel and the rims fall by bevel along Z, following the profile
-// from the cap to the side. Where a corner, an edge, a gap across the shape
-// or the depth is smaller than that, the bevel there is smaller. It is drawn
-// only: the shape collides as if it had none.
+// from the cap to the side, which may go out past the polygon on its way.
+// Where a corner, an edge, a gap across the shape or the depth is smaller than
+// that, the bevel there is smaller. It is drawn only: the shape collides as if
+// it had none.
 //
 // A volume.Spline with a material is drawn the same way, on a derived child: a
 // ribbon along its path that follows the ground across (ribbon.odin). It does
@@ -37,7 +43,8 @@ BEVEL_SEGMENTS :: 16
 
 Brush_Kind :: enum u8 {Box,Sphere,Cylinder}
 // Round: a quarter of a circle, tangent to the cap and the side. Chamfer: a
-// straight cut. Points: the polyline of bevel_points.
+// straight cut. Points: the polyline of bevel_points, which shades as one or in
+// facets by smooth_angle.
 Bevel_Profile :: enum u8 {Round,Chamfer,Points}
 
 // On a direct child of a Solid shape, with core.Id: source data, saved with
@@ -62,14 +69,18 @@ Brush :: struct {
 Shape :: struct {
     depth:f32 `mirai:"min=0,unit=m"`, // of the polygon, along local Z
     material:base.Asset_Id `mirai:"kind=.mat"`,
+    edge_material:base.Asset_Id `mirai:"kind=.mat"`, // of the sides and the bevel of the polygon; none: material
     uv_scale:[2]f32 `mirai:"min=0"`, // texture repeats per meter along u and along v; 0: 1
+    corner_radius:f32 `mirai:"min=0,unit=m"`, // of the corners of the polygon in its plane; 0: sharp
+    smooth_angle:f32 `mirai:"angle,min=0,max=3.1416"`, // up to which two sides, or two parts of a bevel, that turn shade as one; 0: 35 degrees
     bevel:f32 `mirai:"min=0,unit=m"`, // of the polygon: how far its caps are inset and its rims fall; 0: none
     bevel_profile:Bevel_Profile,
     bevel_segments:u8 `mirai:"min=0,max=16"`, // of a Round bevel; 0: as few as keep it within BEVEL_TOLERANCE of its arc (bevel_segments_of)
     bevel_point_count:u8 `mirai:"hidden"`,
-    // Of a Points bevel, between the cap (1,0) and the side (0,1): how far in
-    // from the side and how far down from the cap, in parts of bevel; the
-    // first never grows and the second never shrinks from one to the next.
+    // Of a Points bevel, from the cap (1,0) to the side (0,1), or to the last
+    // of them when it is down at 1: how far in from the polygon, -1 to 1 and
+    // negative out of it, and how far down from the cap, which never shrinks
+    // from one to the next, in parts of bevel.
     bevel_points:[BEVEL_POINTS][2]f32 `mirai:"hidden"`,
     point_count:u16 `mirai:"hidden"`,
     loop_count:u8 `mirai:"hidden"`,

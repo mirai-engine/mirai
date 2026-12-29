@@ -4,6 +4,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:math/rand"
 import "core:testing"
+import "mirai:std/base"
 import "mirai:std/geom"
 import mm "mirai:std/math"
 
@@ -103,17 +104,32 @@ a_shape_that_cannot_be_built_says_why :: proc(t:^testing.T) {
     nan.points[0].x=0/flat.depth
     cuts:=[]Brush{brush_at(.Box,{},{2,2,2},.Subtract),brush_at(.Box,{},{2,2,2},.Intersect)}
     flat_brush:=[]Brush{brush_at(.Box,{},{2,0,2})}
-    bevels:[7]Shape
+    bevels:[14]Shape
     for &b in bevels {b=SHAPE_DEFAULT;b.bevel=0.1}
     bevels[0].bevel=-0.1
     bevels[1].bevel=0/flat.depth
     bevels[2].bevel_segments=BEVEL_SEGMENTS+1
     bevels[3].bevel_profile,bevels[3].bevel_point_count=.Points,2
-    bevels[3].bevel_points[0],bevels[3].bevel_points[1]={0.5,0.5},{0.6,0.7}
+    bevels[3].bevel_points[0],bevels[3].bevel_points[1]={0.5,0.5},{0.4,0.3}
     bevels[4].bevel_profile,bevels[4].bevel_point_count=.Points,1
     bevels[4].bevel_points[0]={0.5,1.5}
     bevels[5].bevel_profile,bevels[5].bevel_point_count=.Points,BEVEL_POINTS+1
     bevels[6].bevel_profile=Bevel_Profile(7)
+    for i in 7..=10 {bevels[i].bevel_profile,bevels[i].bevel_point_count=.Points,2}
+    bevels[7].bevel_points[0],bevels[7].bevel_points[1]={0.5,0.5},{-1.5,0.7}
+    bevels[8].bevel_points[0],bevels[8].bevel_points[1]={0.5,0.5},{0/flat.depth,0.7}
+    bevels[9].bevel_points[0],bevels[9].bevel_points[1]={0.5,0.5},{0.5,0.5}
+    bevels[10].bevel_points[0],bevels[10].bevel_points[1]={-0.5,0},{0.5,0}
+    bevels[11].corner_radius=-0.1
+    bevels[12].corner_radius=1/flat.depth
+    bevels[13].smooth_angle=4
+    // A gear with a corner at every point it may have leaves no room to round them.
+    gear:=SHAPE_DEFAULT
+    gear.point_count,gear.loops[0],gear.corner_radius=SHAPE_POINTS,SHAPE_POINTS,0.01
+    for &p,i in gear.points {
+        a,r:=2*math.PI*f32(i)/SHAPE_POINTS,f32(9.5) if i%2==0 else 10
+        p={r*math.cos(a),r*math.sin(a)}
+    }
     Case :: struct {name:string,shape:Shape,brushes:[]Brush,error:Shape_Error}
     cases:=[]Case{
         {"crossed",crossed,nil,.Self_Intersecting},
@@ -131,6 +147,14 @@ a_shape_that_cannot_be_built_says_why :: proc(t:^testing.T) {
         {"bevel points out of range",bevels[4],nil,.Invalid},
         {"too many bevel points",bevels[5],nil,.Invalid},
         {"no such profile",bevels[6],nil,.Invalid},
+        {"bevel points too far out",bevels[7],nil,.Invalid},
+        {"bevel points not finite",bevels[8],nil,.Invalid},
+        {"bevel points at one place",bevels[9],nil,.Invalid},
+        {"bevel points back over a level part",bevels[10],nil,.Invalid},
+        {"negative corner radius",bevels[11],nil,.Invalid},
+        {"corner radius not finite",bevels[12],nil,.Invalid},
+        {"smooth angle over half a turn",bevels[13],nil,.Invalid},
+        {"no room to round its corners",gear,nil,.Too_Many_Points},
     }
     g:Shape_Geometry
     shape_geometry_init(&g)
@@ -253,7 +277,7 @@ area_xy :: proc(m:geom.Mesh,t:int) -> f64 {
 }
 
 @(test)
-bevels_round_the_rims_without_folding :: proc(t:^testing.T) {
+bevels_round_the_rims_without_folding_whatever_the_corners :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
     set:geom.Polygon_Set
     geom.polygon_set_init(&set)
@@ -288,14 +312,15 @@ bevels_round_the_rims_without_folding :: proc(t:^testing.T) {
         {"square with holes",holed},{"triangle",triangle},{"circle",circle},{"L",l},
         {"thin",thin},{"thin band",band},{"shallow",shallow},
     }
-    Profile :: struct {profile:Bevel_Profile,segments:u8,points:[]geom.Vec2}
-    profiles:=[]Profile{{.Round,0,nil},{.Round,1,nil},{.Chamfer,0,nil},{.Points,0,{{0.4,0.1},{0.1,0.6}}}}
+    Profile :: struct {profile:Bevel_Profile,segments:u8,points:[]geom.Vec2,corner_radius:f32}
+    profiles:=[]Profile{{.Round,0,nil,0},{.Round,1,nil,0.03},{.Chamfer,0,nil,5},{.Points,0,{{0.4,0.1},{0.1,0.6}},0},{.Round,0,nil,0.2}}
     g:Shape_Geometry
     shape_geometry_init(&g)
     defer shape_geometry_destroy(&g)
     for c in shapes {
         for p in profiles {
             s:=c.shape
+            s.corner_radius=p.corner_radius
             s.bevel,s.bevel_profile,s.bevel_segments=0.1,p.profile,p.segments
             s.bevel_point_count=u8(len(p.points))
             copy(s.bevel_points[:],p.points)
@@ -320,6 +345,7 @@ bevels_round_the_rims_without_folding :: proc(t:^testing.T) {
         s.bevel_profile=Bevel_Profile(rand.int_max(len(Bevel_Profile)))
         s.bevel_segments=u8(rand.int_max(BEVEL_SEGMENTS+1))
         if s.bevel_profile==.Points {s.bevel_point_count,s.bevel_points[0]=1,{0.3,0.3}}
+        if round%2==0 {s.corner_radius,s.smooth_angle=rand.float32_range(0.001,2),rand.float32_range(0,math.PI)}
         if error:=shape_geometry_build(&s,nil,false,&g);error!=.None {
             testing.expectf(t,error==.Self_Intersecting,"star %d: %v",round,error)
             continue
@@ -335,7 +361,7 @@ a_round_bevel_takes_the_segments_its_size_needs :: proc(t:^testing.T) {
     for c in ([]struct{bevel:f32,given:u8,segments:int}{{0.002,0,2},{0.02,0,3},{0.1,0,6},{0.5,0,13},{4,0,BEVEL_SEGMENTS},{4,3,3},{0.002,9,9}}) {
         s:=SHAPE_DEFAULT
         s.bevel,s.bevel_segments=c.bevel,c.given
-        rings,error:=bevel_rings(&s)
+        rings,error:=bevel_rings(&s,SMOOTH_COS)
         if !testing.expectf(t,error==.None && len(rings)==c.segments+1,"%v: %d rings",c,len(rings)) {continue}
         if c.given>0 || c.segments==BEVEL_SEGMENTS {continue}
         // The middle of each chord, from the center of the arc.
@@ -380,6 +406,301 @@ bevel_holds :: proc(t:^testing.T,s:^Shape,g:^Shape_Geometry,name:string) {
     testing.expectf(t,cap>0 && cap<outline,"%s %v: cap %v of %v",name,s.bevel_profile,cap,outline)
 }
 
+// The square of one meter with its corners, sides and bevel as given.
+@(private="file")
+square_of :: proc(radius:f32=0,bevel:f32=0,profile:=Bevel_Profile.Round,smooth:f32=0,points:[]geom.Vec2=nil) -> Shape {
+    s:=SHAPE_DEFAULT
+    s.corner_radius,s.bevel,s.bevel_profile,s.smooth_angle=radius,bevel,profile,smooth
+    s.bevel_point_count=u8(len(points))
+    copy(s.bevel_points[:],points)
+    return s
+}
+
+// A radius rounds what sticks out and what goes in, in what is drawn and in what collides, up to half of
+// each side and short of what lies within a corner.
+@(test)
+a_corner_radius_rounds_the_outline_that_draws_and_collides :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    CUT :: 1-math.PI/4 // of the area of the square of its radius that a right angle loses
+    l:=outline_of({{0,0},{2,0},{2,1},{1,1},{1,2},{0,2}})
+    l.corner_radius=0.2
+    // A hole whose corner is 0.02 m from the corner of the square along each side.
+    holed:=SHAPE_DEFAULT
+    holed.point_count,holed.loop_count,holed.loops[1]=7,2,3
+    holed.points[4],holed.points[5],holed.points[6]={-0.48,-0.48},{-0.48,0},{0,-0.48}
+    holed.corner_radius=0.4
+    circle:=make([dynamic]geom.Vec2,context.temp_allocator)
+    stamp_points(.Circle,{},0.5,0,&circle)
+    smooth:=outline_of(circle[:])
+    smooth.corner_radius=0.2
+    Case :: struct {name:string,shape:Shape,area,error:f64}
+    cases:=[]Case{
+        {"sharp",square_of(),1,1e-5},
+        {"rounded",square_of(0.2),1-4*CUT*0.04,1e-3},
+        {"rounded to a circle",square_of(9),math.PI/4,3e-3},
+        {"L, one of whose corners goes in",l,3-4*CUT*0.04,1e-3},
+        {"held back by a hole",holed,-1,0},
+        {"already round",smooth,0.25*16*math.sin(math.PI/16.0),1e-5},
+    }
+    g:Shape_Geometry
+    shape_geometry_init(&g)
+    defer shape_geometry_destroy(&g)
+    for &c in cases {
+        for body in ([]bool{false,true}) {
+            if !testing.expectf(t,shape_geometry_build(&c.shape,nil,body,&g)==.None,"%s",c.name) {continue}
+            m:=geom.mesh_buffer_view(&g.mesh)
+            testing.expectf(t,geom.mesh_is_closed(m.positions,m.indices) && normals_agree(m),"%s: closed and facing out",c.name)
+            area:=volume6(m)/6/f64(c.shape.depth)
+            testing.expectf(t,c.area<0 || abs(area-c.area)<=c.error,"%s: area %v, expected %v",c.name,area,c.area)
+            if body {
+                testing.expectf(t,len(g.pieces.sizes)>0,"%s: pieces",c.name)
+                lo,hi:=geom.mesh_bounds(g.pieces.points[:])
+                mlo,mhi:=geom.mesh_bounds(m.positions)
+                testing.expectf(t,linalg.length(lo-mlo)<1e-6 && linalg.length(hi-mhi)<1e-6,"%s: the pieces are as wide as the mesh",c.name)
+            } else {
+                testing.expectf(t,abs(volume6(geom.mesh_buffer_view(&g.collision))-volume6(m))<1e-4,"%s: it collides as it draws",c.name)
+            }
+        }
+    }
+    // Sides stay flat up to their arcs, whose normals are those of the circle, and the texture of an arc goes on from the side before it.
+    s:=square_of(0.2)
+    testing.expect(t,shape_geometry_build(&s,nil,false,&g)==.None)
+    for p,i in g.mesh.positions {
+        n:=g.mesh.normals[i]
+        if n.z!=0 {continue}
+        center:=geom.Vec2{math.copy_sign(f32(0.3),p.x),math.copy_sign(f32(0.3),p.y)}
+        if !testing.expectf(t,linalg.length(p.xy-center-0.2*n.xy)<1e-5,"normal %v at %v",n,p) {break}
+    }
+    o,error:=outline_loops(&s)
+    jumps:=0
+    for i in 0..<o.sizes[0] {
+        a,b:=outline_side(&o,0,o.sizes[0],i,SMOOTH_COS),outline_side(&o,0,o.sizes[0],(i+1)%o.sizes[0],SMOOTH_COS)
+        if abs(a.u[1]-b.u[0])>1e-5 {jumps+=1}
+    }
+    testing.expectf(t,error==.None && jumps<=4,"the texture breaks at %d places of the outline",jumps)
+}
+
+// Whatever the outline and the radius, what comes of rounding it is an outline a Shape may have.
+@(test)
+rounding_the_corners_of_any_outline_leaves_a_clear_one :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    state:=rand.create(23)
+    context.random_generator=rand.default_random_generator(&state)
+    rounded:=0
+    for round in 0..<400 {
+        // A star of random points, and in half of them a star of a hole within it.
+        s:=SHAPE_DEFAULT
+        s.point_count,s.loop_count=0,0
+        for loop in 0..<1+round%2 {
+            n:=3+rand.int_max(60)
+            for i in 0..<n {
+                a:=2*math.PI*(f32(i)+rand.float32_range(0,0.9))/f32(n)
+                r:=rand.float32_range(0.3,1) if loop==0 else rand.float32_range(0.02,0.29)
+                s.points[s.point_count]={r*math.cos(a),r*math.sin(a)}
+                s.point_count+=1
+            }
+            s.loops[loop]=u16(n)
+            s.loop_count+=1
+        }
+        s.corner_radius=math.pow(10,rand.float32_range(-3,1))
+        o,error:=outline_loops(&s)
+        if error!=.None {
+            testing.expectf(t,error==.Self_Intersecting,"star %d: %v",round,error)
+            continue
+        }
+        made:=Shape{point_count=u16(len(o.points)),loop_count=u8(len(o.sizes))}
+        copy(made.points[:],o.points)
+        for size,l in o.sizes {made.loops[l]=u16(size)}
+        if len(o.points)>len(o.source) {rounded+=1}
+        testing.expectf(t,shape_valid_counts(&made)==.None && shape_outline_clear(&made),"star %d of %d points, radius %v: its rounded outline meets itself",round,s.point_count,s.corner_radius)
+    }
+    testing.expectf(t,rounded>200,"%d rounded",rounded)
+}
+
+// A bevel keeps its inset where its corners are rounded by less than it.
+@(test)
+a_bevel_wider_than_its_corner_radius_keeps_its_inset :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    g:Shape_Geometry
+    shape_geometry_init(&g)
+    defer shape_geometry_destroy(&g)
+    for radius in ([]f32{0,0.01,0.08,0.1,0.3}) {
+        s:=square_of(radius,0.1)
+        if !testing.expectf(t,shape_geometry_build(&s,nil,false,&g)==.None,"radius %v",radius) {continue}
+        reach:f32
+        for p in g.mesh.positions {if p.z==0.5 {reach=max(reach,p.x)}}
+        testing.expectf(t,abs(reach-0.4)<1e-5,"radius %v: its cap reaches %v",radius,reach)
+        bevel_holds(t,&s,&g,"square")
+    }
+}
+
+// Profiles that go out of the polygon, and back over themselves: closed, facing out, as wide as they say,
+// and never through another part of the shape.
+@(test)
+a_profile_may_go_out_of_the_polygon :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    pillow:=[]geom.Vec2{{0.5,0.05},{0,0.4},{-0.3,1}}
+    lip:=[]geom.Vec2{{0.1,0.1},{-0.5,0.3},{-0.5,0.5},{0,0.5}}
+    ledge:=[]geom.Vec2{{0.9,0.3},{0.2,0.3},{0.7,0.6},{0,0.6}}
+    Case :: struct {name:string,points:[]geom.Vec2,out,side:f32} // out: its widest; side: where its side lies
+    g:Shape_Geometry
+    shape_geometry_init(&g)
+    defer shape_geometry_destroy(&g)
+    for c in ([]Case{{"pillow",pillow,0.3,0.3},{"lip",lip,0.5,0},{"ledge",ledge,0,0}}) {
+        for radius in ([]f32{0,0.05,0.5}) {
+            s:=square_of(radius,0.1,.Points,0,c.points)
+            if !testing.expectf(t,shape_geometry_build(&s,nil,false,&g)==.None,"%s",c.name) {continue}
+            m:=geom.mesh_buffer_view(&g.mesh)
+            testing.expectf(t,geom.mesh_is_valid(m) && geom.mesh_is_closed(m.positions,m.indices) && normals_agree(m),"%s, radius %v: closed and facing out",c.name,radius)
+            _,hi:=geom.mesh_bounds(m.positions)
+            testing.expectf(t,linalg.length(hi.xy-(0.5+0.1*c.out))<1e-5 && hi.z==0.5,"%s, radius %v: it reaches %v",c.name,radius,hi)
+            middle:f32
+            for p in m.positions {if abs(p.z)<0.401 && p.z!=0 {middle=max(middle,p.x)}}
+            testing.expectf(t,abs(middle-(0.5+0.1*c.side))<1e-5,"%s, radius %v: its side lies at %v",c.name,radius,middle)
+            _,chi:=geom.mesh_bounds(g.collision.positions[:])
+            testing.expectf(t,abs(chi.x-0.5)<1e-6,"%s: it collides as the polygon",c.name)
+        }
+    }
+    // Two teeth 2 cm apart, and a hole 4 cm wide: neither side of a gap goes through the other.
+    comb:=outline_of({{0,0},{1,0},{1,1},{0.51,1},{0.51,0.2},{0.49,0.2},{0.49,1},{0,1}})
+    holed:=SHAPE_DEFAULT
+    holed.point_count,holed.loop_count,holed.loops[1]=8,2,4
+    holed.points[4],holed.points[5],holed.points[6],holed.points[7]={-0.02,-0.02},{-0.02,0.02},{0.02,0.02},{0.02,-0.02}
+    for shape,i in ([]Shape{comb,holed}) {
+        for radius in ([]f32{0,0.005}) {
+            s:=shape
+            s.corner_radius,s.bevel,s.bevel_profile,s.bevel_point_count=radius,0.2,.Points,2
+            s.bevel_points[0],s.bevel_points[1]={0,0.4},{-1,1}
+            if !testing.expectf(t,shape_geometry_build(&s,nil,false,&g)==.None,"gap %d",i) {continue}
+            m:=geom.mesh_buffer_view(&g.mesh)
+            testing.expectf(t,geom.mesh_is_closed(m.positions,m.indices) && normals_agree(m),"gap %d, radius %v: closed and facing out",i,radius)
+            lo,hi:=geom.mesh_bounds(m.positions)
+            _,chi:=geom.mesh_bounds(g.collision.positions[:])
+            testing.expectf(t,hi.x>chi.x+1e-3,"gap %d, radius %v: it still goes out, to %v",i,radius,hi.x)
+            // What faces the gap from its left stays left of its middle.
+            middle:=i==0?f32(0.5):0
+            for p,k in m.positions {
+                if m.normals[k].x<0.9 || p.x>middle+0.05 || p.x<middle-0.05 || p.y<middle-0.01 && i==0 || abs(p.y)>0.02 && i==1 {continue}
+                if !testing.expectf(t,p.x<middle,"gap %d, radius %v: %v is past the middle",i,radius,p) {break}
+            }
+            testing.expect(t,lo.x<0)
+        }
+    }
+    // Any star with any profile that never goes up.
+    state:=rand.create(31)
+    context.random_generator=rand.default_random_generator(&state)
+    for round in 0..<300 {
+        n:=3+rand.int_max(40)
+        star:=make([]geom.Vec2,n,context.temp_allocator)
+        for &p,i in star {
+            a,r:=2*math.PI*(f32(i)+rand.float32_range(0,0.9))/f32(n),rand.float32_range(0.1,1)
+            p={r*math.cos(a),r*math.sin(a)}
+        }
+        s:=outline_of(star)
+        s.depth,s.bevel,s.bevel_profile=rand.float32_range(0.05,2),rand.float32_range(0.001,0.6),.Points
+        s.corner_radius=round%2==0?0:rand.float32_range(0.001,1)
+        s.smooth_angle=round%3==0?0:rand.float32_range(0,math.PI)
+        s.bevel_point_count=u8(1+rand.int_max(BEVEL_POINTS))
+        down:f32
+        for &p in s.bevel_points[:s.bevel_point_count] {
+            down+=rand.float32_range(0.01,0.12)
+            p={rand.float32_range(-1,1),down}
+        }
+        if error:=shape_geometry_build(&s,nil,false,&g);error!=.None {
+            testing.expectf(t,error==.Self_Intersecting,"star %d: %v",round,error)
+            continue
+        }
+        m:=geom.mesh_buffer_view(&g.mesh)
+        testing.expectf(t,geom.mesh_is_valid(m) && geom.mesh_is_closed(m.positions,m.indices),"star %d: closed",round)
+        testing.expectf(t,volume6(m)>0,"star %d: volume",round)
+        if s.smooth_angle==0 {testing.expectf(t,normals_agree(m),"star %d: facing out",round)}
+        for v in m.normals {
+            if !testing.expectf(t,abs(linalg.length(v)-1)<1e-4,"star %d: unit normals",round) {break}
+        }
+    }
+}
+
+// The turn up to which a shape shades as one, by the places where two of its normals differ.
+@(test)
+a_smooth_angle_says_where_a_shape_creases :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    DEGREES :: math.PI/180.0
+    soft:=[]geom.Vec2{{0.45,0.2},{0.15,0.55}}
+    Case :: struct {name:string,shape:Shape,creases:int}
+    cases:=[]Case{
+        // Four corners, in two caps and the two ends of a side.
+        {"sharp square, round bevel",square_of(0,0.1),4},
+        {"sharp square, round bevel, smooth",square_of(0,0.1,.Round,91*DEGREES),0},
+        {"rounded square, round bevel",square_of(0.1,0.1),0},
+        {"rounded square under a wider bevel",square_of(0.02,0.1),0},
+        {"rounded square, chamfer",square_of(0.1,0.1,.Chamfer),-1},
+        {"rounded square, chamfer, smooth",square_of(0.1,0.1,.Chamfer,46*DEGREES),0},
+        {"rounded square, points",square_of(0.1,0.1,.Points,0,soft),0},
+        {"rounded square, points, in facets",square_of(0.1,0.1,.Points,5*DEGREES,soft),-1},
+        {"rounded pillow",square_of(0.1,0.1,.Points,60*DEGREES,{{0.5,0.05},{0,0.4},{-0.3,1}}),0},
+    }
+    g:Shape_Geometry
+    shape_geometry_init(&g)
+    defer shape_geometry_destroy(&g)
+    for &c in cases {
+        if !testing.expectf(t,shape_geometry_build(&c.shape,nil,false,&g)==.None,"%s",c.name) {continue}
+        m:=geom.mesh_buffer_view(&g.mesh)
+        testing.expectf(t,normals_agree(m),"%s: normals",c.name)
+        // The columns of the outline, by quadrant, with a crease.
+        corners:[4]bool
+        creases:=0
+        for p,i in m.positions {
+            for q,j in m.positions[:i] {
+                if linalg.length(p-q)>1e-6 || linalg.length(m.normals[i]-m.normals[j])<2e-3 {continue}
+                creases+=1
+                corners[(p.x>0?1:0)+(p.y>0?2:0)]=true
+            }
+        }
+        held:=creases==0 if c.creases==0 else creases>0
+        if c.creases>0 {for corner in corners {held&&=corner}}
+        testing.expectf(t,held,"%s: %d creases",c.name,creases)
+    }
+    // Two parts of a profile that crease have a ring each at one place, and those that shade as one share it.
+    s:=square_of(0,0.1,.Points,0,{{0.5,0},{0.5,0.5}})
+    creased,_:=bevel_rings(&s,SMOOTH_COS)
+    shared,_:=bevel_rings(&s,-1)
+    testing.expectf(t,len(creased)==6 && len(shared)==4,"%d rings creased, %d shared",len(creased),len(shared))
+}
+
+// Without an edge_material a mesh has no slots of its own; with one its caps are of the first and its sides
+// and bevel of the second, also among brushes, whose faces are of the first.
+@(test)
+an_edge_material_takes_the_sides_and_the_bevel :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    edge:=base.Asset_Id{7,7}
+    cut:=[]Brush{brush_at(.Box,{0.5,0.5,0},{0.4,0.4,2},.Subtract)}
+    Case :: struct {name:string,bevel:f32,brushes:[]Brush}
+    g:Shape_Geometry
+    shape_geometry_init(&g)
+    defer shape_geometry_destroy(&g)
+    for c in ([]Case{{"flat",0,nil},{"beveled",0.1,nil},{"cut",0,cut},{"beveled and cut",0.1,cut}}) {
+        s:=square_of(0.05,c.bevel)
+        testing.expectf(t,shape_geometry_build(&s,c.brushes,false,&g)==.None && len(g.mesh.materials)==0,"%s: no slots without it",c.name)
+        key:=shape_key(&s,c.brushes,false)
+        s.edge_material=edge
+        testing.expectf(t,shape_key(&s,c.brushes,false)!=key,"%s: it is part of the key",c.name)
+        if !testing.expectf(t,shape_geometry_build(&s,c.brushes,false,&g)==.None,"%s",c.name) {continue}
+        m:=geom.mesh_buffer_view(&g.mesh)
+        if !testing.expectf(t,len(m.materials)==len(m.indices)/3 && geom.mesh_is_valid(m),"%s: a slot per triangle",c.name) {continue}
+        areas:[2]f32
+        for slot,k in m.materials {
+            a,b,d:=m.positions[m.indices[3*k]],m.positions[m.indices[3*k+1]],m.positions[m.indices[3*k+2]]
+            n:=0.5*linalg.cross(b-a,d-a)
+            areas[slot]+=linalg.length(n)
+            // Of the brush: its walls at x and y 0.3.
+            wall:=len(c.brushes)>0 && min(a.x,b.x,d.x)>0.299 && min(a.y,b.y,d.y)>0.299
+            flat:=abs(a.z)==0.5 && a.z==b.z && b.z==d.z
+            if linalg.length(n)>1e-7 && !testing.expectf(t,slot==(0 if flat || wall else 1),"%s: slot %d of %v %v %v",c.name,slot,a,b,d) {break}
+        }
+        testing.expectf(t,areas[0]>0 && areas[1]>0,"%s: areas %v",c.name,areas)
+    }
+}
+
 @(test)
 a_bevel_is_part_of_the_key_and_zero_builds_none :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
@@ -400,7 +721,9 @@ a_bevel_is_part_of_the_key_and_zero_builds_none :: proc(t:^testing.T) {
     point.bevel=0.1
     moved:=point
     moved.bevel_points[0].x=0.4
-    keys:=[]u64{shape_key(&plain,nil,false),shape_key(&round,nil,false),shape_key(&point,nil,false),shape_key(&moved,nil,false)}
+    corner,shaded:=plain,plain
+    corner.corner_radius,shaded.smooth_angle=0.1,1
+    keys:=[]u64{shape_key(&corner,nil,false),shape_key(&shaded,nil,false),shape_key(&plain,nil,false),shape_key(&round,nil,false),shape_key(&point,nil,false),shape_key(&moved,nil,false)}
     for a,i in keys {
         for b in keys[i+1:] {testing.expect(t,a!=b)}
     }

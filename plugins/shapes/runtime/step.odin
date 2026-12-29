@@ -64,6 +64,7 @@ Shape_Build :: struct {
     bend:Bend,
     stamp:u64,      // mesh_stamp of that mesh
     material:base.Asset_Id,
+    edge_material:base.Asset_Id, // of a Shape: of the second slot of its mesh; none: it has one
     cut_first:bool, // a brush that cuts comes before the first that adds
     key:u64,
     collider:physics.Collider,
@@ -223,7 +224,7 @@ shapes_update :: proc(
         bend,has_bend:=core.get(bends,e)
         entry.spline,entry.bend=row<0 && !has_bend,row<0 && has_bend
         key:u64
-        material:base.Asset_Id
+        material,edge_material:base.Asset_Id
         body,cut_first,collides:=false,false,false
         collider:=physics.COLLIDER_DEFAULT
         shown:render.Mesh_Renderer
@@ -243,7 +244,9 @@ shapes_update :: proc(
             own:=core.row_of(colliders,e)
             collides=own<0 || colliders.values[own].kind==.External
             // What collides is part of the mesh.
-            key,material=base.hash_mix(shape_key(shape,cache.gathered[:],body),u64(collides)),shape.material
+            key=base.hash_mix(shape_key(shape,cache.gathered[:],body),u64(collides))
+            material=shape.material
+            if shape.loop_count>0 {edge_material=shape.edge_material}
             collider=collider_of(&u,e,body)
         } else if entry.bend {
             shown,_=core.get(meshes,e)
@@ -295,7 +298,7 @@ shapes_update :: proc(
         b:=&cache.builds[used]
         clear(&b.brushes)
         b.entity,b.body,b.spline,b.bent,b.material,b.cut_first,b.key,b.limits=e,body,entry.spline,entry.bend,material,cut_first,key,limits
-        b.collider=collider
+        b.edge_material,b.collider=edge_material,collider
         b.collides=collides
         if collides && !body {place,_:=core.world_of(transforms,parents,e);b.scale=place.scale}
         b.stamp=stamp
@@ -516,7 +519,8 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
             physics.collider_tree_build(&b.tree,mesh.positions[:],mesh.indices[:],b.geometry.disabled_edges[:],b.scale)
         }
         if b.error==.None && b.limits.renderer {
-            b.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&b.geometry.mesh),nil,1,&b.render,b.limits)
+            slots:=2 if b.edge_material!={} else 1
+            b.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&b.geometry.mesh),nil,slots,&b.render,b.limits)
         }
     }
 }
@@ -547,8 +551,8 @@ install :: proc(u:^Update,b:^Shape_Build,world:^core.World_Id,trees:^physics.Col
     if b.render_ready {options.render_geometry=&b.render}
     // Rebuilding a ribbon on the earlier side of a dig must name its original mesh.
     if world!=nil {options.identity=base.hash_mix(base.hash_mix(transmute(u64)world^,u64(b.entity)),b.key)|1}
-    slots:=[1]base.Asset_Id{b.material}
-    id,ok:=host.assets_mesh_generate(u.assets,geom.mesh_buffer_view(&b.geometry.mesh),slots[:],nil,options)
+    slots:=[2]base.Asset_Id{b.material,b.edge_material}
+    id,ok:=host.assets_mesh_generate(u.assets,geom.mesh_buffer_view(&b.geometry.mesh),slots[:2 if b.edge_material!={} else 1],nil,options)
     if !ok {
         core.report(u.problems,b.entity,"shapes.mesh","the mesh of the shape was not generated (out of memory or assets full); it keeps its previous mesh: free memory or remove shapes")
         return
@@ -615,7 +619,7 @@ BUILD_CODES :: [Shape_Error]string{
 @(private)
 BUILD_MESSAGES :: [Shape_Error]string{
     .None="",
-    .Invalid="the Shape or the Spline has a value out of range: a polygon needs a positive depth and loops of at least 3 finite points that add up to point_count, brushes a Transform with a finite position and a positive scale, a Spline from 2 to 64 finite points with a width above 0 and a finite height, uv_scale is 0 or positive, and a bevel is 0 or positive with at most 16 Round segments, or Points that go from the cap (1,0) to the side (0,1) without turning back; edit it with the shapes procedures",
+    .Invalid="the Shape or the Spline has a value out of range: a polygon needs a positive depth and loops of at least 3 finite points that add up to point_count, brushes a Transform with a finite position and a positive scale, a Spline from 2 to 64 finite points with a width above 0 and a finite height, uv_scale and corner_radius are 0 or positive, smooth_angle goes from 0 to 180 degrees, and a bevel is 0 or positive with at most 16 Round segments, or Points from -1 to 1 across and 0 to 1 down that go from the cap (1,0) to the side (0,1) without going back up or over a level part; edit it with the shapes procedures",
     .Empty="the Shape leaves nothing to build: give it a polygon of at least 3 points or a child with a Shape_Brush that adds",
     .Too_Many_Points="the Shape has more points than it holds: simplify the outline",
     .Too_Many_Loops="the Shape has more holes than it holds: merge or remove holes",

@@ -11,8 +11,18 @@ Plugin `shapes`: solids from a polygon with brushes, ribbons along a `volume.Spl
 - Mesh and collider are of a derived child that is never saved. A source that fails keeps the
   previous mesh. Replay reattaches the cached mesh to the restored child or recreates a
   missing child. Ribbon mesh identity includes the sampled ground points.
-- The bevel is only drawn: collision uses the sharp prism. A `Round` one without `bevel_segments`
-  takes as few as stay within `BEVEL_TOLERANCE` of its arc.
+- `corner_radius` rounds the corners of the polygon in XY where its sides turn more than 35 degrees,
+  drawn and collided. An arc takes at most half of each side and stops short of what lies within its
+  corner, and all of them share the room left up to `SHAPE_POINTS`. The points saved stay sharp.
+- The bevel is only drawn: collision uses the prism without it. A `Round` one without
+  `bevel_segments` takes as few as stay within `BEVEL_TOLERANCE` of its arc.
+- `bevel_points` go from the cap (1,0) to the side (0,1) and never go back up. Across they may turn
+  back and go out of the polygon, down to -1. A last point at 1 down is where the side lies, as in a
+  pillow: `{0.5,0.05},{0,0.4},{-0.3,1}`.
+- `smooth_angle` is the turn up to which two sides, or two parts of a `Chamfer` or `Points` bevel,
+  shade as one; caps and sides stay flat and the bevel takes their normal. 0 is 35 degrees.
+- `edge_material` is a second slot for the sides and the bevel of the polygon, kept among brushes.
+  Without it the mesh has one.
 
 ## Static and dynamic
 

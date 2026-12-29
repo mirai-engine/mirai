@@ -2,6 +2,7 @@ package shapes
 
 import "base:runtime"
 import "core:hash"
+import "core:math"
 import "core:math/linalg"
 import "core:slice"
 import "mirai:std/base"
@@ -10,10 +11,12 @@ import mm "mirai:std/math"
 
 // What draws and collides a shape, made from its source alone, on any
 // thread; the ribbon of a spline from its points (ribbon.odin). The drawn
-// mesh has one material slot. A polygon alone has its caps with planar UVs and
-// its sides with UVs that run along the perimeter, flat normals where a loop
-// turns sharply and shared ones where it turns little, so a circle looks
-// round; the bands of a bevel continue the UVs of its sides. A Solid with
+// mesh has one material slot, and with an edge_material a second one for the
+// sides and the bevel of its polygon, which they keep among brushes. A polygon
+// alone has its caps with planar UVs and its sides with UVs that run along the
+// perimeter, flat normals where a loop turns sharply and shared ones where it
+// turns little, so a circle looks round; the bands of a bevel continue the UVs
+// of its sides, and the arc of a round corner those of the side before it. A Solid with
 // brushes has the UVs of a box projection. Both scale their UVs by uv_scale; a
 // ribbon runs u across and v along it in meters. What collides is, for a static shape,
 // the triangles of the mesh joined by position (of a polygon alone, its caps
@@ -22,8 +25,11 @@ import mm "mirai:std/math"
 // convex pieces of shape_pieces_build, each a hull of the collider. A ribbon
 // collides with nothing.
 
-// A side shares the normal of a vertex with the next side when the two turn less than this cosine apart.
+// The cosine of the turn up to which two sides share the normal of their vertex without a smooth_angle,
+// and past which a corner is one that corner_radius rounds.
 @(private) SMOOTH_COS :: 0.82
+// The most an arc of a round corner turns at a point, radians, however small it is.
+@(private) ARC_STEP :: f32(math.PI/6)
 // Two triangles whose normals are closer than this cosine are one plane.
 @(private) PLANE_COS :: 0.999999
 
@@ -106,8 +112,9 @@ shape_pieces_build :: proc(s:^Shape,brushes:[]Brush,g:^Shape_Geometry) -> Shape_
     adds:=true
     for b in brushes {adds&&=b.op==.Union}
     if adds && s.loop_count>0 {
-        points,sizes,error:=outline_loops(s)
+        o,error:=outline_loops(s)
         if error!=.None {return error}
+        points,sizes:=o.points,o.sizes
         clear(&g.indices);clear(&g.sizes)
         if geom.polygon_convex_partition(points,sizes,&g.indices,&g.sizes)==0 {return .Geometry}
         h:=0.5*s.depth
@@ -145,11 +152,11 @@ shape_key :: proc(s:^Shape,brushes:[]Brush,body:bool) -> u64 {
     points,loops:=shape_counts(s)
     bevel_points:=min(int(s.bevel_point_count),BEVEL_POINTS)
     head:=struct {
-        body:bool,loops:u8,points:u16,depth:f32,uv_scale:[2]f32,material:base.Asset_Id,
-        bevel:f32,profile:Bevel_Profile,segments,bevel_points:u8,
+        body:bool,loops:u8,points:u16,depth:f32,uv_scale:[2]f32,material,edge_material:base.Asset_Id,
+        corner_radius,smooth_angle,bevel:f32,profile:Bevel_Profile,segments,bevel_points:u8,
     } {
-        body,u8(loops),u16(points),s.depth,s.uv_scale,s.material,
-        s.bevel,s.bevel_profile,s.bevel_segments,u8(bevel_points),
+        body,u8(loops),u16(points),s.depth,s.uv_scale,s.material,s.edge_material,
+        s.corner_radius,s.smooth_angle,s.bevel,s.bevel_profile,s.bevel_segments,u8(bevel_points),
     }
     h:=hash.fnv64a(slice.bytes_from_ptr(&head,size_of(head)))
     h=hash.fnv64a(slice.to_bytes(s.loops[:loops]),h)
@@ -169,27 +176,166 @@ shape_key :: proc(s:^Shape,brushes:[]Brush,body:bool) -> u64 {
 
 // ------------------------------------------------------------------ outline
 
-// The loops of the polygon of a Solid, its outline counter-clockwise and its
-// holes clockwise, in temporary memory, checked.
+// The polygon of a build in temporary memory, its outline counter-clockwise
+// and its holes clockwise, one loop after another.
 @(private)
-outline_loops :: proc(s:^Shape) -> (points:[]geom.Vec2,sizes:[]int,error:Shape_Error) {
+Outline :: struct {
+    points:[]geom.Vec2, // with its corners rounded
+    sizes:[]int,        // of each loop of points
+    marks:[]Outline_Mark, // of each of points
+    source:[]geom.Vec2, // the points of the Shape
+    source_sizes:[]int,
+    radii:[]f32,        // of the arc at each of source: negative where the corner goes in, 0 without one
+}
+
+@(private)
+Outline_Mark :: struct {
+    corner:int,       // the point of source it is of
+    normal:geom.Vec2, // out, on an arc; zero: that of its sides
+    bent:bool,        // the side that ends here is a chord of its arc
+    u:f32,            // of a bent one, where that side ends along the side before the arc and the arc
+}
+
+// The polygon of a Solid, checked and with its corners rounded.
+@(private)
+outline_loops :: proc(s:^Shape) -> (o:Outline,error:Shape_Error) {
     if error=shape_valid_counts(s);error!=.None {return}
-    if !(s.depth>0 && s.depth<max(f32)) {return nil,nil,.Invalid}
+    if !(s.depth>0 && s.depth<max(f32)) || !(s.corner_radius>=0 && s.corner_radius<max(f32)) {return {},.Invalid}
     for p in s.points[:s.point_count] {
-        if !finite2(p) {return nil,nil,.Invalid}
+        if !finite2(p) {return {},.Invalid}
     }
-    if !shape_outline_clear(s) {return nil,nil,.Self_Intersecting}
-    points=make([]geom.Vec2,int(s.point_count),context.temp_allocator)
-    sizes=make([]int,int(s.loop_count),context.temp_allocator)
+    if !shape_outline_clear(s) {return {},.Self_Intersecting}
+    o.source=make([]geom.Vec2,int(s.point_count),context.temp_allocator)
+    o.source_sizes=make([]int,int(s.loop_count),context.temp_allocator)
     first:=0
     for l in 0..<int(s.loop_count) {
         n:=int(s.loops[l])
-        sizes[l]=n
-        copy(points[first:first+n],s.points[first:first+n])
-        if (loop_area(points[first:first+n])>0)!=(l==0) {loop_reverse(points[first:first+n])}
+        o.source_sizes[l]=n
+        loop:=o.source[first:first+n]
+        copy(loop,s.points[first:first+n])
+        if (loop_area(loop)>0)!=(l==0) {loop_reverse(loop)}
         first+=n
     }
+    error=outline_round(&o,s.corner_radius)
     return
+}
+
+// Makes the points of an outline from its source with an arc of radius at
+// every corner that turns more than SMOOTH_COS. An arc touches its two sides at
+// most half way along them, and no point of the source lies in the triangle
+// between the corner and those two places: as an edge would have to end inside
+// it or cross its sides, nothing else of the shape does, and the arcs neither
+// meet it nor each other. Too_Many_Points without room for a point more per corner.
+@(private)
+outline_round :: proc(o:^Outline,radius:f32) -> Shape_Error {
+    Corner :: struct {arrive,leave:geom.Vec2,turn,reach:f32,segments:int}
+    n:=len(o.source)
+    o.radii=make([]f32,n,context.temp_allocator)
+    corners:=make([]Corner,n,context.temp_allocator)
+    extent:f32
+    for p in o.source {extent=max(extent,abs(p.x),abs(p.y))}
+    rounded:=0
+    first:=0
+    for size in (radius>0?o.source_sizes:nil) {
+        loop:=o.source[first:first+size]
+        for p,i in loop {
+            arrive,leave:=p-loop[(i+size-1)%size],loop[(i+1)%size]-p
+            lengths:=[2]f32{linalg.length(arrive),linalg.length(leave)}
+            if !(min(lengths.x,lengths.y)>0) {continue}
+            arrive/=lengths.x;leave/=lengths.y
+            across,along:=linalg.cross(arrive,leave),linalg.dot(arrive,leave)
+            // A side that comes back over the one before it leaves no room for an arc.
+            if along>=SMOOTH_COS || along<-0.999 {continue}
+            turn:=math.atan2(across,along)
+            half:=math.tan(0.5*abs(turn))
+            reach:=min(radius*half,0.5*lengths.x,0.5*lengths.y)
+            for q,j in o.source {
+                if j==first+i {continue}
+                back,on:=-linalg.cross(q-p,leave)/across,linalg.cross(arrive,q-p)/across
+                if back>=0 && on>=0 {reach=min(reach,back+on)}
+            }
+            // Too small to tell its points apart where it lies.
+            if !(reach>1e-5*extent) {continue}
+            r:=reach/half
+            step:=min(2*math.acos(1-min(BEVEL_TOLERANCE/r,1)),ARC_STEP)
+            corners[first+i]={arrive,leave,turn,reach,clamp(int(math.ceil(abs(turn)/step)),1,BEVEL_SEGMENTS)}
+            o.radii[first+i]=math.copy_sign(r,turn)
+            rounded+=1
+        }
+        first+=size
+    }
+    room:=rounded>0?(SHAPE_POINTS-n)/rounded:0
+    if rounded>0 && room<1 {return .Too_Many_Points}
+    points:=make([dynamic]geom.Vec2,0,SHAPE_POINTS,context.temp_allocator)
+    marks:=make([dynamic]Outline_Mark,0,SHAPE_POINTS,context.temp_allocator)
+    o.sizes=make([]int,len(o.source_sizes),context.temp_allocator)
+    first=0
+    for size,l in o.source_sizes {
+        start:=len(points)
+        for at in first..<first+size {
+            p,c:=o.source[at],corners[at]
+            if c.segments==0 {
+                append(&points,p);append(&marks,Outline_Mark{corner=at})
+                continue
+            }
+            segments:=min(c.segments,room)
+            r:=o.radii[at]
+            from:=p-c.arrive*c.reach
+            out:=geom.Vec2{c.arrive.y,-c.arrive.x}
+            center:=from-out*r
+            chord:=2*abs(r)*math.sin(0.5*abs(c.turn)/f32(segments))
+            for k in 0..=segments {
+                a:=c.turn*f32(k)/f32(segments)
+                sin,cos:=math.sin(a),math.cos(a)
+                normal:=geom.Vec2{out.x*cos-out.y*sin,out.x*sin+out.y*cos}
+                q:=center+normal*r
+                if k==0 {q=from} else if k==segments {q=p+c.leave*c.reach}
+                // Two arcs that meet half way along a side share the point there.
+                if k==0 && len(points)>start && linalg.length(q-points[len(points)-1])<=1e-3*c.reach {continue}
+                append(&points,q)
+                append(&marks,Outline_Mark{at,normal,k>0,linalg.dot(from,c.arrive)+f32(k)*chord})
+            }
+        }
+        last:=len(points)-1
+        if o.radii[first+size-1]!=0 && o.radii[first]!=0 && linalg.length(points[last]-points[start])<=1e-3*corners[first].reach {
+            // The side that ended at the last point ends at the first.
+            marks[start].bent,marks[start].u=marks[last].bent,marks[last].u
+            pop(&points);pop(&marks)
+        }
+        o.sizes[l]=len(points)-start
+        first+=size
+    }
+    o.points,o.marks=points[:],marks[:]
+    return .None
+}
+
+// The side from point i of the loop at first of an outline to the next: its
+// ends, their normals out and where they lie along it in the texture, in meters.
+@(private)
+Outline_Side :: struct {ends:[2]int,normals:[2]geom.Vec2,u:[2]f32}
+
+@(private)
+outline_side :: proc(o:^Outline,first,size,i:int,smooth:f32) -> (side:Outline_Side) {
+    before,after:=first+(i+size-1)%size,first+(i+2)%size
+    side.ends={first+i,first+(i+1)%size}
+    a,b:=o.points[side.ends[0]],o.points[side.ends[1]]
+    own:=edge_normal(a,b)
+    others:=[2]geom.Vec2{edge_normal(o.points[before],a),edge_normal(b,o.points[after])}
+    for end,e in side.ends {
+        side.normals[e]=o.marks[end].normal
+        if side.normals[e]=={} {side.normals[e]=side_normal(others[e],own,smooth)}
+    }
+    side.u=side_u(a,b)
+    if end:=o.marks[side.ends[1]];end.bent {side.u={end.u-linalg.length(b-a),end.u}}
+    return
+}
+
+// The cosine of the turn up to which what a shape draws shades as one.
+@(private)
+smooth_cos_of :: proc "contextless" (s:^Shape) -> (smooth:f32,ok:bool) {
+    if !(s.smooth_angle>=0 && s.smooth_angle<=3.1416) {return}
+    // A turn of the very angle is within it.
+    return s.smooth_angle>0?math.cos(min(s.smooth_angle,math.PI))-1e-4:SMOOTH_COS,true
 }
 
 @(private)
@@ -202,9 +348,12 @@ uv_scale_of :: proc "contextless" (s:^Shape) -> (scale:[2]f32,ok:bool) {
 outline_build :: proc(s:^Shape,g:^Shape_Geometry) -> Shape_Error {
     k,usable:=uv_scale_of(s)
     if !usable {return .Invalid}
-    points,sizes,error:=outline_loops(s)
+    smooth,shaded:=smooth_cos_of(s)
+    if !shaded {return .Invalid}
+    o,error:=outline_loops(s)
     if error!=.None {return error}
-    rings,bevel_error:=bevel_rings(s)
+    points,sizes:=o.points,o.sizes
+    rings,bevel_error:=bevel_rings(s,smooth)
     if bevel_error!=.None {return bevel_error}
     triangles:=make([dynamic]u32,context.temp_allocator)
     if geom.polygon_triangulate(points,sizes,&triangles)<=0 {return .Geometry}
@@ -227,36 +376,42 @@ outline_build :: proc(s:^Shape,g:^Shape_Geometry) -> Shape_Error {
         }
         first+=size
     }
-    if len(rings)>0 && outline_bevel_build(s,points,sizes,rings,k,g) {return .None}
     m:=&g.mesh
-    for p in points {
-        append(&m.positions,geom.Vec3{p.x,p.y,h});append(&m.normals,geom.Vec3{0,0,1});append(&m.uvs,geom.Vec2{p.x,-p.y}*k)
-    }
-    for p in points {
-        append(&m.positions,geom.Vec3{p.x,p.y,-h});append(&m.normals,geom.Vec3{0,0,-1});append(&m.uvs,geom.Vec2{-p.x,-p.y}*k)
-    }
-    for i:=0;i<len(triangles);i+=3 {
-        a,b,d:=triangles[i],triangles[i+1],triangles[i+2]
-        append(&m.indices,a,b,d,n+a,n+d,n+b)
-    }
-    first=0
-    for size in sizes {
-        loop:=points[first:first+size]
-        side:=make([]geom.Vec2,size,context.temp_allocator)
-        for i in 0..<size {side[i]=edge_normal(loop[i],loop[(i+1)%size])}
-        for i in 0..<size {
-            j:=(i+1)%size
-            a,b:=loop[i],loop[j]
-            start:=side_normal(side[(i+size-1)%size],side[i])
-            end:=side_normal(side[j],side[i])
-            u:=side_u(a,b)*k.x
-            base:=u32(len(m.positions))
-            append(&m.positions,geom.Vec3{a.x,a.y,-h},geom.Vec3{a.x,a.y,h},geom.Vec3{b.x,b.y,-h},geom.Vec3{b.x,b.y,h})
-            append(&m.normals,geom.Vec3{start.x,start.y,0},geom.Vec3{start.x,start.y,0},geom.Vec3{end.x,end.y,0},geom.Vec3{end.x,end.y,0})
-            append(&m.uvs,geom.Vec2{u[0],2*h*k.y},geom.Vec2{u[0],0},geom.Vec2{u[1],2*h*k.y},geom.Vec2{u[1],0})
-            append(&m.indices,base,base+2,base+3,base,base+3,base+1)
+    // The caps come first, and then the sides.
+    caps:=0
+    if len(rings)>0 {caps=outline_bevel_build(s,&o,rings,smooth,k,g)}
+    if caps==0 {
+        for p in points {
+            append(&m.positions,geom.Vec3{p.x,p.y,h});append(&m.normals,geom.Vec3{0,0,1});append(&m.uvs,geom.Vec2{p.x,-p.y}*k)
         }
-        first+=size
+        for p in points {
+            append(&m.positions,geom.Vec3{p.x,p.y,-h});append(&m.normals,geom.Vec3{0,0,-1});append(&m.uvs,geom.Vec2{-p.x,-p.y}*k)
+        }
+        for i:=0;i<len(triangles);i+=3 {
+            a,b,d:=triangles[i],triangles[i+1],triangles[i+2]
+            append(&m.indices,a,b,d,n+a,n+d,n+b)
+        }
+        caps=len(m.indices)/3
+        first=0
+        for size in sizes {
+            for i in 0..<size {
+                side:=outline_side(&o,first,size,i,smooth)
+                base:=u32(len(m.positions))
+                for end,e in side.ends {
+                    p,out,u:=points[end],side.normals[e],side.u[e]*k.x
+                    append(&m.positions,geom.Vec3{p.x,p.y,-h},geom.Vec3{p.x,p.y,h})
+                    append(&m.normals,geom.Vec3{out.x,out.y,0},geom.Vec3{out.x,out.y,0})
+                    append(&m.uvs,geom.Vec2{u,2*h*k.y},geom.Vec2{u,0})
+                }
+                append(&m.indices,base,base+2,base+3,base,base+3,base+1)
+            }
+            first+=size
+        }
+    }
+    if s.edge_material!={} {
+        if resize(&m.materials,len(m.indices)/3)!=nil {return .Out_Of_Memory}
+        slice.fill(m.materials[:caps],0)
+        slice.fill(m.materials[caps:],1)
     }
     return .None
 }
@@ -277,12 +432,12 @@ side_u :: proc "contextless" (a,b:geom.Vec2) -> [2]f32 {
     return {linalg.dot(a,d),linalg.dot(b,d)}
 }
 
-// The normal of side at a vertex it shares with other: shared where they turn little.
+// The normal of side at a vertex it shares with other: shared where they turn no more than the cosine
+// smooth, unless one comes back over the other.
 @(private)
-side_normal :: proc "contextless" (other,side:geom.Vec2) -> geom.Vec2 {
-    a,b:=other,side
-    if linalg.dot(a,b)<SMOOTH_COS {return b}
-    return linalg.normalize0(a+b)
+side_normal :: proc "contextless" (other,side:geom.Vec2,smooth:f32) -> geom.Vec2 {
+    if linalg.dot(other,side)<max(smooth,-0.99) {return side}
+    return linalg.normalize0(other+side)
 }
 
 // -------------------------------------------------------------------- solid
@@ -321,7 +476,7 @@ solid_build :: proc(s:^Shape,brushes:[]Brush,g:^Shape_Geometry) -> Shape_Error {
     }
     if !have {return .Empty}
     m:=&g.mesh
-    clear(&m.colors);clear(&m.materials)
+    clear(&m.colors)
     if resize(&m.uvs,len(m.positions))!=nil {return .Out_Of_Memory}
     for p,i in m.positions {m.uvs[i]=box_uv(p,m.normals[i])*k}
     return .None

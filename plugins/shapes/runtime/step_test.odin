@@ -223,6 +223,18 @@ a_change_builds_again_and_releases_only_what_the_world_made :: proc(t:^testing.T
     testing.expect(t,count==1 && again==child && second!=first)
     testing.expect(t,host.assets_mesh_generated(&a.assets,second) && !host.assets_mesh_generated(&a.assets,first))
 
+    // An edge_material is the second slot of its mesh, which has one without it.
+    face,edge:=base.Asset_Id{5,1},base.Asset_Id{5,2}
+    core.edit(&w.shapes,e).material=face
+    for asked in ([]base.Asset_Id{edge,{}}) {
+        core.edit(&w.shapes,e).edge_material=asked
+        world_step(&w)
+        second=mesh_of(&w,child)
+        shown:=host.assets_mesh_shown(&a.assets,second)
+        if !testing.expect(t,shown!=nil) {return}
+        testing.expectf(t,shown.slot_count==(asked!={}?2:1) && shown.slot_materials[0]==face && shown.slot_materials[1]==asked,"%d slots, %v",shown.slot_count,shown.slot_materials[:2])
+    }
+
     // A source that cannot be built keeps the mesh it had and says why.
     core.edit(&w.shapes,e).depth=-1
     world_step(&w)
