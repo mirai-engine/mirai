@@ -34,8 +34,9 @@ clamps its inputs to 0–1 except where a different range is shown.
   A program takes precedence over an image mask. Nine-slice images bypass programs.
 - Noise changes with world time. A zero rate freezes the pattern. Jitter shifts strips of static
   within the node, keeping the underlying image and hit area in place.
-- Glass uses a translucent fill. Set `blur` on a `Box` to soften the backdrop while keeping children
-  sharp. Use screen UI or an offscreen panel for blur. Omit it on a direct world panel.
+- Glass uses a translucent fill. Set `backdrop_blur` on a `Box` to soften what is behind while
+  keeping children sharp. It works in screen UI. In an offscreen panel it blurs only what the panel
+  drew before, and a direct world panel ignores it.
 - Reveal runs from invisible at 0 to fully visible at 1. Scatter blends a downward scan into a
   random dissolve. Reverse the animation to erase the fill.
 

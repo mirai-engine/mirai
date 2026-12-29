@@ -25,6 +25,7 @@ STEPS :: [?]Step{
     {PCG_KIND,3,4,pcg_4},
     {TERRAIN_KIND,14,15,terrain_15},
     {asset.KIND_UI,26,27,interface_27},
+    {asset.KIND_UI,27,28,interface_28},
 }
 
 // Only the project's own files are writable. Plugin manifests supply the

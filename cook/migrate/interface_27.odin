@@ -12,13 +12,6 @@ interface_27 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
     doc:asset.Document
     asset.document_for_migration(&doc,old.data,asset.KIND_UI,26) or_return
     defer asset.document_destroy(&doc)
-    rename :: proc(s:^serial.Schema,name:^string,to:string) -> asset.Error {
-        copied,err:=strings.clone(to,s.allocator)
-        if err!=nil {return .Out_Of_Memory}
-        delete(name^,s.allocator)
-        name^=copied
-        return .None
-    }
     s:=&doc.schema
     for type in s.types {
         #partial switch type.kind {
@@ -45,4 +38,14 @@ interface_27 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
     if !serial.schema_hashes_update(s,&doc.hashes) {return nil,.Out_Of_Memory}
     doc.kind_version=27
     return asset.document_bytes(&doc)
+}
+
+// Gives a type, a field or a choice of a schema another name.
+@(private)
+rename :: proc(s:^serial.Schema,name:^string,to:string) -> asset.Error {
+    copied,err:=strings.clone(to,s.allocator)
+    if err!=nil {return .Out_Of_Memory}
+    delete(name^,s.allocator)
+    name^=copied
+    return .None
 }

@@ -21,7 +21,7 @@
   "styles": {
     "sheet": {
       "fill": "sheet", "stroke": "edge", "radius": 14, "border": 1,
-      "program": "Ui_Frosted_Glass", "program_values": [0.14, 0.06, 0.26, 2], "blur": 12,
+      "program": "Ui_Frosted_Glass", "program_values": [0.14, 0.06, 0.26, 2], "backdrop_blur": 12,
       "direction": "column", "padding": 18, "gap": 12
     },
     "heading": {"font": "semibold", "size": 22, "color": "ink"},

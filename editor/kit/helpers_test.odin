@@ -229,35 +229,6 @@ raster_sample :: proc(pixels:[][4]f32,width,height:int,p:[2]f32) -> [4]f32 {
     return (a*(1-fx)+b*fx)*(1-fy)+(c*(1-fx)+d*fx)*fy
 }
 
-@(private="file")
-raster_blur :: proc(source:[][4]f32,width,height:int,sigma:f32,allocator:runtime.Allocator) -> [][4]f32 {
-    horizontal:=make([][4]f32,width*height,allocator)
-    result:=make([][4]f32,width*height,allocator)
-    defer delete(horizontal,allocator)
-    blur_sigma:=max(sigma,0.5)
-    step:=max(blur_sigma*3/12,1)
-    for pass in 0..<2 {
-        input:=pass==0 ? source : horizontal
-        output:=pass==0 ? horizontal : result
-        for y in 0..<height {
-            for x in 0..<width {
-                sum:[4]f32
-                total:f32
-                for i in -12..=12 {
-                    offset:=f32(i)*step
-                    weight:=math.exp(-0.5*offset*offset/(blur_sigma*blur_sigma))
-                    p:=[2]f32{f32(x),f32(y)}
-                    p[pass]+=offset
-                    sum+=raster_sample(input,width,height,p)*weight
-                    total+=weight
-                }
-                for k in 0..<4 {output[y*width+x][k]=math.floor(clamp(sum[k]/total,0,1)*255+0.5)/255}
-            }
-        }
-    }
-    return result
-}
-
 // Draws the commands of the screen at density device pixels per point.
 test_raster :: proc(ctx:^ui.Context,frame:ui.Frame,width,height:int,density:f32,background:ui.Color,allocator:=context.allocator) -> Test_Image {
     image:=Test_Image{width,height,make([][4]u8,width*height,allocator)}
@@ -285,9 +256,7 @@ test_raster :: proc(ctx:^ui.Context,frame:ui.Frame,width,height:int,density:f32,
             assert(depth<len(targets))
             layer:=frame.layers[command.layer]
             layers[depth]=layer
-            if layer.backdrop_blur>0 {
-                targets[depth]=raster_blur(targets[depth-1],width,height,layer.backdrop_blur*density,allocator)
-            } else {targets[depth]=make([][4]f32,width*height,allocator)}
+            targets[depth]=make([][4]f32,width*height,allocator)
             continue
         case .End_Layer:
             assert(depth>0)
@@ -307,6 +276,7 @@ test_raster :: proc(ctx:^ui.Context,frame:ui.Frame,width,height:int,density:f32,
             delete(targets[depth],allocator);targets[depth]=nil;depth-=1
             continue
         case .Triangles:
+        case .Backdrop: continue // no style of the editor asks for one
         }
         vertices:=frame.vertices[command.first:][:command.count]
         for i:=0;i+2<len(vertices);i+=3 {

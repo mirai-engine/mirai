@@ -34,7 +34,7 @@ composition_begin :: proc(ctx:^Context,bounds:Rect,style:Layer_Style) {
         screen:=rect_through(d.m,bounds)
         s:=max(abs(d.m[0,0]),abs(d.m[1,1]))
         index:=u16(d.layer_count)
-        d.layers[d.layer_count]={bounds=screen,radius=clamp(style.radius*s,0,min(screen.w,screen.h)*0.5),opacity=clamp(style.opacity,0,1),backdrop_blur=clamp(style.backdrop_blur*s,0,64)}
+        d.layers[d.layer_count]={bounds=screen,radius=clamp(style.radius*s,0,min(screen.w,screen.h)*0.5),opacity=clamp(style.opacity,0,1)}
         d.layer_count+=1
         d.commands[d.command_count]={kind=.Begin_Layer,layer=index,first=u32(d.count),scissor=draw_scissor(d),surface=d.surface}
         d.command_count+=1;d.accepted_layers+=1;d.dirty=true

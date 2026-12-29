@@ -544,7 +544,7 @@ fill_programs_survive_style_inheritance_and_cooking :: proc(t:^testing.T) {
     reading:=ui.Reading{raw=`{"version":1,"id":"00000000000000410000000000000002",
         "styles":{"display":{"fill":"#50d9ff","program":"Ui_Phosphor",
                   "program_values":[0.4,64,0.2,0.3]},
-                  "glass":{"program":"Ui_Frosted_Glass","fill":"#adcfe440","blur":12,
+                  "glass":{"program":"Ui_Frosted_Glass","fill":"#adcfe440","backdrop_blur":12,
                   "program_values":[0.25,0.1,0.4,3]},
                   "reveal":{"extends":"display","program":"Ui_Hologram",
                   "program_values":[1,0.2,3,0.8]}},
@@ -574,7 +574,7 @@ fill_programs_survive_style_inheritance_and_cooking :: proc(t:^testing.T) {
         testing.expect_value(t,base.text_get(style.program[:]),c.name)
         testing.expect_value(t,style.program_values,c.values)
     }
-    testing.expect_value(t,tree.nodes[1].layer.backdrop_blur,f32(12))
+    testing.expect_value(t,tree.styles[tree.nodes[1].style].backdrop_blur,f32(12))
     testing.expect_value(t,tree.styles[tree.nodes[2].style].fill,ui.Color{80,217,255,255})
     for &v in data.styles[data.nodes[0].style].program_values {
         saved:=v

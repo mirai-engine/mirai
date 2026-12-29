@@ -39,4 +39,4 @@ independent of this child to avoid alternating between two layouts.
 
 Matching style rules apply first, then node rules, each in array order. Later values win.
 A derived style inherits the array unless it supplies its own. Interaction states apply after
-responsive rules. Keep `program` and backdrop `blur` on the base style.
+responsive rules. Keep `program` on the base style.

@@ -7,7 +7,7 @@ composition_layers_bracket_the_whole_layout_subtree :: proc(t:^testing.T) {
     ctx:Context
     testing.expect(t,test_context_init(&ctx,TEST_SMALL));defer context_destroy(&ctx)
     frame_begin(&ctx,test_input(200,200))
-    if box(&ctx,{id=id(&ctx,"outer"),width=fixed(100),height=fixed(100),layer={enabled=true,opacity=0.5,radius=12,backdrop_blur=6},fill={10,10,10,255}}) {
+    if box(&ctx,{id=id(&ctx,"outer"),width=fixed(100),height=fixed(100),layer={enabled=true,opacity=0.5,radius=12},fill={10,10,10,255}}) {
         if box(&ctx,{id=id(&ctx,"inner"),width=fixed(80),height=fixed(60),layer={enabled=true,opacity=1,radius=8},fill={200,10,10,255}}) {
             spacer(&ctx,10,10)
         }
@@ -107,7 +107,8 @@ shape_and_layer_frames_use_only_preallocated_memory :: proc(t:^testing.T) {
         context.temp_allocator=test_counter(&scratch,context.temp_allocator)
         for _ in 0..<10 {
             frame_begin(&ctx,test_input())
-            if composition(&ctx,{20,20,100,100},{enabled=true,opacity=0.6,radius=20,backdrop_blur=8}) {
+            if composition(&ctx,{20,20,100,100},{enabled=true,opacity=0.6,radius=20}) {
+                draw_backdrop(&ctx,{20,20,100,100},{20,20,20,20},8)
                 draw_rounded(&ctx,{20,20,100,100},20,{30,30,40,200})
                 draw_blurred_shadow(&ctx,{30,30,20,20},4,3,{0,2},{0,0,0,120})
             }
@@ -189,7 +190,8 @@ empty_scissors_hide_transformed_shapes_and_layer_composites :: proc(t:^testing.T
     frame_begin(&ctx,test_input())
     scissor_push(&ctx,{0,0,10,10});scissor_push(&ctx,{20,20,10,10})
     draw_transform(&ctx.draw,{1,0,30,0,1,0},{1,1,1,1},false)
-    if composition(&ctx,{0,0,100,100},{enabled=true,opacity=1,backdrop_blur=4}) {
+    if composition(&ctx,{0,0,100,100},{enabled=true,opacity=1}) {
+        draw_backdrop(&ctx,{0,0,100,100},{},4)
         draw_rounded(&ctx,{0,0,100,100},10,{255,255,255,255})
     }
     scissor_pop(&ctx);scissor_pop(&ctx)

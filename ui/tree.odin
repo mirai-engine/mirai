@@ -66,6 +66,7 @@ Node_Style :: struct {
     shadow_color:Color,
     shadow_blur:f32,
     shadow_offset:[2]f32,
+    backdrop_blur:f32, // blurs what is behind its box, under its fill: the sigma; 0: none
     segments:u8, // linear Progress, 0 or 1 for continuous
     fill_mode:Progress_Fill,
     arc:[2]f32,     // of a Radial Progress: the turn it starts at, clockwise from the top, and how much of a turn it covers; negative: counterclockwise; 0: all
@@ -791,7 +792,7 @@ style_gradient :: proc "contextless" (s:^Node_Style) -> Gradient {
 }
 @(private)
 tree_box :: proc(node:^Node,style:^Node_Style,id:Id) -> Box {
-    return {id=id,layout=node.layout,float=node.float,clip_x=node.clip,clip_y=node.clip,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,corners=style_corners(style),stroke_width=style.stroke_width if style.stroke_width>0 || style.stroke[3]==0 else 1,shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,layer=node.layer,block=node.block}
+    return {id=id,layout=node.layout,float=node.float,clip_x=node.clip,clip_y=node.clip,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,corners=style_corners(style),stroke_width=style.stroke_width if style.stroke_width>0 || style.stroke[3]==0 else 1,shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,backdrop_blur=style.backdrop_blur,layer=node.layer,block=node.block}
 }
 
 @(private)

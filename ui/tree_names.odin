@@ -18,7 +18,7 @@ Style_Key :: enum u8 {
     Text_Shadow_Color, Text_Shadow_X, Text_Shadow_Y,
     Move_X, Move_Y, Scale,
     Text_Align_X, Text_Align_Y, Text_Wrap, Ellipsis, Line_Height,
-    Fill_Mode, Program, Program_Values, Sounds, Transition, Layout_Transition, Blur,
+    Fill_Mode, Program, Program_Values, Sounds, Transition, Layout_Transition, Backdrop_Blur,
     Width, Height, Direction, Padding, Gap, Align_X, Align_Y, Columns, Col_Span, Self_X, Self_Y, Aspect,
     Italic, Gradient, Bar, Rotate, Skew, Color2, Cursor, Arc_Start, Arc_Sweep,
     Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing, Row_Span, Justify, Z_Order, Auto_Fit_Min,
@@ -49,7 +49,6 @@ Style_Key_Kind :: enum u8 {
 Style_Key_Place :: enum u8 {
     Style,  // Node_Style
     Layout, // Layout: that of a style (Tree_Style_Info.layout) or of a node
-    Info,   // Tree_Style_Info
 }
 Style_Key_Info :: struct {
     name:string,       // as a document says it; that of a part of a group, inside it
@@ -101,7 +100,7 @@ STYLE_KEYS := [Style_Key]Style_Key_Info{
     .Sounds={name="sounds",kind=.Sounds,offset=u16(offset_of(Node_Style,sounds)),size=size_of([Sound_Cue]base.Asset_Id)},
     .Transition={name="transition",kind=.Number,offset=u16(offset_of(Node_Style,transition)),size=size_of(f32)},
     .Layout_Transition={name="layout_transition",kind=.Number,offset=u16(offset_of(Node_Style,layout_transition)),size=size_of(f32)},
-    .Blur={name="blur",kind=.Number,place=.Info,offset=u16(offset_of(Tree_Style_Info,blur)),size=size_of(f32)},
+    .Backdrop_Blur={name="backdrop_blur",kind=.Number,offset=u16(offset_of(Node_Style,backdrop_blur)),size=size_of(f32),rule=true,field=.Backdrop_Blur},
     .Width={name="width",kind=.Size,place=.Layout,offset=u16(offset_of(Layout,width)),size=size_of(Size)},
     .Height={name="height",kind=.Size,place=.Layout,offset=u16(offset_of(Layout,height)),size=size_of(Size)},
     .Direction={name="direction",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,direction)),size=size_of(Direction),type=Direction},
@@ -136,7 +135,7 @@ STYLE_KEYS := [Style_Key]Style_Key_Info{
     .Letter_Spacing={name="letter_spacing",kind=.Number,offset=u16(offset_of(Node_Style,text)+offset_of(Text_Style,letter_spacing)),size=size_of(f32),rule=true,field=.Text_Spacing},
 }
 
-// The bytes of a value of a style; none for a key of its layout or its blur.
+// The bytes of a value of a style; none for a key of its layout.
 style_key_value :: proc "contextless" (s:^Node_Style,key:Style_Key) -> []u8 {
     k:=STYLE_KEYS[key]
     if k.place!=.Style {return nil}
@@ -149,13 +148,12 @@ layout_key_value :: proc "contextless" (l:^Layout,key:Style_Key) -> []u8 {
     return ([^]u8)(l)[k.offset:][:k.size]
 }
 // The bytes of a value wherever a style keeps it: in its look, or in its info
-// (its layout and its blur); none when the value is in an info that is nil.
+// (its layout); none when the value is in an info that is nil.
 style_value :: proc "contextless" (s:^Node_Style,info:^Tree_Style_Info,key:Style_Key) -> []u8 {
     k:=STYLE_KEYS[key]
     switch k.place {
     case .Style:  return style_key_value(s,key)
     case .Layout: if info!=nil {return layout_key_value(&info.layout,key)}
-    case .Info:   if info!=nil {return ([^]u8)(info)[k.offset:][:k.size]}
     }
     return nil
 }
@@ -223,7 +221,7 @@ rule_own_keys :: proc "contextless" (rule:^Tree_Style_Variant) -> Style_Keys {
     return rule.own if rule.own!={} else style_fields_keys(rule.patch.fields)
 }
 
-// The layout and the blur a node takes from its style: what the style gives
+// The layout a node takes from its style: what the style gives
 // that the node does not have as its own.
 tree_node_take_style :: proc "contextless" (node:^Tree_Node,info:^Tree_Style_Info) {
     // What is not its own is what the style gives now: a key the style no longer gives goes back
@@ -233,7 +231,6 @@ tree_node_take_style :: proc "contextless" (node:^Tree_Node,info:^Tree_Style_Inf
     for key in LAYOUT_KEYS-node.layout_own {
         layout_key_copy(&node.layout,&info.layout if key in info.layout_keys else &unset,key)
     }
-    if info.blur>0 && node.layer=={} {node.layer={enabled=true,opacity=1,backdrop_blur=info.blur}}
 }
 
 tree_nodes_take_styles :: proc(nodes:[]Tree_Node,infos:[]Tree_Style_Info) {
@@ -343,7 +340,6 @@ settle_style :: proc(styles:[]Node_Style,infos:[]Tree_Style_Info,variants:^[dyna
     for key in Style_Key {
         if key in info.sets {continue}
         switch {
-        case key==.Blur:        info.blur=up.blur
         case key in LAYOUT_KEYS: layout_key_copy(&info.layout,&up.layout,key)
         case: style_key_copy(&styles[row],&styles[parent],key)
         }

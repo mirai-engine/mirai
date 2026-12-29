@@ -36,7 +36,7 @@ icon :: proc(ctx:^Context,icon:Icon,color:Color,size:f32=16) {
 @(private)
 control_background :: proc "contextless" (style:^Node_Style,kind:Paint_Kind=.Rect) -> Paint {
     return {kind=kind,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,stroke_width=style.stroke_width,corners=style_corners(style),
-        shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset}
+        shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,backdrop_blur=style.backdrop_blur}
 }
 
 Button :: struct {

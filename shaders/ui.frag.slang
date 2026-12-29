@@ -19,12 +19,12 @@
 #endif
 #endif
 #include "overlay.slang"
-[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> scene_depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0); // of a panel in the world: linear depth of the visible surface
+[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> scene_depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0); // of a panel in the world: linear depth of the visible surface; on the screen: what is behind, blurred
 struct Params_Block {
     float2 viewport; // of the panel pass: the output, in pixels
     uint shape_base, shape_count;
     // Of a panel in the world.
-    float4 origin;   // w = 1 to hide the panel behind the scene
+    float4 origin;   // w = 1 to hide the panel behind the scene; on the screen: a pixel to the uv of the blurred backdrop, and the last of it
     float4 right;
     float4 down;
 };
@@ -127,6 +127,14 @@ float4 ui_mask_color(float2 p, Ui_Shape shape) {
     return float4(fill.a > 1e-6 ? fill.rgb / fill.a : float3(0.0), fill.a * saturate(mask) * coverage);
 }
 
+// What was drawn behind a rounded rectangle, blurred (ui.draw_backdrop).
+float4 ui_backdrop_color(float2 p, float2 pixel, Ui_Shape shape) {
+    float distance = ui_rounded_distance(p, shape.bounds, shape.radii);
+    float coverage = saturate(0.5 - distance / max(fwidth(distance), 1e-4));
+    float4 c = scene_depth.SampleLevel(linear_sampler, min(pixel * params.origin.xy, params.origin.zw), 0.0);
+    return float4(c.a > 1e-6 ? c.rgb / c.a : float3(0.0), c.a * shape.fill.a * coverage);
+}
+
 #endif
 #endif
 
@@ -156,7 +164,7 @@ Stage_Output main(Stage_Input input) {
         uint index = input.in_material & 0x1fffffffu;
         if (index < params.shape_count) {
             Ui_Shape shape = ui_shapes[params.shape_base + index];
-            output.out_color = (shape.params.y > 2.5 ? ui_mask_color(input.in_uv, shape) : ui_shape_color(input.in_uv, shape)) * input.in_color;
+            output.out_color = (shape.params.y > 3.5 ? ui_backdrop_color(input.in_uv, input.pixel.xy, shape) : shape.params.y > 2.5 ? ui_mask_color(input.in_uv, shape) : ui_shape_color(input.in_uv, shape)) * input.in_color;
         } else output.out_color = float4(0.0);
     } else if (input.in_material == 1u) {
         float coverage = font_atlas.SampleLevel(linear_sampler, input.in_uv, 0.0).r;

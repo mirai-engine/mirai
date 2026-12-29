@@ -84,6 +84,7 @@ SHAPE_ELLIPSE :: 1 // and the arcs of one
 SHAPE_SHADOW :: 2  // a gaussian shadow of a rounded rectangle
 SHAPE_MASK :: 3    // an image of the texture table whose alpha or luminance cuts the fill of a rounded rectangle
 SHAPE_MASK_LUMINANCE :: u32(1)<<30
+SHAPE_BACKDROP :: 4 // what is behind a rounded rectangle, blurred, as opaque as the alpha of fill
 SHAPE_GRADIENT_NONE :: 0   // fill alone
 SHAPE_GRADIENT_TWO :: 1    // from fill to fill2 along a line
 SHAPE_GRADIENT_LINEAR :: 2 // through the stops along a line
@@ -115,10 +116,14 @@ Shape_Style :: struct {
 Image_Mode :: enum u8 {Color,Alpha,Luminance}
 
 // A layer isolates its content before compositing it over its parent.
-Layer_Style :: struct {enabled:bool,opacity,radius,backdrop_blur:f32}
-Layer :: struct {bounds:Rect,radius,opacity,backdrop_blur,pad:f32}
+Layer_Style :: struct {enabled:bool,opacity,radius:f32}
+Layer :: struct {bounds:Rect,radius,opacity:f32,pad:[2]f32}
 #assert(size_of(Layer)==32)
-Command_Kind :: enum u8 {Triangles,Begin_Layer,End_Layer}
+Command_Kind :: enum u8 {
+    Triangles,
+    Begin_Layer,End_Layer,
+    Backdrop, // triangles of a SHAPE_BACKDROP, which show what was drawn before them blurred
+}
 
 Draw_Command :: struct {
     first,count:u32, // vertices of a triangle list
@@ -126,6 +131,7 @@ Draw_Command :: struct {
     surface:u32,     // 0: the screen; n: Frame.placements[n-1]
     kind:Command_Kind,
     layer:u16,       // Begin/End_Layer: index in Frame.layers
+    blur:f32,        // Backdrop: the sigma of its blur, in the units of its surface
 }
 
 Stats :: struct {

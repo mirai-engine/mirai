@@ -15,7 +15,7 @@ import "mirai:std/base"
 RETAINED_CAPACITY :: 32
 
 @(private)
-Retained_Command :: struct {count:u32,scissor:Rect}
+Retained_Command :: struct {count:u32,scissor:Rect,kind:Command_Kind,blur:f32}
 // What one floating root of the subtree drew, in the layer it was drawn in.
 @(private)
 Retained_Segment :: struct {
@@ -166,7 +166,7 @@ retained_draw :: proc(ctx:^Context,data:u64) {
             at+=n
             continue
         }
-        d.commands[d.command_count]={first=u32(d.count),count=c.count,scissor=c.scissor,surface=0}
+        d.commands[d.command_count]={first=u32(d.count),count=c.count,scissor=c.scissor,surface=0,kind=c.kind,blur=c.blur}
         d.command_count+=1
         out:=d.vertices[d.count:][:n]
         copy(out,r.vertices[at:][:n])
@@ -190,8 +190,8 @@ retained_capture :: proc(ctx:^Context,retained:u8,layer:i16,first_command,first_
     segment:=Retained_Segment{layer=layer,first_command=len(r.commands),first_vertex=len(r.vertices),first_shape=len(r.shapes),shapes=d.shape_count-first_shape}
     append(&r.shapes,..d.shapes[first_shape:d.shape_count])
     for &c in d.commands[first_command:d.command_count] {
-        if c.kind!=.Triangles || c.surface!=0 {r.capturable=false;return}
-        append(&r.commands,Retained_Command{c.count,c.scissor})
+        if c.kind!=.Triangles && c.kind!=.Backdrop || c.surface!=0 {r.capturable=false;return}
+        append(&r.commands,Retained_Command{c.count,c.scissor,c.kind,c.blur})
         start:=len(r.vertices)
         append(&r.vertices,..d.vertices[c.first:][:c.count])
         for &v in r.vertices[start:] {

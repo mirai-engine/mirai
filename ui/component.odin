@@ -289,7 +289,7 @@ tree_expand_range :: proc(e:^Tree_Expansion,nodes:[]Tree_Node,parent:i32,prefix,
             }
         }
         if int(node.style)>=max(len(e.data.styles),1) || int(node.image)>len(e.data.images) || int(node.anims)>len(e.data.anim_sets) {return -1,false}
-        if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return -1,false}
+        if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius) {return -1,false}
         if e.count>=TREE_EXPANDED_NODES {return -1,false}
         if e.output!=nil && data!="" && !tree_data_paths(&node,e.text,data,e.data.provider_roots) {return -1,false}
         node.parent=destination_parent

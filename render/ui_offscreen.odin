@@ -65,7 +65,7 @@ Ui_Texture_Target :: struct {
     ldr:rhi.Texture,              // drawn, then copied into the entry
     hdr,coverage,depth:rhi.Texture, // of an effect view
     empty:rhi.Texture,            // the scene depth its effects fade against: none
-    ui_layers:[UI_LAYER_DEPTH_CAPACITY]rhi.Texture, // made the first time its UI composes a layer
+    ui_layers:[UI_LAYER_DEPTH_CAPACITY]rhi.Texture, // as Ui_Surface
     ui_blur:[2]rhi.Texture,
     cleared:bool,
 }
@@ -220,9 +220,6 @@ ui_textures_record :: proc(r:^Renderer,cmd:^rhi.Command_List,slot:int,written:^i
         at:=mem.ptr_sub(target,&r.ui_offscreen.targets[0])
         first:=true
         for earlier in draws[:i] {if earlier.texture==draw.texture {first=false;break}}
-        for d in draw.layer.draws {
-            if d.kind==.Begin_Layer {ui_layer_targets(r,target.ui_layers[:],target.ui_blur[:],target.size.x,target.size.y);break}
-        }
         pass:=rhi.Render_Pass_Desc{color_count=1,name="ui texture"}
         pass.colors[0]={texture=target.ldr,load=.Clear if first else .Load,store=.Store,clear=draw.clear}
         rhi.cmd_begin_render_pass(cmd,&pass)

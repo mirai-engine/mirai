@@ -913,7 +913,7 @@ doc_responsive :: proc(args:^Doc_Args,r:^Doc_Buffers,text:string) -> (run:Style_
         rule.layout=info.layout
         doc_grid(reading,&rule.layout,&rule.keys) or_return
         if !bounds || !responsive_rule_valid(&rule) {
-            return {},doc_failed(reading,"%s needs ordered bounds and layout or look properties, excluding program and blur",what)
+            return {},doc_failed(reading,"%s needs ordered bounds and layout or look properties, excluding program",what)
         }
         if _,err:=append(&r.responsive,rule);err!=nil {return {},doc_failed(reading,READING_MEMORY)}
     }
@@ -1109,6 +1109,7 @@ doc_key_read :: proc(args:^Doc_Args,r:^Doc_Buffers,key:Style_Key,what,text:strin
         number:f32
         number,token=doc_number_value(args,r,trimmed,what) or_return
         if key==.Auto_Fit_Min && !(number>0) {return "",doc_failed(reading,"%s must be positive",what)}
+        if key==.Backdrop_Blur && !(number>=0) {return "",doc_failed(reading,"%s must be nonnegative",what)}
         (^f32)(p)^=number
     case .Color:
         color:Color

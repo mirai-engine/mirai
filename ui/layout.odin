@@ -102,6 +102,7 @@ Box :: struct {
     shadow_color:Color,
     shadow_blur:f32,
     shadow_offset:[2]f32,
+    backdrop_blur:f32, // blurs what is behind it, under its fill: the sigma, up to BACKDROP_BLUR_MAX; 0: none
     layer:Layer_Style, // isolated composition; enable with enabled=true, opacity=1
     image:Quad,      // drawn instead of the fill, tinted by it (white when transparent)
     image_border,image_border_uv:[4]f32, // nine slice: see draw_nine_slice
@@ -152,8 +153,8 @@ box_begin :: proc(ctx:^Context,b:Box) {
             program=b.program,program_values=b.program_values}
     }
     pp:^Paint
-    if b.layer.enabled || b.image.kind!=.Solid || b.fill[3]>0 || gradient_on(b.fill2,b.gradient) || b.stroke[3]>0 || b.shadow || b.program!=0 {
-        paint.layer=b.layer
+    if b.layer.enabled || b.image.kind!=.Solid || b.fill[3]>0 || gradient_on(b.fill2,b.gradient) || b.stroke[3]>0 || b.shadow || b.backdrop_blur>0 || b.program!=0 {
+        paint.layer,paint.backdrop_blur=b.layer,b.backdrop_blur
         pp=paint_add(ctx,paint)
         element.custom=pp
         if pp!=nil && b.layer.enabled {

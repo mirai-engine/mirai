@@ -26,9 +26,12 @@ interface_27_keeps_the_columns_a_child_of_a_grid_took :: proc(t:^testing.T) {
     testing.expect_value(t,opened,asset.Error.None)
     moved,error:=interface_27(&blob)
     if !testing.expect_value(t,error,asset.Error.None) {return}
+    blob,opened=asset.blob_open(moved)
+    testing.expect(t,opened==.None && blob.header.kind_version==27 && blob.header.id=={1,2})
+    // Only the version of this build opens: the step after it changes nothing here.
+    moved,error=interface_28(&blob)
     file:asset.Asset
-    testing.expect_value(t,asset.asset_open(&file,moved),asset.Error.None)
-    testing.expect(t,file.blob.header.kind_version==27 && file.blob.header.id=={1,2})
+    testing.expect(t,error==.None && asset.asset_open(&file,moved)==.None)
     got,read:=asset.asset_rows(&file,&types,asset.UI_TABLE_NODES,"",After)
     if !testing.expect(t,read==.None && len(got)==2) {return}
     testing.expect_value(t,got[0],After{{6,0,0,2,3},{.Col_Span,.Row_Span},.Col_Span,4})

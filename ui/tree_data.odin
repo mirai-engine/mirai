@@ -104,19 +104,18 @@ TREE_FIELD_NAME_CAPACITY :: 32
 Style_Family :: enum u8 {Box, Text, Control}
 
 // What is known of a style by its row: its name and what its names resolve
-// to when a tree is written and linked (tree_settle). Only its layout and
-// blur reach the nodes, at load.
+// to when a tree is written and linked (tree_settle). Only its layout
+// reaches the nodes, at load.
 Tree_Style_Info :: struct {
     name:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // empty: no style, the own look of the node that has it, or the override of the style it extends
     family:Style_Family,
     defaults:Node_Kinds, // the kinds whose new nodes take this style; a kind is in one style of a file at most
     from:u16, // row plus one of the component whose file has the style of this name: this row is that style once linked; 0: its own
     extends:[TREE_NAME_CAPACITY]u8 `mirai:"text"`, // the style it takes what it does not set from, here or in a file its tree links; empty: none
-    sets:Style_Keys, // what it sets itself, with an extends; its layout and blur also without
+    sets:Style_Keys, // what it sets itself, with an extends; its layout also without
     layout:Layout,   // of the nodes that take it, in what layout_keys says
     responsive:Style_Rules,
     layout_keys:Style_Keys, // what of layout it gives: what it sets and what it extends
-    blur:f32,        // of what is behind the nodes that take it
 }
 // A value of a file by name: changing it reaches every style that names it.
 Tree_Token :: struct {
@@ -538,7 +537,7 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
     }
     for &node,i in data.nodes {
         if int(node.style)>=max(len(data.styles),1) || int(node.image)>len(data.images) || int(node.anims)>len(data.anim_sets) {return false}
-        if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius,node.layer.backdrop_blur) {return false}
+        if !tree_layout_finite(node.layout,node.float) || !tree_finite(node.layer.opacity,node.layer.radius) {return false}
         if !tree_finite(node.hold,node.range[0],node.range[1],node.range[2],node.delay) || node.hold<0 || node.delay<0 {return false}
         added:=tree_node(tree,node.parent,tree_node_desc(&node,data.text))
         if int(added)!=i || !uf.node_actions_valid(&node,len(data.sets)) {return false}
@@ -663,7 +662,7 @@ tree_node_desc :: proc(node:^Tree_Node,text:[]u8) -> Node_Desc {
 tree_style_valid :: proc "contextless" (s:Node_Style) -> bool {
     if s.fill_mode>max(Progress_Fill) || !tree_finite(s.chamfer.x,s.chamfer.y,s.chamfer.z,s.chamfer.w) {return false}
     for cut in s.chamfer {if cut<0 {return false}}
-    return s.cursor<=max(Cursor) && s.gradient<=max(Fill_Gradient) && tree_finite(s.radius[0],s.radius[1],s.radius[2],s.radius[3],s.transition,s.layout_transition,s.stroke_width,s.shadow_blur,s.shadow_offset.x,s.shadow_offset.y,s.text.size,s.text.line_height,s.text.outline,s.text.shadow.x,s.text.shadow.y,s.text.letter_spacing,s.move.x,s.move.y,s.scale,s.rotate,s.skew,s.arc.x,s.arc.y,s.gradient_angle,s.stops[0],s.stops[1],s.stops[2],s.stops[3],
+    return s.backdrop_blur>=0 && s.cursor<=max(Cursor) && s.gradient<=max(Fill_Gradient) && tree_finite(s.radius[0],s.radius[1],s.radius[2],s.radius[3],s.transition,s.layout_transition,s.stroke_width,s.shadow_blur,s.backdrop_blur,s.shadow_offset.x,s.shadow_offset.y,s.text.size,s.text.line_height,s.text.outline,s.text.shadow.x,s.text.shadow.y,s.text.letter_spacing,s.move.x,s.move.y,s.scale,s.rotate,s.skew,s.arc.x,s.arc.y,s.gradient_angle,s.stops[0],s.stops[1],s.stops[2],s.stops[3],
         s.program_values[0],s.program_values[1],s.program_values[2],s.program_values[3])
 }
 @(private)

@@ -83,8 +83,25 @@ to the frame buffer, so callers can reuse a formatting buffer between spans.
 ### Screen composition
 
 `Box.layer` (`Layer_Style`) isolates a subtree in a transparent surface with group opacity, rounded
-clip and optional `backdrop_blur`. It needs the screen or an `offscreen` panel without rotation, and
-is dropped on scene world panels. Floats escape the composition of their parent.
+clip. It needs the screen or an `offscreen` panel without rotation, and is dropped on scene world
+panels. Floats escape the composition of their parent. The renderer makes one target per level of
+nesting, the first time a frame reaches it.
+
+### Backdrop blur
+
+`backdrop_blur` of `Box`, `Node_Style` and the `.ui` styles (`draw_backdrop` for a canvas) blurs
+what is behind a box, under its shadow, fill, gradient, program and border. The value is the sigma
+in layout units, as in CSS, up to `BACKDROP_BLUR_MAX`.
+
+- **What it reads.** All that its surface holds so far: on the screen the finished scene and the UI
+  drawn before it; in an `offscreen` panel only that panel. A panel in the scene has nothing to
+  read and keeps its fill alone. Inside a composition layer it reads that layer, but the box that
+  owns the layer reads what is behind it, faded by `opacity`.
+- **Shape.** Corners, chamfers, scissors, clips, `rotate`, `skew` and tint apply as to a fill.
+- **Cost.** Nothing while no box asks for it: no target, pass or pipeline switch. Each box costs
+  three passes over its own area at a quarter of the resolution or less, and splits the UI pass, so
+  put it on the panel and never on each cell of a list. `Stats.ui_backdrops` of the renderer counts
+  them. The two targets add 1/8 of the memory of the window's image and stay until it resizes.
 
 ## Font
 

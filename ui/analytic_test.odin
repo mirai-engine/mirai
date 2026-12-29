@@ -87,14 +87,13 @@ nested_composition_masks_all_children_to_the_rounded_group :: proc(t:^testing.T)
 }
 
 @(test)
-composition_backdrop_blurs_the_parent_and_preserves_pixels_outside_its_mask :: proc(t:^testing.T) {
+a_backdrop_blurs_what_is_behind_and_preserves_pixels_outside_its_corners :: proc(t:^testing.T) {
     ctx:Context
     testing.expect(t,test_context_init(&ctx,{no_font=true}))
     defer context_destroy(&ctx)
     frame_begin(&ctx,test_input())
     for x in 0..<16 {draw_rect(&ctx,{f32(x*4),0,4,64},x%2==0 ? Color{255,0,0,255} : Color{0,0,255,255})}
-    composition_begin(&ctx,{16,16,32,32},{enabled=true,opacity=1,radius=8,backdrop_blur=2})
-    composition_end(&ctx)
+    draw_backdrop(&ctx,{16,16,32,32},{8,8,8,8},2)
     frame:=frame_end(&ctx)
     image:=test_raster(&ctx,frame,64,64,1,{0,0,0,255})
     defer test_image_destroy(&image)
@@ -102,7 +101,7 @@ composition_backdrop_blurs_the_parent_and_preserves_pixels_outside_its_mask :: p
     testing.expect(t,center.r>40 && center.b>40,"backdrop contains contributions from neighbouring stripes")
     testing.expect(t,test_color_near(test_pixel(&image,8,32),{255,0,0,255}))
     testing.expect(t,test_color_near(test_pixel(&image,16,16),{255,0,0,255}))
-    test_image_dump(&image,"composition-backdrop")
+    test_image_dump(&image,"backdrop")
 }
 
 @(test)

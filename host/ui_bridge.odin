@@ -30,7 +30,6 @@ import "mirai:ui"
 #assert(offset_of(ui.Layer,bounds)==offset_of(render.Ui_Effect,bounds))
 #assert(offset_of(ui.Layer,radius)==offset_of(render.Ui_Effect,radius))
 #assert(offset_of(ui.Layer,opacity)==offset_of(render.Ui_Effect,opacity))
-#assert(offset_of(ui.Layer,backdrop_blur)==offset_of(render.Ui_Effect,backdrop_blur))
 
 UI_COMMAND_CAPACITY :: 256
 
@@ -182,10 +181,10 @@ ui_frame_split :: proc(frame:ui.Frame,draws:[]render.Ui_Draw,panels:[]render.Wor
             case .End_Layer:
                 if depth==0 || stack[depth-1].id!=command.layer {out.dropped+=1;continue}
                 depth-=1
-            case .Triangles:
+            case .Triangles,.Backdrop:
                 if out.draw_count+depth>=len(draws) {out.dropped+=1;continue}
             }
-            draws[out.draw_count]={first=command.first,count=command.count,scissor={command.scissor.x,command.scissor.y,command.scissor.w,command.scissor.h},kind=render.Ui_Draw_Kind(command.kind),layer=command.layer}
+            draws[out.draw_count]={first=command.first,count=command.count,scissor={command.scissor.x,command.scissor.y,command.scissor.w,command.scissor.h},kind=render.Ui_Draw_Kind(command.kind),layer=command.layer,blur=command.blur}
             out.draw_count+=1
             continue
         }
@@ -200,7 +199,7 @@ ui_frame_split :: proc(frame:ui.Frame,draws:[]render.Ui_Draw,panels:[]render.Wor
                 last_surface=command.surface
             }
             if run_end>=len(offscreen_draws) {out.dropped+=1;continue}
-            offscreen_draws[run_end]={first=command.first,count=command.count,scissor={command.scissor.x,command.scissor.y,command.scissor.w,command.scissor.h},kind=render.Ui_Draw_Kind(command.kind),layer=command.layer}
+            offscreen_draws[run_end]={first=command.first,count=command.count,scissor={command.scissor.x,command.scissor.y,command.scissor.w,command.scissor.h},kind=render.Ui_Draw_Kind(command.kind),layer=command.layer,blur=command.blur}
             run_end+=1
             offscreen[out.offscreen_count-1].layer.draws=offscreen_draws[run_start:run_end]
             continue

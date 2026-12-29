@@ -187,6 +187,7 @@ popup_begin :: proc(ctx:^Context,id:Id,desc:Popup={}) -> bool {
         b.fill,b.stroke,b.stroke_width,b.radius,b.corners=s.fill,s.stroke,s.stroke_width,0,s.radius
         b.fill2,b.gradient=s.fill2,style_gradient(s)
         b.shadow,b.shadow_color,b.shadow_blur,b.shadow_offset=s.shadow,s.shadow_color,s.shadow_blur,s.shadow_offset
+        b.backdrop_blur=s.backdrop_blur
     }
     box_begin(ctx,b)
     entry.filter_changed,entry.keys,entry.take=false,desc.search!="" && !desc.own_keys,false

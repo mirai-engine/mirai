@@ -333,6 +333,7 @@ Stats :: struct {
 	light_lists:            Light_List_Stats, // of the frame two frames ago: the lists of the lights without shadows of the cells of the grid
 	ui_vertices_dropped:    u32, // of the last frame: UI vertices beyond the capacity
 	ui_shapes_dropped:      u32,
+	ui_backdrops:           u32, // blurs of what is behind a panel of the UI, by the last frame
 	ui_layers_dropped:      u32,
 	debug_vertices_dropped: u32, // of the last frame: debug line vertices beyond the capacity
 	projected_decals_dropped: u32, // of the last frame: projected decals past PROJECTED_DECALS_MAX of a view
@@ -2456,27 +2457,6 @@ ensure_highlight_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	return ok
 }
 
-// The isolated layers of UI and the scratch of its backdrop blur, of the size
-// of what it is drawn into: made with the window, and for a UI texture the
-// first time its UI composes a layer.
-@(private)
-ui_layer_targets :: proc(r: ^Renderer, layers, blur: []rhi.Texture, width, height: u32) -> bool {
-	if layers[0] != 0 {return true}
-	d := r.device
-	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
-	for &tex in layers[:r.ui_layer_depth] {tex = rhi.texture_create(d, {width = width, height = height, format = .RGBA8_Unorm, usage = attachment, name = "ui isolated layer"})}
-	for &tex in blur {tex = rhi.texture_create(d, {width = width, height = height, format = .RGBA8_Unorm, usage = attachment, name = "ui blur scratch"})}
-	made := true
-	for tex in layers[:r.ui_layer_depth] {made &&= tex != 0}
-	for tex in blur {made &&= tex != 0}
-	if made {return true}
-	// None or all: a pass composes layers only while the first one is there.
-	set_error(r, "UI layer targets: %s", rhi.device_error(d))
-	for &tex in layers {if tex != 0 {rhi.texture_destroy(d, tex)}; tex = 0}
-	for &tex in blur {if tex != 0 {rhi.texture_destroy(d, tex)}; tex = 0}
-	return false
-}
-
 // Of the device pixels of the window, what its views are drawn at. height: the
 // device pixels the views span from top to bottom.
 @(private)
@@ -2574,8 +2554,7 @@ create_targets :: proc(r: ^Renderer, v: ^View_State, width, height: u32, scale, 
 	t.resolved_height = resolved_extent(height, t.full_height, density)
 	t.ldr = rhi.texture_create(d, {width = t.output_width, height = t.output_height, format = .RGBA8_Unorm, usage = {.Color_Target, .Sampled, .Transfer_Src}, name = "ldr"})
 	if t.ldr == 0 {set_error(r, "render targets: %s", rhi.device_error(d)); return false}
-	if main {return ui_layer_targets(r, t.ui_layers[:], t.ui_blur[:], t.output_width, t.output_height)}
-	return scene_targets(r, v)
+	return main || scene_targets(r, v)
 }
 
 // The targets every frame of the scene of a view writes, of the sizes

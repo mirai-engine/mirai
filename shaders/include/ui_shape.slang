@@ -2,7 +2,7 @@
 #define MIRAI_UI_SHAPE_SLANG
 
 // ui.Shape. kind (params.y): 0 a rounded rectangle, 1 an ellipse, 2 a shadow,
-// 3 an image mask (ui.frag). gradient (params.w): 0 none, 1 fill to fill2
+// 3 an image mask, 4 the blurred backdrop (ui.frag). gradient (params.w): 0 none, 1 fill to fill2
 // along a line, 2 the stops along a line, 3 the stops from the middle out; a
 // line turns params.z radians from down toward right. The stops keep their
 // places in fill and their colors in the bits of fill2.

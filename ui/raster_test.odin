@@ -219,6 +219,7 @@ test_raster :: proc(ctx:^Context,frame:Frame,width,height:int,density:f32,backgr
     backdrop.rgb*=backdrop.a
     for &pixel in targets[0] {pixel=backdrop}
     layers:[16]Layer
+    blurred:[][4]f32 // what is behind the triangles of a Backdrop
     depth:=0
     edge :: proc(a,b,p:[2]f32) -> f32 {return (b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x)}
     // An edge of a triangle wound with positive area owns the pixels on it
@@ -236,9 +237,7 @@ test_raster :: proc(ctx:^Context,frame:Frame,width,height:int,density:f32,backgr
             assert(depth<len(targets))
             layer:=frame.layers[command.layer]
             layers[depth]=layer
-            if layer.backdrop_blur>0 {
-                targets[depth]=raster_blur(targets[depth-1],width,height,layer.backdrop_blur*density,allocator)
-            } else {targets[depth]=make([][4]f32,width*height,allocator)}
+            targets[depth]=make([][4]f32,width*height,allocator)
             continue
         case .End_Layer:
             assert(depth>0)
@@ -258,7 +257,9 @@ test_raster :: proc(ctx:^Context,frame:Frame,width,height:int,density:f32,backgr
             delete(targets[depth],allocator);targets[depth]=nil;depth-=1
             continue
         case .Triangles:
+        case .Backdrop: blurred=raster_blur(targets[depth],width,height,command.blur*density,allocator)
         }
+        defer {delete(blurred,allocator);blurred=nil}
         vertices:=frame.vertices[command.first:][:command.count]
         for i:=0;i+2<len(vertices);i+=3 {
             v:=[3]Vertex{vertices[i],vertices[i+1],vertices[i+2]}
@@ -288,7 +289,15 @@ test_raster :: proc(ctx:^Context,frame:Frame,width,height:int,density:f32,backgr
                         wy:=[3]f32{edge(p[1],p[2],ny),edge(p[2],p[0],ny),edge(p[0],p[1],ny)}/area
                         uvx:=v[0].uv*wx[0]+v[1].uv*wx[1]+v[2].uv*wx[2]
                         uvy:=v[0].uv*wy[0]+v[1].uv*wy[1]+v[2].uv*wy[2]
-                        color*=raster_shape(uv,uvx,uvy,frame.shapes[quad_data(v[0].quad)])
+                        shape:=frame.shapes[quad_data(v[0].quad)]
+                        if shape.params.y==SHAPE_BACKDROP {
+                            // As ui_backdrop_color: the shape is that of its corners, the color what is there.
+                            behind:=blurred[y*width+x]
+                            shape.params.y=SHAPE_BOX
+                            cover:=raster_shape(uv,uvx,uvy,shape).a*behind.a
+                            if behind.a>0 {behind.rgb/=behind.a}
+                            color*={behind.r,behind.g,behind.b,cover}
+                        } else {color*=raster_shape(uv,uvx,uvy,shape)}
                     }
                     if quad_kind(v[0].quad)==.Glyph {
                         color.a*=atlas_sample(&ctx.font,uv)
