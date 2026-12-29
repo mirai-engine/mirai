@@ -7,8 +7,7 @@ editing by hand. For new assets, `ui.write`, `mirai ui write` and `asset.create`
 
 ## A working document
 
-Save this as `screen.json` and write it (a path that does not exist
-yet makes the `.ui`):
+Save this as `screen.json` and write it. A new path creates the `.ui`.
 
 ```
 mirai rpc --project . ui.write asset=ui/screen.ui document=@screen.json
@@ -57,6 +56,8 @@ mirai rpc --project . ui.write asset=hud/stat.ui document=@stat.json
 
 A document only sees its own `styles` and those of what it lists in `use`.
 
+- Inspect structure, bindings and actions with `mirai ui read ui/screen.ui --summary` or
+  `ui.inspect summary=true`. The summary is read-only. Use `ui.patch` to edit nodes by name.
 - Read it back with `mirai rpc --project . ui.inspect asset=ui/screen.ui --select document`, change
   what you want and write it again. `ui.check` says what does not resolve.
 - A node is `{name, kind, text, style, children}` plus what it sets by the name of its keys. `kind`

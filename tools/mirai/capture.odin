@@ -303,8 +303,8 @@ capture_report :: proc(port:int,captured,out:string,frames:int,reference:string,
             fmt.eprintfln("mirai capture: two captures of the same view differ (SSIM %.4f, max error %.0f/255): a threshold above %.4f compares noise",diff.ssim,diff.max_error,diff.ssim)
         }
     }
-    text,_:=serial.text_encode(report,.Pretty,context.temp_allocator,sparse=true)
-    fmt.println(string(text))
+    text,_:=serial.text_encode(report,.Line,context.temp_allocator,sparse=true)
+    fmt.println(serial.json_compact_in_place(text))
     return report.validation_errors>0 || !passed?1:0
 }
 
@@ -502,7 +502,7 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
         failed||=!r.passed
         append(&results,r)
     }
-    text,_:=serial.text_encode(results[:],.Pretty,context.temp_allocator,sparse=true)
-    fmt.println(string(text))
+    text,_:=serial.text_encode(results[:],.Line,context.temp_allocator,sparse=true)
+    fmt.println(serial.json_compact_in_place(text))
     return failed?1:0
 }

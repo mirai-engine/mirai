@@ -9,7 +9,7 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] | check [<asset>...] [--project P]"+" | "+UI_AUDIT_USAGE
+UI_USAGE :: "ui describe [Kind|widget.ui] | paths <asset> <node> <binding> [prefix] | read <asset>... [--node N] [--summary] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] | check [<asset>...] [--project P]"+" | "+UI_AUDIT_USAGE
 TEXTS_USAGE :: "texts list | missing | set <key> <language> <text> [...] | export <file.csv> | import <file.csv>... [--project P]"
 SCENE_USAGE :: "scene read <scene|prefab>... [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>] | write|patch <asset> <[--file] path | JSON | -> [...] [--revision R] [--dry-run (patch only)] | check [<asset>...] [--project P]"
 RECORDS_USAGE :: "records create <table> [<document>] | read <table>... [--out <file>] | write|patch <table> <[--file] path | JSON | -> [...] | check [<table>...] [--project P]"
@@ -98,7 +98,7 @@ author_run :: proc(root,kind,usage:string,args:[]string) -> int {
             at+=1
             continue
         }
-        if kind=="scene" && clean[0]=="read" && clean[at]=="--summary" {continue}
+        if (kind=="scene" || kind=="ui") && clean[0]=="read" && clean[at]=="--summary" {continue}
         if clean[at]=="-" && workspace.author_stride(clean[0])==2 {continue}
         if !positional(clean[at]) {return argument_unknown(kind,clean[at])}
     }
@@ -180,8 +180,7 @@ author_route :: proc(root,owner,kind:string,args:[]string,file:api.Port_File,exp
     if !encoded {fmt.eprintln("mirai: cannot encode the edits");return 1}
     result,failure,ok:=rpc_call_waiting(connection,"author.apply",string(params),2)
     if !ok {return rpc_fail(failure)}
-    fmt.println(result)
-    return 0
+    return rpc_print(result,false)
 }
 
 @(private="file")
@@ -241,8 +240,8 @@ author_read :: proc(connection:Connection,owner:string,file:api.Port_File,args:[
             fmt.eprintfln("mirai scene: invalid reply from the editor for %s",owner)
             return 1
         }
-        text:=serial.json_pretty(string(reply.document),context.temp_allocator)
-        if out=="" {fmt.println(text);continue}
+        text:=string(reply.document)
+        if out=="" {rpc_print(text,false);continue}
         if !workspace.author_text_put(out,text) {fmt.eprintfln("mirai scene: cannot write %s",out);return 1}
         fmt.printfln("%s: read to %s",name,out)
     }

@@ -208,7 +208,7 @@ mcp_tools_call :: proc(s:^Server,req:^Request,w:^serial.Writer) -> (Error,bool) 
         raw(&s.stage,`{"error":`);write_error_object(base.arena_allocator(&s.scratch),&s.stage,err);raw(&s.stage,"}")
     }
     raw(w,`{"content":[{"type":"text","text":`)
-    serial.text_write_string(w,ok && selected!=""?selected:string(serial.writer_bytes(&s.stage)))
+    serial.text_write_string(w,ok && selected!=""?selected:serial.json_compact_in_place(serial.writer_bytes(&s.stage)))
     raw(w,`}`)
     if ok && note!="" {raw(w,`,{"type":"text","text":`);serial.text_write_string(w,note);raw(w,`}`)}
     if ok && s.image!="" {mcp_image_write(s,w,s.image)}

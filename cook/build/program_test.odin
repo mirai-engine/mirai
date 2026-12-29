@@ -286,10 +286,14 @@ main :: proc() {
         return out[:]
     }
     read,read_code:=program_output(t,folder,command(author,"read","data/weapons.records"),child_environment(root,context.temp_allocator))
-    testing.expectf(t,read_code==0 && strings.contains(read,`"name": "shotgun"`) && strings.contains(read,`"action": "dash"`) && strings.contains(read,`"type": "Weapon"`),"mirai records read:\n%s",read)
+    testing.expectf(t,read_code==0 && strings.contains(read,`"name":"shotgun"`) && strings.contains(read,`"action":"dash"`) && strings.contains(read,`"type":"Weapon"`),"mirai records read:\n%s",read)
     listed,listed_code:=program_output(t,folder,command(author,"check"),child_environment(root,context.temp_allocator))
     testing.expectf(t,listed_code==0,"mirai records check:\n%s",listed)
     document:=project.path(folder,"weapons.json")
+    _,exported:=program_output(t,folder,command(author,"read","data/weapons.records","--out",document),child_environment(root,context.temp_allocator))
+    disk,err:=os.read_entire_file(document,context.temp_allocator)
+    testing.expect(t,exported==0 && err==nil)
+    testing.expect_value(t,string(disk),fmt.tprintf("%s\n",serial.json_pretty(read,context.temp_allocator)))
     testing.expect(t,os.write_entire_file(document,`{"rows":[{"name":"shotgun","values":{"damage":20}},{"name":"rifle","values":{"ammo":"slug"}}]}`)==nil)
     wrote,wrote_code:=program_output(t,folder,command(author,"write","data/weapons.records",document),child_environment(root,context.temp_allocator))
     testing.expectf(t,wrote_code==0,"mirai records write:\n%s",wrote)

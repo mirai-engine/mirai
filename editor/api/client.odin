@@ -264,24 +264,6 @@ rpc_call :: proc(port:int,method,params:string,id:int,timeout_ms:int,allocator:r
     return envelope.result,{},true
 }
 
-// The JSON text indented two spaces per level, with its objects in the order it has them.
-json_pretty :: proc(text:string,allocator:runtime.Allocator) -> string {
-    return serial.json_pretty(text,allocator)
-}
-
-// JSON text on one line: outside strings a line break is only formatting.
-json_single_line :: proc(text:string,allocator:runtime.Allocator) -> string {
-    if strings.index_byte(text,'\n')<0 && strings.index_byte(text,'\r')<0 {return text}
-    out:=make([]u8,len(text),allocator)
-    n:=0
-    for c in transmute([]u8)text {
-        if c=='\n' || c=='\r' {continue}
-        out[n]=c
-        n+=1
-    }
-    return string(out[:n])
-}
-
 // {"error":{code,message,data}}, the form `mirai rpc` prints on stderr.
 error_text :: proc(err:Error,allocator:runtime.Allocator) -> string {
     w:serial.Writer

@@ -137,7 +137,7 @@ json_number :: proc(value:f64) -> string {
 
 @(private="file")
 print_region :: proc(region:img.Region) {
-    fmt.printfln("  \"region\": {{\"x\": %d, \"y\": %d, \"w\": %d, \"h\": %d}},",region.x,region.y,region.w,region.h)
+    fmt.printf(`"region":{{"x":%d,"y":%d,"w":%d,"h":%d}},`,region.x,region.y,region.w,region.h)
 }
 
 @(private="file")
@@ -181,26 +181,26 @@ image_diff_command :: proc(args:[]string) -> int {
     // Similarity measures fail below the threshold, error measures above it.
     met:=true
     if options.has_threshold {met=options.metric=="ssim" || options.metric=="psnr"?value>=options.threshold:value<=options.threshold}
-    fmt.println("{")
-    fmt.printfln("  \"a\": %s,",json_text(options.files[0]))
-    fmt.printfln("  \"b\": %s,",json_text(options.files[1]))
-    fmt.printfln("  \"width\": %d,\n  \"height\": %d,",a.width,a.height)
+    fmt.print("{")
+    fmt.printf(`"a":%s,`,json_text(options.files[0]))
+    fmt.printf(`"b":%s,`,json_text(options.files[1]))
+    fmt.printf(`"width":%d,"height":%d,`,a.width,a.height)
     print_region(area)
-    fmt.printfln("  \"pixels\": %d,",diff.pixels)
-    fmt.printfln("  \"luma\": {{\"mae\": %s, \"rmse\": %s, \"psnr\": %s, \"ssim\": %s, \"max_error\": %s, \"excess\": %s}},",json_number(diff.mae),json_number(diff.rmse),json_number(diff.psnr),json_number(diff.ssim),json_number(diff.max_error),json_number(diff.excess))
+    fmt.printf(`"pixels":%d,`,diff.pixels)
+    fmt.printf(`"luma":{{"mae":%s,"rmse":%s,"psnr":%s,"ssim":%s,"max_error":%s,"excess":%s}},`,json_number(diff.mae),json_number(diff.rmse),json_number(diff.psnr),json_number(diff.ssim),json_number(diff.max_error),json_number(diff.excess))
     names:=[3]string{"r","g","b"}
-    fmt.println("  \"channels\": {")
+    fmt.print(`"channels":{`)
     for channel,i in diff.channels {
-        fmt.printfln("    \"%s\": {{\"mae\": %s, \"rmse\": %s, \"psnr\": %s, \"max_error\": %s}}%s",names[i],json_number(channel.mae),json_number(channel.rmse),json_number(channel.psnr),json_number(channel.max_error),i<2?",":"")
+        fmt.printf(`"%s":{{"mae":%s,"rmse":%s,"psnr":%s,"max_error":%s}}%s`,names[i],json_number(channel.mae),json_number(channel.rmse),json_number(channel.psnr),json_number(channel.max_error),i<2?",":"")
     }
-    fmt.println("  },")
-    fmt.printfln("  \"pixel_threshold\": %s,",json_number(options.pixel_threshold))
-    fmt.printfln("  \"over_threshold_percent\": %s,",json_number(diff.over_threshold_percent))
-    if options.out!="" {fmt.printfln("  \"diff_map\": %s,",json_text(options.out))}
+    fmt.print("},")
+    fmt.printf(`"pixel_threshold":%s,`,json_number(options.pixel_threshold))
+    fmt.printf(`"over_threshold_percent":%s,`,json_number(diff.over_threshold_percent))
+    if options.out!="" {fmt.printf(`"diff_map":%s,`,json_text(options.out))}
     if options.has_threshold {
-        fmt.printfln("  \"metric\": \"%s\",\n  \"value\": %s,\n  \"threshold\": %s,\n  \"pass\": %v",options.metric,json_number(value),json_number(options.threshold),met)
+        fmt.printf(`"metric":"%s","value":%s,"threshold":%s,"pass":%v`,options.metric,json_number(value),json_number(options.threshold),met)
     } else {
-        fmt.printfln("  \"metric\": \"%s\",\n  \"value\": %s",options.metric,json_number(value))
+        fmt.printf(`"metric":"%s","value":%s`,options.metric,json_number(value))
     }
     fmt.println("}")
     return met?0:1
@@ -262,20 +262,20 @@ image_flip_command :: proc(options:Image_Options) -> int {
         }
     }
     met:=!options.has_threshold || result.mean<=options.threshold
-    fmt.println("{")
-    fmt.printfln("  \"a\": %s,",json_text(options.files[0]))
-    fmt.printfln("  \"b\": %s,",json_text(options.files[1]))
-    fmt.printfln("  \"width\": %d,\n  \"height\": %d,",width,height)
+    fmt.print("{")
+    fmt.printf(`"a":%s,`,json_text(options.files[0]))
+    fmt.printf(`"b":%s,`,json_text(options.files[1]))
+    fmt.printf(`"width":%d,"height":%d,`,width,height)
     print_region(area)
-    fmt.printfln("  \"pixels\": %d,",result.pixels)
+    fmt.printf(`"pixels":%d,`,result.pixels)
     exposures:=""
-    if hdr {exposures=fmt.tprintf(", \"start_exposure\": %s, \"stop_exposure\": %s, \"exposures\": %d",json_number(result.start_exposure),json_number(result.stop_exposure),result.exposures)}
-    fmt.printfln("  \"flip\": {{\"hdr\": %v, \"mean\": %s, \"p50\": %s, \"p95\": %s, \"p99\": %s, \"max\": %s%s}},",hdr,json_number(result.mean),json_number(result.p50),json_number(result.p95),json_number(result.p99),json_number(result.max),exposures)
-    if options.out!="" {fmt.printfln("  \"flip_map\": %s,",json_text(options.out))}
+    if hdr {exposures=fmt.tprintf(`,"start_exposure":%s,"stop_exposure":%s,"exposures":%d`,json_number(result.start_exposure),json_number(result.stop_exposure),result.exposures)}
+    fmt.printf(`"flip":{{"hdr":%v,"mean":%s,"p50":%s,"p95":%s,"p99":%s,"max":%s%s}},`,hdr,json_number(result.mean),json_number(result.p50),json_number(result.p95),json_number(result.p99),json_number(result.max),exposures)
+    if options.out!="" {fmt.printf(`"flip_map":%s,`,json_text(options.out))}
     if options.has_threshold {
-        fmt.printfln("  \"metric\": \"flip\",\n  \"value\": %s,\n  \"threshold\": %s,\n  \"pass\": %v",json_number(result.mean),json_number(options.threshold),met)
+        fmt.printf(`"metric":"flip","value":%s,"threshold":%s,"pass":%v`,json_number(result.mean),json_number(options.threshold),met)
     } else {
-        fmt.printfln("  \"metric\": \"flip\",\n  \"value\": %s",json_number(result.mean))
+        fmt.printf(`"metric":"flip","value":%s`,json_number(result.mean))
     }
     fmt.println("}")
     return met?0:1
@@ -312,14 +312,14 @@ image_mottle_command :: proc(args:[]string) -> int {
             return 2
         }
     }
-    fmt.println("{")
-    fmt.printfln("  \"a\": %s,",json_text(options.files[0]))
-    fmt.printfln("  \"b\": %s,",json_text(options.files[1]))
+    fmt.print("{")
+    fmt.printf(`"a":%s,`,json_text(options.files[0]))
+    fmt.printf(`"b":%s,`,json_text(options.files[1]))
     print_region(area)
-    fmt.printfln("  \"mean_percent\": %s,",json_number(mottle.mean))
-    fmt.printfln("  \"area_percent\": %s,",json_number(mottle.area))
-    if options.out!="" {fmt.printfln("  \"mottle_map\": %s,",json_text(options.out))}
-    fmt.printfln("  \"smooth_percent\": %s",json_number(mottle.smooth))
+    fmt.printf(`"mean_percent":%s,`,json_number(mottle.mean))
+    fmt.printf(`"area_percent":%s,`,json_number(mottle.area))
+    if options.out!="" {fmt.printf(`"mottle_map":%s,`,json_text(options.out))}
+    fmt.printf(`"smooth_percent":%s`,json_number(mottle.smooth))
     fmt.println("}")
     return 0
 }
@@ -339,16 +339,16 @@ image_stats_command :: proc(args:[]string) -> int {
     }
     stats,error:=img.image_stats(image,options.region)
     if error!=.None {fmt.eprintfln("mirai image stats: %s",img.error_message(error));return 2}
-    fmt.println("{")
-    fmt.printfln("  \"file\": %s,",json_text(options.files[0]))
-    fmt.printfln("  \"width\": %d,\n  \"height\": %d,",image.width,image.height)
+    fmt.print("{")
+    fmt.printf(`"file":%s,`,json_text(options.files[0]))
+    fmt.printf(`"width":%d,"height":%d,`,image.width,image.height)
     print_region(area)
-    fmt.printfln("  \"pixels\": %d,",stats.pixels)
-    fmt.printfln("  \"mean_luma\": %s,",json_number(f64(stats.mean_luma)))
-    fmt.printfln("  \"percentiles\": {{\"p5\": %s, \"p50\": %s, \"p95\": %s}},",json_number(f64(stats.p5)),json_number(f64(stats.p50)),json_number(f64(stats.p95)))
-    fmt.printfln("  \"black_percent\": %s,",json_number(f64(stats.black_percent)))
-    fmt.printfln("  \"saturated_percent\": %s,",json_number(f64(stats.saturated_percent)))
-    fmt.printfln("  \"mean\": {{\"r\": %s, \"g\": %s, \"b\": %s}}",json_number(f64(stats.mean[0])),json_number(f64(stats.mean[1])),json_number(f64(stats.mean[2])))
+    fmt.printf(`"pixels":%d,`,stats.pixels)
+    fmt.printf(`"mean_luma":%s,`,json_number(f64(stats.mean_luma)))
+    fmt.printf(`"percentiles":{{"p5":%s,"p50":%s,"p95":%s}},`,json_number(f64(stats.p5)),json_number(f64(stats.p50)),json_number(f64(stats.p95)))
+    fmt.printf(`"black_percent":%s,`,json_number(f64(stats.black_percent)))
+    fmt.printf(`"saturated_percent":%s,`,json_number(f64(stats.saturated_percent)))
+    fmt.printf(`"mean":{{"r":%s,"g":%s,"b":%s}}`,json_number(f64(stats.mean[0])),json_number(f64(stats.mean[1])),json_number(f64(stats.mean[2])))
     fmt.println("}")
     return 0
 }
@@ -373,7 +373,7 @@ image_sequence_stats :: proc(options:Image_Options) -> int {
         lumas[i]=f64(stats.mean_luma)
         delta:="null"
         if i>0 {delta=json_number(lumas[i]-lumas[i-1])}
-        lines[i]=fmt.tprintf("{{\"file\": %s, \"width\": %d, \"height\": %d, \"mean_luma\": %s, \"p5\": %s, \"p50\": %s, \"p95\": %s, \"black_percent\": %s, \"saturated_percent\": %s, \"delta_luma\": %s}}",
+        lines[i]=fmt.tprintf(`{{"file":%s,"width":%d,"height":%d,"mean_luma":%s,"p5":%s,"p50":%s,"p95":%s,"black_percent":%s,"saturated_percent":%s,"delta_luma":%s}}`,
             json_text(file),image.width,image.height,json_number(lumas[i]),json_number(f64(stats.p5)),json_number(f64(stats.p50)),json_number(f64(stats.p95)),
             json_number(f64(stats.black_percent)),json_number(f64(stats.saturated_percent)),delta)
     }
@@ -386,10 +386,10 @@ image_sequence_stats :: proc(options:Image_Options) -> int {
     }
     variance:=0.0
     for luma in lumas {variance+=(luma-mean)*(luma-mean)/f64(len(lumas))}
-    fmt.println("{\n  \"frames\": [")
-    for line,i in lines {fmt.printfln("    %s%s",line,i<len(lines)-1?",":"")}
-    fmt.println("  ],")
-    fmt.printfln("  \"mean_luma\": {{\"mean\": %s, \"stddev\": %s, \"min\": %s, \"max\": %s, \"max_delta\": %s, \"max_delta_file\": %s}}",
+    fmt.print(`{"frames":[`)
+    for line,i in lines {fmt.printf("%s%s",line,i<len(lines)-1?",":"")}
+    fmt.print("],")
+    fmt.printf(`"mean_luma":{{"mean":%s,"stddev":%s,"min":%s,"max":%s,"max_delta":%s,"max_delta_file":%s}}`,
         json_number(mean),json_number(math.sqrt(variance)),json_number(least),json_number(most),json_number(max_delta),json_text(options.files[largest]))
     fmt.println("}")
     return 0
@@ -401,7 +401,7 @@ image_montage_command :: proc(args:[]string) -> int {
     if !ok || len(options.files)<2 || options.out=="" {fmt.eprintln("Usage:",MONTAGE_USAGE);return 2}
     error,failed:=img.image_montage(options.files[:],options.out)
     if error!=.None {fmt.eprintfln("mirai image montage: %s: %s",failed,img.error_message(error));return 2}
-    fmt.printfln("{{\"out\": %s, \"images\": %d}}",json_text(options.out),len(options.files))
+    fmt.printfln(`{{"out":%s,"images":%d}}`,json_text(options.out),len(options.files))
     return 0
 }
 
@@ -448,12 +448,12 @@ image_zoom_command :: proc(command:string,args:[]string) -> int {
         fmt.eprintfln("mirai image %s: %s: %s",command,options.out,img.error_message(write_error))
         return 2
     }
-    fmt.println("{")
-    fmt.printfln("  \"file\": %s,",json_text(options.files[0]))
+    fmt.print("{")
+    fmt.printf(`"file":%s,`,json_text(options.files[0]))
     print_region(region)
-    if command=="zoom" {fmt.printfln("  \"factor\": %d,",factor)}
-    fmt.printfln("  \"width\": %d,\n  \"height\": %d,",zoomed.width,zoomed.height)
-    fmt.printfln("  \"out\": %s",json_text(options.out))
+    if command=="zoom" {fmt.printf(`"factor":%d,`,factor)}
+    fmt.printf(`"width":%d,"height":%d,`,zoomed.width,zoomed.height)
+    fmt.printf(`"out":%s`,json_text(options.out))
     fmt.println("}")
     return 0
 }
@@ -476,14 +476,14 @@ image_pick_command :: proc(args:[]string) -> int {
             fmt.eprintfln("mirai image pick: %d,%d is outside the %dx%d image: x goes from 0 to %d and y from 0 to %d",x,y,image.width,image.height,image.width-1,image.height-1)
             return 2
         }
-        line=fmt.tprintf("{{\"x\": %d, \"y\": %d, \"r\": %d, \"g\": %d, \"b\": %d, \"a\": %d, \"luma\": %s}}",x,y,rgba[0],rgba[1],rgba[2],rgba[3],json_number(f64(luma)))
+        line=fmt.tprintf(`{{"x":%d,"y":%d,"r":%d,"g":%d,"b":%d,"a":%d,"luma":%s}}`,x,y,rgba[0],rgba[1],rgba[2],rgba[3],json_number(f64(luma)))
     }
-    fmt.println("{")
-    fmt.printfln("  \"file\": %s,",json_text(options.files[0]))
-    fmt.printfln("  \"width\": %d,\n  \"height\": %d,",image.width,image.height)
-    fmt.println("  \"pixels\": [")
-    for line,i in lines {fmt.printfln("    %s%s",line,i<len(lines)-1?",":"")}
-    fmt.println("  ]")
+    fmt.print("{")
+    fmt.printf(`"file":%s,`,json_text(options.files[0]))
+    fmt.printf(`"width":%d,"height":%d,`,image.width,image.height)
+    fmt.print(`"pixels":[`)
+    for line,i in lines {fmt.printf("%s%s",line,i<len(lines)-1?",":"")}
+    fmt.print("]")
     fmt.println("}")
     return 0
 }

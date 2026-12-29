@@ -14,8 +14,8 @@ mirai scene patch arena/main.scene --file delta.json # merge changes into an exi
 mirai ui write hud/score.ui --file score.json     # create or replace the interface
 ```
 
-- For `scene`, `ui` and `records`, `write` and `patch` take a path, `--file path`, inline JSON
-  or `-` for stdin (once per batch). Use `--file` for paths starting with `{` or `[`.
+- `read` prints compact JSON or indents it with `--out file.json`. Use `--file` for paths starting
+  with `{` or `[`. `write` and `patch` take a path, inline JSON or `-` for stdin (once per batch).
 - Repeat assets for `read`, asset/document pairs for `write` or `patch`, and key/language/text
   triples for `texts set`. An open editor records a batch as one undo step. Offline writes are
   atomic per file and stop on error. See [workspace ownership](whole-scene.md#as-a-file-of-text).
@@ -27,7 +27,7 @@ mirai ui write hud/score.ui --file score.json     # create or replace the interf
 
 ## An interface
 
-The document of [writing-ui.md](../ui/writing-ui.md):
+`mirai ui read hud/hud.ui --summary` shows a read-only tree. [Full document](../ui/writing-ui.md)
 
 ```json
 {"use": ["menu/theme.ui"],
@@ -86,7 +86,7 @@ mirai ui describe Button
 mirai ui describe select_row --project .
 mirai ui paths menu/shell.ui settings_vsync bind Graphics_Settings
 mirai ui paths menu/main.ui main Visible Shell
-mirai ui read menu/main.ui --node menu_play
+mirai ui read menu/main.ui --node menu_play --summary
 mirai asset search Shell.page --kind ui --field bind_value
 ```
 

@@ -186,6 +186,8 @@ They act on the root of an instance. Errors:
 
 - `component.list` gives fields only when asked by `name` or `names`. `asset.list` rescans the
   registry and returns 64 unless `limit`.
+- `ui.inspect` with `summary=true` gives a read-only tree of bindings, actions and widget inputs.
+  Use `node=NAME` to narrow it, `ui.patch` to edit, or a full read before `ui.write`.
 - `asset.import` blocks other asset writes meanwhile; reimporting keeps ids and edits.
 - **Undo.** Edits of materials, particles, sound sets and records are steps. `asset.delete` (to the
   Trash) and `asset.move` have none, and every edit reaches the disk when its step ends: work in a

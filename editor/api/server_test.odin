@@ -232,7 +232,7 @@ oversized_requests_are_refused_before_their_body_is_read :: proc(t:^testing.T) {
     testing.expect(t,strings.has_prefix(answer,"HTTP/1.1 413 "),answer)
     status,response:=post(&f,"/rpc",`{"jsonrpc":"2.0","id":1,"method":"test.add","params":{"a":1,"b":1}}`)
     testing.expect_value(t,status,200)
-    testing.expect(t,strings.contains(response,`"sum": 2`),response)
+    testing.expect(t,strings.contains(response,`"sum":2`),response)
 }
 
 @(test)
@@ -271,7 +271,7 @@ malformed_http_is_answered_with_a_status_and_never_crashes :: proc(t:^testing.T)
     }
     ok_body:=`{"jsonrpc":"2.0","id":1,"method":"test.add","params":{"a":4,"b":5}}`
     answer:=exchange(port,fmt.tprintf("POST /rpc?x=1 HTTP/1.0\r\ncontent-TYPE: Application/JSON; charset=utf-8\r\nContent-Length: %d\r\nHost: localhost:1234\r\n\r\n%s ",len(ok_body),ok_body))
-    testing.expect(t,strings.has_prefix(answer,"HTTP/1.1 200 ") && strings.contains(answer,`"sum": 9`),answer)
+    testing.expect(t,strings.has_prefix(answer,"HTTP/1.1 200 ") && strings.contains(answer,`"sum":9`),answer)
     status,_:=post(&f,"/rpc",`{"jsonrpc":"2.0","id":1,"method":"test.add","params":{"a":1,"b":1}}`)
     testing.expect_value(t,status,200)
     fixture_finish(&f)
@@ -359,7 +359,7 @@ several_clients_are_served_in_the_same_poll :: proc(t:^testing.T) {
     for socket,i in sockets {
         answer:=read_all(socket)
         net.close(socket)
-        expected:=strings.concatenate({`"id":`,tprint_int(i),`,"result":{"sum": `,tprint_int(100+i),`}`},context.temp_allocator)
+        expected:=strings.concatenate({`"id":`,tprint_int(i),`,"result":{"sum":`,tprint_int(100+i),`}`},context.temp_allocator)
         testing.expectf(t,strings.contains(answer,expected),"client %d got %s",i,answer)
     }
 }
@@ -379,7 +379,7 @@ connections_beyond_the_limit_wait_their_turn :: proc(t:^testing.T) {
     for socket in sockets {
         answer:=read_all(socket)
         net.close(socket)
-        testing.expect(t,strings.contains(answer,`"sum": 2`),answer)
+        testing.expect(t,strings.contains(answer,`"sum":2`),answer)
     }
 }
 
@@ -469,5 +469,5 @@ a_large_response_is_sent_across_polls_while_other_clients_wait :: proc(t:^testin
     testing.expectf(t,strings.contains(answer,"Content-Length: 1900037\r\n"),"%s",answer[:min(len(answer),160)])
     answer=read_all(other)
     net.close(other)
-    testing.expect(t,strings.contains(answer,`"sum": 3`),answer)
+    testing.expect(t,strings.contains(answer,`"sum":3`),answer)
 }

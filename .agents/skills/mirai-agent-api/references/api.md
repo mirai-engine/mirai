@@ -101,6 +101,7 @@ same code as [`ui.*`](../../mirai-plugins/references/ui-inspector.md#api) and
 - `ui paths`, `ui check`, `records check` and `scene check` need the editor library built.
 
 ```sh
+mirai ui read interface/hud.ui --project demo --summary
 mirai scene read control/control.scene --project demo --out /tmp/control.json
 mirai scene write control/control.scene /tmp/control.json --project demo
 mirai scene check --project demo && mirai ui check --project demo
@@ -115,6 +116,8 @@ mirai rpc build.status --project demo --wait-until 'phase=Built' --select phase,
 mirai rpc batch --project demo --file calls.json
 ```
 
+- JSON results use one compact line. With `--select`, the CLI prints each field separately,
+  unquotes strings and keeps objects and arrays compact.
 - Parameters are `key=value`, a JSON object, `-` for stdin or `--file F`.
 - The port comes from `--port`, `--project` (which starts a headless session if none),
   `MIRAI_API_PORT` or the project of the folder. An editor that hung or crashed is never replaced by

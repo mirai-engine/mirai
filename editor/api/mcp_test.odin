@@ -482,6 +482,17 @@ mcp_rejects_malformed_results :: proc(t:^testing.T) {
     defer server_destroy(&s)
     text:=`{"value":7}`
     testing.expect_value(t,method_register(&s,{name="free",result=type_info_of(Raw_Result),writes_result=true,handler=mcp_json_handler,user=&text}),Register_Error.None)
+    text=`{ "value": [
+        "two  words", 7
+    ] }`
+    for arguments in ([]string{`{}`,`{"_select":"value"}`}) {
+        body:=fmt.tprintf(`{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"free","arguments":%s}}}}`,arguments)
+        reply:=mcp_process_reply(t,&s,body)
+        testing.expect_value(t,string_of(at(reply,"result","content",0,"text")),`{"value":["two  words",7]}`)
+    }
+    serial.writer_reset(&s.out)
+    testing.expect(t,process(&s,`{"jsonrpc":"2.0","id":1,"method":"free"}`,.Rpc))
+    testing.expect_value(t,string(serial.writer_bytes(&s.out)),`{"jsonrpc":"2.0","id":1,"result":{"value":["two  words",7]}}`)
     values:=[]string{`[1,2]`,`"hello"`,`3`,`true`,`null`}
     for value in values {
         text=value

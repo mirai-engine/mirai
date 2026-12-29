@@ -175,6 +175,49 @@ a_path_the_game_lacks_is_refused_with_no_editor_as_ui_write_refuses_it :: proc(t
 }
 
 @(test)
+ui_summary_keeps_logic_and_refuses_replacement :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"ui-summary")
+    if !copied {return}
+    source :: `{"version":1,"id":"00000000000000010000000000000042",
+        "use":["menu/select_row.ui"],"params":{"caption":"start.text"},"state":{"page":"Home"},
+        "tokens":{"ink":"#FFFFFF"},"styles":{"primary":{"fill":"ink"}},
+        "animations":{"flash":{"opacity":[0,1]}},
+        "nodes":[{"kind":"Box","name":"panel","width":"grow","gap":5,"slot":true,
+          "children":[{"kind":"Button","name":"start","style":"primary","text":"Go  now",
+            "height":32,"set":{"$page":"Next"},"action":"start","hold":0.5,
+            "flags":["Focus_First"],"events":{"clicked":"flash"},"bind_disabled":"Game.busy"},
+            {"kind":"select_row","label":"Quality","options":"Low|High","bind":"Game.quality",
+             "width":200,"look":{"radius":8}}]},
+          {"kind":"Draw","draw":"map","float":{"to":"Safe"}}]}`
+    file:=project.path(root,"assets/summary.ui",allocator=context.temp_allocator)
+    if !testing.expect_value(t,os.write_entire_file(file,source),nil) {return}
+    prefix :: `{"filtered":true,"use":["menu/select_row.ui"],"params":{"caption":"start.text"},"state":{"page":"Home"},"nodes":[`
+    button :: `{"kind":"Button","name":"start","style":"primary","text":"Go  now","set":{"$page":"Next"},"action":"start","hold":0.5,"flags":["Focus_First"],"events":{"clicked":"flash"},"bind_disabled":"Game.busy"}`
+    panel :: `{"kind":"Box","name":"panel","slot":true,"children":[`+button+
+        `,{"kind":"select_row","label":"Quality","options":"Low|High","bind":"Game.quality"}]}`
+    for c in ([]struct{args:[]string,nodes:string}{
+        {{"--summary"},panel+`,{"kind":"Draw","draw":"map"}`},
+        {{"--summary","--node","panel"},panel},
+        {{"--node","#1","--summary"},button},
+    }) {
+        args:=make([dynamic]string,context.temp_allocator)
+        append(&args,"--project",root,"--engine",engine,"ui","read","summary.ui")
+        append(&args,..c.args)
+        read:=author_run(..args[:])
+        if !testing.expectf(t,read.code==0,"%s",read.err) {return}
+        testing.expect_value(t,read.out,strings.concatenate({prefix,c.nodes,"]}\n"},context.temp_allocator))
+        refused:=author_run("--project",root,"--engine",engine,"ui","write","summary.ui",read.out)
+        testing.expect(t,refused.code==1 && strings.contains(refused.err,"read-only"),refused.err)
+    }
+    disk,err:=os.read_entire_file(file,context.temp_allocator)
+    testing.expect(t,err==nil && string(disk)==source)
+    for key in ui.STYLE_KEYS {
+        testing.expect(t,!doc_summary_key(key.group if key.group!="" else key.name,false),key.name)
+    }
+    for key in ui.DOC_PARAM_FIELDS {testing.expect(t,doc_summary_key(key,false),key)}
+}
+
+@(test)
 the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T) {
     root,engine,copied:=template_copy(t,"command")
     if !copied {return}
@@ -204,7 +247,7 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
     saved:=run(base_args,"scene","write","arena/main.scene",scene)
     testing.expect(t,saved.code==0,saved.err)
     exported:=run(base_args,"scene","read","arena/main.scene")
-    testing.expect(t,exported.code==0 && strings.contains(exported.out,`"name": "Offline"`),exported.err)
+    testing.expect(t,exported.code==0 && strings.contains(exported.out,`"name":"Offline"`),exported.err)
     for args in ([][]string{{"ui","check"},{"scene","check"}}) {
         refused:=run(base_args,..args)
         testing.expectf(t,refused.code==1 && refused.out=="" && strings.contains(refused.err,"mirai build editor"),"%v: %d %s%s",args,refused.code,refused.out,refused.err)
@@ -235,6 +278,8 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
             outside:=project.path(root,strings.concatenate({"outside",extensions[named.kind]},context.temp_allocator),allocator=context.temp_allocator)
             testing.expect(t,os.write_entire_file(outside,file_bytes_at(root,strings.concatenate({"assets/",named.path},context.temp_allocator)))==nil)
             of_asset:=on(&q,named.kind,"read",named.path)
+            testing.expect_value(t,strings.count(of_asset.out,"\n"),1)
+            testing.expect(t,!strings.contains(of_asset.out,`": `),named.path)
             of_file:=on(&q,named.kind,"read",outside)
             testing.expectf(t,of_asset.code==0 && of_file.code==0 && of_file.out==of_asset.out,"%s: %s%s",named.path,of_file.out,of_file.err)
             // Read and write resolve a name alike: the path of the registry, with or without
@@ -251,6 +296,9 @@ the_commands_read_write_and_check_the_document_of_an_asset :: proc(t:^testing.T)
             }
             // A file outside them, as a recipe, is written back where it is, as it was read.
             outside_read:=on(&q,named.kind,"read",outside,"--out",document)
+            disk,err:=os.read_entire_file(document,context.temp_allocator)
+            testing.expect(t,err==nil && strings.has_prefix(string(disk),"{\n  \""),named.path)
+            testing.expect_value(t,string(disk),fmt.tprintf("%s\n",serial.json_pretty(of_file.out,context.temp_allocator)))
             outside_write:=on(&q,named.kind,"write",outside,document)
             again:=on(&q,named.kind,"read",outside)
             expected:=of_file.out
@@ -1185,7 +1233,7 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     rejected:=author_run("--project",root,"--engine",engine,"scene","patch",scene,two)
     testing.expect(t,rejected.code!=0 && strings.contains(rejected.err,"Unresolved default offline"),rejected.err)
     got:=author_run("--project",root,"--engine",engine,"scene","read",scene,scene)
-    testing.expect(t,got.code==0 && strings.count(got.out,`"hits": 17`)==2 && strings.count(got.out,`"Proof"`)==2,got.err)
+    testing.expect(t,got.code==0 && strings.count(got.out,"\n")==2 && strings.count(got.out,`"hits":17`)==2 && strings.count(got.out,`"Proof"`)==2,got.err)
     snapshot:=author_run("--project",root,"--engine",engine,"scene","read",scene)
     guard:struct {revision:string}
     if !testing.expect(t,snapshot.code==0 && serial.text_decode(snapshot.out,&guard,context.allocator,skip_unknown=true)=="" && guard.revision!="",snapshot.err) {return}
@@ -1207,7 +1255,7 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     after,again:=os.read_entire_file(disk,context.allocator)
     testing.expect(t,read==nil && again==nil && slice.equal(before,after))
     prefab:=author_run("--project",root,"--engine",engine,"scene","read","player/Player.prefab")
-    testing.expect(t,prefab.code==0 && strings.contains(prefab.out,`"kind": "Prefab"`),prefab.err)
+    testing.expect(t,prefab.code==0 && strings.contains(prefab.out,`"kind":"Prefab"`),prefab.err)
     testing.expect(t,os.is_file(project.path(root,".mirai/registry.idx")) && !os.is_file(project.project_library(root,"editor")))
     extra:=project.path(root,"assets/extra.ui")
     for i in 0..<4 {
@@ -1262,7 +1310,7 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     serial.write_varint(&old,1)
     testing.expect(t,os.write_entire_file(cache,serial.writer_bytes(&old))==nil)
     mismatch:=author_run("--project",root,"--engine",engine,"scene","read",scene)
-    testing.expect(t,mismatch.code==0 && strings.contains(mismatch.out,`"rank": 42`),mismatch.err)
+    testing.expect(t,mismatch.code==0 && strings.contains(mismatch.out,`"rank":42`),mismatch.err)
     testing.expect(t,!os.is_file(project.project_library(root,"editor")))
 }
 
@@ -1325,37 +1373,37 @@ scene_read_filters_and_round_trips_subtrees :: proc(t:^testing.T) {
         lacks:[]string,
     }{
         {"root by path",{"arena/filter.scene","--root","Yard"},0,
-            {`"root": "Yard"`,`"revision":`,`"name": "Yard"`,`"name": "Lamp_North"`,`"name": "Bulb_Top"`,`"name": "Crate_South"`},
+            {`"root":"Yard"`,`"revision":`,`"name":"Yard"`,`"name":"Lamp_North"`,`"name":"Bulb_Top"`,`"name":"Crate_South"`},
             {`"Tower"`,`"lamp_west"`}},
         {"root by id",{"arena/filter.scene","--root","0x0000000000000100"},0,
-            {`"root": "0x0000000000000100"`,`"name": "Yard"`,`"name": "Lamp_North"`},
+            {`"root":"0x0000000000000100"`,`"name":"Yard"`,`"name":"Lamp_North"`},
             {`"Tower"`}},
         {"entity by path",{"arena/filter.scene","--entity","Yard/Lamp_North"},0,
-            {`"name": "Lamp_North"`,`"intensity": 7`,`"hits": 2`},
+            {`"name":"Lamp_North"`,`"intensity":7`,`"hits":2`},
             {`"Bulb_Top"`,`"children"`,`"Crate_South"`,`"Tower"`,`"root":`}},
         {"entity by id",{"arena/filter.scene","--entity","0x0000000000000201"},0,
-            {`"name": "lamp_west"`,`"intensity": 3`},
+            {`"name":"lamp_west"`,`"intensity":3`},
             {`"Tower"`,`"Lamp_North"`}},
         {"name case-insensitive glob",{"arena/filter.scene","--name","*LAMP*"},0,
-            {`"name": "Lamp_North"`,`"name": "lamp_west"`},
+            {`"name":"Lamp_North"`,`"name":"lamp_west"`},
             {`"Yard"`,`"Bulb_Top"`,`"Crate_South"`,`"Tower"`}},
         {"name path glob",{"arena/filter.scene","--name","yard/*"},0,
-            {`"name": "Lamp_North"`,`"name": "Bulb_Top"`,`"name": "Crate_South"`},
+            {`"name":"Lamp_North"`,`"name":"Bulb_Top"`,`"name":"Crate_South"`},
             {`"Tower"`,`"lamp_west"`}},
         {"component filter",{"arena/filter.scene","--component","Point_Light"},0,
-            {`"name": "Lamp_North"`,`"name": "lamp_west"`},
+            {`"name":"Lamp_North"`,`"name":"lamp_west"`},
             {`"Yard"`,`"Bulb_Top"`,`"Crate_South"`,`"Tower"`}},
         {"component hidden",{"arena/filter.scene","--component","Hidden"},0,
-            {`"name": "Bulb_Top"`},
+            {`"name":"Bulb_Top"`},
             {`"Lamp_North"`,`"Tower"`}},
         {"root plus component",{"arena/filter.scene","--root","Yard","--component","Point_Light"},0,
-            {`"name": "Lamp_North"`},
+            {`"name":"Lamp_North"`},
             {`"lamp_west"`,`"Crate_South"`,`"Tower"`}},
         {"summary full",{"arena/filter.scene","--summary"},0,
-            {`"path": "Yard"`,`"parent": null`,`"path": "Yard/Lamp_North"`,`"parent": "0x0000000000000100"`,`"Point_Light"`,`"Status"`,`"path": "Tower/lamp_west"`},
+            {`"path":"Yard"`,`"parent":null`,`"path":"Yard/Lamp_North"`,`"parent":"0x0000000000000100"`,`"Point_Light"`,`"Status"`,`"path":"Tower/lamp_west"`},
             {`"intensity"`,`"hits"`,`"position"`}},
         {"summary scoped to root",{"arena/filter.scene","--root","Yard","--summary"},0,
-            {`"root": "Yard"`,`"path": "Yard/Lamp_North"`},
+            {`"root":"Yard"`,`"path":"Yard/Lamp_North"`},
             {`"Tower"`,`"lamp_west"`,`"intensity"`}},
         {"conflict root and entity",{"arena/filter.scene","--root","Yard","--entity","Tower"},1,nil,nil},
         {"unknown root",{"arena/filter.scene","--root","Nobody"},1,nil,nil},
@@ -1375,7 +1423,7 @@ scene_read_filters_and_round_trips_subtrees :: proc(t:^testing.T) {
     }
     for filter in ([][]string{{"--name","*lamp*"},{"--component","Point_Light"},{"--entity","Yard/Lamp_North"}}) {
         flat:=on(&p,"arena/filter.scene",filter[0],filter[1])
-        testing.expect(t,flat.code==0 && strings.contains(flat.out,`"filtered": true`),flat.err)
+        testing.expect(t,flat.code==0 && strings.contains(flat.out,`"filtered":true`),flat.err)
         _,refusal:=scene_write(&p,"arena/filter.scene",flat.out)
         testing.expect_value(t,refusal,"filtered scene read cannot be passed to scene write (use scene patch, or read a subtree with --root)")
         _,accepted:=scene_write(&p,"arena/filter.scene",flat.out,true)
@@ -1387,22 +1435,22 @@ scene_read_filters_and_round_trips_subtrees :: proc(t:^testing.T) {
     // Round-trip --root output directly into scene patch and scene write without disturbing siblings.
     subtree:=on(&p,"arena/filter.scene","--root","Yard")
     if !testing.expect(t,subtree.code==0,subtree.err) {return}
-    edited,replaced:=strings.replace(subtree.out,`"intensity": 7`,`"intensity": 11`,1,context.temp_allocator)
+    edited,replaced:=strings.replace(subtree.out,`"intensity":7`,`"intensity":11`,1,context.temp_allocator)
     if !testing.expect(t,replaced) {return}
     _,patch_err:=scene_write(&p,"arena/filter.scene",edited,patch=true)
     testing.expect(t,patch_err=="",patch_err)
     after_patch:=on(&p,"arena/filter.scene","--entity","Yard/Lamp_North")
-    testing.expectf(t,after_patch.code==0 && strings.contains(after_patch.out,`"intensity": 11`),"%s %s",after_patch.out,after_patch.err)
+    testing.expectf(t,after_patch.code==0 && strings.contains(after_patch.out,`"intensity":11`),"%s %s",after_patch.out,after_patch.err)
     tower_kept:=on(&p,"arena/filter.scene","--entity","Tower/lamp_west")
-    testing.expectf(t,tower_kept.code==0 && strings.contains(tower_kept.out,`"intensity": 3`),"%s %s",tower_kept.out,tower_kept.err)
-    edited2,replaced2:=strings.replace(edited,`"intensity": 11`,`"intensity": 15`,1,context.temp_allocator)
+    testing.expectf(t,tower_kept.code==0 && strings.contains(tower_kept.out,`"intensity":3`),"%s %s",tower_kept.out,tower_kept.err)
+    edited2,replaced2:=strings.replace(edited,`"intensity":11`,`"intensity":15`,1,context.temp_allocator)
     if !testing.expect(t,replaced2) {return}
     _,write_err:=scene_write(&p,"arena/filter.scene",edited2,patch=false)
     testing.expect(t,write_err=="",write_err)
     after_write:=on(&p,"arena/filter.scene","--entity","Yard/Lamp_North")
-    testing.expectf(t,after_write.code==0 && strings.contains(after_write.out,`"intensity": 15`),"%s %s",after_write.out,after_write.err)
+    testing.expectf(t,after_write.code==0 && strings.contains(after_write.out,`"intensity":15`),"%s %s",after_write.out,after_write.err)
     tower_still:=on(&p,"arena/filter.scene","--entity","Tower/lamp_west")
-    testing.expectf(t,tower_still.code==0 && strings.contains(tower_still.out,`"intensity": 3`),"%s %s",tower_still.out,tower_still.err)
+    testing.expectf(t,tower_still.code==0 && strings.contains(tower_still.out,`"intensity":3`),"%s %s",tower_still.out,tower_still.err)
 }
 
 @(test)
@@ -1458,7 +1506,7 @@ author_writes_and_patches_accept_stdin_files_and_inline_json :: proc(t:^testing.
         "ui","patch","hud/stdin.ui","-")
     if !testing.expectf(t,ui_patched.code==0,"%d %s %s",ui_patched.code,ui_patched.out,ui_patched.err) {return}
     ui_read_res:=call(base_args,"","ui","read","hud/stdin.ui")
-    testing.expectf(t,ui_read_res.code==0 && strings.contains(ui_read_res.out,`"text": "After"`),"%s %s",ui_read_res.out,ui_read_res.err)
+    testing.expectf(t,ui_read_res.code==0 && strings.contains(ui_read_res.out,`"text":"After"`),"%s %s",ui_read_res.out,ui_read_res.err)
     file:=project.path(root,"document.json",allocator=context.temp_allocator)
     for c in ([]struct{verb,doc:string}{
         {"write",`{"nodes":[{"name":"title","kind":"Text","text":"First"}]}`},
@@ -1468,7 +1516,7 @@ author_writes_and_patches_accept_stdin_files_and_inline_json :: proc(t:^testing.
         result:=call(base_args,"","ui",c.verb,"hud/file.ui","--file",file)
         testing.expect(t,result.code==0,result.err)
     }
-    testing.expect(t,strings.contains(call(base_args,"","ui","read","hud/file.ui").out,`"text": "Last"`))
+    testing.expect(t,strings.contains(call(base_args,"","ui","read","hud/file.ui").out,`"text":"Last"`))
     scene_file:="arena/file.scene"
     testing.expect(t,os.write_entire_file(file,`{"entities":[{"name":"Before"}]}`)==nil)
     scene_made:=call(base_args,"","scene","write",scene_file,"--file",file)

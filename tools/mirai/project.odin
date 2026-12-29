@@ -394,7 +394,8 @@ play_arguments :: proc(args:[]string) -> []string {
 // launch: a run starts with the generation of the shaders of the project
 // once the stages it runs are published (build.shaders_start); the job of the
 // stages that go on compiling is left there, for shaders_launched_finish.
-build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_Mode,server:=false,store_root:="",library_only:=false,shaders:=true,launch:^^build.Shaders_Job=nil) -> (code:int,output:string,shaders_failed:bool) {
+build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_Mode,server:=false,store_root:="",library_only:=false,shaders:=true,launch:^^build.Shaders_Job=nil,progress:=os.stdout) -> (code:int,output:string,shaders_failed:bool) {
+    log:=os.stderr if library_only else progress
     folder,out:=".",""
     selection:=""
     named,verbose:=false,false
@@ -422,7 +423,6 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
         changed,message:=install.sync(folder,context.temp_allocator)
         if message!="" {fmt.eprintfln("mirai build: %s",message)}
         if changed>0 {
-            log:=os.stderr if library_only else os.stdout
             fmt.fprintfln(log,"%d plugins from Git moved to their commit.",changed)
         }
     }
@@ -440,7 +440,7 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     shaders:=shaders && !library_only
     // Fresh before the library is looked at: a Slang interface that changed changes its Odin.
     written,problem:=build.shader_bindings_write(&p,context.temp_allocator)
-    for file in written {fmt.fprintfln(os.stderr if library_only else os.stdout,"%s written: the Odin bindings of the shaders.",file)}
+    for file in written {fmt.fprintfln(log,"%s written: the Odin bindings of the shaders.",file)}
     // What the check of the library parses, the build reads on.
     parsed_arena:virtual.Arena
     if virtual.arena_init_growing(&parsed_arena)!=nil {
@@ -450,15 +450,14 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     defer virtual.arena_destroy(&parsed_arena)
     parsed:=build.parsed_make(virtual.arena_allocator(&parsed_arena))
     if target==.Editor && engine_current && library_current(root,&p,target,engine,mode==.Dev,&parsed,shaders,library_only) {
-        log:=os.stderr if library_only else os.stdout
         if problem!="" {fmt.eprintfln("mirai build: %s",problem)}
         _=engine_report({status=.Up_To_Date,mode=engine,folder=paths.folder},root,log)
         if shaders && os.is_file(project.path(project.shader_generation(p.root,context.temp_allocator),project.SHADERS_MANIFEST,allocator=context.temp_allocator)) {
-            fmt.printfln("%s unchanged.",project.shader_generation(p.root,context.temp_allocator))
+            fmt.fprintfln(log,"%s unchanged.",project.shader_generation(p.root,context.temp_allocator))
         }
         output=build.target_output(&p,target,"",context.allocator)
         fmt.fprintfln(log,"%s unchanged.",output)
-        if !library_only {session_take(p.root,paths)}
+        if !library_only {session_take(p.root,paths,log)}
         return 0,output,false
     }
     if !engine_current {engine_release(p.root,paths.folder,"build")}
@@ -467,15 +466,14 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
         if !strings.contains(selection,",") && selection!="all" {out=join(out,selection)}
     }
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
-        server,store_root,library_only,shaders,verbose,launch,&parsed,game_targets(selection),selection!="")
-    if code==0 && target==.Editor && !library_only {session_take(p.root,paths)}
+        server,store_root,library_only,shaders,verbose,launch,&parsed,game_targets(selection),selection!="",log)
+    if code==0 && target==.Editor && !library_only {session_take(p.root,paths,log)}
     return
 }
 
 // What build_project does once it has to compile, in its turn.
 @(private="file")
-build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders,verbose:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed,targets:Game_Targets,portable:bool) -> (code:int,output:string,shaders_failed:bool) {
-    log:=os.stderr if library_only else os.stdout
+build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders,verbose:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed,targets:Game_Targets,portable:bool,log:^os.File) -> (code:int,output:string,shaders_failed:bool) {
     // The libraries of a project are built against the binaries of the engine,
     // made first in a turn that holds the engine; the game, against its sources.
     if target!=.Game {
@@ -607,11 +605,11 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     if library_only {return 0,output,false}
     if generation!=nil {
         if launch!=nil && shaders_await(generation,log,published=true) {
-            fmt.printfln("%s: the stages in use published (%.1f s); the others go on compiling.",generation.result.output,time.duration_seconds(time.tick_since(generation.tick)))
+            fmt.fprintfln(log,"%s: the stages in use published (%.1f s); the others go on compiling.",generation.result.output,time.duration_seconds(time.tick_since(generation.tick)))
             launch^=generation
             generation=nil
         } else {
-            shaders_failed=shaders_report(generation)
+            shaders_failed=shaders_report(generation,log)
         }
     }
     if target==.Editor && rebuilt && !editor_methods_register(root,p.root,engine) {return 1,"",shaders_failed}
@@ -638,11 +636,11 @@ shaders_await :: proc(generation:^build.Shaders_Job,log:^os.File,published:=fals
 
 // Says how a generation that is over ended; true when it failed.
 @(private="file")
-shaders_report :: proc(generation:^build.Shaders_Job) -> (failed:bool) {
+shaders_report :: proc(generation:^build.Shaders_Job,log:=os.stdout) -> (failed:bool) {
     switch generation.result.status {
     case .Running,.None,.Cancelled:
-    case .Up_To_Date: fmt.printfln("%s unchanged.",generation.result.output)
-    case .Built:      fmt.printfln("%s ready (%.1f s): %d material programs, %d stages compiled and %d reused.",generation.result.output,generation.result.seconds,generation.result.programs,generation.result.compiled,generation.result.reused)
+    case .Up_To_Date: fmt.fprintfln(log,"%s unchanged.",generation.result.output)
+    case .Built:      fmt.fprintfln(log,"%s ready (%.1f s): %d material programs, %d stages compiled and %d reused.",generation.result.output,generation.result.seconds,generation.result.programs,generation.result.compiled,generation.result.reused)
     case .Failed:
         failed=true
         fmt.eprintfln("mirai build: could not generate the shaders of the project: %s",generation.result.message)

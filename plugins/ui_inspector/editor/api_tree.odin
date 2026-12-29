@@ -24,12 +24,13 @@ ui_tree_api_default :: proc() -> Ui_Tree_Api {return {provider={register=tree_ap
 Ui_Ok :: struct {ok:bool}
 
 Tree_Inspect :: struct {
-    document:serial.Json `mirai:"label=What ui.write takes back, in the grammar of the .ui as text: use (the paths of the .ui it takes styles, tokens and widgets from), params of the widget of this file, tokens, styles and animations by name, and nodes: the roots in order, each with name, kind (a ui.Node_Kind or the file of a widget it uses), text, key (the key of the .strings it shows), style or look, image, events, slot and children, and the keys of ui.Tree_Node and of its layout that differ from a new node of its kind"`,
+    document:serial.Json `mirai:"label=A read-only summary when requested, otherwise what ui.write takes back in the grammar of the .ui as text: use (the paths of the .ui it takes styles, tokens and widgets from), params of the widget of this file, tokens, styles and animations by name, and nodes: the roots in order, each with name, kind (a ui.Node_Kind or the file of a widget it uses), text, key (the key of the .strings it shows), style or look, image, events, slot and children, and the keys of ui.Tree_Node and of its layout that differ from a new node of its kind"`,
 }
 
 Ui_Inspect_Params :: struct {
     asset:string `mirai:"label=the path of a .ui of the project (hud/hud.ui), or its id"`,
-    node:string `mirai:"optional,label=name or #row: that node and what it holds, with the styles and animations they take; absent: the whole file"`,
+    node:string `mirai:"optional,label=name or #row for a subtree, otherwise the whole file"`,
+    summary:bool `mirai:"optional,label=Read-only tree with bindings, actions and widget inputs. Omits layout, visuals and style definitions. Use ui.patch for edits or read without summary for ui.write"`,
 }
 
 Ui_Patch_Params :: struct {
@@ -45,7 +46,7 @@ Ui_Write_Params :: struct {
 
 @(private)
 tree_api_register :: proc(s:^editor.Session) {
-    editor.api_method_register(s,{name="ui.inspect",summary="A .ui, or one of its nodes, as the document ui.write takes back: its nodes nested, each with what differs from a new node of its kind, and the styles and animations they take.",params=type_info_of(Ui_Inspect_Params),result=type_info_of(Tree_Inspect),flags={.Read_Only},run=api_tree_inspect})
+    editor.api_method_register(s,{name="ui.inspect",summary="Read a .ui or one subtree as a document for ui.write, or request a read-only summary of structure and behavior.",params=type_info_of(Ui_Inspect_Params),result=type_info_of(Tree_Inspect),flags={.Read_Only},run=api_tree_inspect})
     editor.api_method_register(s,{name="ui.write",summary="Makes a .ui, or one of its nodes, say what a document declares, as ui.inspect gives it; a widget is a .ui of its own and another uses it by name through use. Nodes are matched by name, the others are made and those it does not declare go; a node with key shows that key of the .strings of the project, and its text is what the key says in the language texts are written in. A path its nodes bind that the game of this build lacks fails with what the game has there, and changes nothing. One step of history. On the command line document=@file reads it from a file, and a path that does not exist yet makes the .ui.",params=type_info_of(Ui_Write_Params),result=type_info_of(Tree_Write_Answer),run=api_tree_write})
     editor.api_method_register(s,{name="ui.patch",summary="Edits named nodes without replacing siblings or children. All edits validate and save together as one history step.",params=type_info_of(Ui_Patch_Params),result=type_info_of(Tree_Write_Answer),run=api_tree_patch})
     capture_api_register(s)
@@ -60,7 +61,7 @@ api_tree_inspect :: proc(s:^editor.Session,call:^api.Call) {
     texts:=editor.texts_open(s)
     document:serial.Writer
     serial.writer_init(&document,0,call.allocator)
-    if problem:=author.document_read(author.assets_of(s.app.assets),id,p.node,&document,texts.languages[0]);problem!="" {
+    if problem:=author.document_read(author.assets_of(s.app.assets),id,p.node,&document,texts.languages[0],p.summary);problem!="" {
         api.call_fail(call,api.INVALID_PARAMS,problem)
         return
     }

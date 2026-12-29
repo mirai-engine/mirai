@@ -183,6 +183,8 @@ updates uses and forwarded parameters.
 
 - [play.ui](../../mirai-agent-api/references/methods.md#play) with `detail:true` or one `node` gives
   hits, style inputs and evaluated bindings of the last frame.
+- `mirai ui read FILE --summary` shows the authored structure and logic without inline visuals.
+  Add `--node NAME` for a subtree. Use a full read for replacement writes.
 - `mirai ui check` validates; `mirai ui audit [project] [--sizes WxH,...] [--json]` lays out each
   document on the CPU with built-in fonts and default values, visiting hidden roots and every
   Switcher page. Errors exit nonzero; duplicate labels and low contrast are warnings. It checks the

@@ -31,6 +31,9 @@ its element and widget data at `@`. Bindings are checked against the loaded game
 
 - Agents write `.ui` without opening tabs, naming nodes by name or `#row`. A write validates the
   whole document and is one undo step; an invalid one changes nothing and gives the failing path.
+- `ui.inspect summary=true` and `mirai ui read --summary` keep structure, widget inputs, style
+  names, bindings and events, including under `node` or `--node`. The `filtered` result is
+  read-only.
 - `ui.write` matches nodes by name and kind, keeping instance overrides. An omitted node is deleted
   and an omitted field returns to its default. Omitting `nodes` updates only tokens, styles and
   animations (`null` removes one).

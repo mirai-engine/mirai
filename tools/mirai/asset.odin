@@ -501,7 +501,7 @@ asset_dump :: proc(root:string,args:[]string) -> int {
     }
     w:serial.Writer;serial.writer_init(&w)
     if error:=asset.document_text_write(&doc,&w,options);error!=.None {return failed("dump",file,asset.error_text(error))}
-    print(&w)
+    fmt.println(serial.json_compact_in_place(serial.writer_bytes(&w)))
     return 0
 }
 
@@ -517,10 +517,9 @@ asset_get :: proc(_:string,args:[]string) -> int {
     case location.row<0: asset.document_rows_write(&doc,&w,location.table,0)
     case location.column<0: asset.document_row_write(&doc,&w,location.table,location.row)
     case location.bit>=0: serial.text_write_raw(&w,location.bytes[location.bit>>3]&(1<<uint(location.bit&7))!=0?"true":"false")
-    case: serial.text_write(&w,&doc.schema,location.type,location.bytes,.Pretty,0,location.is_text)
+    case: serial.text_write(&w,&doc.schema,location.type,location.bytes,.Line,0,location.is_text)
     }
-    serial.write_u8(&w,'\n')
-    print(&w)
+    fmt.println(serial.json_compact_in_place(serial.writer_bytes(&w)))
     return 0
 }
 
@@ -1249,7 +1248,7 @@ audit_why :: proc(r:^asset.Registry,under:string,target:u32,top:int) -> [][]stri
 
 @(private="file")
 audit_json :: proc(folder:string,report:$T) -> int {
-    data,error:=json.marshal(report,{pretty=true},context.temp_allocator)
+    data,error:=json.marshal(report,allocator=context.temp_allocator)
     if error!=nil {return failed("audit",folder,"could not encode the audit: %v",error)}
     fmt.println(string(data))
     return 0

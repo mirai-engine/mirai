@@ -27,7 +27,7 @@ ui_audit_includes_binding_failures_and_continues_with_valid_documents :: proc(t:
         code:=ui_audit_command(&p,{"json","640","480"},strings.to_writer(&output),strings.to_writer(&errors))
         result:=strings.to_string(output)
         testing.expectf(t,code==i && strings.contains(result,"clean.ui") &&
-            strings.contains(result,`"checked": 1`) && strings.contains(result,"Missing.points")==(i==1),
+            strings.contains(result,`"checked":1`) && strings.contains(result,"Missing.points")==(i==1),
             "%d: %s %s",code,result,strings.to_string(errors))
         if i==1 {
             testing.expectf(t,strings.contains(result,"unknown input action") &&

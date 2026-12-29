@@ -171,9 +171,10 @@ registry_refuses_types_larger_than_the_scratch :: proc(t:^testing.T) {
 pretty_printing_keeps_order_strings_and_empty_containers :: proc(t:^testing.T) {
     text:=`{"b": [1, 2, {"c": "a\"b,{"}], "a": {}, "e": [], "d": null}`
     expected:="{\n  \"b\": [\n    1,\n    2,\n    {\n      \"c\": \"a\\\"b,{\"\n    }\n  ],\n  \"a\": {},\n  \"e\": [],\n  \"d\": null\n}"
-    testing.expect_value(t,json_pretty(text,context.temp_allocator),expected)
-    testing.expect_value(t,json_single_line("{\n  \"a\": 1\n}",context.temp_allocator),`{  "a": 1}`)
-    testing.expect_value(t,json_single_line(`{"a":1}`,context.temp_allocator),`{"a":1}`)
+    testing.expect_value(t,serial.json_pretty(text,context.temp_allocator),expected)
+    compact:=`{"b":[1,2,{"c":"a\"b,{"}],"a":{},"e":[],"d":null}`
+    testing.expect_value(t,json_compact(expected),compact)
+    testing.expect_value(t,json_compact(compact),compact)
 }
 
 @(test)

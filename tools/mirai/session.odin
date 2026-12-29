@@ -262,7 +262,7 @@ session_port_remove :: proc(folder:string,pid:int) {
 
 @(private="file")
 session_print :: proc(folder:string,file:api.Port_File) {
-    fmt.printfln(`{{"project": %q, "port": %d, "pid": %d, "device": %q, "log": %q}}`,folder,file.port,file.pid,file.device,session_log_path(folder))
+    fmt.printfln(`{{"project":%q,"port":%d,"pid":%d,"device":%q,"log":%q}}`,folder,file.port,file.pid,file.device,session_log_path(folder))
 }
 
 @(private="file")
@@ -351,7 +351,7 @@ session_open :: proc(root,folder:string,mode:Build_Mode,no_build:bool,timeout:in
     // The build can close and open the session of the project itself, so it
     // goes before the lock; what is opened meanwhile is found under it.
     if !no_build {
-        if built,_,_:=build_project(root,.Editor,{folder},mode);built!=0 {return {},built}
+        if built,_,_:=build_project(root,.Editor,{folder},mode,progress=os.stderr);built!=0 {return {},built}
     }
     // Two at once would open two editors: the second waits and finds the first.
     lock,_:=workspace.lock_acquire(project.path(folder,".mirai","session.lock",allocator=context.temp_allocator),fmt.tprintf("pid %d, mirai session in %s",os.get_pid(),folder),proc(holder:string) {
@@ -1081,7 +1081,7 @@ SESSION_TAKE_S :: 180
 // whose declarations stand go in place, with its documents, its Play and its
 // history as they are (build.engine_swap); otherwise it starts again with its
 // documents. Says which in a line, with what keeps it from going on.
-session_take :: proc(folder:string,paths:build.Engine_Paths) {
+session_take :: proc(folder:string,paths:build.Engine_Paths,log:^os.File) {
     file,alive:=session_find(folder)
     if !alive || !file.manual {return}
     if !project.path_same(file.engine,paths.folder) {
@@ -1100,12 +1100,12 @@ session_take :: proc(folder:string,paths:build.Engine_Paths) {
     if !reply.restarting {
         names:=make([dynamic]string,context.temp_allocator)
         for library in libraries {append(&names,library.file)}
-        fmt.printfln("Session of %s (pid %d) runs this build after %.1f s, without starting again%s%s.",folder,file.pid,time.duration_seconds(time.tick_since(started)),len(names)>0?": it took in place ":"",strings.join(names[:],", ",context.temp_allocator))
+        fmt.fprintfln(log,"Session of %s (pid %d) runs this build after %.1f s, without starting again%s%s.",folder,file.pid,time.duration_seconds(time.tick_since(started)),len(names)>0?": it took in place ":"",strings.join(names[:],", ",context.temp_allocator))
         return
     }
     for time.duration_seconds(time.tick_since(started))<SESSION_TAKE_S {
         if next,answers:=session_find(folder);answers && next.pid!=file.pid && session_answers(next.port) {
-            fmt.printfln("Session of %s started again on this build with its documents after %.1f s (pid %d, before %d): %s.",folder,time.duration_seconds(time.tick_since(started)),next.pid,file.pid,restart!=""?restart:"the worlds of the project do not fit the room they have")
+            fmt.fprintfln(log,"Session of %s started again on this build with its documents after %.1f s (pid %d, before %d): %s.",folder,time.duration_seconds(time.tick_since(started)),next.pid,file.pid,restart!=""?restart:"the worlds of the project do not fit the room they have")
             return
         }
         time.sleep(250*time.Millisecond)

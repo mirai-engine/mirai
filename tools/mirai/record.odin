@@ -106,7 +106,7 @@ cmd_record :: proc(root:string,args:[]string) -> int {
     }
     report:=Report{validation_errors=diagnostics.validation.errors,loader_errors=diagnostics.validation.loader_errors,validation_messages=diagnostics.validation.messages}
     serial.text_decode(recorded,&report.recording,context.temp_allocator,skip_unknown=true)
-    text,_:=serial.text_encode(report,.Pretty,context.temp_allocator)
-    fmt.println(string(text))
+    text,_:=serial.text_encode(report,.Line,context.temp_allocator)
+    fmt.println(serial.json_compact_in_place(text))
     return report.validation_errors>0?1:0
 }

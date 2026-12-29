@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:io"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -371,16 +372,15 @@ rpc_fields_params :: proc(args:[]string) -> (params,problem:string) {
     return strings.to_string(b),""
 }
 
-// The result, or with selected the fields the server kept of it, each a line:
-// a string without quotes, a number, true, false or null, and the rest as
-// indented JSON.
-rpc_print :: proc(result:string,selected:bool) -> int {
+// Print one compact result or one line per selected field.
+rpc_print :: proc(result:string,selected:bool,output:io.Writer={}) -> int {
+    output:=output if output.procedure!=nil else os.to_writer(os.stdout)
     if !selected {
-        fmt.println(api.json_pretty(result,context.allocator))
+        fmt.wprintln(output,api.json_compact(result))
         return 0
     }
     members,_:=api.json_members(result)
-    for member in members {fmt.println(api.json_scalar_text(member.value))}
+    for member in members {fmt.wprintln(output,api.json_scalar_text(member.value))}
     return 0
 }
 

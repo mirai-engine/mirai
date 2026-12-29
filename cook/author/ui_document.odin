@@ -51,32 +51,91 @@ doc_place :: proc(row:^Ui_Json,root:^Ui_Json=nil) -> string {
     return fmt.tprintf("%s.children[%d]",doc_place(list.parent,root),i)
 }
 
-// Whole files are inspectable even with unresolved imports. A subtree carries the local
-// styles and animations it uses, in declaration order, including parts of animation groups.
-document_read :: proc(a:Assets,id:base.Asset_Id,node:string,out:^serial.Writer,source:string) -> string {
+// An instance can use any unreserved key as an input, even a style key such as color.
+// Use the loader's field groups so inspection works with unresolved imports too.
+@(private)
+doc_summary_key :: proc(key:string,widget:bool) -> bool {
+    switch key {
+    case "name","kind","key","style","slot","children","multiline","read_only","selectable",
+         "sets","custom","drag","step":
+        return true
+    case "look","vector","responsive","tracks","row_tracks","min_pane","particle","segments":
+        return false
+    }
+    if strings.has_prefix(key,"bind_") {return true}
+    if field,known:=ui.doc_instance_field(key);known {
+        return field not_in ui.Node_Fields{.Layout,.Float,.Image,.Layer,.Clip,.Style}
+    }
+    return widget
+}
+
+@(private)
+doc_summary :: proc(a:Assets,root:^Ui_Json,rows:[]^Ui_Json,out:^serial.Writer) -> string {
+    widgets:=make(map[string]bool,context.temp_allocator)
+    for item in ui_json_items(root,"use") {
+        name:=uitree.file_name(item.value)
+        if id,ok:=base.asset_id_parse(item.value);ok {name=doc_use_name(a,id,name)}
+        if _,err:=map_insert(&widgets,name,true);err!=nil {return ui.READING_MEMORY}
+    }
+    for row in rows {
+        widget:=widgets[ui_json_value(row,"kind")]
+        kept:=0
+        for item in row.items {
+            if !doc_summary_key(item.key,widget) {continue}
+            row.items[kept]=item
+            kept+=1
+        }
+        resize(&row.items,kept)
+    }
+    serial.text_write_raw(out,`{"filtered":true`)
+    for key in ([]string{"use","params","state","states","nodes"}) {
+        if section:=ui_json_get(root,key);section!=nil {
+            serial.json_key(out,key)
+            json_emit(out,section)
+        }
+    }
+    serial.write_u8(out,'}')
+    return ui.READING_MEMORY if out.overflow>0 else ""
+}
+
+// Whole files are inspectable even with unresolved imports. An editable subtree carries its
+// local styles and animations in declaration order, including parts of animation groups.
+document_read :: proc(a:Assets,id:base.Asset_Id,node:string,out:^serial.Writer,source:string,summary:=false) -> string {
     file,found:=asset.registry_find(a.registry,id)
     if why:=asset.registry_version_problem(file);why!="" {return why}
     if !found || !file.ui_source {return "expected an interface source"}
-    if node=="" {
+    if node=="" && !summary {
         bytes,e:=asset.registry_read(a.registry,file.path,context.temp_allocator)
         if e!=.None {return asset.error_text(e)}
         serial.write_bytes(out,bytes)
         return ""
     }
     root:=ui_json_read(a,id)
+    if root==nil {return "the .ui could not be read"}
     rows:=ui_json_rows(root)
+    if len(rows)==0 && len(ui_json_items(root,"nodes"))>0 {return ui.READING_MEMORY}
+    if node=="" {return doc_summary(a,root,rows,out)}
     at:=doc_row(rows,node)
     if at<0 {return fmt.tprintf("the .ui has no node named '%s'; ui.inspect lists them, and #row names one without a name",node)}
     texts:=texts_read(a,source)
     styles,anims:=make(map[string]bool,context.temp_allocator),make(map[string]bool,context.temp_allocator)
+    end:=at
     for row in rows[at:] {
         if row!=rows[at] && !json_inside(row,rows[at]) {break}
-        styles[ui_json_value(row,"style")]=true
-        styles[ui_json_value(ui_json_get(row,"look"),"extends")]=true
-        for event in ui_json_items(row,"events") {anims[event.value]=true}
+        end+=1
         if key:=ui_json_value(row,"key");key!="" {
             if text:=texts_text(&texts,key,source);text!="" && !ui_json_set(row,"text",ui_json_quote(text)) {return ui.READING_MEMORY}
         }
+        if summary {continue}
+        styles[ui_json_value(row,"style")]=true
+        styles[ui_json_value(ui_json_get(row,"look"),"extends")]=true
+        for event in ui_json_items(row,"events") {anims[event.value]=true}
+    }
+    if summary {
+        nodes:=ui_json_get(root,"nodes")
+        nodes.items[0]=rows[at]
+        resize(&nodes.items,1)
+        return doc_summary(a,root,rows[at:end],out)
     }
     animations:=ui_json_items(root,"animations")
     for i:=len(animations)-1;i>=0;i-=1 {
@@ -155,6 +214,7 @@ doc_drop_anim :: proc(root:^Ui_Json,name:string) {
 @(private)
 doc_declare :: proc(root,target,input:^Ui_Json,written:^Written) -> string {
     if input.kind!='{' {return "document must be an object"}
+    if ui_json_get(input,"filtered")!=nil {return "a UI summary is read-only; read without summary before writing or use ui.patch"}
     for section in input.items {
         key:=section.key
         switch key {

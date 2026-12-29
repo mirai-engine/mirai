@@ -14,6 +14,25 @@ SAMPLE_RESULT :: `{"phase": "Compiling", "errors": 0, "frame": 18446744073709551
   "camera": {"position": [1, 2.5, -3]}}`
 
 @(test)
+rpc_print_keeps_strings_and_prints_one_compact_value_per_line :: proc(t:^testing.T) {
+    result:=`{
+        "name": "two  words", "camera": {"label": "a \"b\" \\ c"},
+        "values": [1, 2.5, null], "ok": true
+    }`
+    for c in ([]struct{selected:bool,want:string}{
+        {false,`{"name":"two  words","camera":{"label":"a \"b\" \\ c"},"values":[1,2.5,null],"ok":true}`},
+        {true,`two  words
+{"label":"a \"b\" \\ c"}
+[1,2.5,null]
+true`},
+    }) {
+        out:=strings.builder_make(context.temp_allocator)
+        testing.expect_value(t,rpc_print(result,c.selected,strings.to_writer(&out)),0)
+        testing.expect_value(t,strings.to_string(out),fmt.tprintf("%s\n",c.want))
+    }
+}
+
+@(test)
 select_reads_members_elements_and_counts_from_the_end :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     at :: proc(t:^testing.T,path_text,expected:string,loc:=#caller_location) {
@@ -30,10 +49,6 @@ select_reads_members_elements_and_counts_from_the_end :: proc(t:^testing.T) {
     at(t,"camera",`{"position": [1, 2.5, -3]}`)
     at(t,"entities.1.name",`"Lamp"`)
     at(t,"entities.-1.tags.0",`"light"`)
-    testing.expect_value(t,api.json_scalar_text(`"Compiling"`),"Compiling")
-    testing.expect_value(t,api.json_scalar_text("2.5"),"2.5")
-    testing.expect_value(t,api.json_scalar_text(`{"a": [1]}`),"{\n  \"a\": [\n    1\n  ]\n}")
-
     missing :: proc(t:^testing.T,path_text,said:string,loc:=#caller_location) {
         path,_:=api.json_path_parse(path_text)
         _,problem:=api.json_at(SAMPLE_RESULT,path)

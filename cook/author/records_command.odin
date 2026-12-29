@@ -67,7 +67,7 @@ records_command :: proc(p:^Project,args:[]string,input:io.Reader,output,errors:i
         text:string
         if text,problem=table_read(p,named);problem=="" {
             if out=="" {fmt.wprintln(output,text)}
-            else if serial.file_write_atomic(out,transmute([]u8)text)!=.None {problem=fmt.tprintf("%s could not be written",out)}
+            else if !workspace.author_text_put(out,text) {problem=fmt.tprintf("%s could not be written",out)}
         }
     case "write","patch":
         if len(args)!=3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
@@ -153,7 +153,7 @@ table_read :: proc(p:^Project,named:string) -> (text,problem:string) {
     document.rows=rows
     encoded,ok:=serial.text_encode(document,.Line,context.temp_allocator)
     if !ok {return "","out of memory"}
-    return string(encoded),""
+    return serial.json_compact_in_place(encoded),""
 }
 
 // Makes a table hold the rows of a document, as a content tool writes them

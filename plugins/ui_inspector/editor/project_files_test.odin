@@ -169,6 +169,40 @@ paths_hud :: proc(node:string) -> string {
 }
 
 @(test)
+ui_inspect_returns_a_compact_summary_of_the_file_or_subtree :: proc(t:^testing.T) {
+    p:Project
+    if !project_init(t,&p,"summary") {return}
+    defer project_destroy(&p)
+    source :: `{"use":["hud/stat.ui"],"state":{"on":true},"params":{"title":"label.text"},
+        "tokens":{"ink":"#123456"},"styles":{"plain":{"color":"ink"}},
+        "animations":{"fade":{"opacity":[0,1]}},"nodes":[
+        {"kind":"Box","name":"root","slot":true,"float":{"to":"Safe"},"children":[
+          {"kind":"Text","name":"label","key":"hud.title","style":"plain","width":40},
+          {"kind":"stat","label":"HP","amount":"Status.health","bind_visible":"$on","gap":2},
+          {"kind":"Button","text":"Use","set":{"$on":false},"action":"use","flags":["Focus_First"],
+           "events":{"clicked":"fade"},"look":{"fill":"ink"}}]},
+        {"kind":"Draw","draw":"meter","height":20}]}`
+    if _,made:=project_doc(t,&p,"hud/summary.ui",HUD_ID,source);!made {return}
+    if !testing.expect_value(t,asset.registry_memory_write(&p.assets.registry,"hud/summary.ui"),asset.Error.None) {return}
+    app:=host.App{allocator=context.allocator,assets=&p.assets}
+    session:=editor.Session{app=&app,assets_root=p.root,headless=true}
+    prefix :: `{"filtered":true,"use":["hud/stat.ui"],"params":{"title":"label.text"},"state":{"on":true},"nodes":[`
+    label :: `{"kind":"Text","name":"label","key":"hud.title","style":"plain"}`
+    tree :: `{"kind":"Box","name":"root","slot":true,"children":[`+label+
+        `,{"kind":"stat","label":"HP","amount":"Status.health","bind_visible":"$on"},`+
+        `{"kind":"Button","text":"Use","set":{"$on":false},"action":"use","flags":["Focus_First"],"events":{"clicked":"fade"}}]}`
+    for c in ([]struct{node,nodes:string}{{"",tree+`,{"kind":"Draw","draw":"meter"}`},{"root",tree},{"#1",label}}) {
+        params:=Ui_Inspect_Params{asset="hud/summary.ui",node=c.node,summary=true}
+        result:Tree_Inspect
+        method:=api.Method{params_id=Ui_Inspect_Params,result_id=Tree_Inspect}
+        call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
+        api_tree_inspect(&session,&call)
+        if !testing.expect(t,!call.failed,call.error.message) {return}
+        testing.expect_value(t,string(result.document),strings.concatenate({prefix,c.nodes,"]}"},context.temp_allocator))
+    }
+}
+
+@(test)
 a_write_refuses_the_paths_the_game_lacks_and_changes_nothing :: proc(t:^testing.T) {
     p:Project
     if !project_init(t,&p,"paths") {return}

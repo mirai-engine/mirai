@@ -27,6 +27,26 @@ json_list :: proc(w:^Writer,values:[]f32) {
     write_u8(w,']')
 }
 
+// Remove whitespace between JSON tokens in a writable buffer. The result borrows data.
+json_compact_in_place :: proc(data:[]u8) -> string {
+    n:=0
+    inside,escaped:=false,false
+    for c,i in data {
+        if escaped {
+            escaped=false
+        } else if c=='"' {
+            inside=!inside
+        } else if inside {
+            escaped=c=='\\'
+        } else if c==' ' || c=='\t' || c=='\n' || c=='\r' {
+            continue
+        }
+        if n!=i {data[n]=c}
+        n+=1
+    }
+    return string(data[:n])
+}
+
 // The JSON text indented two spaces per level, with its objects in the order it has them.
 json_pretty :: proc(text:string,allocator:runtime.Allocator) -> string {
     w:Writer

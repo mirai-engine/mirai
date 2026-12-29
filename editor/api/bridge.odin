@@ -27,7 +27,7 @@ bridge_handle :: proc(port,timeout_ms:int,message:string,allocator:runtime.Alloc
     status,body,post_error:=client_post(port,"/mcp",message,timeout_ms,allocator,task,plugins,client,watch,wants?events:{})
     if post_error.code!=0 {return "",false,post_error}
     if status==202 {return "",false,{}}
-    if status==200 {return json_single_line(string(body),allocator),true,{}}
+    if status==200 {return serial.json_compact_in_place(body),true,{}}
     envelope,valid:=envelope_read(allocator,string(body))
     if valid && envelope.error!="" {return bridge_error(allocator,values[0],error_read(allocator,envelope.error)),true,{}}
     return bridge_error(allocator,values[0],client_error(allocator,BAD_RESPONSE,"the editor answered HTTP %d",status)),true,{}

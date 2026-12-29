@@ -96,6 +96,8 @@ author_document_read :: proc(source:string,input:io.Reader={}) -> ([]u8,bool) {
 author_text_put :: proc(file,text:string) -> bool {
     forward,_:=strings.replace_all(file,"\\","/",context.temp_allocator)
     if slash:=strings.last_index_byte(forward,'/');slash>0 {os.make_directory_all(forward[:slash])}
-    line:=strings.concatenate({text,"\n"},context.temp_allocator)
+    pretty:=serial.json_pretty(text,context.temp_allocator)
+    if pretty=="" {return false}
+    line:=strings.concatenate({pretty,"\n"},context.temp_allocator)
     return serial.file_write_atomic(forward,transmute([]u8)line)==.None
 }

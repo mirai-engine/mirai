@@ -2,6 +2,7 @@ package api
 
 import "base:runtime"
 import "core:fmt"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -258,37 +259,15 @@ json_string :: proc(value:string) -> (text:string,ok:bool) {
     return string_value(context.temp_allocator,trimmed)
 }
 
-// A value as --select prints it: a string without its quotes, a number,
-// true, false or null as written, and the rest as indented JSON.
+// --select prints strings without quotes and other values as compact JSON.
 json_scalar_text :: proc(value:string) -> string {
     if text,is_text:=json_string(value);is_text {return text}
-    if len(value)>0 && (value[0]=='{' || value[0]=='[') {return json_pretty(value,context.temp_allocator)}
-    return value
+    return json_compact(value)
 }
 
-// JSON without the space between its tokens.
+// Keep the original text intact for other paths and comparisons.
 json_compact :: proc(text:string) -> string {
-    b:=strings.builder_make(context.temp_allocator)
-    inside:=false
-    for i:=0;i<len(text);i+=1 {
-        c:=text[i]
-        if inside {
-            strings.write_byte(&b,c)
-            if c=='\\' && i+1<len(text) {
-                i+=1
-                strings.write_byte(&b,text[i])
-            } else if c=='"' {
-                inside=false
-            }
-            continue
-        }
-        switch c {
-        case ' ','\t','\n','\r': continue
-        case '"': inside=true
-        }
-        strings.write_byte(&b,c)
-    }
-    return strings.to_string(b)
+    return serial.json_compact_in_place(slice.clone(transmute([]u8)text,context.temp_allocator))
 }
 
 // A value in a message: on one line, cut past BRIEF_BYTES.
@@ -422,7 +401,7 @@ fields_select :: proc(allocator:runtime.Allocator,result:string,select:[]Json_Pa
         strings.write_string(&b,value)
     }
     strings.write_byte(&b,'}')
-    return strings.to_string(b),text_brief(strings.to_string(notes),NOTE_BYTES)
+    return serial.json_compact_in_place(b.buf[:]),text_brief(strings.to_string(notes),NOTE_BYTES)
 }
 
 // A call of a client: the method with its params, the server doing what the

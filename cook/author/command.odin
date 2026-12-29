@@ -52,7 +52,7 @@ import "mirai:std/serial"
 // have the asset of the first file it names.
 
 COMMAND_USAGE :: `Usage: mirai ui describe [Kind] | paths <asset> <node> <binding> [prefix]
-       mirai ui read <asset> [--node N] [--out <file>]
+       mirai ui read <asset> [--node N] [--summary] [--out <file>]
        mirai scene read <scene|prefab> [--root <path|id>] [--entity <path|id>] [--name <glob>] [--component <Name>] [--summary] [--out <file>]
        mirai ui write|patch <asset> <[--file] path | JSON | -> [...]
        mirai scene write|patch <asset> <[--file] path | JSON | -> [...] [--revision R] [--dry-run (patch only)]
@@ -170,10 +170,10 @@ asset_path :: proc(path:string) -> string {
 // ---------------------------------------------------------------- interfaces
 
 // The document of the .ui a path or an id names, as ui.inspect gives it.
-ui_read :: proc(p:^Project,named:string,out:^serial.Writer,node:="") -> (problem:string) {
+ui_read :: proc(p:^Project,named:string,out:^serial.Writer,node:="",summary:=false) -> (problem:string) {
     id,unknown:=asset.registry_resolve(&p.registry,asset_path(named),".ui")
     if unknown!="" {return fmt.tprintf("asset: %s",unknown)}
-    return document_read(p.assets,id,node,out,p.source)
+    return document_read(p.assets,id,node,out,p.source,summary)
 }
 
 // What a write did.
@@ -327,7 +327,7 @@ query_print :: proc(result:$T,problem:string,output,errors:io.Writer) -> int {
     if problem!="" {fmt.wprintln(errors,problem);return 1}
     encoded,ok:=serial.text_encode(result,.Line,context.temp_allocator)
     if !ok {fmt.wprintln(errors,"could not encode result");return 1}
-    fmt.wprintln(output,string(encoded))
+    fmt.wprintln(output,serial.json_compact_in_place(encoded))
     return 0
 }
 
@@ -544,17 +544,17 @@ project_run :: proc(p:^Project,kind:Document_Kind,verb:string,args:[]string,outp
     return code
 }
 
-// The document of an asset of the kind of the run, indented.
+// The document of an asset of the kind of the run.
 @(private="file")
 document_text :: proc(run:^Run,named:string,node:="",filter:Scene_Read_Filter={}) -> (text:string,problem:string) {
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     switch run.kind {
-    case .Ui:    problem=ui_read(run.p,named,&out,node)
+    case .Ui:    problem=ui_read(run.p,named,&out,node,filter.summary)
     case .Scene: problem=scene_read(run.p,named,&out,filter=filter)
     }
     if problem!="" {return "",problem}
-    return serial.json_pretty(string(serial.writer_bytes(&out)),context.temp_allocator),""
+    return serial.json_compact_in_place(serial.writer_bytes(&out)),""
 }
 
 @(private="file")
@@ -582,7 +582,7 @@ command_read :: proc(run:^Run,args:[]string) -> int {
         case run.kind==.Scene && args[at]=="--component" && at+1<len(args) && filter.component=="":
             filter.component=args[at+1]
             at+=1
-        case run.kind==.Scene && args[at]=="--summary":
+        case args[at]=="--summary":
             filter.summary=true
         case !strings.has_prefix(args[at],"-"):
             append(&names,args[at])

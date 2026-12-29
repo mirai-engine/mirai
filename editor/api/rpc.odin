@@ -176,6 +176,7 @@ process :: proc(s:^Server,body:string,route:Route,client_tag:string="",plugins:s
         return true
     }
     if !answered {rewind(w,0)}
+    w.count=len(serial.json_compact_in_place(serial.writer_bytes(w)))
     return answered
 }
 
