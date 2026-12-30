@@ -1,4 +1,4 @@
-# The engine as a package for whoever builds projects and not the engine: a tag
+# A tag builds both Mirai and Mirai Play. The tag
 # v<ENGINE_VERSION> builds it on each platform, tries it unpacked away from the
 # checkout and attaches it to a draft release of the tag. Run by hand, the
 # packages stay as artifacts of the run. What each package carries:
@@ -42,6 +42,7 @@ jobs:
             echo "::error::the tag $GITHUB_REF_NAME is not v$version, the ENGINE_VERSION of project/manifest.odin"
             exit 1
           fi
+          echo "play=mirai-play-$version-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
           echo "name=mirai-$version-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/setup-mirai
@@ -110,6 +111,54 @@ jobs:
           esac
           "$player" --frames 3 --no-gpu
 
+      - name: Package Mirai Play
+        run: ./mirai package play --out "$RUNNER_TEMP/package/${{ steps.package.outputs.play }}"
+
+      - name: Archive and try Mirai Play unpacked
+        working-directory: ${{ runner.temp }}
+        run: |
+          name="${{ steps.package.outputs.play }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd package && 7z a -bd -tzip -mx=7 "$name.zip" "$name" > /dev/null)
+            7z x -bd -ounpacked "package/$name.zip" > /dev/null
+          else
+            tar -czf "package/$name.tar.gz" -C package "$name"
+            tar -xzf "package/$name.tar.gz" -C unpacked
+          fi
+          root="unpacked/$name"
+          for path in .deps/odin .deps/slang .deps/spirv-tools plugins templates docs .agents \
+                      bin/mirai bin/mirai.exe .mirai/engine/release/mirai-player{,.exe}; do
+            if [ -e "$root/$path" ]; then
+              echo "::error::Mirai Play includes $path"
+              exit 1
+            fi
+          done
+          if find "$root" -iname '*.odin' -o -iname '*.slang' -o -iname 'mirai-player*' | grep .; then
+            echo "::error::Mirai Play includes sources or the engine player"
+            exit 1
+          fi
+          launcher="$root/MiraiPlay"
+          if [ "$RUNNER_OS" = macOS ]; then
+            app="$root/Mirai Play.app"
+            launcher="$app/Contents/MacOS/Mirai Play"
+            test -x "$launcher"
+            lipo "$launcher" -verify_arch arm64
+            plutil -lint "$app/Contents/Info.plist"
+            iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o Play.iconset
+            test -s Play.iconset/icon_512x512@2x.png
+            codesign --verify --strict "$app"
+          fi
+          "$launcher" --headless --no-gpu --frames 2
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.play }}
+          path: |
+            ${{ runner.temp }}/package/${{ steps.package.outputs.play }}.tar.gz
+            ${{ runner.temp }}/package/${{ steps.package.outputs.play }}.zip
+          compression-level: 0
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
@@ -143,14 +192,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          Mirai prebuilt for Windows x64, Linux x64 and macOS ARM64: the editor, the player, the `mirai` CLI (with `mirai mcp` and `mirai rpc`), the Odin compiler, Slang and the engine plugins.
+          Choose your download for Windows x64, Linux x64 or macOS ARM64.
+          Extract the whole archive into a writable folder.
 
-          1. Unzip the package of your platform into a folder you can write to: the machine settings and the caches live there.
+          **Mirai Play** (`mirai-play-*`) lets you browse games in Explore, play with Friends
+          and manage your account and settings. Open `MiraiPlay` or `Mirai Play.app` on macOS.
+          No editor installation or compiler is required.
+
+          **Mirai** (`mirai-<version>-*`) includes the engine, editor, player, CLI, Odin,
+          Slang and engine plugins for creating games.
+
+          1. Open `Mirai.app` on macOS or use the CLI on any platform.
           2. `bin/mirai setup path` puts `mirai` on the PATH.
           3. `mirai new <folder> --template game` creates a project and `mirai edit <folder>` builds it and opens the editor.
 
           In Kai > Game Release, choose platforms and build or publish. The first portable build downloads Zig and the selected mirai-tools archives automatically. The verified tools are cached for this user across editor versions.
 
-          Building native editor libraries needs the system linker: Visual Studio Build Tools with C++ on Windows, clang on Linux, the Xcode Command Line Tools on macOS. `mirai doctor` checks the machine. On macOS open Mirai.app beside bin/. The package is not notarized: `xattr -dr com.apple.quarantine <folder>`.
+          Building native editor libraries needs the system linker: Visual Studio Build Tools with C++ on Windows, clang on Linux, the Xcode Command Line Tools on macOS. `mirai doctor` checks the machine. The package is not notarized: `xattr -dr com.apple.quarantine <folder>`.
           EOF
           gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY" --draft --title "Mirai $GITHUB_REF_NAME" --notes-file notes.md

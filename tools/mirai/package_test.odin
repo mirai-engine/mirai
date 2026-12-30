@@ -39,6 +39,35 @@ macos_app_scaffold_names_the_launcher_and_icon :: proc(t:^testing.T) {
     }
     icon,ie:=os.read_entire_file(join(contents,"Resources","AppIcon.icns"),context.temp_allocator)
     testing.expect(t,ie==nil && len(icon)>8 && string(icon[:4])=="icns")
+
+    play_bundle,play_ok:=package_macos_app_scaffold(root,"1.2.3",MACOS_PLAY_APP)
+    if !testing.expect(t,play_ok && play_bundle==join(root,"Mirai Play.app")) {return}
+    play_plist,perr:=os.read_entire_file(join(play_bundle,"Contents","Info.plist"),context.temp_allocator)
+    if !testing.expect(t,perr==nil) {return}
+    for text in ([4]string{"Mirai Play","ar.net.mirai.play","public.app-category.games","1.2.3"}) {
+        testing.expectf(t,strings.contains(string(play_plist),text),"missing %s",text)
+    }
+}
+
+@(test)
+package_play_binaries_copies_only_runtime_editor_and_shared_libs :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"package-play-bins")
+    src,dst:=join(root,"src"),join(root,"dst")
+    testing.expect(t,os.make_directory_all(join(src,"decl"))==nil)
+    editor_name:="mirai-editor.exe" when ODIN_OS==.Windows else "mirai-editor"
+    shared_name:="libmirai-editor.dll" when ODIN_OS==.Windows else "libmirai-editor.dylib" when ODIN_OS==.Darwin else "libmirai-editor.so"
+    for name in ([]string{editor_name,shared_name,"engine.stamp","mirai-player","mirai-import",
+                          "mirai-author","engine.declared","mirai-editor.pdb","libmirai.lib","decl/a.decl"}) {
+        testing.expect(t,os.write_entire_file(join(src,name),"x")==nil)
+    }
+    if !testing.expect(t,package_play_binaries(src,dst)) {return}
+    for kept in ([]string{editor_name,shared_name,"engine.stamp"}) {
+        testing.expectf(t,os.is_file(join(dst,kept)),"missing %s",kept)
+    }
+    for dropped in ([]string{"mirai-player","mirai-import","mirai-author","engine.declared","mirai-editor.pdb","libmirai.lib","decl"}) {
+        testing.expectf(t,!os.exists(join(dst,dropped)),"unexpected %s",dropped)
+    }
 }
 
 @(test)

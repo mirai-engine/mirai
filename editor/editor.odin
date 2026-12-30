@@ -147,6 +147,7 @@ Options :: struct {
     share:int,       // >0: hosts a live session of the project's repository on this UDP port; <0: the default one
     join:string,     // joins the live session of the project's repository its host hosts: a name, name@device or hex digits of its key; "-" the only one
     launcher:bool,   // only the projects of the machine, to open one (projects.odin)
+    play_only:bool,  // Mirai Play: Explore, Friends, Account and Settings only, never the editor
     from_launcher:bool, // a launcher opened it: a Cancel of the shaders it starts with goes back to one
     gpu_turn:uintptr, // the handle of the turn of the GPU the tool gave it (gpu_turn.odin)
 }
@@ -416,6 +417,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
         has_project=true
         if title:=project.window_title(&p.manifest);title!="" {window.title=strings.clone(title,context.temp_allocator)}
     }
+    if options.play_only {window.title="Mirai Play"}
     // Open the store before host.app_create so virtual guest assets can borrow
     // a stable ^store.Store that outlives host.app_destroy.
     store_error:store.Error
@@ -532,6 +534,8 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     preferences_open(s,options)
     if s.live==nil {events_open(s)}
     s.projects.launcher=options.launcher
+    s.projects.play_only=options.play_only
+    if options.play_only {s.projects.view=.Explore}
     if options.launcher {projects_show(s)} else if has_project && !options.headless && s.live==nil {projects_remember(s)}
 
     if !options.check_api {
@@ -1497,6 +1501,7 @@ options_read :: proc(args:[]string) -> (o:Options,ok:bool) {
         case "--check-api":  o.check_api,o.headless,o.no_gpu,o.no_api=true,true,true,true
         case "--name":       o.name=value(args,&i) or_return
         case "--launcher":   o.launcher=true
+        case "--play-only":  o.launcher,o.play_only=true,true
         case "--from-launcher": o.from_launcher=true
         case "--join":       o.join=value(args,&i) or_return
         case "--share":
@@ -1525,7 +1530,7 @@ options_passed :: proc(args:[]string) -> []string {
     kept:=make([dynamic]string,context.temp_allocator)
     for i:=0;i<len(args);i+=1 {
         switch args[i] {
-        case "--validation","--no-api","--headless","--no-gpu","--hidden","--preferences","--native-resolution": append(&kept,args[i])
+        case "--validation","--no-api","--headless","--no-gpu","--hidden","--preferences","--native-resolution","--play-only": append(&kept,args[i])
         case "--engine","--width","--height","--density","--api-port","--name","--store","--render-scale":
             if i+1<len(args) {append(&kept,args[i],args[i+1])}
             i+=1

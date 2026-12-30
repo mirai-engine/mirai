@@ -113,3 +113,22 @@ a_cpu_session_runs_during_a_measurement_but_cannot_start_another :: proc(t:^test
     defer workspace.lock_release(&measure)
     testing.expect(t,!taken && why==.Measurement && by==other,by)
 }
+
+@(test)
+play_only_launcher_implies_launcher_and_stays_within_play_views :: proc(t:^testing.T) {
+    o,ok:=options_read({"--play-only","--headless","--no-gpu","--frames","2"})
+    testing.expect(t,ok && o.play_only && o.launcher && o.headless && o.no_gpu && o.frames==2)
+    kept:=options_passed({"--play-only","--headless","--frames","2"})
+    testing.expect(t,slice.equal(kept,[]string{"--play-only","--headless"}))
+    p:=new(Projects);defer free(p)
+    p.launcher,p.play_only,p.view=true,true,.Explore
+    s:=Session{projects=p}
+    for view in ([4]Projects_View{.Recent,.All,.Team,.New_Project}) {
+        projects_view_set(&s,view)
+        testing.expect_value(t,p.view,Projects_View.Explore)
+    }
+    for view in ([4]Projects_View{.Friends,.Settings,.Account,.Explore}) {
+        projects_view_set(&s,view)
+        testing.expect_value(t,p.view,view)
+    }
+}

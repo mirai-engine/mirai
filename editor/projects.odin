@@ -105,6 +105,7 @@ Projects_View :: enum u8 {
 }
 
 ACCOUNT_VIEWS :: bit_set[Projects_View]{.Account,.Friends}
+PLAY_ONLY_VIEWS :: bit_set[Projects_View]{.Explore,.Friends,.Settings,.Account}
 
 // The confirmation Remove local copy asks.
 Projects_Removal :: struct {
@@ -117,6 +118,7 @@ Projects_Removal :: struct {
 Projects :: struct {
     shown:bool,     // the screen covers the editor: always in a launcher
     launcher:bool,  // this editor only chooses a project
+    play_only:bool, // Mirai Play: Explore, Friends, Account and Settings only
     view:Projects_View,
     explore_pending,installed_only:bool,
     back:Projects_View, // the list, Recent or All, that Team and New project go back to
@@ -174,11 +176,13 @@ Projects :: struct {
 projects_show :: proc(s:^Session) {
     p:=s.projects
     if p==nil {return}
+    if p.play_only && p.view not_in PLAY_ONLY_VIEWS {p.view=.Explore}
     if !p.shown && p.view==.Explore {p.explore_pending=true}
     p.shown,p.scroll=true,0
+    kai_team_open(s)
+    if p.play_only {return}
     if p.view==.New_Project {p.view=p.back}
     if error:=project.recent_read(s.engine_root,&p.recent);error.code!=.None {notify(s,settings_file_error_text(project.recent_file(s.engine_root,context.temp_allocator),error))}
-    kai_team_open(s)
     home,_:=os.user_home_dir(context.temp_allocator)
     base.text_set(p.home[:],home)
     if p.location_length==0 {projects_location_default(p)}
@@ -209,6 +213,7 @@ projects_list :: proc(p:^Projects) -> Projects_View {
 projects_view_set :: proc(s:^Session,view:Projects_View) {
     p:=s.projects
     if p==nil || p.view==view {return}
+    if p.play_only && view not_in PLAY_ONLY_VIEWS {return}
     list:=projects_list(p)
     if p.view==.Team || p.view==.Explore || view==.Team || view==.Explore {p.search_length=0}
     if p.view==.Recent || p.view==.All {p.back=p.view}
@@ -1066,8 +1071,10 @@ projects_body :: proc(s:^Session,popup:bool) {
             }
         }
         ui.spacer(ctx,0,14)
-        projects_nav(s,.Recent,"projects_home","Projects",.Grid)
-        projects_nav(s,.Team,"projects_team","Teams",ui.icon_user(u8(User_Icon.Teams)))
+        if !p.play_only {
+            projects_nav(s,.Recent,"projects_home","Projects",.Grid)
+            projects_nav(s,.Team,"projects_team","Teams",ui.icon_user(u8(User_Icon.Teams)))
+        }
         projects_nav(s,.Explore,"projects_explore","Explore",ui.icon_user(u8(User_Icon.Compass)))
         projects_nav(s,.Friends,"projects_friends","Friends",ui.icon_user(u8(User_Icon.Users)))
         ui.spacer(ctx)
@@ -1102,11 +1109,13 @@ projects_settings :: proc(s:^Session) {
     ctx,p:=s.gui.ctx,s.projects
     if ui.scroll_area(ctx,ui.id(ctx,"projects_preferences"),&p.scroll,
        {width=ui.GROW,height=ui.GROW,direction=.Column,gap=12}) {
-        launcher_section_head(ctx,"Projects")
-        if launcher_checkbox_row(ctx,ui.id(ctx,"projects_open_last"),&p.recent.open_last,
-                                 "Open the last project at startup") {projects_recent_save(s)}
+        if !p.play_only {
+            launcher_section_head(ctx,"Projects")
+            if launcher_checkbox_row(ctx,ui.id(ctx,"projects_open_last"),&p.recent.open_last,
+                                     "Open the last project at startup") {projects_recent_save(s)}
+        }
         if s.kai!=nil && s.kai.team!=nil {
-            projects_location_build(s)
+            if !p.play_only {projects_location_build(s)}
             if account_signed_in(s.kai.team) {
                 a:=&s.kai.team.account
                 presence:=a.view.me.presence_opt_in
@@ -1117,7 +1126,9 @@ projects_settings :: proc(s:^Session) {
                 }
             }
         }
-        launcher_divider(ctx)
+        if !p.play_only || s.kai!=nil && s.kai.team!=nil && account_signed_in(s.kai.team) {
+            launcher_divider(ctx)
+        }
         if ui.button(ctx,ui.id(ctx,"projects_advanced"),{label="Advanced",
            icon=p.advanced?.Chevron_Down:.Chevron_Right,icon_size=13,
            height=34,padding=1,variant="ghost"}).clicked {p.advanced=!p.advanced}
@@ -1135,8 +1146,10 @@ projects_settings :: proc(s:^Session) {
                 }
             }
         }
-        if branch:=base.text_get(p.engine_branch[:]);branch!="" {
-            kai_line(ctx,fmt.tprintf("Engine branch  %s",branch))
+        if !p.play_only {
+            if branch:=base.text_get(p.engine_branch[:]);branch!="" {
+                kai_line(ctx,fmt.tprintf("Engine branch  %s",branch))
+            }
         }
     }
 }

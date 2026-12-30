@@ -15,8 +15,7 @@ Select all platforms to replace an older revision. A local build never publishes
 
 If the project uses Kai, build first so generated shader bindings are up to date. Commit or
 discard pending changes before publishing. A local commit is enough. You can still build with
-changes, and projects without Kai can build and publish.
-Mirai verifies game inputs and every selected package before uploading anything.
+changes or without Kai. Mirai verifies game inputs and packages before uploading.
 
 Run commands from your project folder. `mirai doctor .` checks the setup and suggests fixes.
 
@@ -47,6 +46,7 @@ Run commands from your project folder. `mirai doctor .` checks the setup and sug
 | `mirai release publish` | build and publish the three platforms together in Kai |
 | `mirai release remove GAME_ID` | take the game out of the server and free its room |
 | `mirai build server . [--out dir]` | a dedicated server folder, run with `--dedicated` |
+| `mirai package play --out dir` | assembles Mirai Play with Explore, Friends, Account and Settings, without development tools |
 | `mirai package engine --out dir` | assembles the engine itself as an installed engine |
 
 - `--target all` creates `linux_x86_64`, `windows_x86_64` and `darwin_arm64` under `.mirai/ship`
@@ -56,7 +56,7 @@ Run commands from your project folder. `mirai doctor .` checks the setup and sug
   downloads are reused offline across installed engine versions. A source checkout prepares
   libraries locally. Test on each destination OS. The macOS executable has an ad hoc signature.
 - Every command builds in dev (`-o:minimal`) unless `--release` is given, which compiles the
-  project at the `build.optimization` of `project.mirai`. `package engine` is always `--release`.
+  project at the `build.optimization` of `project.mirai`. Both packages use `--release`.
 - `play` compiles the project and reads assets and shaders from the project: nothing is cooked,
   so it starts fast.
 - `build game` generates the shaders, cooks the assets that every scene, the asset paths the

@@ -70,7 +70,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           docker exec mirai ./mirai test --no-gpu \
-            cook/shaders tools/mirai editor plugins/physics/runtime/sim net \
+            cook/shaders tools/mirai tools/mirai/play_launcher editor plugins/physics/runtime/sim net \
             cook/kai cook/import std/geom std/ai std/base std/jobs std/math std/anim std/input \
             std/spatial std/serial std/subprocess std/diff core project rhi cook/image cook/textures
       - name: Remove container
@@ -96,11 +96,11 @@ jobs:
               cook/image/cli_test.odin cook/shaders cancel_kills_the_tools_that_run_and_starts_no_other
               editor/api_capture_test.odin editor/import_api_test.odin editor/live_stage_test.odin
               editor/projects_test.odin editor/reload_test.odin
-              tools/mirai/release_test.odin tools/mirai/session_test.odin
+              tools/mirai/play_launcher tools/mirai/release_test.odin tools/mirai/session_test.odin
           - name: macOS ARM64
             runner: macos-15
             tests: >-
-              tools/mirai/macos_launcher
+              tools/mirai/macos_launcher tools/mirai/play_launcher
               std/math/pinned_test.odin std/subprocess project/project_test.odin
               platform/watch_test.odin cook/shaders/generate_test.odin
     runs-on: ${{ matrix.runner }}
