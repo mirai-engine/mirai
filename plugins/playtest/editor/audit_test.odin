@@ -283,6 +283,23 @@ static_clip_playing_is_distinct_from_rig_frozen :: proc(t:^testing.T) {
         testing.expectf(t,audit_clip_static(view,0)==c.static,"%s: got %v want %v",c.what,!c.static,c.static)
     }
 
+    // A clip that moves can hold one pose over the ticks watched: before it starts, or before its end.
+    raise:=[]anim.Keyframe{{time=0,value={0,0,0,0}},{time=0.2,value={0,0,0,0}},{time=0.4,value={0,1,0,0}},{time=0.6,value={0,0,0,0}},{time=1.5,value={0,0,0,0}}}
+    Window_Case :: struct {what:string,from,to:f32,static:bool}
+    for c in ([]Window_Case{
+        {"the hold before its end",0.9,1.0,true},
+        {"past its last key",1.6,1.7,true},
+        {"before it moves",0,0.1,true},
+        {"while it moves",0.25,0.3,false},
+        {"over the whole move, back where it was",0.1,0.7,false},
+        {"a clock that does not advance",0.9,0.9,false},
+    }) {
+        tracks:=[1]asset.Animation_Track{{property=.Position,key_count=u32(len(raise))}}
+        clips:=[1]asset.Animation_Clip{{track_count=1}}
+        view:=asset.Animation_View{clips=clips[:],tracks=tracks[:],keys=raise}
+        testing.expectf(t,audit_clip_static(view,0,c.from,c.to,3)==c.static,"%s: want static %v",c.what,c.static)
+    }
+
     Status_Case :: struct {played:int,moved:f32,static_clip:bool,want:Audit_Rig_Status,what:string}
     for c in ([]Status_Case{
         {10,0.05,false,.Moving,"moving animated rig"},
@@ -319,7 +336,7 @@ static_clip_playing_is_distinct_from_rig_frozen :: proc(t:^testing.T) {
         doc:asset.Document
         err:=asset.animation_document(&doc,&assets.types,{
             id=MOVING_ANIM_ID,
-            clips={{name="walk",tracks={{target="Root",property=.Position,keys={{time=0,value={0,0,0,0}},{time=1,value={0,1,0,0}}}}}}},
+            clips={{name="walk",tracks={{target="Root",property=.Position,keys={{time=0,value={0,0,0,0}},{time=1,value={0,1,0,0}},{time=2,value={0,1,0,0}}}}}}},
         },context.temp_allocator)
         testing.expect_value(t,err,asset.Error.None)
         defer asset.document_destroy(&doc)
@@ -381,6 +398,12 @@ static_clip_playing_is_distinct_from_rig_frozen :: proc(t:^testing.T) {
         testing.expect_value(t,audit.flags[1].code,"animation.rig_frozen")
         testing.expect_value(t,audit.flags[1].entity,"StuckHero")
     }
+
+    // The same clip in the ticks of its hold is no stuck rig.
+    rigs[1].from,rigs[1].to=1.5,1.6
+    clear(&audit.flags)
+    audit_rigs(&audit,rigs[1:])
+    if testing.expect_value(t,len(audit.flags),1) {testing.expect_value(t,audit.flags[0].code,"animation.static_clip_playing")}
 
     Test_Provider :: struct {provider:editor.Rig_Provider}
     active:=[1]core.Storage_Info{{

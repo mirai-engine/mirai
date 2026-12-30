@@ -16,6 +16,7 @@ import input "mirai:engine/input"
 import erender "mirai:engine/render"
 import scene "mirai:engine/scene"
 import "mirai:host"
+import "mirai:std/anim"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:std/serial"
@@ -974,6 +975,7 @@ Audit_Rig :: struct {
     names:[]string,
     source:u64,
     time:f32,
+    from,to:f32,       // s, of the clock of its clip in the ticks it played
     continuous:bool,   // true on the last tick when clip playback advanced without a cut or wrap
     playing:bool,      // in the last tick watched
     extent:f32,        // m, the farthest a bone was from its reference frame
@@ -1013,36 +1015,35 @@ audit_text_field :: proc(type:^runtime.Type_Info,name:string) -> (offset:uintptr
     return
 }
 
-// Whether every track of clip clip_index has at most one keyframe or stays
-// constant across all its keyframes (zero motion over its duration).
+// Whether a clip holds one pose from a time to another, or over its whole
+// length when to is not past from: no value of its keys there is still further
+// from the first than AUDIT_STILL for each of the ticks that took.
 @(private)
-audit_clip_static :: proc(view:asset.Animation_View,clip_index:int) -> bool {
+audit_clip_static :: proc(view:asset.Animation_View,clip_index:int,from:f32=0,to:f32=0,ticks:=1) -> bool {
     if clip_index<0 || clip_index>=len(view.clips) {return false}
     clip:=view.clips[clip_index]
     if u64(clip.first_track)+u64(clip.track_count)>u64(len(view.tracks)) {return false}
-    tracks:=view.tracks[clip.first_track:][:clip.track_count]
-    for &track in tracks {
+    still:=AUDIT_STILL*f32(max(ticks,1))
+    for &track in view.tracks[clip.first_track:][:clip.track_count] {
         if track.encoding==.Sampled {return false}
         if track.key_count<=1 {continue}
         if u64(track.first_key)+u64(track.key_count)>u64(len(view.keys)) {return false}
         keys:=view.keys[track.first_key:][:track.key_count]
-        first:=keys[0].value
-        for &k in keys[1:] {
-            if track.property==.Rotation {
-                dot:=first.x*k.value.x+first.y*k.value.y+first.z*k.value.z+first.w*k.value.w
-                if abs(dot)<1-1e-5 {return false}
-            } else {
-                d:=k.value-first
-                if max(abs(d.x),abs(d.y),abs(d.z),abs(d.w))>AUDIT_STILL {return false}
-            }
+        low,high:=from,to
+        if !(high>low) {low,high=keys[0].time,keys[len(keys)-1].time}
+        first:=anim.track_evaluate(keys,track.property,low)
+        moves :: proc(property:anim.Property,first,value:mm.Vec4,still:f32) -> bool {
+            if property==.Rotation {return abs(linalg.dot(first,value))<1-still}
+            d:=value-first
+            return max(abs(d.x),abs(d.y),abs(d.z),abs(d.w))>still
         }
-        if track.property!=.Rotation {
-            for &k in keys {
-                if (k.interpolation==.Cubic || k.interpolation==.Cubic_Spline) && k.tangents {
-                    if max(abs(k.in_slope.x),abs(k.in_slope.y),abs(k.in_slope.z),abs(k.in_slope.w))>AUDIT_STILL ||
-                        max(abs(k.out_slope.x),abs(k.out_slope.y),abs(k.out_slope.z),abs(k.out_slope.w))>AUDIT_STILL {return false}
-                }
-            }
+        // Between its keys a curve can leave the value both have.
+        CURVE_STEPS :: 8
+        for step in 1..=CURVE_STEPS {
+            if moves(track.property,first,anim.track_evaluate(keys,track.property,low+(high-low)*f32(step)/CURVE_STEPS),still) {return false}
+        }
+        for &k in keys {
+            if k.time>low && k.time<high && moves(track.property,first,k.value,still) {return false}
         }
     }
     return true
@@ -1051,8 +1052,8 @@ audit_clip_static :: proc(view:asset.Animation_View,clip_index:int) -> bool {
 @(private)
 Audit_Rig_Status :: enum u8 {Moving,Static_Clip,Frozen}
 
-// Classifies a rig watched across ticks: moving, playing a static/1-key clip,
-// or genuinely frozen on a clip that has keyframe motion.
+// Classifies a rig watched across ticks: moving, playing a clip that holds one
+// pose in them, or genuinely frozen on a clip that moves.
 @(private)
 audit_rig_status :: proc "contextless" (played:int,moved:f32,static_clip:bool) -> Audit_Rig_Status {
     if !audit_rig_frozen(played,moved) {return .Moving}
@@ -1095,10 +1096,12 @@ audit_rig_source :: proc(a:^Audit,e:core.Entity) -> (library:base.Asset_Id,clip:
     return asset.character_default_library(&file),clip
 }
 
+// Whether the clip a rig plays holds one pose over the ticks watched: all of it
+// (an idle of one pose) or the part they played (a hold before its end).
 @(private)
-audit_rig_clip_static :: proc(a:^Audit,e:core.Entity) -> (static:bool,clip_name:string) {
+audit_rig_clip_static :: proc(a:^Audit,rig:^Audit_Rig) -> (static:bool,clip_name:string) {
     if a==nil || a.s==nil || a.s.app==nil || a.s.app.assets==nil {return}
-    id,clip_filter:=audit_rig_source(a,e)
+    id,clip_filter:=audit_rig_source(a,rig.entity)
     if id=={} {return}
     registry:=&a.s.app.assets.registry
     record,found:=asset.registry_find(registry,id)
@@ -1118,7 +1121,7 @@ audit_rig_clip_static :: proc(a:^Audit,e:core.Entity) -> (static:bool,clip_name:
     }
     if idx<0 {return}
     name:=strings.clone(base.text_get(view.clips[idx].name[:]),context.temp_allocator)
-    return audit_clip_static(view,idx),name
+    return audit_clip_static(view,idx,rig.from,rig.to,rig.played),name
 }
 
 // Whether a rig that played that many ticks with none of its bones moving
@@ -1169,7 +1172,15 @@ audit_rigs_watch :: proc(s:^editor.Session,r:^editor.Run,tick:int,rigs:^[dynamic
             rig.names=make([]string,len(pose.names),allocator)
             for name,i in pose.names {rig.names[i]=strings.clone(name,allocator)}
         } else {
-            if rig.playing && pose.playing {rig.played+=1;rig.moved=max(rig.moved,local)}
+            if rig.playing && pose.playing {
+                // The clock is of one clip: what it plays next is watched from its own start.
+                if rig.source!=pose.source {rig.played,rig.from,rig.to=0,pose.time,pose.time} else {
+                    if rig.played==0 {rig.from,rig.to=rig.time,rig.time}
+                    rig.played+=1
+                    rig.from,rig.to=min(rig.from,pose.time),max(rig.to,pose.time)
+                }
+                rig.moved=max(rig.moved,local)
+            }
             if rig.reference==pose.reference {
                 cont:=step_continuous[pi]
                 if cont && pose.reference!=pose.entity {
@@ -1210,13 +1221,13 @@ audit_rigs :: proc(a:^Audit,rigs:[]Audit_Rig) {
                 fix="Compare animation.history and animation.inspect with the source motion. Check for a loop with root motion, an unblended cut or a sudden change of socket."})
         }
         if audit_rig_frozen(rig.played,rig.moved) {
-            static_clip,clip_name:=audit_rig_clip_static(a,rig.entity)
+            static_clip,clip_name:=audit_rig_clip_static(a,&rig)
             switch audit_rig_status(rig.played,rig.moved,static_clip) {
             case .Moving:
             case .Static_Clip:
                 named:=fmt.tprintf(" '%s'",clip_name) if clip_name!="" else ""
                 audit_add(a,{severity=.Warn,area=.Animation,code="animation.static_clip_playing",entity=audit_entity(a,rig.entity),
-                    message=fmt.aprintf("It has playing=true on clip%s, which is a static/1-key pose with zero motion across its duration (%d ticks watched)",named,rig.played,allocator=a.allocator),
+                    message=fmt.aprintf("It has playing=true on clip%s, which holds one pose over what was watched of it (%d ticks)",named,rig.played,allocator=a.allocator),
                     fix="Set Animation.playing to false if a static pose is intended, or assign a clip with keyframe motion if it should animate"})
             case .Frozen:
                 audit_add(a,{severity=.Warn,area=.Animation,code="animation.rig_frozen",entity=audit_entity(a,rig.entity),

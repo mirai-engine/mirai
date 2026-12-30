@@ -514,7 +514,7 @@ qa_tick :: proc(s:^editor.Session,r:^editor.Run) {
             rig.jump,rig.jump_authored,rig.jump_bone=0,0,-1
             if audit_rig_frozen(rig.played,rig.moved) {
                 a:=Audit{s=s,w=w}
-                static_clip,_:=audit_rig_clip_static(&a,rig.entity)
+                static_clip,_:=audit_rig_clip_static(&a,&rig)
                 if !static_clip {
                     qa_violation_add(q,{kind=.Rig_Frozen,severity=.Warning,tick=tick,position=at,value=f32(rig.played),limit=f32(AUDIT_FROZEN_TICKS),entity=rig.entity},true)
                 }
