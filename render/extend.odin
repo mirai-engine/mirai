@@ -1324,9 +1324,9 @@ pass_extension_data :: proc(s: ^Stage_Pass, name: string) -> []u8 {
 
 // Begins the pass in which an extension draws the mask of its nested views:
 // over the views target (the index pass_nested_add gave), with the depth
-// buffer of the view, or of the nested view it is recorded for, which the mask also writes: what is in front of it
-// stays, and what is behind it is not of this view any longer. Ends with
-// pass_end. False, with no pass begun, while the view has no nested view.
+// buffer of the camera the node records for, the view or a nested one, which
+// the mask also writes: what is in front of it stays, and what is behind it is
+// not of that camera any longer. Ends with pass_end. False, with no pass begun, while the view has no nested view.
 pass_mask_begin :: proc(s: ^Stage_Pass, name := "nested view mask") -> bool {
 	p := s.pass
 	t := p.t

@@ -408,6 +408,9 @@ nested_pass :: proc(p: ^Pass, at: int) -> ^Pass {
 	camera := new_clone(p^, context.temp_allocator)
 	camera.nested_camera, camera.frame, camera.constants = u32(at + 1), p.nested_frames[at], p.nested_constants[at]
 	camera.unjittered, camera.translucent = camera.frame.view_proj_unjittered, nil
+	to, c := p.nested[at].to_world, &camera.camera
+	c.position, c.forward, c.up = point_carried(to, c.position), vector_carried(to, c.forward), vector_carried(to, c.up)
+	c.clip_plane = camera.frame.clip_plane
 	return camera
 }
 
