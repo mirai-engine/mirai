@@ -185,6 +185,7 @@ UI_Event_Kind :: enum u8 {
     Drop_Refused, // what was dragged was let go over the node with a tag it does not accept: from, from_item and from_entity say what
     Back,      // Escape or East on the screen on top, when it reports it; name is 0
     Menu,      // the player pressed the Menu action and no interface used it; entity and name are 0
+    Taken,     // in the frame phase, one a tick that ran again got again: the frame had it the first time
 }
 #assert(int(UI_Event_Kind.Clicked)==int(ui.Tree_Event_Kind.Clicked) && int(UI_Event_Kind.Changed)==int(ui.Tree_Event_Kind.Changed))
 #assert(int(UI_Event_Kind.Submitted)==int(ui.Tree_Event_Kind.Submitted) && int(UI_Event_Kind.Hovered)==int(ui.Tree_Event_Kind.Hovered))
@@ -193,7 +194,7 @@ UI_Event_Kind :: enum u8 {
 #assert(int(UI_Event_Kind.Dropped)==int(ui.Tree_Event_Kind.Dropped) && int(UI_Event_Kind.Finished)==int(ui.Tree_Event_Kind.Finished))
 #assert(int(UI_Event_Kind.Right_Clicked)==int(ui.Tree_Event_Kind.Right_Clicked) && int(UI_Event_Kind.Link)==int(ui.Tree_Event_Kind.Link))
 #assert(int(UI_Event_Kind.Drop_Refused)==int(ui.Tree_Event_Kind.Drop_Refused))
-#assert(len(UI_Event_Kind)==len(ui.Tree_Event_Kind)+2)
+#assert(len(UI_Event_Kind)==len(ui.Tree_Event_Kind)+3)
 
 // What a widget of a UI_Screen or a World_Widget did.
 UI_Event :: struct {
@@ -201,6 +202,7 @@ UI_Event :: struct {
     entity:core.Entity, // the one with the UI_Screen or the World_Widget
     name:u64,           // base.name_hash of the name of the node
     kind:UI_Event_Kind,
+    again:bool,         // a tick that ran again got it
     on:bool,
     item:i32,           // the element of the list the node is in; -1: in none
     value:f64,
@@ -470,7 +472,10 @@ gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time,
     if time.resimulating {
         for i in max(gui.delivered_count-DELIVERED_CAPACITY,0)..<gui.delivered_count {
             d:=&gui.delivered[i%DELIVERED_CAPACITY]
-            if d.tick==time.tick {event_deliver(events,signals,d.event)}
+            if d.tick!=time.tick {continue}
+            event:=d.event
+            event.again=true
+            event_deliver(events,signals,event)
         }
         return
     }
@@ -496,6 +501,8 @@ event_deliver :: proc(events:^UI_Events,signals:^scene.Signal_Requests,event:UI_
 // next tick, but consume clicks during pause without scheduling work on resume.
 @(step="frame",stage="input")
 gui_events_frame :: proc(events:^UI_Events,gui:^Gui,clock:core.Ref(core.Clock)) {
+    // The readers of the frame go back with a correction, but what they did with these stays done.
+    for &event in events.items {if event.again {event={kind=.Taken,item=-1,from_item=-1}}}
     if !events_follow(events,core.ref(gui)) {return}
     kept:=0
     for event in gui.pending {
