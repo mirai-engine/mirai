@@ -676,7 +676,11 @@ publish_and_stamp :: proc(staged,published,retired:string,sources:[]string,stamp
         if !publish_with_pdb(staged,published,binary_pdb(staged),binary_pdb(published),retired) {
             return false,false
         }
-    } else if !publish(staged,published,retired) {return false,false}
+    } else if !publish(staged,published,retired) {
+        // A rename does not leave its filesystem: an output on another disk (--out) takes a copy.
+        if !copy_binary(published,staged) {return false,false}
+        _=os.remove(staged)
+    }
     hash,latest:=fingerprint(stamp.root,stamp.compiler,stamp.flags,sources,masked=stamp.masked,masked_hash=stamp.masked_hash,tests=stamp.tests,project_folder=stamp.project,against=stamp.against)
     if stamp.sources_staged!="" {_=os.remove(stamp.sources_file)}
     stamped=len(sources)>0 && time.diff(latest,stamp.started)>=0 && (stamp.sources_staged=="" || os.rename(stamp.sources_staged,stamp.sources_file)==nil)

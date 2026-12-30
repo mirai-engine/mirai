@@ -321,3 +321,29 @@ the_threads_of_a_test_executable_get_the_stack_of_the_system_with_the_most :: pr
     }
     testing.expect_value(t,test_link_flag({"-extra-linker-flags:/DEBUG"}),"")
 }
+
+// An output on another filesystem than the build, as --out on another disk, is copied there: a rename does not
+// cross them. Linux always has one more, in memory.
+@(test)
+an_executable_is_published_on_another_filesystem :: proc(t:^testing.T) {
+    when ODIN_OS==.Linux {
+        context.allocator=context.temp_allocator
+        root:=base.test_folder(t,"publish-across")
+        if root=="" {return}
+        staged:=fmt.tprintf("%s/Game.staged",root)
+        out:=fmt.tprintf("/dev/shm/mirai-publish-%d",os.get_pid())
+        if !testing.expect(t,os.make_directory_all(out)==nil) {return}
+        defer os.remove_all(out)
+        published:=fmt.tprintf("%s/Game",out)
+        for text in ([]string{"first","second"}) {
+            if !testing.expect(t,os.write_entire_file(staged,text,os.Permissions_All)==nil) {return}
+            done,_:=publish_and_stamp(staged,published,"",nil,{file=fmt.tprintf("%s/stamp",root),root=root})
+            data,_:=os.read_entire_file(published,context.temp_allocator)
+            info,error:=os.stat(published,context.temp_allocator)
+            testing.expectf(t,done && string(data)==text && !os.exists(staged),"%s: %s",text,data)
+            testing.expect(t,error==nil && .Execute_User in info.mode,"it still runs")
+        }
+        entries,_:=os.read_all_directory_by_path(out,context.temp_allocator)
+        testing.expect_value(t,len(entries),1)
+    }
+}
