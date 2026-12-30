@@ -11,6 +11,7 @@ Entries are for Odin `dev-2026-12a`.
 
 | Marker in code | Upstream | Remove when |
 | --- | --- | --- |
+| `plugin_modules` (`scripts/package_build.py`): keep Odin's default module mode for plugin optimization levels. Parallel modules at speed fail on a nested comparison helper in the previews editor. | none | [Parallel module reproducer](#parallel-module-reproducer) builds without the missing procedure assertion. |
 | `test_dso_tls` (`cook/build/build.odin`): project tests under AddressSanitizer default to the main thread. Each shared library has its own thread-local cleaners. An Odin worker runs only those in its executable, leaving `core:os` arenas of the libraries it called. | none | A worker in a sanitized test calls `os.is_dir(".")` in a separate Odin library built with `-Wl,-Bsymbolic` and exits without leaking. Run `mirai test demo/tools/content physics_gallery_test.odin --no-gpu -sanitize:address -define:ODIN_TEST_INLINE=false`. |
 | `test_filter_leak` (`cook/build/tests.odin`): filtered AddressSanitizer runs pass names through `ODIN_TEST_NAMES`. The Odin test runner keeps the builder of its `-tests:` argument after parsing it. | none | `odin build . -build-mode:test -sanitize:address` on a package with a passing test `one`, then running the executable with `-tests:one`, exits 0 with LeakSanitizer enabled. Repeat `mirai test ui layout_text_test.odin --no-gpu -sanitize:address` with the runtime filter. |
 | `base.file_path` (`std/base/file_path_windows.odin`): gives file APIs Win32 extended paths; with `LongPathsEnabled` on, Odin takes an absolute path past `MAX_PATH` as it is, but not one with a `..` in it, a relative one or a UNC one (`.Not_Exist`) | none | in `mirai test std/base file_path_windows_test.odin`, pass the original paths to the file APIs, and a relative and a UNC one beside them; it passes with `LongPathsEnabled` on or off |
@@ -34,6 +35,27 @@ Entries are for Odin `dev-2026-12a`.
 | `fused_matrix_product` (`std/math/deterministic.odin`): what an import computes multiplies a matrix with an odd side through `mat3_mul_det` and `mat3_mul_vec_det` instead of `*`; the compiler emits `llvm.fma` for each product and sum of such a `*` on arm64 and a product and a sum on x86-64, so the same source rounds differently (`mirai test cook/import/sources the_import_program_computes_the_same_bits_on_every_target` lists the sites) | none (repro in `bin/odin-fused-matrix/`, not published) | `m*v` of a `matrix[3,3]f32` gives the same bits on arm64 and x86-64 (the repro prints 0 on both); go back to `*` and run that test |
 | `padded_undefined` (`plugins/physics/runtime/sim`, `std/spatial`): the scratch structs on the hot paths have their padding spelled as `_` fields and a `#assert` of their size; the compiler clears the whole of a variable declared `---` when its struct has padding, 7 KB twice for each contact of two hulls | none | with `Padded :: struct {a:[255]f32,p:rawptr}`, a procedure that declares `q:Padded=---` and fills part of `q.a` has no call to `memset` at `-o:speed`, as with `a:[256]f32` |
 | `code_step` (`platform/unwind_windows.odin`, with `std/x86/unwind.odin` and `crash_vectored` of `platform/crash_windows.odin`): finds the caller of a procedure without unwind data from its code, and reports a crash before Windows walks the stack; on Windows Odin asks LLVM for no `uwtable`, so with `-o:speed` a procedure that LLVM finds `nounwind` has no `.pdata` though it moves the stack, which the Win64 ABI asks for | none | a DLL built with `-o:speed` has a `.pdata` entry for every procedure with a `sub rsp`; then `stack_step` needs only the unwind data, and the unhandled exception filter gets every fault |
+
+### Parallel module reproducer
+
+With Odin `dev-2026-12a`, run
+`odin build . -build-mode:dll -o:speed -use-separate-modules -thread-count:3` on this package.
+The compiler asserts in `llvm_backend_general.cpp` at line 4577 with missing procedure `order`.
+Leaving out `-use-separate-modules` builds the library.
+
+```odin
+package repro
+import "core:slice"
+@(export) sort :: proc(fields:[]string) {
+    slice.sort_by(fields,proc(a,b:string)->bool {
+        order :: proc(name:string)->int {
+            for key,i in ([]string{"target","clip","space"}) {if name==key {return i}}
+            return 100
+        }
+        return order(a)<order(b)
+    })
+}
+```
 
 ## Slang and SPIRV
 

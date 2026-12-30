@@ -8,6 +8,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -45,16 +46,34 @@ def libraries(plan):
     return libs
 
 
+def compiler_root():
+    # cgltf checks its target archive at compile time. Keep it out of the
+    # game kit shared by checkouts and out of the developer's Odin installation.
+    root = Path(P["work"]) / "odin"
+    if not root.exists():
+        deps.overlay_tree(KIT / "odin", root, {"vendor": {"cgltf": {"lib": None}}})
+    lib = root / "vendor/cgltf/lib"
+    if MAC:
+        lib /= "darwin"
+    lib.mkdir(parents=True, exist_ok=True)
+    name = "cgltf.lib" if WIN else "cgltf.a"
+    if not (lib / name).exists():
+        deps.link_or_copy(root.parent / "c" / name, lib / name)
+    return root
+
+
 def compile_unit(unit, tmp):
     obj = tmp / ("unit.obj" if WIN else "unit.o")
+    threads = 3 if Path(unit["output"]).parent.name == "plugins" else 6
     cmd = [P["compiler"], "build", unit["source"], *unit["flags"],
            "-target:" + {"linux_x86_64": "linux_amd64", "windows_x86_64": "windows_amd64",
                          "darwin_arm64": "darwin_arm64"}[P["target"]],
-           "-use-separate-modules", "-thread-count:6", "-custom-attribute:" + P["attributes"],
+           f"-thread-count:{threads}", "-custom-attribute:" + P["attributes"],
            "-path-prefix-map:" + str(deps.ROOT) + "=."]
-    if Path(unit["output"]).parent.name == "plugins":
-        cmd.remove("-thread-count:6")
-        cmd.append("-thread-count:3")
+    # plugin_modules: keep Odin's optimization-specific module mode for plugins.
+    # Parallel modules can lose nested procedures in optimized plugin exports.
+    if Path(unit["output"]).parent.name != "plugins":
+        cmd.append("-use-separate-modules")
     if not any(f.startswith("-o:") for f in cmd):
         cmd.append("-o:speed")
     if MAC:
@@ -69,17 +88,43 @@ def compile_unit(unit, tmp):
     else:
         cmd += ["-build-mode:obj", "-out:" + str(obj)]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
-                   env=dict(os.environ, ODIN_ROOT=str(KIT / "odin")))
+                   env=dict(os.environ, ODIN_ROOT=str(ODIN_ROOT)))
     objects = sorted(tmp.glob("*" + obj.suffix))
     if not objects:
         sys.exit(f"Odin did not emit {obj}")
     return objects
 
 
+def verify(path):
+    with path.open("rb") as file:
+        header = file.read(64)
+        if WIN:
+            file.seek(int.from_bytes(header[60:64], "little"))
+            pe = file.read(26)
+            if header[:2] == b"MZ" and pe[:6] == b"PE\0\0d\x86" and pe[24:26] == b"\x0b\x02":
+                return
+        elif MAC:
+            if header[:8] == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01":
+                file.seek(32)
+                for _ in range(int.from_bytes(header[16:20], "little")):
+                    command, size = struct.unpack("<II", file.read(8))
+                    if command == 0x1D:  # LC_CODE_SIGNATURE
+                        offset, length = struct.unpack("<II", file.read(8))
+                        file.seek(offset)
+                        if length >= 12 and file.read(4) == b"\xfa\xde\x0c\xc0":
+                            return
+                        break
+                    file.seek(size - 8, 1)
+        elif header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b">\0":
+            return
+    sys.exit(f"Unexpected binary or missing Mach-O signature for {P['target']}: {path}")
+
+
 def build(unit, libs, imports):
     out = Path(unit["output"])
     out.parent.mkdir(exist_ok=True, parents=True)
     if out.is_file():
+        verify(out)
         return
     print("Building", out.name, flush=True)
     with tempfile.TemporaryDirectory(dir=P["work"]) as folder:
@@ -104,11 +149,13 @@ def build(unit, libs, imports):
                                 "extern void _odin_exit_point(void);\n"
                                 "__attribute__((destructor)) static void stop(void)"
                                 "{_odin_exit_point();}\n")
-                args.append(init)
+                entry = tmp / "init.o"
+                deps.cc(deps.TARGETS[P["target"]][0], init, entry, ["-fPIC"])
+                args.append(entry)
         if not WIN and not MAC:
             args += ["-Wl,--disable-new-dtags"]
         if WIN:
-            args += ["-lcrypt32", "-lwinhttp", "-lcomdlg32", "-lshlwapi", "-lversion"]
+            args += ["-licu", "-lcrypt32", "-lwinhttp", "-lcomdlg32", "-lshlwapi", "-lversion"]
         if unit["source"].startswith("tools/"):
             args = [a for a in args if "SDL3" not in a]
         if MAC:
@@ -118,6 +165,7 @@ def build(unit, libs, imports):
         rsp.write_text("\n".join('"' + str(a).replace("\\", "/") + '"' for a in args[2:]))
         args = [*args[:2], "@" + str(rsp)]
         subprocess.run([*args, "-o", tmp / out.name], check=True)
+        verify(tmp / out.name)
         (tmp / out.name).replace(out)
 
 
@@ -126,6 +174,7 @@ if __name__ == "__main__":
     KIT = Path(P["kit"])
     WIN, MAC = P["target"] == "windows_x86_64", P["target"] == "darwin_arm64"
     libs = libraries(P)
+    ODIN_ROOT = compiler_root()
     imports = []
     plugins = {}
 
