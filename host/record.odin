@@ -186,6 +186,7 @@ World_Recording :: struct {
     texture:render.Texture_Handle,
     size:[2]i32,
     wide:render.View_Wide,
+    ui:bool,         // draw the game HUD and screens over each recorded frame (Display only)
     frames:int,      // drawn
     mixed:u64,       // frames of audio rendered
     device_paused:bool, // the device was paused before the recording took the mixer
@@ -196,8 +197,8 @@ World_Recording :: struct {
 // is rendered only by app_recording_mix until the end: the audio device stops
 // asking for it. A load transaction between frames; false without a
 // renderer, for a size the renderer does not take, or without memory.
-app_recording_begin :: proc(app:^App,rec:^World_Recording,size:[2]i32,wide:render.View_Wide,audio_:bool) -> bool {
-    rec^={size=size,wide=wide}
+app_recording_begin :: proc(app:^App,rec:^World_Recording,size:[2]i32,wide:render.View_Wide,audio_:bool,ui_:=false) -> bool {
+    rec^={size=size,wide=wide,ui=ui_ && wide==.Display}
     if app.renderer==nil || size.x<=0 || size.y<=0 || wide==.None {return false}
     texture,made:=render.view_texture_add(app.renderer,u32(size.x),u32(size.y),"recording")
     if !made {return false}
@@ -226,12 +227,23 @@ app_recording_frame :: proc(app:^App,rec:^World_Recording,world:rawptr,out:[]f32
     ui_only:=app.ui_only
     app.ui_only=false
     defer app.ui_only=ui_only
+    scene,shift:=app.scene,app.scene_shift
+    ui_size:=app.ui_input.size
+    if rec.ui {
+        app.scene,app.scene_shift={},{}
+        scale:=r.ui_scale if r.ui_scale>0 else max(app.density,1)
+        app.ui_input.size={f32(rec.size.x),f32(rec.size.y)}/scale
+        run_phase(app,.Game,.Ui,{.Ui},world,nil)
+    }
+    defer if rec.ui {app.scene,app.scene_shift,app.ui_input.size=scene,shift,ui_size}
     run_phase(app,.Game,.Render,{.Render},world,nil)
     cut:=rec.frames==0
     extras:=&app.extras
-    seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=cut,rect={0,0,rec.size.x,rec.size.y},texture=rec.texture,inspection=app.inspection,wide=rec.wide}}
+    seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=cut,rect={0,0,rec.size.x,rec.size.y},texture=rec.texture,inspection=app.inspection,wide=rec.ui?.None:rec.wide}}
     drawn:=render.renderer_frame(r,{
         camera=app.camera,camera_cut=cut,inspection=app.inspection,time=app.time,views=seen[:],
+        ui=extras.layers[:extras.layer_count] if rec.ui else nil,
+        panels=extras.panels[:extras.panel_count] if rec.ui else nil,
         ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
         texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,
         urgent_geometry=assets_load_urgent(app.assets),
@@ -244,6 +256,12 @@ app_recording_frame :: proc(app:^App,rec:^World_Recording,world:rawptr,out:[]f32
     app.view_count=0
     if !drawn {return false}
     rec.frames+=1
+    if rec.ui {
+        pixels,w,h,ok:=render.view_texture_capture(r,rec.texture,context.temp_allocator)
+        if !ok || w*h*4!=len(out) {return false}
+        for b,i in pixels {out[i]=f32(b)*(1.0/255.0)}
+        return true
+    }
     return render.view_texture_wide(r,rec.texture,out)
 }
 

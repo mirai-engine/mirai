@@ -2,6 +2,7 @@ package playtest_editor
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "core:math/linalg"
 import "mirai:core"
@@ -11,6 +12,7 @@ import input "mirai:engine/input"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 
 // Monitors of the game a run plays, armed by play.qa.start and read by
@@ -26,8 +28,13 @@ QA_LOG_TEXT :: 256*1024
 @(private) QA_STUCK_DISTANCE :: f32(0.1)  // meters that count as having moved
 @(private) QA_MEMORY_EVERY :: 30          // ticks between two readings of the memory
 @(private) QA_FALL_MARGIN :: f32(5)       // meters under the lowest of the scene where falling starts
+@(private) QA_LOOK_DELTA_MIN :: f32(1)    // mouse_delta points in a tick that ask the camera to turn
+@(private) QA_LOOK_TICKS :: 3             // consecutive look ticks before judging a frozen camera
+@(private) QA_LOOK_SUM_MIN :: f32(6)      // cumulative mouse_delta points across those ticks
+@(private) QA_LOOK_ANGLE_MIN :: f32(0.002) // radians (~0.11 deg) minimum camera rotation expected
+@(private) QA_CAM_DIST_FLOOR :: f32(10)   // meters minimum ceiling for auto camera detachment check
 
-Api_Qa_Kind :: enum u8 {Frame_Time,Memory,Stuck,Fell,Non_Finite,Problem}
+Api_Qa_Kind :: enum u8 {Frame_Time,Memory,Stuck,Fell,Non_Finite,Problem,Camera_Frozen,Camera_Detached,Bone_Snap,Rig_Frozen}
 Api_Qa_Severity :: enum u8 {Warning,Error}
 
 Api_Play_Qa_Start_Params :: struct {
@@ -38,6 +45,11 @@ Api_Play_Qa_Start_Params :: struct {
     falls:bool `mirai:"optional,label=Falling below fall_below is a violation"`,
     non_finite:bool `mirai:"optional,label=A NaN or infinite Transform is a violation"`,
     problems:bool `mirai:"optional,label=A core.report problem is a violation"`,
+    camera_look:bool `mirai:"optional,label=Mouse look input that fails to rotate the active camera is a violation"`,
+    camera_distance:bool `mirai:"optional,label=Active camera detaching beyond camera_max_distance or collapsing below camera_min_distance is a violation"`,
+    camera_max_distance:f32 `mirai:"optional,min=0,unit=m,label=Furthest meters the active camera may get from the focused body; 0: auto (2.5x initial + 2 m, at least 10 m) when camera_distance is on"`,
+    camera_min_distance:f32 `mirai:"optional,min=0,unit=m,label=Closest meters the active camera may collapse toward the focused body; 0: off"`,
+    animation:bool `mirai:"optional,label=Bone snaps and frozen playing rigs during stepped ticks are violations"`,
     player:int `mirai:"optional,min=0,max=3,label=The run of that player of a game a turn plays on the network"`,
 }
 
@@ -79,7 +91,8 @@ Api_Play_Qa_Violation :: struct {
 // What play.qa.start asked.
 Qa_Limits :: struct {
     frame_ms,memory_mb,stuck_seconds,fall_below:f32,
-    falls,non_finite,problems:bool,
+    camera_max_distance,camera_min_distance:f32,
+    falls,non_finite,problems,camera_look,camera_distance,animation:bool,
 }
 
 @(private)
@@ -132,13 +145,24 @@ Run_Qa :: struct {
     memory_base:u64,
     memory_next:int,  // ran of the next reading
     stuck,fell:bool,  // the episode that is going on
+    pending_mouse_delta:[2]f32,
+    pending_mouse_tick:bool,
+    prev_cam_forward:[3]f32,
+    prev_cam_valid:bool,
+    look_ticks:int,
+    look_delta_sum:f32,
+    look_angle_sum:f32,
+    cam_dist_base:f32,
+    cam_dist_seen:bool,
+    rigs:[dynamic]Audit_Rig,
+    rig_ticks:int,
 }
 
 @(private)
 qa_api_register :: proc(s:^editor.Session) {
-    defaults:=Api_Play_Qa_Start_Params{stuck_seconds=3,falls=true,non_finite=true,problems=true}
+    defaults:=Api_Play_Qa_Start_Params{stuck_seconds=3,falls=true,non_finite=true,problems=true,camera_look=true,camera_distance=true,animation=true}
     report:=Api_Play_Qa_Report_Params{violation=-1}
-    editor.api_method_register(s,{params=type_info_of(Api_Play_Qa_Start_Params),result=type_info_of(Api_Play_Qa_Start_Result),name="play.qa.start",summary="Starts monitors on the game of the caller, for the ticks the API runs: frame time, memory, stuck, falling, non-finite transforms and core.report problems. A violation can write a repro whenever they start, as long as the API drove the game from its first tick.",defaults=&defaults,run=api_play_qa_start})
+    editor.api_method_register(s,{params=type_info_of(Api_Play_Qa_Start_Params),result=type_info_of(Api_Play_Qa_Start_Result),name="play.qa.start",summary="Starts monitors on the game of the caller, for the ticks the API runs: frame time, memory, stuck, falling, non-finite transforms, core.report problems, camera look response, camera detachment and animation continuity. A violation can write a repro whenever they start, as long as the API drove the game from its first tick.",defaults=&defaults,run=api_play_qa_start})
     editor.api_method_register(s,{params=type_info_of(Api_Play_Qa_Report_Params),result=type_info_of(Api_Play_Qa_Report),name="play.qa.report",summary="The violations the monitors of play.qa.start saw, with tick, place and severity; for one of them writes a repro scenario or a filmstrip around its tick.",defaults=&report,run=api_play_qa_report})
 }
 
@@ -165,6 +189,7 @@ qa_reserve :: proc(s:^editor.Session,r:^editor.Run) -> ^Run_Qa {
     q.log=make([]Qa_Entry,QA_LOG_ENTRIES,allocator)
     q.text=make([]u8,QA_LOG_TEXT,allocator)
     q.violations=make([]Qa_Violation,QA_VIOLATIONS,allocator)
+    q.rigs=make([dynamic]Audit_Rig,0,8,allocator)
     if q.log==nil || q.text==nil || q.violations==nil {
         qa_free(q)
         return nil
@@ -190,6 +215,14 @@ qa_arm :: proc(s:^editor.Session,r:^editor.Run,limits:Qa_Limits) -> ^Run_Qa {
     q.violation_count,q.dropped=0,0
     q.counts={}
     q.stuck,q.fell=false,false
+    q.pending_mouse_delta,q.pending_mouse_tick={},false
+    q.prev_cam_forward,q.prev_cam_valid={},false
+    q.look_ticks,q.look_delta_sum,q.look_angle_sum=0,0,0
+    q.cam_dist_base,q.cam_dist_seen=0,false
+    qa_rigs_clear(q)
+    q.rig_ticks=0
+    if dist,ok:=audit_camera_player_distance(w);ok {q.cam_dist_base,q.cam_dist_seen=dist,true}
+    if limits.animation {audit_rigs_watch(s,r,0,&q.rigs,q.allocator)}
     _,body:=editor.play_focused(w)
     if problems:=host.app_world_storage(s.app,w.data,core.Problems);problems!=nil {q.serial=problems.serial}
     q.memory_base=base.process_memory().private
@@ -201,9 +234,23 @@ qa_arm :: proc(s:^editor.Session,r:^editor.Run,limits:Qa_Limits) -> ^Run_Qa {
 }
 
 @(private)
+qa_rigs_clear :: proc(q:^Run_Qa) {
+    if q==nil {return}
+    for &rig in q.rigs {
+        delete(rig.bones,q.allocator)
+        delete(rig.sampled,q.allocator)
+        for name in rig.names {delete(name,q.allocator)}
+        delete(rig.names,q.allocator)
+    }
+    clear(&q.rigs)
+}
+
+@(private)
 qa_free :: proc(q:^Run_Qa) {
     if q==nil {return}
+    qa_rigs_clear(q)
     context.allocator=q.allocator
+    delete(q.rigs)
     delete(q.log);delete(q.text);delete(q.violations)
     free(q)
 }
@@ -249,6 +296,15 @@ qa_log_tick :: proc(s:^editor.Session,r:^editor.Run,step:^editor.Api_Step_Input,
     if t:=core.world_storage_of(w,core.Time);t!=nil {tick=t.tick}
     if q.broken=="" && tick!=q.tick {q.broken="the game ran ticks no step gave it, or went back with play.seek"}
     q.ran+=1
+    if q.armed && q.limits.camera_look {
+        q.pending_mouse_delta=step.mouse_delta/f32(max(step.ticks,1))
+        q.pending_mouse_tick=true
+        q.prev_cam_valid=false
+        if view:=core.world_storage_of(w,core.View);view!=nil && core.alive(core.world_entities(w),view.camera) && !view.cinematic {
+            q.prev_cam_forward=core.view_forward(view^)
+            q.prev_cam_valid=qa_finite(q.prev_cam_forward[:])
+        }
+    }
     if q.broken!="" {return}
     if requests:=core.world_storage_of(w,input.Hold_Requests);requests!=nil {
         seats:=core.world_table_of(w,input.Seat)
@@ -391,19 +447,78 @@ qa_tick :: proc(s:^editor.Session,r:^editor.Run) {
         grown:=now>q.memory_base?f32(now-q.memory_base)/(1024*1024):0
         if grown>limits.memory_mb {qa_violation_add(q,{kind=.Memory,severity=.Warning,tick=tick,position=at,value=grown,limit=limits.memory_mb},true)}
     }
-    if body==core.NONE {return}
-    if limits.falls {
-        below:=at.y<limits.fall_below
-        if below && !q.fell {qa_violation_add(q,{kind=.Fell,severity=.Error,tick=tick,position=at,value=at.y,limit=limits.fall_below,entity=body},false)}
-        q.fell=below
+    if body!=core.NONE {
+        if limits.falls {
+            below:=at.y<limits.fall_below
+            if below && !q.fell {qa_violation_add(q,{kind=.Fell,severity=.Error,tick=tick,position=at,value=at.y,limit=limits.fall_below,entity=body},false)}
+            q.fell=below
+        }
+        if limits.stuck_seconds>0 {
+            still:=stuck_watch(&playtest_run(s,r).stuck,w,body,at,seconds)
+            if still==0 {
+                q.stuck=false
+            } else if still>=f64(limits.stuck_seconds) && !q.stuck {
+                q.stuck=true
+                qa_violation_add(q,{kind=.Stuck,severity=.Warning,tick=tick,position=at,value=f32(still),limit=limits.stuck_seconds,entity=body},false)
+            }
+        }
     }
-    if limits.stuck_seconds>0 {
-        still:=stuck_watch(&playtest_run(s,r).stuck,w,body,at,seconds)
-        if still==0 {
-            q.stuck=false
-        } else if still>=f64(limits.stuck_seconds) && !q.stuck {
-            q.stuck=true
-            qa_violation_add(q,{kind=.Stuck,severity=.Warning,tick=tick,position=at,value=f32(still),limit=limits.stuck_seconds,entity=body},false)
+    view:=core.world_storage_of(w,core.View)
+    cam_alive:=view!=nil && core.alive(core.world_entities(w),view.camera)
+    if limits.camera_distance && body!=core.NONE && cam_alive && !view.cinematic {
+        if dist,ok:=audit_camera_player_distance(w);ok {
+            if !q.cam_dist_seen {q.cam_dist_base,q.cam_dist_seen=dist,true}
+            max_d:=limits.camera_max_distance>0?limits.camera_max_distance:max(q.cam_dist_base*2.5+2,QA_CAM_DIST_FLOOR)
+            if dist>max_d {
+                qa_violation_add(q,{kind=.Camera_Detached,severity=.Error,tick=tick,position=at,value=dist,limit=max_d,entity=view.camera},true)
+            } else if limits.camera_min_distance>0 && dist<limits.camera_min_distance {
+                qa_violation_add(q,{kind=.Camera_Detached,severity=.Error,tick=tick,position=at,value=dist,limit=limits.camera_min_distance,entity=view.camera},true)
+            }
+        }
+    }
+    if limits.camera_look && q.pending_mouse_tick {
+        q.pending_mouse_tick=false
+        top,has_ui:=editor.play_ui_screen(s,r,false,context.temp_allocator)
+        modal:=has_ui && top.modal
+        md:=q.pending_mouse_delta
+        md_len:=linalg.length(md)
+        if !modal && cam_alive && !view.cinematic && !view.cut && q.prev_cam_valid && md_len>=QA_LOOK_DELTA_MIN {
+            now_fwd:=core.view_forward(view^)
+            pitch_clamped:=abs(md.y)>abs(md.x)*2 && abs(now_fwd.y)>0.96
+            if !pitch_clamped && qa_finite(now_fwd[:]) {
+                angle:=f32(math.acos(f64(clamp(linalg.dot(q.prev_cam_forward,now_fwd),-1,1))))
+                q.look_ticks+=1
+                q.look_delta_sum+=md_len
+                q.look_angle_sum+=angle
+                if q.look_ticks>=QA_LOOK_TICKS && q.look_delta_sum>=QA_LOOK_SUM_MIN {
+                    if q.look_angle_sum<QA_LOOK_ANGLE_MIN {
+                        qa_violation_add(q,{kind=.Camera_Frozen,severity=.Error,tick=tick,position=at,value=q.look_angle_sum*mm.DEG_PER_RAD,limit=QA_LOOK_ANGLE_MIN*mm.DEG_PER_RAD,entity=view.camera},true)
+                    }
+                    q.look_ticks,q.look_delta_sum,q.look_angle_sum=0,0,0
+                }
+            } else {
+                q.look_ticks,q.look_delta_sum,q.look_angle_sum=0,0,0
+            }
+        } else {
+            q.look_ticks,q.look_delta_sum,q.look_angle_sum=0,0,0
+        }
+    }
+    if limits.animation {
+        q.rig_ticks+=1
+        audit_rigs_watch(s,r,q.rig_ticks,&q.rigs,q.allocator)
+        for &rig in q.rigs {
+            if audit_bone_snap(rig.jump,rig.extent,rig.jump_authored) {
+                limit:=max(max(AUDIT_SNAP_SHARE*rig.extent,AUDIT_SNAP_LEAST),rig.jump_authored*1.25+AUDIT_SNAP_LEAST)
+                qa_violation_add(q,{kind=.Bone_Snap,severity=.Error,tick=tick,position=at,value=rig.jump,limit=limit,entity=rig.entity},true)
+            }
+            rig.jump,rig.jump_authored,rig.jump_bone=0,0,-1
+            if audit_rig_frozen(rig.played,rig.moved) {
+                a:=Audit{s=s,w=w}
+                static_clip,_:=audit_rig_clip_static(&a,rig.entity)
+                if !static_clip {
+                    qa_violation_add(q,{kind=.Rig_Frozen,severity=.Warning,tick=tick,position=at,value=f32(rig.played),limit=f32(AUDIT_FROZEN_TICKS),entity=rig.entity},true)
+                }
+            }
         }
     }
 }
@@ -412,7 +527,12 @@ qa_tick :: proc(s:^editor.Session,r:^editor.Run) {
 qa_limits_read :: proc(s:^editor.Session,call:^api.Call,p:^Api_Play_Qa_Start_Params) -> Qa_Limits {
     values:[1]string
     api.object_values(call.allocator,call.raw,{"fall_below"},values[:])
-    limits:=Qa_Limits{frame_ms=p.frame_ms,memory_mb=p.memory_mb,stuck_seconds=p.stuck_seconds,fall_below=p.fall_below,falls=p.falls,non_finite=p.non_finite,problems=p.problems}
+    limits:=Qa_Limits{
+        frame_ms=p.frame_ms,memory_mb=p.memory_mb,stuck_seconds=p.stuck_seconds,fall_below=p.fall_below,
+        camera_max_distance=p.camera_max_distance,camera_min_distance=p.camera_min_distance,
+        falls=p.falls,non_finite=p.non_finite,problems=p.problems,
+        camera_look=p.camera_look,camera_distance=p.camera_distance,animation=p.animation,
+    }
     if values[0]=="" && p.falls {limits.fall_below,limits.falls=qa_fall_default(s)}
     return limits
 }
@@ -520,9 +640,9 @@ Repro_Input :: struct {
 // it is fixed. The limit of its kind alone.
 @(private)
 Repro_Monitor :: struct {
-    non_finite,problems,falls:bool,
+    non_finite,problems,falls,camera_look,camera_distance,animation:bool,
     stuck_seconds:f32,
-    frame_ms,memory_mb,fall_below:f32 `mirai:"optional"`,
+    frame_ms,memory_mb,fall_below,camera_max_distance,camera_min_distance:f32 `mirai:"optional"`,
 }
 @(private)
 Repro_Start :: struct {players:int `mirai:"optional"`}
@@ -645,12 +765,17 @@ qa_repro_text :: proc(s:^editor.Session,r:^editor.Run,q:^Run_Qa,v:^Qa_Violation,
             if i!=q.armed_at {continue}
             repro_flush(&repro)
             l:=&q.limits
-            monitor:=Repro_Monitor{non_finite=v.kind==.Non_Finite,problems=v.kind==.Problem,falls=v.kind==.Fell}
+            monitor:=Repro_Monitor{
+                non_finite=v.kind==.Non_Finite,problems=v.kind==.Problem,falls=v.kind==.Fell,
+                camera_look=v.kind==.Camera_Frozen,camera_distance=v.kind==.Camera_Detached,
+                animation=v.kind==.Bone_Snap || v.kind==.Rig_Frozen,
+            }
             #partial switch v.kind {
-            case .Stuck:      monitor.stuck_seconds=l.stuck_seconds
-            case .Frame_Time: monitor.frame_ms=l.frame_ms
-            case .Memory:     monitor.memory_mb=l.memory_mb
-            case .Fell:       monitor.fall_below=l.fall_below
+            case .Stuck:           monitor.stuck_seconds=l.stuck_seconds
+            case .Frame_Time:      monitor.frame_ms=l.frame_ms
+            case .Memory:          monitor.memory_mb=l.memory_mb
+            case .Fell:            monitor.fall_below=l.fall_below
+            case .Camera_Detached: monitor.camera_max_distance,monitor.camera_min_distance=l.camera_max_distance,l.camera_min_distance
             }
             repro_step(&repro,"play.qa.start",monitor)
         case .Call:

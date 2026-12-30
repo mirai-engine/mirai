@@ -6,7 +6,7 @@ import "core:strconv"
 import "mirai:project"
 import "mirai:std/serial"
 
-RECORD_USAGE :: "record [project] [--out <folder>] [--scene S] [--format png16|exr] [--fps N] [--seconds S] [--size WxH] [--sheet N] [--no-audio] [--release]"
+RECORD_USAGE :: "record [project] [--out <folder>] [--scene S] [--format png16|exr] [--fps N] [--seconds S] [--size WxH] [--sheet N] [--ui] [--no-audio] [--release]"
 
 // mirai record: a sequence of the game of a project frame after frame at a
 // fixed rate, as play.record writes it, with its sound. It uses the session of
@@ -17,7 +17,7 @@ RECORD_USAGE :: "record [project] [--out <folder>] [--scene S] [--format png16|e
 cmd_record :: proc(root:string,args:[]string) -> int {
     mode,args:=build_mode_take(args)
     folder,out,scene:=".","",""
-    Params :: struct {path:string,format:string,fps:int,duration:string `mirai:"name=for"`,width,height:int,audio:bool,sheet:int}
+    Params :: struct {path:string,format:string,fps:int,duration:string `mirai:"name=for"`,width,height:int,audio,ui:bool,sheet:int}
     params:=Params{format="Png16",fps=30,duration="2s",width=1280,height=720,audio=true,sheet=16}
     usage :: proc() -> int {fmt.eprintfln("Usage: mirai %s",RECORD_USAGE);return 2}
     for i:=0;i<len(args);i+=1 {
@@ -51,6 +51,7 @@ cmd_record :: proc(root:string,args:[]string) -> int {
             number,valid:=strconv.parse_int(text,10)
             params.sheet,ok=number,ok && valid
         case "--no-audio": params.audio=false
+        case "--ui":       params.ui=true
         case:
             if !positional(args[i]) || folder!="." {return argument_unknown("record",args[i])}
             folder=args[i]

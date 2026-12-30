@@ -800,7 +800,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         if view.texture==0 || view.disabled || !recorded_ok || frame.ui_only {continue}
         state:=texture_view_find(r,view.texture)
         if state==nil {continue}
-        recorded_ok=record_view(r,cmd,state,view,{debug=frame.debug if first else nil,offscreen=frame.offscreen,settle_gi=frame.settle_gi},slot,&ui_written,first)
+        recorded_ok=record_view(r,cmd,state,view,{ui=frame.ui if first else nil,panels=frame.panels if first else nil,debug=frame.debug if first else nil,offscreen=frame.offscreen,settle_gi=frame.settle_gi},slot,&ui_written,first)
         first=false
         if recorded_ok {texture_view_show(r,cmd,state,slot,view.readback)}
     }
@@ -2319,11 +2319,17 @@ pass_output :: proc(p: ^Pass, frame: Frame_Desc, ui_written: ^int, overlays := t
 	open := true
 	if effects > 0 {
 		rhi.cmd_end_render_pass(cmd)
-		open = overlays && (!p.texture || len(frame.debug) > 0)
+		open = overlays && (!p.texture || len(frame.debug) > 0 || len(frame.ui) > 0)
 		postprocess_passes(p, toned, true, open)
 	}
 	if !p.texture && overlays {overlays_draw(p, frame, ui_written, points, thumbnails)}
-	if p.texture && overlays {debug_lines_pass(r, cmd, t, p.slot, frame.debug)}
+	if p.texture && overlays {
+		if len(frame.ui) > 0 {
+			overlays_draw(p, frame, ui_written, points, thumbnails)
+		} else {
+			debug_lines_pass(r, cmd, t, p.slot, frame.debug)
+		}
+	}
 	if open {rhi.cmd_end_render_pass(cmd)}
 	if p.wide != .None && p.view.wide != 0 {
 		// The same tonemap again into the wide image, as the view asked for it.

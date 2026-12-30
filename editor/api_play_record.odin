@@ -3,7 +3,9 @@ package editor
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:os"
+import "core:reflect"
 import "core:strings"
 import "core:time"
 import img "mirai:cook/image"
@@ -32,7 +34,9 @@ Api_Play_Record_Params :: struct {
     width:int `mirai:"optional,min=16,max=4096,label=Pixels of each frame"`,
     height:int `mirai:"optional,min=16,max=4096,label=Pixels of each frame"`,
     audio:bool `mirai:"optional,label=Mixes what the game makes heard into audio.wav as it plays"`,
+    ui:bool `mirai:"optional,label=Draws the game HUD and screens over each recorded frame (Png16 only)"`,
     sheet:int `mirai:"optional,min=0,max=64,label=Tiles of sheet.png: frames evenly spaced from the first to the last each with its tick in the corner; 0: no sheet"`,
+    segments:[API_STEP_SEGMENTS]Api_Play_Segment `mirai:"optional,label=Input timeline played during the recording through play.step and QA monitors; overrides for"`,
     player:int `mirai:"optional,min=0,max=3,label=The run of that player of a game a turn plays on the network"`,
 }
 
@@ -110,6 +114,11 @@ Record_Manifest_Frame :: struct {
     seconds:f64,  // the time of the game then
     tile:int,     // its tile on the sheet; -1: none
     camera:Record_Manifest_Camera,
+    player_position:[3]f32 `json:"player_position,omitempty"`,
+    camera_distance:f32 `json:"camera_distance,omitempty"`,
+    keys:[]string `json:"keys,omitempty"`,
+    buttons:[]string `json:"buttons,omitempty"`,
+    mouse_delta:[2]f32 `json:"mouse_delta,omitempty"`,
     inputs:[]Record_Manifest_Input, // the actions play.input held in its ticks
 }
 
@@ -134,8 +143,25 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
     if r==nil {api_no_game(call);return}
     if !own {api_play_refused(call);return}
     if s.app==nil || s.app.renderer==nil {api.call_fail(call,api.SERVER_ERROR,"play.record requires a GPU; start without --no-gpu");return}
-    recorded,timed:=api_call_duration(call,p.duration[:],"for",s.app.tick_dt,1,API_RECORD_TICKS)
-    if !timed {return}
+    if p.ui && p.format!=.Png16 {api.call_fail(call,api.INVALID_PARAMS,"ui overlays are in display space: use format Png16 with ui:true");return}
+    seg_values:[2]string
+    api.object_values(call.allocator,call.raw,{"segments","for"},seg_values[:])
+    timeline:[]Api_Step_Input
+    recorded:int
+    if seg_values[0]!="" {
+        if seg_values[1]!="" {api.call_fail(call,api.INVALID_PARAMS,"for goes inside each of segments: leave top-level for out when segments is given");return}
+        ok:bool
+        timeline,ok=api_segments_read(call,p.segments[:],seg_values[0],s.app.tick_dt)
+        if !ok {return}
+        recorded=api_timeline_ticks(timeline)
+    } else {
+        timed:bool
+        recorded,timed=api_call_duration(call,p.duration[:],"for",s.app.tick_dt,1,API_RECORD_TICKS)
+        if !timed {return}
+        one:=make([]Api_Step_Input,1,call.allocator)
+        one[0]={ticks=recorded}
+        timeline=one
+    }
     game_seconds:=f64(recorded)*f64(s.app.tick_dt)
     owner,player:=r.owner,r.player
     folder:string
@@ -178,7 +204,11 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
     shown:=make([dynamic]Record_Manifest_Frame,0,frames,s.app.allocator)
     held:=make([dynamic]Record_Manifest_Input,s.app.allocator)
     spans:=make([dynamic][2]int,0,frames,s.app.allocator) // of held, by frame
-    defer {delete(shown);delete(held);delete(spans)}
+    key_names:=make([dynamic]string,s.app.allocator)
+    key_spans:=make([dynamic][2]int,0,frames,s.app.allocator)
+    btn_names:=make([dynamic]string,s.app.allocator)
+    btn_spans:=make([dynamic][2]int,0,frames,s.app.allocator)
+    defer {delete(shown);delete(held);delete(spans);delete(key_names);delete(key_spans);delete(btn_names);delete(btn_spans)}
 
     // Two frames on their way to their files while the next ones are drawn.
     writes:[2]Record_Write
@@ -198,7 +228,7 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
     }
     wide:=p.format==.Exr?render.View_Wide.Scene:render.View_Wide.Display
     rec:host.World_Recording
-    if !host.app_recording_begin(s.app,&rec,{i32(width),i32(height)},wide,p.audio) {
+    if !host.app_recording_begin(s.app,&rec,{i32(width),i32(height)},wide,p.audio,p.ui) {
         api.call_failf(call,api.SERVER_ERROR,"The recording could not start: the renderer takes no image of %dx%d, or the audio device could not be paused",width,height)
         return
     }
@@ -231,22 +261,51 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
     if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {start=t^}
     failure:string
     done:=0
-    // Each frame ends where the frames so far put it, in ticks, and a hair
-    // later: one that ends on a tick reaches it whatever the rounding.
+    // Each frame advances through api_step_tick + run_tell_ticked so play.qa
+    // monitors and repro logs see every recorded tick identically to play.step.
     ticks:=max(int(1/f64(s.app.tick_dt)+0.5),1)
+    seg_idx,seg_at,ticks_done:=0,0,0
     for frame in 0..<frames {
         holds_from:=len(held)
+        keys_from,btns_from:=len(key_names),len(btn_names)
         record_holds(s,run_ref(s,r),&held)
-        dt:=(f64((frame+1)*ticks)/f64(p.fps)-f64(frame*ticks)/f64(p.fps)+1e-9)*f64(s.app.tick_dt)
-        // A frame longer than the ticks a frame of the game runs is played in parts, drawn once.
-        parts:=max(int(math.ceil(dt/(f64(max(s.app.max_ticks,1))*f64(s.app.tick_dt)))),1)
-        for _ in 0..<parts {
-            r.step,r.frame_dt=true,dt/f64(parts)
-            if api_frames(s,1,0)==0 {failure="the editor was asked to end";break}
-            if api_stop_asked(s) {failure="cancelled";break}
-            if r=run_player(s,owner,player);r==nil {failure="the game ended";break}
+        frame_keys:core.Keys
+        frame_btns:core.Mouse_Buttons
+        frame_mouse:[2]f32
+        target_ticks:=min(int(math.round(f64(frame+1)*f64(recorded)/f64(frames))),recorded)
+        if frame==frames-1 {target_ticks=recorded}
+        if target_ticks>ticks_done {
+            for ticks_done<target_ticks {
+                for seg_idx<len(timeline) && seg_at>=timeline[seg_idx].ticks {seg_idx+=1;seg_at=0}
+                if seg_idx>=len(timeline) {break}
+                step:=&timeline[seg_idx]
+                if seg_at==0 && step.press!="" {
+                    if prob:=api_press_aim(s,r,step);prob!="" {failure=prob;break}
+                }
+                frame_keys+=step.keys
+                frame_btns+=step.buttons
+                if seg_at==0 {frame_keys+=step.tap_keys;frame_btns+=step.tap_buttons}
+                if step.mouse_delta!={} {frame_mouse+=step.mouse_delta/f32(max(step.ticks,1))}
+                api_step_tick(s,owner,player,step,seg_at)
+                if api_frames(s,1,0)==0 {failure="the editor was asked to end";break}
+                if api_stop_asked(s) {failure="cancelled";break}
+                if r=run_player(s,owner,player);r==nil {failure="the game ended";break}
+                run_tell_ticked(s,r)
+                ticks_done+=1
+                seg_at+=1
+            }
+        } else {
+            dt:=(f64((frame+1)*ticks)/f64(p.fps)-f64(frame*ticks)/f64(p.fps)+1e-9)*f64(s.app.tick_dt)
+            r.step,r.frame_dt=true,dt
+            if api_frames(s,1,0)==0 {failure="the editor was asked to end"}
+            if failure=="" && api_stop_asked(s) {failure="cancelled"}
+            if failure=="" {
+                if r=run_player(s,owner,player);r==nil {failure="the game ended"}
+            }
         }
         if failure!="" {break}
+        for k in frame_keys {if name,ok:=reflect.enum_name_from_value(k);ok {append(&key_names,name)}}
+        for b in frame_btns {if name,ok:=reflect.enum_name_from_value(b);ok {append(&btn_names,name)}}
         if p.audio {
             // The sound of the frames so far, to the sample, whatever their rate.
             due:=u64(frame+1)*u64(rate)/u64(p.fps)-rec.mixed
@@ -260,12 +319,20 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
         if !host.app_recording_frame(s.app,&rec,r.world,w.pixels) {failure="the frame could not be drawn";break}
         delete(w.path,s.app.allocator)
         w.path=project.path(folder,fmt.tprintf("frame_%06d.%s",frame,extension),allocator=s.app.allocator)
-        shot:=Record_Manifest_Frame{frame=frame,tile=tiles>0?img.sheet_tile(frame,tiles,frames):-1}
-        if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {shot.tick,shot.seconds=t.tick,t.seconds}
+        shot:=Record_Manifest_Frame{frame=frame,tile=tiles>0?img.sheet_tile(frame,tiles,frames):-1,mouse_delta=frame_mouse}
+        wref:=run_ref(s,r)
+        if t:=core.world_storage_of(wref,core.Time);t!=nil {shot.tick,shot.seconds=t.tick,t.seconds}
         camera:=s.app.camera
         shot.camera={position=camera.position,forward=camera.forward,up=camera.up,fov_deg=camera.fov_y}
+        if _,body:=play_focused(wref);body!=core.NONE {
+            pos:=entity_world(wref,body).position
+            shot.player_position=pos
+            shot.camera_distance=linalg.length(camera.position-pos)
+        }
         append(&shown,shot)
         append(&spans,[2]int{holds_from,len(held)})
+        append(&key_spans,[2]int{keys_from,len(key_names)})
+        append(&btn_spans,[2]int{btns_from,len(btn_names)})
         w.sheet,w.tile,w.tick=&sheet,shot.tile,shot.tick
         jobs.run(&s.app.jobs,jobs.OWNER,.Background,record_write,w,&w.counter)
         done+=1
@@ -297,6 +364,8 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
         for &shot,i in shown {
             shot.file=fmt.tprintf("frame_%06d.%s",shot.frame,extension)
             shot.inputs=held[spans[i][0]:spans[i][1]]
+            shot.keys=key_names[key_spans[i][0]:key_spans[i][1]]
+            shot.buttons=btn_names[btn_spans[i][0]:btn_spans[i][1]]
         }
         manifest_path=project.path(folder,"manifest.json",allocator=context.temp_allocator)
         if problem:=record_manifest_write(manifest_path,manifest,shown[:]);problem!="" {failure=problem}

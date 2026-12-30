@@ -37,6 +37,7 @@ Api_Play_Observe :: struct {
     frame_ms:f32 `mirai:"label=The whole last frame of the application"`,
     stuck:bool `mirai:"label=The body asks to move and has not moved for a while"`,
     player:Api_Play_Observe_Player `mirai:"optional,label=The body the focused seat drives; absent without one"`,
+    camera:Api_Play_Observe_Camera `mirai:"optional,label=The active camera of core.View; absent without a live camera entity"`,
     ui:Api_Play_Observe_Ui `mirai:"optional,label=The top screen of the focused player; absent without one"`,
     problems:[]Api_Play_Observe_Problem `mirai:"optional,label=core.report problems since the last observe"`,
     problems_more:int `mirai:"optional,label=New problems that did not fit"`,
@@ -53,6 +54,13 @@ Api_Play_Observe_Player :: struct {
     velocity:[3]f32 `mirai:"label=m/s; zero when no simulation moves it"`,
     stance:editor.Stance `mirai:"optional,label=Whether it stands on something, as the plugin that moves it says; absent when nothing says so"`,
     facing:[3]f32 `mirai:"label=Where it looks: a unit vector"`,
+}
+Api_Play_Observe_Camera :: struct {
+    position:[3]f32,
+    forward:[3]f32 `mirai:"label=Where the camera actually looks: a unit vector"`,
+    yaw:f32 `mirai:"label=Degrees around world Y of the actual camera"`,
+    pitch:f32 `mirai:"label=Degrees above horizon of the actual camera"`,
+    distance:f32 `mirai:"optional,label=Meters from the camera to the focused player body"`,
 }
 Api_Play_Observe_Ui :: struct {
     screen:string `mirai:"label=The .ui that takes the input"`,
@@ -176,6 +184,13 @@ play_observe :: proc(s:^editor.Session,r:^editor.Run,names:[]string,nearest:int,
         }
         o.player={position=observe_vector(moved),velocity=observe_vector(velocity),facing=observe_vector(observe_facing(w,body),1000)}
         o.player.stance=editor.play_stance(s,w,body)
+    }
+    if view:=core.world_storage_of(w,core.View);view!=nil && core.alive(core.world_entities(w),view.camera) {
+        fwd:=core.view_forward(view^)
+        yaw:=f32(math.atan2(f64(-fwd.x),f64(-fwd.z)))*mm.DEG_PER_RAD
+        pitch:=f32(math.asin(f64(clamp(fwd.y,-1,1))))*mm.DEG_PER_RAD
+        o.camera={position=observe_vector(view.position),forward=observe_vector(fwd,1000),yaw=observe_round(yaw,10),pitch=observe_round(pitch,10)}
+        if body!=core.NONE {o.camera.distance=observe_round(linalg.length(view.position-moved))}
     }
     o.ui=observe_ui(s,r,allocator)
     o.problems,o.problems_more=observe_problems(s,r,&slot.observed,w,allocator)

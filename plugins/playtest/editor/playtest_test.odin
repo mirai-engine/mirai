@@ -19,6 +19,7 @@ import "mirai:host"
 import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 
 @(private) Probe_Health :: struct {points:f32,target:core.Entity}
@@ -67,13 +68,33 @@ Probe_World :: struct {
     view:core.View,
     quit_at:int, // the points at which the game asks to quit; 0: never
     stance:Probe_Stance,
+    cam_frozen:bool,
+    cam_yaw:f32,
+    rig_snap:bool,
 }
 @(private) Probe_Shared :: struct {problems:core.By_World(core.Problems),gui:core.By_World(egui.Gui)}
 @(private) Probe_Bodies :: struct {provider:editor.Body_Provider}
 @(private) probe_bodies_default :: proc() -> Probe_Bodies {return {provider={standing=probe_standing}}}
 @(private) Probe_Routes :: struct {provider:editor.Route_Provider}
 @(private) probe_routes_default :: proc() -> Probe_Routes {return {provider={next=probe_route}}}
-@(private) Probe_Editor :: struct {api:editor.Api,playtest:Playtest,provider:Playtest_Api,listener:Playtest_Listener,bodies:Probe_Bodies,routes:Probe_Routes}
+@(private) Probe_Rigs :: struct {provider:editor.Rig_Provider}
+@(private) probe_rigs_default :: proc() -> Probe_Rigs {return {provider={poses=probe_rig_poses}}}
+@(private) Probe_Editor :: struct {api:editor.Api,playtest:Playtest,provider:Playtest_Api,listener:Playtest_Listener,bodies:Probe_Bodies,routes:Probe_Routes,rigs:Probe_Rigs}
+
+@(private="file")
+probe_rig_poses :: proc(s:^editor.Session,w:core.World_Ref,out:^[dynamic]editor.Rig_Pose,allocator:=context.temp_allocator) {
+    pw:=cast(^Probe_World)w.data
+    if !pw.rig_snap && pw.cam_yaw==0 {return}
+    _,hero:=editor.play_focused(w)
+    if hero==core.NONE {return}
+    bones:=make([][3]f32,2,allocator)
+    names:=make([]string,2,allocator)
+    bones[0]={0,0,0}
+    wiggle:=f32(pw.time.tick%10)*0.02
+    bones[1]=pw.rig_snap?[3]f32{0,2.2,0}:[3]f32{0,0.8+wiggle,0}
+    names[0],names[1]="root","hand"
+    append(out,editor.Rig_Pose{entity=hero,reference=hero,placement=mm.TRANSFORM_IDENTITY,bones=bones,names=names,playing=true})
+}
 
 // A plugin that knows no way and counts the times a drive asks it for one.
 @(private="file")
@@ -113,6 +134,10 @@ probe_tick :: proc(data,shared,editor,app:rawptr) {
     place:=core.edit(&w.transforms,hero)
     place.position.x=clamp(place.position.x+move.vector.x,-100,6)
     if input.seat_action(core.ref(&w.seat_runtime),seat,PROBE_JUMP).pressed {place.position.y-=5}
+    if w.view.camera!=core.NONE && !w.cam_frozen && w.input.mouse_delta!={} {
+        w.cam_yaw-=w.input.mouse_delta.x*0.01
+        w.view.rotation=mm.quat_axis_angle({0,1,0},w.cam_yaw)
+    }
 }
 
 // As a game's, the map is built by a tick: a run that never ticked has none.
@@ -750,4 +775,69 @@ the_audit_flags_vram_spill_placeholders_invalid_reach_and_shadow_lights :: proc(
     if !testing.expect(t,decoded==nil,text) {return}
     testing.expect(t,cleared.passed && cleared.summary.host_memory==0,text)
     testing.expect(t,!has_flag(cleared.flags,"render.vram_spilled","",""),text)
+}
+
+// Continuous QA monitors catch a frozen camera, a detached/collapsed camera
+// and an active bone snap during stepped play, while clean controls pass.
+@(test)
+play_qa_catches_camera_frozen_detached_and_bone_snap :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        start_params:string,
+        cam_pos:[3]f32,
+        cam_frozen,rig_snap:bool,
+        step_params:string,
+        expect_kind:string, // "" means expect pass
+    }
+    cases:=[?]Case{
+        {name="clean_look",start_params=`{"camera_min_distance":0.35,"camera_max_distance":8}`,cam_pos={1,1.5,3},step_params=`{"for":4,"mouse_delta":[40,0]}`,expect_kind=""},
+        {name="camera_frozen",start_params=`{"camera_min_distance":0.35,"camera_max_distance":8}`,cam_pos={1,1.5,3},cam_frozen=true,step_params=`{"for":4,"mouse_delta":[40,0]}`,expect_kind="Camera_Frozen"},
+        {name="camera_detached_15m",start_params=`{}`,cam_pos={1,1.5,16},step_params=`{"for":2}`,expect_kind="Camera_Detached"},
+        {name="camera_collapsed_floor",start_params=`{"camera_min_distance":0.35}`,cam_pos={1,0.1,0},step_params=`{"for":2}`,expect_kind="Camera_Detached"},
+        {name="bone_snap",start_params=`{}`,cam_pos={1,1.5,3},rig_snap=true,step_params=`{"for":2}`,expect_kind="Bone_Snap"},
+    }
+    Violation :: struct {kind,severity:string,tick:int,value,limit:f32}
+    Report :: struct {passed:bool,violations:[]Violation}
+
+    for c in cases {
+        f:=new(Probe);defer free(f)
+        if !probe_open(t,f) {return}
+        defer probe_close(f)
+        probe_drive(f)
+        running:=cast(^Probe_World)editor.run_find(&f.s,0).world
+        cam:=core.create(&running.entities)
+        core.add(&running.names,cam,core.name_make("PlayerCamera"))
+        running.view.camera=cam
+        running.view.position={1,1.5,3}
+        running.cam_yaw=0.001 // enable rig provider baseline pose before arming
+        core.settle(&f.info,running,nil)
+
+        err,obs:=probe_call(f,"play.observe",`{}`)
+        if !testing.expectf(t,err.code==0,"%s observe: %v",c.name,err) {continue}
+        testing.expect(t,strings.contains(obs,`"camera"`),obs)
+
+        err,_=probe_call(f,"play.qa.start",c.start_params)
+        if !testing.expectf(t,err.code==0,"%s start: %v",c.name,err) {continue}
+
+        running.view.position=c.cam_pos
+        running.cam_frozen=c.cam_frozen
+        running.rig_snap=c.rig_snap
+        err,_=probe_call(f,"play.step",c.step_params)
+        if !testing.expectf(t,err.code==0,"%s step: %v",c.name,err) {continue}
+
+        text:string
+        err,text=probe_call(f,"play.qa.report",`{}`)
+        if !testing.expectf(t,err.code==0,"%s report: %v",c.name,err) {continue}
+        report:Report
+        testing.expect(t,json.unmarshal_string(text,&report,allocator=context.temp_allocator)==nil,text)
+        if c.expect_kind=="" {
+            testing.expectf(t,report.passed,"%s expected pass: %s",c.name,text)
+        } else {
+            found:=false
+            for v in report.violations {
+                if v.kind==c.expect_kind && v.severity=="Error" {found=true;break}
+            }
+            testing.expectf(t,!report.passed && found,"%s expected %s: %s",c.name,c.expect_kind,text)
+        }
+    }
 }
