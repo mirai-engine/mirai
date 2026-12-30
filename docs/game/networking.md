@@ -54,9 +54,8 @@ The pose includes `render.Hidden`. `core.place(placer,e,position,rotation)` snap
 server, turns the look of the player driving it. Joining removes destroyed scene entities with an
 Id, even those without `Replicate`. Set `Audio_Source.start_tick` to a nonzero `time.tick`: late
 joiners hear loops in phase and no one-shot that ended. `Particle_Emitter` sends its latest start,
-burst or restart while recent. Use
-`multiplayer.play_sound(outbox,sound,at,about=body,skip_owner=true)` on the server for a one-shot
-the owner predicted. Observers hear it, and `audio.play` stays local.
+burst or restart. Use `multiplayer.play_sound(outbox,sound,at,about=body,skip_owner=true)` on the
+server for a one-shot the owner predicted; `audio.play` stays local.
 
 [Moving platforms](world/vehicles.md) need matching hull and diver rates. Give the seat and
 camera to the diver, replay hull motion and switch `core.Parent` with swim mode.
