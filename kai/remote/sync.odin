@@ -144,7 +144,7 @@ missing_fits :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,addresses:[]stor
     }
     if needs>l.room {
         l.refusal=.Full
-        l.why=fmt.bprintf(l.why_bytes[:],"this takes %d bytes and the owner has %d left on the server: ask who runs it for more room, or remove repositories",needs,l.room)
+        l.why=fmt.bprintf(l.why_bytes[:],"this takes %d bytes and only %d bytes are available on the server (owner quota or server disk space): ask who runs it for more room, or remove repositories",needs,l.room)
         return nil,.No_Space
     }
     return lacking,.None

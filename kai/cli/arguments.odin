@@ -60,6 +60,7 @@ USAGE_SETUP ::
     "kai approve <code> | " +
     "kai join <code|url> [--server host:port#key] [--handle H] [--name person] [--device machine] | " +
     "kai whoami [<name> <device>] | " +
+    "kai repos [--json] | " +
     "kai team new <handle> [name] | " +
     "kai team list | " +
     "kai team show <team>"
@@ -114,7 +115,7 @@ OPTIONS :: [?][2]string{
     {"branch","--project --cow --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
     {"clean","--project --cache-max --remote --json"},{"push","--project -m --team --wip --public --retry --json"},{"clone","--only --token"},{"pull","--project --wip --json"},{"lock","--project --release --force"},
     {"signup","--server --operator --handle --name --device"},
-    {"login","--server --no-browser --web --json --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},
+    {"login","--server --no-browser --web --json --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},{"repos","--json"},
     {"access","--project --json"},{"members","--project --role --days --uses --label --json"},
     {"watch","--project --once --json"},{"artifacts","--project --platform --label --keep --keep-days --json"},
     {"team",""},{"team stats","--json"},{"team new",""},{"team list",""},{"team show",""},
@@ -329,7 +330,7 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
     sides:=card(f&{.Ours,.Theirs})
     fits:bool
     switch verb {
-    case "init","status","watch": fits=n==0
+    case "init","status","watch","repos": fits=n==0
     case "proposal": fits=proposal_args(a,sub)
     case "private": fits=n==0 || n==1 && sub=="list" || n==2 && (sub=="add" || sub=="remove")
     case "clean": fits=n==0 || n==1 && .Remote in f

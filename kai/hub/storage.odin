@@ -462,13 +462,23 @@ disk_why :: proc(sv:^Server) -> string {
 request_usage :: proc(se:^Caller,id:u32,team:kai.Team_Id,r:^kai.Reader) -> bool {
     if !whole(r) {return false}
     sv:=se.sv
-    o,e:=authority.team_read(sv.backing,team)
-    if e!=.None {return settle(se,id,e)}
-    if authority.team_role(&o,authority.user_of(sv.backing,se.key))==.None {return settle(se,id,.Unauthorized)}
-    repos,a:=team_holds(sv,team,.Repos)
-    cache,b:=team_holds(sv,team,.Cache)
-    if !a || !b {return settle(se,id,.Io)}
+    user:=authority.user_of(sv.backing,se.key)
+    if user=={} {return settle(se,id,.Unauthorized)}
+    team:=team=={}?kai.Team_Id(user):team
+    personal:=team==kai.Team_Id(user)
+    if !personal {
+        o,e:=authority.team_read(sv.backing,team)
+        if e!=.None {return settle(se,id,e)}
+        if authority.team_role(&o,user)==.None {return settle(se,id,.Unauthorized)}
+    }
+    repos,ok:=team_holds(sv,team,.Repos)
+    if !ok {return settle(se,id,.Io)}
     repo_limit,cache_limit:=owner_limits(sv,team)
+    cache:i64
+    if personal {cache_limit=0} else {
+        cache,ok=team_holds(sv,team,.Cache)
+        if !ok {return settle(se,id,.Io)}
+    }
     usage:=kai.Team_Usage{i64le(repos),i64le(repo_limit),i64le(cache),i64le(cache_limit)}
     return answer(se,id,mem.ptr_to_bytes(&usage))
 }

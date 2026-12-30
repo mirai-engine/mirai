@@ -1,4 +1,4 @@
 # Written by scripts/sync_kai.py: the commit of Kai whose copy this checkout holds.
 repository https://github.com/mirai-engine/kai
-commit f606811cbf52fbe4766b968de1ed932b017978ac
-sha256 50de58cbd3b928a3613b12813ba5a2dfe76469309e6aeeb443c57c5a845e30f0
+commit 9b26b474c049143311cf0bc5f6ddf65e3e2030f9
+sha256 cf00f2734a53e57cc742c1606e5567f914b9bf12e038646343fa352dabcaf1bc
