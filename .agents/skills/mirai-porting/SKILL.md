@@ -1,7 +1,8 @@
 ---
 name: mirai-porting
-description: Port, remaster or remake existing games in Mirai. Use when extracting source assets
-  and logic, modernizing legacy source-engine patterns onto native Mirai systems, improving port
+description: Port, remaster or remake existing games in Mirai (not for original new games; use
+  mirai-gameplay and mirai-playtesting for those). Use when extracting source assets and logic,
+  modernizing legacy source-engine patterns onto native Mirai systems, improving port
   visuals/lighting/performance, approximating baked or missing source data, triaging engine limits,
   or verifying port completeness before handing a build to the user.
 ---
@@ -10,7 +11,7 @@ description: Port, remaster or remake existing games in Mirai. Use when extracti
 
 ## Map
 
-- [Adversarial visual QA](../mirai-visual-qa/SKILL.md) and
+- [Playtesting and visual QA](../mirai-playtesting/SKILL.md) and
   [video references](../mirai-reference-video/SKILL.md).
 - [Asset stylization](../mirai-asset-stylization/SKILL.md) for grounded stylized PBR conversions.
 - [Importing art](../mirai-imports/SKILL.md), [UI design](../mirai-ui-design/SKILL.md),
@@ -27,8 +28,8 @@ description: Port, remaster or remake existing games in Mirai. Use when extracti
    - Separate **fidelity bugs** (wrong cameras, broken materials, missing mechanics or wrong
      per-map post-process vs the original) from **optional remaster/remake upgrades**.
    - Record approved visual or UX deviations concisely so
-     [mirai-visual-qa](../mirai-visual-qa/SKILL.md) does not flag intentional upgrades as
-     regressions.
+     [mirai-playtesting](../mirai-playtesting/SKILL.md) Mode 2 visual QA does not flag intentional
+     upgrades as regressions.
 
 2. **Extract ground truth before designing or tuning.**
    - Start from latest Mirai `main`. Inspect original source code, headers, serialized assets,
@@ -88,7 +89,8 @@ description: Port, remaster or remake existing games in Mirai. Use when extracti
      real GPU/CPU profiles and compare against the engine demo to isolate scene cost vs renderer
      defects; never cut visible quality without stating what is lost.
    - Verify live gameplay states (day/night, active tools, collisions, HUD readability, rollback)
-     and gate visuals with [mirai-visual-qa](../mirai-visual-qa/SKILL.md).
+     and gate visuals and feel once at handoff with
+     [mirai-playtesting](../mirai-playtesting/SKILL.md).
    - Provide matched before/after plates (same camera, FOV and aspect ratio), exact launch
      commands and target machine, stop all editor sessions, and never run `kai publish` unless
      asked. If a worker accumulates heavy context and starts repeating mistakes, commit and hand off
@@ -103,9 +105,10 @@ description: Port, remaster or remake existing games in Mirai. Use when extracti
 
 ## Verification
 
-- Run project checks (`mirai check`, `mirai scene check`, `mirai ui check`, `mirai asset verify`),
-  CPU tests, rollback scenarios (`mirai play test <project> --rollback`) and a validation-clean
-  live `play.audit` at `Medium` with FPS profiling.
-- Obtain an independent [mirai-visual-qa](../mirai-visual-qa/SKILL.md) `PASS` (or deliver an
-  unsoftened Round 2 escalation report) plus a feature-by-feature completeness matrix before
-  handoff.
+- While iterating, run only the touched scenarios (`--no-gpu`, no `--rollback`) and changed checks.
+- Once at handoff, run project checks (`mirai check`, `mirai scene check`, `mirai ui check`,
+  `mirai asset verify`), CPU tests, rollback scenarios (`mirai play test <project> --rollback`),
+  live `play.audit` at `Medium` with FPS profiling, and
+  [mirai-playtesting](../mirai-playtesting/SKILL.md) (Mode 2 visual stills `PASS` or unsoftened
+  Round 2 escalation plus Mode 3 feel recording) alongside a feature-by-feature completeness
+  matrix.

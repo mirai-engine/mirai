@@ -14,7 +14,7 @@ description: "Stylize realistic, photogrammetric, Fab or external 3D assets and 
 - [Target games](../../../AGENTS.md#principles) and [porting workflow](../mirai-porting/SKILL.md).
 - [Importing art](../mirai-imports/SKILL.md) and
   [material rows](../mirai-rendering/references/materials.md#material-row).
-- [Adversarial visual QA](../mirai-visual-qa/SKILL.md) and
+- [Visual stills QA](../mirai-playtesting/SKILL.md#mode-2--visual-stills-and-reference-qa) and
   [image comparison](../mirai-agent-api/references/image.md#comparing-images-mirai-image).
 
 ## Workflow
@@ -109,8 +109,9 @@ motion:
 | Optional atmosphere | Separate comparison listing every changed light, fog or exposure parameter |
 
 Lock camera, FOV, resolution, exposure, time of day, lights, fog, GI and preset across shots. Gate
-the final result with a fresh [mirai-visual-qa](../mirai-visual-qa/SKILL.md) reviewer to catch
-missing debris, lit broken fixtures, drifted material identity or temporal shimmer.
+the final result with a fresh
+[mirai-playtesting](../mirai-playtesting/SKILL.md#mode-2--visual-stills-and-reference-qa) Mode 2
+reviewer to catch missing debris, lit broken fixtures, drifted material identity or shimmer.
 
 ## Invariants
 
@@ -126,4 +127,5 @@ missing debris, lit broken fixtures, drifted material identity or temporal shimm
   validation or loader errors, clean `mirai scene check` and `mirai asset verify`, and measured
   triangle/VRAM/GPU deltas.
 - Confirm controlled before/after captures (same lights and cameras, verified in motion) pass
-  [mirai-visual-qa](../mirai-visual-qa/SKILL.md) with Rule #0 intact.
+  [mirai-playtesting](../mirai-playtesting/SKILL.md#mode-2--visual-stills-and-reference-qa) Mode 2
+  with Rule #0 intact.

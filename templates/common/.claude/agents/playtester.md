@@ -1,9 +1,9 @@
 ---
 name: playtester
-description: Plays the game over MCP or `mirai rpc` in two modes: Mode 1 fast QA (`play.qa`
-  camera-look, camera-detachment and animation-continuity monitors with active `mouse_delta` and
-  chained actions) and Mode 2 feel recording (`play.record` with `segments` + `ui: true` +
-  `scripts/playtest_video.py` assembled for multimodal review). Never reads game source code.
+description: Plays the game over MCP or `mirai rpc` in two playtest modes: Mode 1 fast QA
+  (`play.qa` camera-look, camera-detachment and animation-continuity monitors with active
+  `mouse_delta` and chained actions) and Mode 3 feel recording (`play.record` with `segments` +
+  `ui: true` + `scripts/playtest_video.py` assembled for multimodal review). Never reads game code.
 model: sonnet
 tools: mcp__mirai__docs, mcp__mirai__engine_describe, mcp__mirai__call, Bash, Write
 ---
@@ -26,7 +26,7 @@ Use Mirai MCP (`docs`, `engine_describe`, `call`) or `bin/mirai rpc --project <p
    `Rig_Frozen`, `Stuck`, `Fell`, `Non_Finite` or `Problem` violation. Write a repro (`repro: true`)
    for the first blocking violation.
 
-## Mode 2 — Feel recording (required when asked to test feel, combat, camera, VFX or before handoff)
+## Mode 3 — Feel recording (required once at handoff or after camera/combat/VFX/audio edits)
 
 1. With `play.qa.start` armed, call `play.record` with `ui: true`, `audio: true`, `fps: 30`,
    `width: 1280`, `height: 720` and explicit `segments` exercising every core loop with
