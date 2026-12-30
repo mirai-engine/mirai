@@ -367,7 +367,7 @@ portals_view :: proc(
     crossings:core.Ref(Portal_Crossings),last:^Portal_View,view:^core.View,time:core.Time,frame:core.Frame_Time,
     sections:^core.Table(scene.Scene_Reference,.Read),
 ) {
-    view.carried={}
+    view.carried,view.ahead={},{}
     if last.righting==0 {last.righting=1}
     if core.count(portals)==0 {
         last.eye,last.rotation,last.seen,last.righting,last.shift=view.position,view.rotation,true,1,{}
@@ -385,6 +385,7 @@ portals_view :: proc(
         if !found || mm.quat_rotate(conj(entrance.rotation),view.position-entrance.position).z>0 {continue}
         view.position=mm.transform_point(through,view.position)
         view.rotation=linalg.normalize(through.rotation*view.rotation)
+        view.ahead=mm.transform_matrix(through)
         break
     }
     keep:=math.exp(-max(frame.dt,0)/RIGHTING_TIME)

@@ -44,6 +44,7 @@ struct Nested_View {
     float4 from_world_previous[3]; // rows: the inverse of that transform in the previous frame
     float4 eye;                    // the eye of the nested view, as Frame_Data.eye
     float4 opening;                // the plane its pixels are seen through, in the world of the view; zero: none known
+    uint4 clusters;                // x its first cluster in the visible list
 };
 #endif
 

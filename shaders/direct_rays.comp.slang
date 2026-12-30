@@ -45,7 +45,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     float3 weighed = thin ? float3(0.0) : normal;
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
-    float sun = direct_sun_sampled(sun_map_covers(depth_nested(depth)), thin, params.traced) ? direct_sun_weight(pixel.position, weighed) : 0.0;
+    float sun = direct_sun_sampled(sun_mapped(), thin, params.traced) ? direct_sun_weight(pixel.position, weighed) : 0.0;
     float total = sun;
     for (uint i = 0u; i < count; i++) {
         total += direct_item_weight(row, direct_item(row, i), pixel.position, weighed);

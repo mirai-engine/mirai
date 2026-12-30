@@ -294,13 +294,11 @@ visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testin
 		                   VIS_SHADE_COMP_DIRECTIONAL in flags,
 		                "program %d has flags %v", c.id, flags)
 	}
-	testing.expect(t, VIS_SHADE_COMP_DIRECTIONAL not_in visibility_flags(&p, &modes, 1, 1))
+	testing.expect(t, visibility_flags(&p, &modes, 1, 1) == visibility_flags(&p, &modes, 1, 0), "a nested view has maps of its own")
 	p.frame.shadowless_lights = 1
 	modes = visibility_modes(&p)
 	testing.expect(t, VIS_SHADE_COMP_LISTED in visibility_flags(&p, &modes, 1, 0))
 	testing.expect(t, VIS_SHADE_COMP_LISTED in visibility_flags(&p, &modes, 3, 0))
-	testing.expect(t, visibility_flags(&p, &modes, 3, 1) & {VIS_SHADE_COMP_LISTED, VIS_SHADE_COMP_DIRECTIONAL} ==
-	                  {VIS_SHADE_COMP_LISTED}, "a nested view takes each light by itself, sampled ones included")
 	p.camera.projection = .Orthographic
 	testing.expect(t, visibility_modes(&p).unsampled == {})
 	p.camera.projection = .Perspective
@@ -395,7 +393,7 @@ visibility_light_shapes_are_independent_of_list_overflow :: proc(t: ^testing.T) 
 			testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in flags, fast)
 			if maps {
 				nested := visibility_flags(&p, &modes, 0, 1)
-				testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in nested, !c.shaped)
+				testing.expect(t, nested == flags)
 			}
 		}
 	}

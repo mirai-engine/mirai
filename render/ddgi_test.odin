@@ -487,3 +487,52 @@ two_quiet_probe_updates_end_warmup_even_at_full_budget :: proc(t: ^testing.T) {
 		if !c.settling {testing.expect_value(t, r.gi_warm_spread, 0)}
 	}
 }
+
+// The second set of the volume stays with what the eye sees through an opening
+// whatever draws into textures and however seldom, waits for such a camera
+// between its images, and goes with the last view that asked for it.
+@(test)
+the_second_probe_set_stays_with_one_distant_view :: proc(t: ^testing.T) {
+	SCREEN, OPENING :: Vec3{211, 7, 11}, Vec3{200, 1.6, -12}
+	Case :: struct {
+		name:             string,
+		every:            u64,  // frames from an image of the camera of a texture to the next, 0 none
+		opening:          bool, // a nested view of the window looks there
+		center:           Vec3, // of the second set, over the spacing
+		requested:        bool,
+	}
+	for c in ([]Case{
+		{name = "neither", requested = false},
+		{name = "opening", opening = true, center = OPENING, requested = true},
+		{name = "screen of every frame", every = 1, center = SCREEN, requested = true},
+		{name = "screen that leaves frames out", every = 4, center = SCREEN, requested = true},
+		{name = "opening and screen", every = 4, opening = true, center = OPENING, requested = true},
+		{name = "screen too seldom", every = 3 * PROBE_FOCUS_KEEP, center = SCREEN, requested = false},
+	}) {
+		r := new(Renderer)
+		defer free(r)
+		g := &r.ddgi
+		g.valid, g.levels, g.cascades, g.spacing, g.counts = true, 2, 2, 1, {16, 8, 16}
+		frame :: proc(r: ^Renderer, every: u64, opening: bool) -> (moved: bool) {
+			g := &r.ddgi
+			screens := [1]Frame_View{{texture = 1, camera = {position = {211, 7, 11}}}}
+			ddgi_place(r, {}, screens[:] if every > 0 && r.frame % every == 0 else nil)
+			if opening {ddgi_request(g, {200, 1.6, -12}, true, r.frame)}
+			// What ddgi_resize leaves of the sets.
+			g.cascades = 2 * g.levels if g.requested else g.levels
+			if g.requested {ddgi_grid(r, 1 - g.primary, g.other)}
+			r.frame += 1
+			return g.moved
+		}
+		for _ in 0 ..< 2 * PROBE_FOCUS_KEEP {frame(r, c.every, c.opening)}
+		for i in 0 ..< PROBE_FOCUS_KEEP {
+			moved := frame(r, c.every, c.opening)
+			testing.expectf(t, !moved, "%s: the volume moves with nothing moving, frame %d", c.name, i)
+			testing.expectf(t, g.requested == c.requested, "%s: asked %v", c.name, g.requested)
+			if c.requested {testing.expectf(t, g.centers[1 - g.primary] == c.center - {0, g.spacing, 0}, "%s: the second set is at %v", c.name, g.centers[1 - g.primary])}
+		}
+		// Nobody looks far any more: a window view lets go at once, a texture after its wait.
+		for _ in 0 ..= PROBE_FOCUS_KEEP {frame(r, 0, false)}
+		testing.expectf(t, !g.requested, "%s: the second set is not given back", c.name)
+	}
+}

@@ -256,7 +256,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
 #endif
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
-    bool sun_given = !direct_sun_sampled(sun_map_covers(depth_nested(depth)), thin, params.traced);
+    bool sun_given = !direct_sun_sampled(sun_mapped(), thin, params.traced);
     float sun = sun_given ? 0.0 : direct_sun_weight(pixel.position, weighed);
     float sun_part = -1.0;
     float total = sun;

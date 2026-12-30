@@ -22,7 +22,6 @@ static const float CONTACT_SHADOW_FADE_START = 22.0; // metres
 static const float CONTACT_SHADOW_FADE_END = 35.0; // metres
 
 float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
-    if (depth_nested(depth)) return 1.0;
     float d = depth_distance(depth);
     float dist_fade = 1.0 - smoothstep(CONTACT_SHADOW_FADE_START, CONTACT_SHADOW_FADE_END, d);
     if (dist_fade <= 0.0) return 1.0;
@@ -55,7 +54,7 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
         int2 sp = clamp(int2(uv * frame.resolution), int2(0), res - 1);
         if (any(sp != p)) {
             float sample_raw = opaque_depth_at(g_depth, sp);
-            if (!depth_empty(sample_raw) && !depth_nested(sample_raw)) {
+            if (!depth_empty(sample_raw) && depth_same_side(sample_raw, depth)) {
                 float diff = (start_depth + delta_depth * sample_t) - depth_distance(sample_raw);
                 if (diff > min_bias && diff < thickness) {
                     float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 20.0);
@@ -93,7 +92,7 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     shadows = shadows && !MIRAI_VIS_UNSHADOWED;
 #endif
     if (shadows && (facing || through)) {
-        bool mapped = sun_map_covers(depth_nested(depth));
+        bool mapped = sun_mapped();
         if (points.sun >= 0.0 && (!mapped || through)) {
             sun = points.sun;
         } else if (mapped) {

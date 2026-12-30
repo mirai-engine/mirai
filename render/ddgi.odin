@@ -105,8 +105,10 @@ Ddgi_State :: struct {
 	levels:             u32, // cascades per focus
 	primary:            u32, // set nearest the primary camera
 	centers:            [2]Vec3,
-	other:              Vec3, // requested center of a distant view this frame
+	other:              Vec3, // requested center of a distant view
 	requested:          bool,
+	other_nested:       bool, // it is of a nested view of the window, not of a camera that draws into a texture
+	other_frame:        u64,  // the last frame a view asked for it
 	// The place of the cascades the atlases hold, of their last update: what
 	// a pass that reads them before the update of a frame reads them with
 	// (pass_contact), and what a distant view stepped back into takes again.
@@ -406,20 +408,32 @@ ddgi_bounds :: proc "contextless" (g: ^Ddgi_State, set: u32) -> (low, high: Vec3
 	return
 }
 
-// Only the first distant view needs another set. Views sharing the inner
-// two cascades already see local light from the primary set.
+// Frames the second set waits for a camera that draws into a texture, which may
+// leave some out between its images: released or lent to another view in them,
+// the set would lose its light at each.
+PROBE_FOCUS_KEEP :: 8
+
+// Whether the inner two cascades around a center hold another.
 @(private)
-ddgi_request :: proc(g: ^Ddgi_State, focus: Vec3) {
-	if g.requested {return}
-	center := focus - Vec3{0, g.spacing, 0}
-	delta := center - g.centers[g.primary]
+ddgi_near :: proc "contextless" (g: ^Ddgi_State, center, around: Vec3) -> bool {
 	spacing := g.spacing * (2 if g.levels > 1 else 1)
-	for n, i in g.counts {
-		if abs(delta[i]) > f32(n / 2) * spacing {
-			g.other, g.requested = center, true
-			return
-		}
+	for n, i in g.counts {if abs(center[i] - around[i]) > f32(n / 2) * spacing {return false}}
+	return true
+}
+
+// Only one distant view needs another set: the first of the nested views of
+// the window, which is drawn every frame, or else the first of the cameras
+// that draw into textures, for as long as it draws. Views near a set already
+// see local light from it.
+@(private)
+ddgi_request :: proc "contextless" (g: ^Ddgi_State, focus: Vec3, nested: bool, frame: u64) {
+	center := focus - Vec3{0, g.spacing, 0}
+	if ddgi_near(g, center, g.centers[g.primary]) {return}
+	if g.requested && (g.other_nested || !nested) {
+		if ddgi_near(g, center, g.other) {g.other_frame = frame}
+		return
 	}
+	g.other, g.requested, g.other_nested, g.other_frame = center, true, nested, frame
 }
 
 // The grids stay in their physical slots when the eye moves between them.
@@ -429,12 +443,16 @@ ddgi_place :: proc(r: ^Renderer, focus: Vec3, views: []Frame_View) {
 	g := &r.ddgi
 	center := focus - Vec3{0, g.spacing, 0}
 	if g.cascades > g.levels {
-		g.primary = 1 if linalg.length2(center - g.centers[1]) < linalg.length2(center - g.centers[0]) else 0
+		nearest := u32(1) if linalg.length2(center - g.centers[1]) < linalg.length2(center - g.centers[0]) else 0
+		// The eye went into the set of the distant view.
+		if nearest != g.primary {g.requested = false}
+		g.primary = nearest
 	}
-	g.requested, g.moved = false, false
+	g.requested &&= !g.other_nested && r.frame - g.other_frame <= PROBE_FOCUS_KEEP
+	g.moved = false
 	ddgi_grid(r, g.primary, center)
 	for view in views {
-		if !view.disabled {ddgi_request(g, camera_focus(view.camera))}
+		if !view.disabled {ddgi_request(g, camera_focus(view.camera), false, r.frame)}
 	}
 }
 
@@ -515,7 +533,7 @@ ddgi_focus_views :: proc(p: ^Pass) -> bool {
 	r := p.r
 	g := &r.ddgi
 	for &view in p.nested[:p.nested_count] {
-		ddgi_request(g, point_carried(view.to_world, camera_focus(p.camera)))
+		ddgi_request(g, point_carried(view.to_world, camera_focus(p.camera)), true, r.frame)
 	}
 	if !g.requested && g.cascades == g.levels {return true}
 	if g.requested != (g.cascades > g.levels) && !ddgi_resize(p) {return false}
@@ -557,6 +575,7 @@ ddgi_frame_constants :: proc(r: ^Renderer, f: ^Gpu_Frame, held := false) {
 ddgi_origin_moved :: proc "contextless" (g: ^Ddgi_State, d: Vec3) {
 	for &corner in g.corners[:g.cascades] {corner.xyz -= d}
 	for &center in g.centers {center -= d}
+	g.other -= d
 	for &corner in g.prev_corners[:g.prev_cascades] {corner.xyz -= d}
 	for &center in g.prev_centers {center -= d}
 }

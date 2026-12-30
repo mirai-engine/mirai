@@ -250,7 +250,8 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 		reads(pass, .Opaque_Depth)
 		// It lights each pixel with Light_Points. A custom pass can give Direct in their place.
 		optional(pass, .Direct, .Gi, .Probes, .Shadow_Atlas, .Light_Points, .Visibility, .Depth, .Decals)
-		writes(pass, .Display, .Direct, .Change, .Motion, .Normal, .Subsurface)
+		// The maps of each nested view, which light its pixels.
+		writes(pass, .Display, .Direct, .Change, .Motion, .Normal, .Subsurface, .Shadow_Atlas)
 	case .Lit:
 		reads(pass, .Opaque_Depth, .Display)
 		optional(pass, .Depth, .Normal, .Motion, .Hiz, .Shadow_Atlas, .Probes)

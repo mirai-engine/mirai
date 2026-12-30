@@ -187,13 +187,10 @@ bool sun_pick(float3 position, out Sun_Pick pick) {
     return true;
 }
 
-// Whether the sun shadow maps cover a point: the sun levels cull casters
-// against the primary camera's frustum (shadow_unseen_by_view), so a nested
-// view (portal or mirror) cannot rely on them and traces the sun in
-// direct_samples.comp instead, leaving primary pixels on the maps at zero cost.
-bool sun_map_covers(bool nested) {
-    return !nested && sun_levels() != 0u;
-}
+// Whether the maps of the sun cover the points of the view, nested or not:
+// each camera of a perspective view has its own (shadow_atlas_pass). An
+// orthographic view traces the sun in direct_samples.comp instead.
+bool sun_mapped() { return sun_levels() != 0u; }
 
 // At most two normal offsets, the widest tap and half a texel on both axes.
 float shadow_filter_reach(Shadow_Map m) {

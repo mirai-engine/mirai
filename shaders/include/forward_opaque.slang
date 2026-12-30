@@ -68,7 +68,7 @@ Forward_Output forward_opaque(Gbuffer_Pixel g, float2 at, float3 place, float3 r
     Air_Between air;
     float3 color = compose_surface(at * frame.inv_resolution, pixel, g, s, direct, light, air);
     float visible = 1.0;
-    if (frame.debug_view == DEBUG_SHADOWS && sun_map_covers(false))
+    if (frame.debug_view == DEBUG_SHADOWS && sun_mapped())
         visible = sun_shadow_seen(place, s.normal, true);
     output.color = surface_display(color, g, s, direct, light, visible, view_depth(place),
                                    motion, reflectance, forward_params.meter != 0u);

@@ -139,6 +139,7 @@ Gpu_Nested :: struct {
 	from_world_previous: [3]Vec4,
 	eye:                 Vec4,
 	opening:             Vec4, // the plane its pixels are seen through, in the world of the view; zero: none known
+	clusters:            [4]u32, // x its first cluster in the visible list (visible_region)
 }
 
 FRAME_FLAG_GI           :: abi.FRAME_FLAG_GI
@@ -677,7 +678,8 @@ Cull_List :: enum {Chunks, Visible, Candidates, Shadow_Groups, Shadow_Chunks, Sh
 CULL_START :: [Cull_List]u32{.Chunks = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Groups = 1 << 14, .Shadow_Chunks = 1 << 16, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
 // The most entries a list holds, its slack included: what a mark or a frame
 // asks for past it is taken at it.
-CULL_MOST :: [Cull_List]u32{.Chunks = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .Candidates = CULL_MARK_MAX, .Shadow_Groups = CULL_MARK_MAX, .Shadow_Chunks = CULL_MARK_MAX, .Shadow_Entries = CULL_MARK_MAX, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
+// The visible clusters of every camera of a view are named in one word with their triangle.
+CULL_MOST :: [Cull_List]u32{.Chunks = CULL_MARK_MAX, .Visible = CULL_MARK_MAX / (1 + NESTED_VIEW_CAPACITY), .Candidates = CULL_MARK_MAX, .Shadow_Groups = CULL_MARK_MAX, .Shadow_Chunks = CULL_MARK_MAX, .Shadow_Entries = CULL_MARK_MAX, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
 // The lists of the raster of the visibility target hold a third of what the
 // view that needs most writes (RASTER_LIST_SHARE), and grow by an eighth past
 // it (RASTER_LIST_SLACK: a view whose need creeps up by less takes no new

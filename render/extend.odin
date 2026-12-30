@@ -1293,6 +1293,7 @@ pass_nested_add :: proc(s: ^Stage_Pass, nested: Nested_View) -> u32 {
 		eye := point_carried(nested.to_world, p.frame.eye.xyz) if p.frame.eye.w > 0.5 else vector_carried(nested.to_world, p.frame.eye.xyz)
 		block.eye = {eye.x, eye.y, eye.z, p.frame.eye.w}
 		block.opening = nested.opening
+		block.clusters.x = u32(visible_region(&p.r.scene, p.nested_count - 1) / size_of(Gpu_Visible_Cluster))
 	}
 	return index
 }

@@ -17,14 +17,16 @@
 // params.phase 2, a thread a square of each level: a square a ray reaches
 // within the ring of its level is read.
 #include "shadow_maps.slang"
+#include "pixel.slang"
 #define MIRAI_GROUP_X 16
 #define MIRAI_GROUP_Y 16
 #define MIRAI_GROUP_Z 1
 
+// view: whose pixels are read, 1 + a nested view, 0 the view itself.
 // top: metres the casters reach up to, relative to the origin; FLT_MAX: no top.
-struct Params_Block { uint phase; uint air; uint level; uint pad0; float top; float pad1; float pad2; float pad3; };
+struct Params_Block { uint phase; uint air; uint level; uint view; float top; float pad1; float pad2; float pad3; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-// The depth target as the raster of the view left it (reverse Z, 0 where nothing is).
+// The depth target as the raster of the view left it (reverse Z, 0 where nothing is), or with its nested views, negative in their pixels.
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<uint> receivers : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 // Level params.level of the depth pyramid of this frame (hiz.comp).
@@ -66,8 +68,8 @@ void receiver_mark(uint k, float3 position) {
 void surfaces(uint2 p, uint index) {
     for (uint i = index; i < SHADOW_RECEIVER_RAYS; i += MIRAI_GROUP_X * MIRAI_GROUP_Y) marks[i] = 0u;
     GroupMemoryBarrierWithGroupSync();
-    if (all(float2(p) < frame.resolution)) {
-        float raw = depth.Load(int3(p, 0)).r;
+    if (all(float2(p) < frame.resolution) && pixel_view(int2(p)) == params.view) {
+        float raw = abs(depth.Load(int3(p, 0)).r);
         Sun_Pick pick;
         if (raw > 0.0) {
             float3 position = frame.camera_position.xyz + receiver_from_eye(float2(p) + 0.5, raw);

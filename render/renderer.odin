@@ -418,6 +418,7 @@ Frame_Targets :: struct {
 	post_hdr:                [2]rhi.Texture, // transient targets of the PostProcess stack (targets.odin)
 	post_ldr:                rhi.Texture, // the same after the tonemap, where the effects take turns with ldr
 	depth_copy:              rhi.Texture, // signed reversed Z of the merged nested views
+	nested_shadows:          rhi.Texture, // the maps of the sun of the nested view being lit (Pass.nested_camera), as shadow_atlas
 	direct:                  rhi.Texture,
 	display:                 rhi.Texture, // composite output shown by tonemap (debug views)
 	scene_copy:              rhi.Texture, // a copy of display that a pass reads while it writes display: what a layer of glass is drawn over, with the levels that blur it (glass_levels.comp), and what distortion displaces (distortion.odin); made on first refraction or distortion
@@ -1000,10 +1001,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	extension_buffers_destroy(r)
 	extension_counters_destroy(r)
 	extension_readbacks_destroy(r)
-	for lists in r.visibility_shading.nested {
-		if lists.visible != 0 {rhi.buffer_destroy(d, lists.visible)}
-		if lists.moved != 0 {rhi.buffer_destroy(d, lists.moved)}
-	}
+	for moved in r.visibility_shading.moved {if moved != 0 {rhi.buffer_destroy(d, moved)}}
 	if r.visibility_shading.list != 0 {rhi.buffer_destroy(d, r.visibility_shading.list)}
 	if r.visibility_shading.args != 0 {rhi.buffer_destroy(d, r.visibility_shading.args)}
 	if r.visibility_shading.tiles != 0 {rhi.buffer_destroy(d, r.visibility_shading.tiles)}
@@ -2168,6 +2166,10 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 		if reshaped && t.shadow_atlas.depth != 0 {
 			rhi.texture_destroy(r.device, t.shadow_atlas.depth)
 			t.shadow_atlas = {}
+		}
+		if reshaped && t.nested_shadows != 0 {
+			shared_target_release(r, t.nested_shadows)
+			t.nested_shadows = 0
 		}
 	}
 	if hardware != r.hardware_rt {

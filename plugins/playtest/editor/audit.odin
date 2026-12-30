@@ -223,7 +223,8 @@ audit_world :: proc(a:^Audit,blend_ratio:f32) {
 
 // Euclidean distance in meters from the active camera to the focused player
 // body; false when no camera or focused player body exists or either position
-// is non-finite.
+// is non-finite. While a portal has taken the camera and not yet the body, the
+// body counts from where the portal takes it in the next tick.
 @(private)
 audit_camera_player_distance :: proc(w:core.World_Ref) -> (distance:f32,ok:bool) {
     seen:=core.world_storage_of(w,core.View)
@@ -234,6 +235,7 @@ audit_camera_player_distance :: proc(w:core.World_Ref) -> (distance:f32,ok:bool)
     if !core.alive(entities,body) {return}
     cam:=seen.position
     player:=editor.entity_world(w,body).position
+    if seen.ahead!={} {player=(seen.ahead*[4]f32{player.x,player.y,player.z,1}).xyz}
     if !qa_finite(cam[:]) || !qa_finite(player[:]) {return}
     return linalg.length(cam-player),true
 }

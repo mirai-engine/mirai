@@ -553,6 +553,13 @@ portals_view_carries_an_eye_that_lands_exact_on_the_plane_during_a_crossing :: p
     view:=core.View{position={0,1.6,0},rotation=1} // exact z == 0 on entrance plane
     portals_view(core.read(&w.portals),core.read(&w.travelers),core.read(&w.worlds),core.ref(&w.crossings),&last,&view,{},{dt=1.0/60},core.read(&w.sections))
     testing.expectf(t,near(view.position,{50,1.6,0}),"eye on plane z=0 should carry to exit (50,1.6,0), got %v",view.position)
+    // The body stays at the entrance for the rest of the tick: the view says where it goes.
+    body:=(view.ahead*[4]f32{0,0,-0.05,1}).xyz
+    testing.expectf(t,near(body,{50,0,-0.05}),"the body goes to the exit, not %v",body)
+    core.add(&w.worlds,player,core.World_Transform{previous={{50,0,-0.05},1,{1,1,1}},transform={{50,0,-0.05},1,{1,1,1}}})
+    test_world_settle(&w)
+    portals_view(core.read(&w.portals),core.read(&w.travelers),core.read(&w.worlds),core.ref(&w.crossings),&last,&view,{},{dt=1.0/60},core.read(&w.sections))
+    testing.expect(t,view.ahead=={},"the body has followed")
 }
 
 @(private="file")

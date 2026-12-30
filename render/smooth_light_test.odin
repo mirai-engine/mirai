@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:math"
+import "core:math/linalg"
 import "core:slice"
 import "core:testing"
 import "mirai:rhi"
@@ -177,11 +178,13 @@ a_direction_turns_with_the_normal_it_leans_from :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation: %s", rhi.device_validation_message(d))
 }
 
-// An opening on screen changes nothing of what the camera itself sees: its
-// points keep the triangles, and so the smooth normals and the roughness, of
-// its own list (vis_geometry_id).
+// What an opening shows is lit as the camera itself would see it from there, so
+// that nothing changes as an eye goes through, and what is around the opening
+// stays as it was: the pixels of each camera take the smooth normals and the
+// roughness of its own triangles (vis_geometry_id) and the maps of the sun
+// around its own eye (nested_maps). The opening here leads to where it is.
 @(test)
-a_nested_view_on_screen_leaves_the_light_of_the_view_as_it_is :: proc(t: ^testing.T) {
+a_nested_view_is_lit_as_the_view_it_stands_for :: proc(t: ^testing.T) {
 	WIDTH, HEIGHT :: 256, 192
 	settings := DEFAULT_SETTINGS
 	settings.taa, settings.detail_rays, settings.direct_samples = false, false, 7
@@ -203,8 +206,11 @@ a_nested_view_on_screen_leaves_the_light_of_the_view_as_it_is :: proc(t: ^testin
 		{position = {0, -3, 2}, color = {1, 1, 1}, intensity = 40, range = 20, radius = 0.05},
 	}
 	camera := Camera{position = {0, 0, 1.6}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	for mode in ([]Debug_View{.Lighting, .Direct}) {
-		if !testing.expect(t, scene_given(r, {arm, wall}, lamps, {}, {sky = {1, 1, 1}}), r.error) {return}
+	Case :: struct {mode: Debug_View, lamps: []Light_Desc, sun: Sun_Desc}
+	sun := Sun_Desc{enabled = true, direction = linalg.normalize(Vec3{0.3, 1, 0.5}), color = {1, 1, 1}, illuminance = 10}
+	for c in ([]Case{{.Lighting, lamps, {}}, {.Direct, lamps, {}}, {.Direct, nil, sun}, {.Lighting, nil, sun}}) {
+		mode := c.mode
+		if !testing.expect(t, scene_given(r, {arm, wall}, c.lamps, c.sun, {sky = {1, 1, 1}}), r.error) {return}
 		// The probes settle first and hold still in the two views compared.
 		for _ in 0 ..< 30 {if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}}
 		images: [2][][4]f16
@@ -219,20 +225,24 @@ a_nested_view_on_screen_leaves_the_light_of_the_view_as_it_is :: proc(t: ^testin
 		}
 		depth := make([]f32, WIDTH * HEIGHT, context.temp_allocator)
 		if !testing.expect(t, opaque_depth_read(f.device, &r.main.targets, depth)) {return}
-		seen, apart, nested := 0, 0, 0
+		seen, apart, nested, nested_apart := 0, 0, 0, 0
 		for y in 0 ..< HEIGHT {for x in 0 ..< WIDTH {
 			i := y * WIDTH + x
-			if depth[i] < 0 {nested += 1}
 			// The points and the filter reach a few pixels over the border of the opening.
-			if depth[i] <= 0 || x >= WIDTH / 2 - 16 {continue}
-			seen += 1
+			if depth[i] == 0 || abs(x - WIDTH / 2) <= 16 {continue}
+			through := depth[i] < 0
+			if through {nested += 1} else {seen += 1}
 			for channel in 0 ..< 3 {
 				a, b := f32(images[0][i][channel]), f32(images[1][i][channel])
-				if abs(a - b) > 0.01 * max(a, b, 0.01) {apart += 1; break}
+				if abs(a - b) > 0.01 * max(a, b, 0.01) {
+					if through {nested_apart += 1} else {apart += 1}
+					break
+				}
 			}
 		}}
-		testing.expectf(t, nested > 0 && seen > 1000, "%v: %d pixels of the opening, %d of the view", mode, nested, seen)
-		testing.expectf(t, apart == 0, "%v: %d of %d pixels of the view are lit otherwise with an opening on screen", mode, apart, seen)
+		testing.expectf(t, nested > 1000 && seen > 1000, "%v, sun %v: %d pixels of the opening, %d of the view", mode, c.sun.enabled, nested, seen)
+		testing.expectf(t, apart == 0, "%v, sun %v: %d of %d pixels of the view are lit otherwise with an opening on screen", mode, c.sun.enabled, apart, seen)
+		testing.expectf(t, nested_apart == 0, "%v, sun %v: %d of %d pixels are lit otherwise through the opening", mode, c.sun.enabled, nested_apart, nested)
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
