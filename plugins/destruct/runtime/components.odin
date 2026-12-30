@@ -72,6 +72,7 @@ Destructible_State :: struct {
     lost_applied:u32 `mirai:"transient,readonly,hidden"`,
     sequence:u32 `mirai:"transient,readonly,hidden"`,         // fracture events applied to it since it was made; a state that broke it counts as one
     passive:bool `mirai:"transient,readonly,hidden"`,           // made on a client: only what the server says damages it
+    anchored:bool `mirai:"transient,readonly,hidden"`,          // Destructible.anchored when it was made
     broken:bool `mirai:"transient,readonly"`,                 // drawn piece by piece instead of by its own mesh
     waiting:bool `mirai:"transient,readonly,hidden"`,         // its pieces are being cut
     failed:bool `mirai:"transient,readonly,hidden"`,          // it could not be made: not tried again until what it is made from changes

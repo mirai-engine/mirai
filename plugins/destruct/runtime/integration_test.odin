@@ -1112,6 +1112,64 @@ broken_test :: proc(t:^testing.T,f:^Destruct_Test,name:string) -> (e:core.Entity
     return e,whole,testing.expect(t,groups_alive(f,e)==1 && core.has(&f.elsewhere,e),"broken, with the entity of a group")
 }
 
+// Editing a Destructible in play makes it again only when that says what its pieces are. Anything else the broken one
+// takes as it is, its bodies and their entities where they were: how it breaks from then on, and how long the debris
+// it has lasts.
+@(test)
+only_what_its_pieces_are_of_makes_a_destructible_again :: proc(t:^testing.T) {
+    Case :: struct {what:string,edit:proc(d:^Destructible),again:bool,ticks:int,debris:enum u8 {Lasts,Stays,Gone}}
+    for c in ([]Case{
+        {what="strength",edit=proc(d:^Destructible) {d.strength=3}},
+        {what="impact_damage",edit=proc(d:^Destructible) {d.impact_damage=false}},
+        {what="min_impact_speed",edit=proc(d:^Destructible) {d.min_impact_speed=9}},
+        {what="brittleness",edit=proc(d:^Destructible) {d.brittleness=1}},
+        {what="collapse",edit=proc(d:^Destructible) {d.collapse=true}},
+        {what="interior",edit=proc(d:^Destructible) {d.interior={7,7}}},
+        {what="debris_lifetime 0",edit=proc(d:^Destructible) {d.debris_lifetime=0},debris=.Stays},
+        {what="debris_lifetime short",edit=proc(d:^Destructible) {d.debris_lifetime=.1},ticks=40,debris=.Gone},
+        {what="seed",edit=proc(d:^Destructible) {d.seed=9},again=true},
+        {what="pieces",edit=proc(d:^Destructible) {d.pieces=5},again=true},
+        {what="pattern",edit=proc(d:^Destructible) {d.pattern=Destruct_Pattern(1)},again=true},
+        {what="anchored",edit=proc(d:^Destructible) {d.anchored=true},again=true},
+        {what="fracture",edit=proc(d:^Destructible) {d.fracture={}},again=true},
+    }) {
+        f:=new(Destruct_Test)
+        defer free(f)
+        if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-tune"),hulls=32,debris=true)) {return}
+        defer destruct_test_destroy(f)
+        e:=destruct_test_entity(f,authored(),gravity_scale=0)
+        destruct_test_tick(f);destruct_test_tick(f)
+        damage(&f.requests,e,{},4,1000)
+        destruct_test_tick(f)
+        made:=destruct_test_handle(f,e)
+        before,after:[4]Group_Info
+        if !testing.expect_value(t,groups(destruct_test_view(f),e,before[:]),3) {return}
+        c.edit(core.edit(&f.configs,e))
+        config,_:=core.get(&f.configs,e)
+        for _ in 0..<max(c.ticks,4) {destruct_test_tick(f)}
+        handle:=destruct_test_handle(f,e)
+        st,_:=core.get(&f.states,e)
+        testing.expectf(t,(handle!=made)==c.again && phys.breakable_valid(core.ref(&f.physics),handle) && st.broken!=c.again,"%s: made again %v, broken %v",c.what,handle!=made,st.broken)
+        testing.expectf(t,f.problems.count==0,"%s: %d problems",c.what,f.problems.count)
+        if c.again {continue}
+        d:=&f.physics.world.breakables[base.handle_index(base.Handle(handle))]
+        testing.expectf(t,d.strength==config.strength && d.min_impact_speed==config.min_impact_speed && d.brittleness==config.brittleness &&
+            (.Impact_Damage in d.flags)==config.impact_damage && (.Collapses in d.flags)==config.collapse && entry_find(&f.cache,e).interior==config.interior,"%s: the broken one did not take it",c.what)
+        testing.expectf(t,(f.physics.world.hit_shapes>0)==config.impact_damage,"%s: %d shapes raise hits",c.what,f.physics.world.hit_shapes)
+        count:=groups(destruct_test_view(f),e,after[:])
+        testing.expectf(t,count==(2 if c.debris==.Gone else 3),"%s: %d groups",c.what,count)
+        for group in before {
+            if group.debris || group.body==0 {continue}
+            stays:=false
+            for now in after[:count] {stays||=now.body==group.body && now.entity==group.entity}
+            testing.expectf(t,stays,"%s: group %d is another",c.what,group.group)
+        }
+        for b in entry_find(&f.cache,e).bodies {
+            if b.debris {testing.expectf(t,(b.expire==max(u64))==(c.debris==.Stays),"%s: its debris is drawn until %d",c.what,b.expire)}
+        }
+    }
+}
+
 // The simulation the cache was made for replaced (a world copied or restored): the destructible that
 // leaves in that tick ends with its breakable, its state and its groups, which the cache no longer tracks;
 // one made again in it ends the groups it had; one whole there drops them.

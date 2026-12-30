@@ -224,14 +224,16 @@ authored_piece_bond_hull_and_shape_capacity_failures_leave_no_live_destructible 
 // its last piece, breaks it at the anchor only while what a bond leaves over goes on, and a replay
 // repeats where it stopped. Along the beam each bond takes brittleness*(strain-strength) of the one before:
 // with a strength of 8, 38 m/s at brittleness 1 breaks 38, 30, 22 and 14 and stops at 6, and 100 at 0.5
-// breaks 100, 46 and 19 and stops at 5.5.
+// breaks three and stops. However hard the hit, what is left over counts up to 8 strengths: at 1e5 m/s, 0.25
+// passes 16 and 0.5 passes 32 and 12, and 1 goes 8 bonds beyond the one it hit.
 @(test)
 a_crack_runs_along_the_bonds_by_the_brittleness :: proc(t:^testing.T) {
     PARTS :: 10
     anchors:[PARTS]bool
     anchors[0]=true
     Case :: struct {brittleness,strain:f32,anchor_breaks:bool,groups:int,impact:bool}
-    cases:=[?]Case{{0,20,false,2,false},{1,100,true,PARTS,false},{1,38,false,5,false},{0.5,100,false,4,false},{0,20,false,2,true},{1,100,true,PARTS,true},{1,38,false,5,true}}
+    cases:=[?]Case{{0,20,false,2,false},{1,100,true,PARTS,false},{1,38,false,5,false},{0.5,100,false,4,false},{0,20,false,2,true},{1,100,true,PARTS,true},{1,38,false,5,true},
+        {0.25,1e5,false,3,false},{0.5,1e5,false,4,false},{0.5,1e5,false,4,true},{1,1e5,true,PARTS,false}}
     for c in cases {
         w,kept:World;testing.expect(t,test_destruct_world(&w))
         settings:=BREAKABLE_DESC_DEFAULT;settings.gravity_scale,settings.brittleness,settings.piece_anchors=0,c.brittleness,anchors[:]

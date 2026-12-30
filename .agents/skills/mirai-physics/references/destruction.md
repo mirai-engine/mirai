@@ -30,7 +30,11 @@ with entities, materials and the network. Nothing bends.
 - `Damage` strains and launches what comes off, `Weaken` only strains. Their region weighs like a
   [`Volume`](../../mirai-gameplay/references/libraries.md#volume).
 - **A crack** passes on what exceeds the strength, times `brittleness`, to the neighbor bonds. It is
-  a function of events and state, so a replay cracks alike and nothing more travels.
+  a function of events and state, so a replay cracks alike and nothing more travels. What exceeds it
+  counts up to `BOND_PASSES` strengths a bond, so a hit far too strong breaks around where it lands.
+- **Editing a `Destructible` in play** makes it again only when its pieces change: `fracture`,
+  `pieces`, `seed`, `pattern`, `anchored`, or the mesh and scale. The other fields apply to the
+  broken one as it is (`breakable_tune`), `debris_lifetime` to the debris it already has too.
 - A hit strains when it comes faster than `min_impact_speed`. Debris takes no damage.
 - Groups that keep an anchor stay; without anchors, the largest. The rest become dynamic bodies.
 - **Events applied together go through a breakable once** (`break_strains`), however many events and

@@ -134,8 +134,13 @@ destruct_step :: proc(
         entity_end(&c,e,&entry)
         entry_release(assets,&entry,time.tick)
     }
-    // A change of what it is made of makes it again; one of its Collider or Mesh_Renderer, when it changed what its pieces are.
-    for row in core.each_changed(destructibles,&gone) {reconcile(&c,core.entity_at(destructibles,row),!replaced)}
+    // A change of what its pieces are of makes it again, whichever component says it; another value of its Destructible
+    // it takes as it is. Without the geometry it was cut into nothing tells one from the other.
+    for row in core.each_changed(destructibles,&gone) {
+        e:=core.entity_at(destructibles,row)
+        entry:=entry_find(cache,e)
+        reconcile(&c,e,!replaced && (entry==nil || entry.prepared==nil))
+    }
     rigid:=core.changes(rigids,&cache.seen[.Rigid_Body])
     for row in core.each_changed(rigids,&rigid) {reconcile(&c,core.entity_at(rigids,row),!replaced)}
     collider:=core.changes(colliders,&cache.seen[.Collider])
@@ -146,9 +151,7 @@ destruct_step :: proc(
     if cache.role!=c.authority || cache.registry!=registry {
         cache.registry=registry
         cache.role=c.authority
-        for row in 0..<core.count(states) {
-            reconcile(&c,states.entities[row],states.values[row].passive!=(c.authority==.Client))
-        }
+        for e in states.entities[:core.count(states)] {reconcile(&c,e,false)}
     }
     if !time.resimulating {cuts_unpublish(cache,assets,app,time)}
     // Those whose pieces are being cut, and those a replayed state ended.
@@ -203,8 +206,9 @@ group_drop :: proc(c:^Ctx,e:core.Entity) {
 }
 
 // The simulation destructible of one entity made match what it is made of:
-// made, made again when that changed (always with remake), its pieces given
-// another collision, or left as it is.
+// made, made again when that changed (always with remake), or given what
+// changed without touching its pieces: their collision, how it takes damage,
+// how long its debris lasts.
 @(private)
 reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     cache:=c.cache
@@ -228,10 +232,16 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     if !has_rigid {rigid=physics.RIGID_BODY_DYNAMIC}
     filter:=physics.collision_filter(c.collision,collider)
     key:=Prepared_Key{pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,geometry=host.file_stamp(c.assets,static.mesh),authored=host.file_stamp(c.assets,d.fracture)}
-    same:=!remake && (entry.prepared==nil || entry.prepared.key==key)
+    same:=!remake && (entry.prepared==nil || entry.prepared.key==key) && st.anchored==d.anchored && st.passive==(c.authority==.Client)
     if density,friction,restitution,made_filter,valid:=physics.breakable_surface(c.view,st.handle);valid {
         if same && density==collider.density && friction==collider.friction && restitution==collider.restitution {
             if made_filter!=filter {physics.breakable_set_filter(c.state,st.handle,filter)}
+            tuned:=physics.BREAKABLE_DESC_DEFAULT
+            if tuning_of(c,e,d,&tuned) {
+                if !physics.breakable_tune(c.state,st.handle,tuned) {destructible_problem(c,e,.Invalid_Desc)}
+                // Its debris may last another time.
+                entry.interior,entry.restated=d.interior,true
+            }
             if entry.prepared==nil || st.waiting {cache_recover(c,e,d,key,entry)}
             return
         }
@@ -244,7 +254,7 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
         if core.has(c.elsewhere,e) {core.remove(c.elsewhere,e)}
         st=Destructible_State{}
     }
-    st.passive=c.authority==.Client
+    st.passive,st.anchored=c.authority==.Client,d.anchored
     st.failed,st.waiting=true,false
     defer {
         if !has {core.add(c.states,e,st)}
@@ -290,13 +300,7 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     desc.gravity_scale,desc.type=rigid.gravity_scale,physics.Body_Type(rigid.type)
     desc.filter=filter
     desc.piece_anchors,desc.bond_strength=p.anchors[:],p.connection_strength[:]
-    desc.strength,desc.min_impact_speed,desc.brittleness=d.strength,d.min_impact_speed,d.brittleness
-    desc.collapse,desc.impact_damage,desc.passive=d.collapse,d.impact_damage,c.authority==.Client
-    if !(d.debris_lifetime>=0) || f64(d.debris_lifetime)/f64(c.time.dt)>f64(max(u32))-.5 {
-        core.report(c.problems,e,"destruct.lifetime","Destructible.debris_lifetime (%v s) is negative, not finite or longer than the ticks can count; give 0 or more seconds",d.debris_lifetime)
-        return
-    }
-    desc.debris_ticks=u32(core.ticks_of(c.time,d.debris_lifetime))
+    if !tuning_of(c,e,d,&desc) {return}
     desc.user_data=u64(e)
     margin:=0.02*(hi-lo)+0.01
     base_box:=[1]mm.Aabb{{lo-margin,{hi.x+margin.x,lo.y+margin.y,hi.z+margin.z}}}
@@ -310,6 +314,19 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     if core.has(c.transforms,e) {physics.proxy_set(c.state,e,physics.breakable_body(c.view,handle))}
     count:=min(physics.breakable_pieces(c.view,handle,cache.infos),len(cache.infos))
     visuals_source(cache,c.assets,c.problems,e,entry,cache.infos[:count])
+}
+
+// What a Destructible says that its pieces do not depend on (physics.breakable_tune), into desc.
+@(private)
+tuning_of :: proc(c:^Ctx,e:core.Entity,d:Destructible,desc:^physics.Breakable_Desc) -> bool {
+    if !(d.debris_lifetime>=0) || f64(d.debris_lifetime)/f64(c.time.dt)>f64(max(u32))-.5 {
+        core.report(c.problems,e,"destruct.lifetime","Destructible.debris_lifetime (%v s) is negative, not finite or longer than the ticks can count; give 0 or more seconds",d.debris_lifetime)
+        return false
+    }
+    desc.strength,desc.min_impact_speed,desc.brittleness=d.strength,d.min_impact_speed,d.brittleness
+    desc.collapse,desc.impact_damage,desc.passive=d.collapse,d.impact_damage,c.authority==.Client
+    desc.debris_ticks=u32(core.ticks_of(c.time,d.debris_lifetime))
+    return true
 }
 
 @(private)

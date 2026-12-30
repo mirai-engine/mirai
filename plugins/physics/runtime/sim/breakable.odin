@@ -57,6 +57,7 @@ PIECE_HULL_VERTICES :: 32 // most vertices of the hull of a piece
 @(private) FRAGMENT_SLEEP_THRESHOLD :: 0.1 // m/s
 @(private) DEBRIS_SLEEP_THRESHOLD :: 0.3   // m/s
 
+@(private) BOND_PASSES :: f32(8)       // most a bond that breaks passes on, in times its strength, before the brittleness
 @(private) DEBRIS_SHARE :: f32(0.05)   // of the volume of the breakable: a group that comes off with less is debris
 @(private) DEBRIS_STAGGER_TICKS :: 30  // the debris of one break expires over these ticks, group by group
 @(private) BREAKABLE_GROUPS :: 8       // groups off a breakable that are no debris at once: past them, the smallest a break adds are debris
@@ -129,7 +130,7 @@ Bond :: struct {
     area:f32,     // m2 of the face the pieces share
     strain:f32,   // m/s taken
     center:Vec3,  // in the frame of the breakable
-    strength:f32, // m/s
+    strength:f32, // m/s; 0: that of the breakable
     load:f32,     // m3 of pieces it carries while the breakable is whole (loads_carry)
 }
 #assert(size_of(Bond)==44)
@@ -636,10 +637,9 @@ breakable_piece_convex :: geom.fracture_piece_convex
 // of the mesh as shape, connected to the pieces it shares a face with. It starts as one body, static if
 // any piece is anchored and dynamic otherwise. A transaction that allocates: not for the middle of a tick.
 breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Handle,error:Breakable_Error) {
-    if !(desc.density>0) || !finite(desc.density,desc.friction,desc.restitution,desc.gravity_scale,desc.strength,desc.min_impact_speed,desc.brittleness,
+    if !(desc.density>0) || !finite(desc.density,desc.friction,desc.restitution,desc.gravity_scale,
        desc.position.x,desc.position.y,desc.position.z,desc.rotation.x,desc.rotation.y,desc.rotation.z,desc.rotation.w) ||
-       desc.friction<0 || desc.restitution<0 || desc.restitution>1 || desc.strength<0 || desc.min_impact_speed<0 ||
-       desc.brittleness<0 || desc.brittleness>1 {return {},.Invalid_Desc}
+       desc.friction<0 || desc.restitution<0 || desc.restitution>1 || !tuning_valid(desc) {return {},.Invalid_Desc}
     if desc.fracture==nil && (len(desc.sites)==0 || !geom.mesh_is_valid(desc.mesh) || len(desc.mesh.indices)==0) {return {},.Invalid_Desc}
     if len(desc.anchors)>BREAKABLE_ANCHOR_CAPACITY || w.kept {return {},.Invalid_Desc}
     if !breakables_make(w) {return {},.Out_Of_Memory}
@@ -685,11 +685,9 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
     d^={
         user_data=desc.user_data,piece_list=-1,piece_tail=-1,bond_list=-1,bond_tail=-1,
         density=desc.density,friction=desc.friction,restitution=desc.restitution,gravity_scale=desc.gravity_scale,
-        strength=desc.strength,min_impact_speed=desc.min_impact_speed,brittleness=desc.brittleness,debris_ticks=desc.debris_ticks,
         filter=desc.filter,anchor_count=i32(len(desc.anchors)),generation=d.generation+1,next_free=-1,
     }
-    if desc.passive {d.flags+={.Passive}} else if desc.impact_damage {d.flags+={.Impact_Damage}}
-    if desc.collapse {d.flags+={.Collapses}}
+    tuning_set(d,desc)
     copy(d.anchors[:],desc.anchors)
     slots,slots_error:=make([]i32,count,w.allocator)
     defer delete(slots,w.allocator)
@@ -731,7 +729,7 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
     for bond,at in fracture.connections {
         a,b:=slots[bond.a],slots[bond.b]
         if a<0 || b<0 {continue}
-        strength:=len(desc.bond_strength)>0 && desc.bond_strength[at]>0?desc.bond_strength[at]:d.strength
+        strength:=len(desc.bond_strength)>0?desc.bond_strength[at]:0
         bond_append(w,d,{a=a,b=b,area=bond.area,strength=strength,center=0.5*(w.pieces[a].center+w.pieces[b].center),
             load=LOAD_FLOOR*min(w.pieces[a].volume,w.pieces[b].volume)})
     }
@@ -804,6 +802,45 @@ breakable_surface :: proc(w:^World,h:Breakable_Handle) -> (density,friction,rest
     d,_:=breakable_read(w,h)
     if d==nil {return}
     return d.density,d.friction,d.restitution,d.filter,true
+}
+
+@(private)
+tuning_valid :: proc "contextless" (desc:Breakable_Desc) -> bool {
+    return finite(desc.strength,desc.min_impact_speed,desc.brittleness) && desc.strength>=0 && desc.min_impact_speed>=0 && desc.brittleness>=0 && desc.brittleness<=1
+}
+
+// What of a description does not say what its pieces are.
+@(private)
+tuning_set :: proc "contextless" (d:^Breakable,desc:Breakable_Desc) {
+    d.strength,d.min_impact_speed,d.brittleness,d.debris_ticks=desc.strength,desc.min_impact_speed,desc.brittleness,desc.debris_ticks
+    d.flags-={.Passive,.Impact_Damage,.Collapses}
+    if desc.passive {d.flags+={.Passive}} else if desc.impact_damage {d.flags+={.Impact_Damage}}
+    if desc.collapse {d.flags+={.Collapses}}
+}
+
+// Gives a breakable the strength, min_impact_speed, brittleness, impact_damage, collapse, passive and debris_ticks
+// of desc, broken or not: its pieces stay, and the debris it already has lasts what it would have lasted with them.
+// False, and nothing changed, when it is gone or a value is not valid.
+breakable_tune :: proc(w:^World,h:Breakable_Handle,desc:Breakable_Desc) -> bool {
+    if held,_:=breakable_read(w,h);held==nil || w.kept || !tuning_valid(desc) {return false} else {
+        next:=held^
+        tuning_set(&next,desc)
+        if next==held^ {return true}
+    }
+    d,_:=breakable_get(w,h)
+    lasted,hit:=d.debris_ticks,.Impact_Damage in d.flags
+    tuning_set(d,desc)
+    for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
+        piece:=&w.pieces[slot]
+        if hits:=.Impact_Damage in d.flags;hits!=hit {shape_set_hits(w,piece.shape,hits)}
+        if d.debris_ticks==lasted || piece.flags&{.Debris,.Gone}!={.Debris} {continue}
+        switch {
+        case d.debris_ticks==0: piece.expire=max(u64)
+        case piece.expire==max(u64): piece.expire=w.tick+u64(d.debris_ticks)+u64(piece.group%DEBRIS_STAGGER_TICKS)
+        case: piece.expire=max(piece.expire+u64(d.debris_ticks),u64(lasted))-u64(lasted)
+        }
+    }
+    return true
 }
 
 // Changes what every piece meets, those that came off included.
@@ -1019,7 +1056,7 @@ break_damage :: proc(w:^World,index:i32,events:[]Break_Event) -> (broke,strained
         for slot in piece_links(s,event.piece) {
             c:=&w.bonds[slot]
             s.strikes[at].reached=true
-            if .Broken not_in c.flags && bond_strain(c,event.strain) {
+            if .Broken not_in c.flags && bond_strain(d,c,event.strain) {
                 s.ids[broken]=u32(slot)
                 broken+=1
             }
@@ -1040,7 +1077,7 @@ break_damage :: proc(w:^World,index:i32,events:[]Break_Event) -> (broke,strained
             if .Broken in c.flags {continue}
             if event.kind==.Weaken {
                 c.strain=min(max(f32),c.strain+event.strain*weight)
-            } else if bond_strain(c,event.strain*weight) {
+            } else if bond_strain(d,c,event.strain*weight) {
                 s.ids[broken]=u32(slot)
                 broken+=1
             }
@@ -1055,11 +1092,15 @@ break_damage :: proc(w:^World,index:i32,events:[]Break_Event) -> (broke,strained
     return
 }
 
+// The strain a bond takes before it breaks, m/s.
+@(private)
+bond_strength :: #force_inline proc "contextless" (d:^Breakable,c:^Bond) -> f32 {return c.strength if c.strength>0 else d.strength}
+
 // Adds strain to a bond, saturating at the largest f32; true when it breaks it.
 @(private)
-bond_strain :: #force_inline proc "contextless" (c:^Bond,amount:f32) -> bool {
+bond_strain :: #force_inline proc "contextless" (d:^Breakable,c:^Bond,amount:f32) -> bool {
     c.strain=min(max(f32),c.strain+amount)
-    if c.strain<c.strength {return false}
+    if c.strain<bond_strength(d,c) {return false}
     c.flags+={.Broken}
     return true
 }

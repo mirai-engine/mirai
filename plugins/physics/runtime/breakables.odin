@@ -85,6 +85,9 @@ breakable_surface :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle) ->
 breakable_set_filter :: proc(state:^Physics_State,h:Breakable_Handle,filter:Collision_Filter) {
     if made(state) {sim.breakable_set_filter(&state.world,h,filter)}
 }
+breakable_tune :: proc(state:^Physics_State,h:Breakable_Handle,desc:Breakable_Desc) -> bool {
+    return made(state) && sim.breakable_tune(&state.world,h,desc)
+}
 breakable_pieces :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle,out:[]Piece_Info) -> int {
     return made(physics.ptr)?sim.breakable_pieces(&physics.world,h,out):0
 }

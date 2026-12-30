@@ -279,7 +279,8 @@ twin_refresh :: proc(w:^World,t:^Twin) #no_bounds_check {
         next.local,next.size,next.radius=source.local,source.size,source.radius
         next.friction,next.restitution,next.rolling_resistance=source.friction,source.restitution,source.rolling_resistance
         next.surface_speed,next.dominance,next.drag=source.surface_speed,source.dominance,source.drag
-        next.flags=next.flags-{.One_Way}+(source.flags&{.One_Way})
+        next.flags=next.flags-{.One_Way,.Hits}+(source.flags&{.One_Way,.Hits})
+        w.hit_shapes+=i32(.Hits in next.flags)-i32(.Hits in shape.flags)
         next.aabb=shape_aabb(w,&next,xf)
         reach:=spatial.aabb_translate_extend(next.aabb,motion)
         moved:=!math.aabb_contains(next.fat,reach)

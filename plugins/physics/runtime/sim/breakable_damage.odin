@@ -73,7 +73,9 @@ break_source_valid :: proc(desc:Breakable_Desc,source:^geom.Fracture) -> bool {
 }
 
 // A crack runs along the bonds: the strain a bond that broke had left over, times the brittleness of its
-// breakable, goes to the unbroken bonds of its two pieces by their area, in waves until none breaks. The bonds
+// breakable, goes to the unbroken bonds of its two pieces by their area, in waves until none breaks. What is left
+// over counts up to BOND_PASSES strengths of the bond: a bond that breaks takes its own strength off what goes on,
+// so a hit far beyond the strength breaks around where it lands and not the whole breakable. The bonds
 // that broke are breaking.ids[:broken], in the order they broke; those that break here follow them. Each bond
 // breaks once, so the waves end. It walks the links of the pieces a wave reaches (links_build), not every bond.
 @(private)
@@ -99,7 +101,8 @@ break_propagate :: proc(w:^World,index:i32,broken:int) {
             c:=&w.bonds[encoded]
             area:=max(s.spread[c.a].x,0)+max(s.spread[c.b].x,0)
             if !(area>0) {continue}
-            per_area:=d.brittleness*(c.strain-c.strength)/area
+            strength:=bond_strength(d,c)
+            per_area:=d.brittleness*min(c.strain-strength,BOND_PASSES*strength)/area
             s.spread[c.a].y+=per_area
             s.spread[c.b].y+=per_area
         }
@@ -117,7 +120,7 @@ break_propagate :: proc(w:^World,index:i32,broken:int) {
                     if .Broken in c.flags || s.bond_marks[link]==s.bond_mark {continue}
                     s.bond_marks[link]=s.bond_mark
                     arriving:=c.area*(s.spread[c.a].y+s.spread[c.b].y)
-                    if !(arriving>0) || !bond_strain(c,arriving) {continue}
+                    if !(arriving>0) || !bond_strain(d,c,arriving) {continue}
                     s.ids[last]=u32(link)
                     last+=1
                 }
