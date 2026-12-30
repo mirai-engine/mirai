@@ -236,6 +236,9 @@ app_recording_frame :: proc(app:^App,rec:^World_Recording,world:rawptr,out:[]f32
         run_phase(app,.Game,.Ui,{.Ui},world,nil)
     }
     defer if rec.ui {app.scene,app.scene_shift,app.ui_input.size=scene,shift,ui_size}
+    app.stats.frames+=1
+    app_textures_stream(app)
+    app_assets_releases_step(app)
     run_phase(app,.Game,.Render,{.Render},world,nil)
     cut:=rec.frames==0
     extras:=&app.extras
@@ -245,7 +248,7 @@ app_recording_frame :: proc(app:^App,rec:^World_Recording,world:rawptr,out:[]f32
         ui=extras.layers[:extras.layer_count] if rec.ui else nil,
         panels=extras.panels[:extras.panel_count] if rec.ui else nil,
         ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
-        texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,
+        texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,streamed=true,
         urgent_geometry=assets_load_urgent(app.assets),
     })
     extras.layer_count,extras.panel_count,extras.debug_count=0,0,0
@@ -255,6 +258,7 @@ app_recording_frame :: proc(app:^App,rec:^World_Recording,world:rawptr,out:[]f32
     app.inspection={}
     app.view_count=0
     if !drawn {return false}
+    render.textures_update(r)
     rec.frames+=1
     if rec.ui {
         pixels,w,h,ok:=render.view_texture_capture(r,rec.texture,context.temp_allocator)
