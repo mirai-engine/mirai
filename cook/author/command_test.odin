@@ -1356,6 +1356,51 @@ compiled :: proc() -> i32 {return 3}
     testing.expect(t,got.code==0 && strings.contains(got.out,`"Unresolved":{"number":7}`) && strings.contains(got.out,`"hits":17`),got.err)
 }
 
+// The defaults the engine declares are evaluated from its sources: a component stored with an older layout takes
+// from them, offline, the fields it did not have, as the game gives them, and stops no edit of its scene.
+@(test)
+a_sky_of_an_older_layout_takes_its_new_fields_from_the_default_offline :: proc(t:^testing.T) {
+    root,engine,copied:=template_copy(t,"portable-sky")
+    if !copied {return}
+    context.allocator=context.temp_allocator
+    Sky :: struct {luminance,background:[3]f32,use_background:bool} // without tint, atmosphere, air nor from
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    scene,disk:="arena/old_sky.scene",project.path(root,"assets/arena/old_sky.scene")
+    {
+        old:asset.Scene
+        if !testing.expect_value(t,asset.scene_init(&old,&types,base.Asset_Id{1,1}),asset.Error.None) {return}
+        defer asset.scene_destroy(&old)
+        for name,i in ([]string{"Sky","Sun"}) {
+            _,error:=asset.scene_entity_add(&old,base.Entity_Id(i+1),0,name)
+            testing.expect_value(t,error,asset.Error.None)
+        }
+        sky:=Sky{{1,2,3},{4,5,6},true}
+        testing.expect_value(t,asset.scene_set(&old,1,"Sky",&sky),asset.Error.None)
+        if !testing.expect_value(t,asset.scene_save(&old,disk),asset.Error.None) {return}
+    }
+    read:=author_run("--project",root,"--engine",engine,"scene","read",scene,"--entity","Sun")
+    testing.expect(t,read.code==0 && strings.contains(read.out,`"Sun"`),read.err)
+    // What the document shows of the sky is what it says over the default: none of the fields it lacks.
+    whole:=author_run("--project",root,"--engine",engine,"scene","read",scene)
+    testing.expect(t,whole.code==0 && strings.contains(whole.out,`"luminance":[1,2,3]`) &&
+                   !strings.contains(whole.out,`"tint"`) && !strings.contains(whole.out,`"air"`),whole.out)
+    file:=project.path(root,"patch.json")
+    for document in ([]string{`{"entities":[{"name":"Sun","position":[2,4,8]}]}`,`{"entities":[{"name":"Sky","components":{"Sky":{"luminance":[7,8,9]}}}]}`}) {
+        testing.expect(t,os.write_entire_file(file,document)==nil)
+        patched:=author_run("--project",root,"--engine",engine,"scene","patch",scene,file)
+        testing.expect(t,patched.code==0,patched.err)
+    }
+    saved:asset.Scene
+    if !testing.expect_value(t,asset.scene_load(&saved,&types,disk),asset.Error.None) {return}
+    defer asset.scene_destroy(&saved)
+    want:=erender.SKY_DEFAULT
+    want.luminance,want.background={7,8,9},{4,5,6}
+    got,found:=asset.scene_get(&saved,1,"Sky",erender.Sky)
+    testing.expectf(t,found && got==want,"%v",got)
+}
+
 @(test)
 portable_engine_types_match_both_the_library_and_the_name :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
