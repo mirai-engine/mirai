@@ -225,3 +225,25 @@ generated_hull_pieces_are_checked_copied_and_released_with_their_mesh :: proc(t:
     testing.expect(t,assets_mesh_release(&assets,id))
     testing.expect(t,!assets_collision_hulls(&assets,id,.None,&points,&sizes) && len(points)==9 && len(sizes)==2)
 }
+
+// What the renderer takes of a mesh holds the whole color of its vertices: a program reads their alpha as data. A mesh
+// whose colors are white but for the alpha has colors too.
+@(test)
+the_render_geometry_of_a_mesh_keeps_the_alpha_of_its_vertices :: proc(t:^testing.T) {
+    for colors in ([][3]geom.Vec4{
+        {{0.2,0.4,0.6,0},{0.2,0.4,0.6,0.4},{0.2,0.4,0.6,1}},
+        {{1,1,1,0},{1,1,1,0.4},{1,1,1,1}},
+    }) {
+        colors:=colors
+        made:Mesh_Render_Geometry
+        assets_render_geometry_init(&made);defer assets_render_geometry_destroy(&made)
+        mesh:=geom.Mesh{positions={{0,0,0},{1,0,0},{0,0,1}},normals={{0,1,0},{0,1,0},{0,1,0}},indices={0,2,1},colors=colors[:]}
+        if !testing.expect(t,assets_render_geometry_make(mesh,nil,1,&made,{})) {continue}
+        testing.expect(t,.Has_Colors in made.geometry.flags && len(made.geometry.colors)==3)
+        found:=0
+        for color in colors {
+            for packed in made.geometry.colors {found+=int(packed==mm.rgba8_pack(color))}
+        }
+        testing.expectf(t,found==3,"%v became %x",colors,made.geometry.colors)
+    }
+}

@@ -1217,8 +1217,7 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
         if len(uv1s)!=0 {v.uv1=uv1s[index]}
         if v.uv1!=v.uv {flags^+={.Has_Uv1}}
         if len(mesh.colors)==len(mesh.positions) {
-            c:=mesh.colors[index]
-            v.color=mm.rgba8_pack({c.r,c.g,c.b,1})
+            v.color=mm.rgba8_pack(mesh.colors[index])
             if v.color!=0xffffffff {flags^+={.Has_Colors}}
         }
         return v
