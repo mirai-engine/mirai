@@ -2208,7 +2208,8 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
                 for (int d = 0; d < PROBE_READS; d++) seen[d] = lerp(seen[d], read[d], blend);
             }
         }
-        if (turn == 0u || held > 0.0) {
+        // Without a probe that holds light a cascade gives back what it waits for alone.
+        if (turn == 0u || (held > seen_pending && seen_pending <= pending)) {
             pending = seen_pending;
             light = seen;
         }

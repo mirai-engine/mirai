@@ -202,7 +202,8 @@ a_mirror_shows_the_body_of_the_player_and_never_its_viewmodel :: proc(t: ^testin
 
 // A portal seen through another shows what is behind it, at the distance of the
 // way through both, so that it does not appear as the eye goes through the first.
-// One that stands behind the exit of the first, before the eye seen through it, does not show.
+// Those that stand behind the exit of the first, before the eye seen through it, neither show nor
+// take the room of the one that does.
 @(test)
 a_portal_seen_through_another_shows_where_it_leads :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
@@ -220,7 +221,7 @@ a_portal_seen_through_another_shows_where_it_leads :: proc(t: ^testing.T) {
 	camera := gpu.Camera{position = {0, 1, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	state := new(Portals_Gpu)
 	defer free(state)
-	ways := [3][2][3]f32{{{0, 1, -2}, {50, 1, 0}}, {{50, 1, -2}, {100, 1, 0}}, {{50, 1, 1}, {200, 1, 0}}}
+	ways := [5][2][3]f32{{{0, 1, -2}, {50, 1, 0}}, {{50, 1, -2}, {100, 1, 0}}, {{50, 1, 1}, {200, 1, 0}}, {{50, 1, 0.8}, {200, 1, 0}}, {{50, 1, 0.6}, {200, 1, 0}}}
 	for way, i in ways {
 		gate := &state.gates[i]
 		gate^ = mirror_gate({position = way[0], rotation = 1, scale = {1.5, 1.5, 1}})

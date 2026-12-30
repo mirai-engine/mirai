@@ -414,8 +414,8 @@ pass_nested_faces :: proc(pass:^Pass,items:[]$T,face:proc(item:^T,origin:[3]f32)
     return faces[:count]
 }
 
-// The faces of items in front of the eye of a pass and inside its view, the
-// nearest first: from the eye to their middle, or along it for an orthographic one.
+// The faces of items in front of the eye of a pass, inside its view and not
+// wholly behind its clip plane, the nearest first: from the eye to their middle, or along it for an orthographic one.
 @(private)
 nested_faces_nearest :: proc(pass:^Pass,items:[]$T,face:proc(item:^T,origin:[3]f32) -> (plane:[4]f32,corners:[4][3]f32,view:Nested_View),faces:^[NESTED_VIEW_CAPACITY]Nested_Face) -> (count:int) {
     distances:[NESTED_VIEW_CAPACITY]f32
@@ -426,6 +426,10 @@ nested_faces_nearest :: proc(pass:^Pass,items:[]$T,face:proc(item:^T,origin:[3]f
         if height<0 {continue}
         rect,visible:=pass_quad_rect(pass,corners)
         if !visible {continue}
+        clip:=pass.camera.clip_plane
+        shown:=clip=={}
+        for corner in corners {shown||=linalg.dot(clip.xyz,origin_point(corner,pass.origin))+clip.w>0}
+        if !shown {continue}
         center:=origin_point(0.25*(corners[0]+corners[1]+corners[2]+corners[3]),pass.origin)
         distance:=eye.w>0.5?linalg.length(center-eye.xyz):height
         place:=count
