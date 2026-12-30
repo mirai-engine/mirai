@@ -2145,8 +2145,9 @@ lit_run :: proc(p: ^Pass) -> bool {
 	return true
 }
 
-// Blends only test depth. A single copy suffices for every draw that also
-// samples the attachment, and a registered node may never start a draw.
+// A blend that writes depth has a copy of its own (extension_blend_depth). The
+// others only test it: a single copy suffices for every draw that also samples
+// the attachment, and a registered node may never start a draw.
 @(private)
 blend_depth :: proc(p: ^Pass, sampled: rhi.Texture) -> rhi.Texture {
 	t := p.t

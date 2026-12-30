@@ -172,6 +172,9 @@ from `scene.slang` to recover signed metres, zero for sky. Decode each texel bef
 private copy for hardware tests, shared by all such draws in that view. When a temporal
 provider needs the dominant sheet in `Depth`, that copy keeps the surface behind it available
 as `Opaque_Depth` after the sheet replaces hardware Z.
+A `Blend` node that declares a write of `Depth` tests against a copy of its own, made at each
+`pass_blend_begin`. Its pipelines with `Stage_Pipeline_Desc.depth` then cover, pixel by pixel, what
+the same pass draws behind them in any order; nothing after the pass sees that depth.
 A `Lit` node can read `Visibility`. Binding it at slot n also takes n+1. The first holds
 the main view's `StructuredBuffer<Visible_Cluster>` and the second its `Texture2D<uint>`.
 Skip zero ids, nested views and nonpositive opaque depths before using

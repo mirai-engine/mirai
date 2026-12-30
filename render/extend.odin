@@ -210,7 +210,7 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 }
 
 // What a node of a stage, or the pass of a mode of inspection, may declare:
-// Lit depth writers draw once before glass. Image is available in
+// Lit depth writers draw once before glass, and those of Blend write a copy of their pass. Image is available in
 // Lit, Blended and Inspect to read or write, and that of Post to read with
 // Image_Next to write; Nested_Views to write in Mask; Media and the resources of resource_declare, to write (and read
 // back) or read, also as the frame before left them (previous).
@@ -227,7 +227,7 @@ node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []
 		case .Visibility:
 			valid = stage == .Lit && use.access == .Read && !use.previous
 		case .Depth:
-			valid = !use.previous && (use.access == .Read || stage == .Lit)
+			valid = !use.previous && (use.access == .Read || stage == .Lit || stage == .Blend)
 		case .Normal, .Motion:
 			valid = use.access == .Read && !use.previous &&
 			        (stage == .Lit || stage == .Blended || stage == .Blend || stage == .Inspect ||
@@ -1037,6 +1037,7 @@ Stage_Pipeline_Desc :: struct {
 	fragment:string, // <fragment>.frag instead of <shader>.frag. In Post, the fullscreen fragment of pass_post_finish.
 	program: u32, // of a graphics stage: the Surface program of the materials its draws show
 	distortion: bool, // of Blend: it adds into the distortion target in pass_distortion_begin (rgba16f) with blend Additive, not into the lit image
+	depth:      bool, // of Blend: it writes depth, so what its pass draws covers what the pass draws behind it, in any order; its node declares .Depth to write
 }
 
 STAGE_PIPELINE_BUCKETS :: 2048
@@ -1158,7 +1159,7 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 	}
 	desc := desc
 	if variant >= 0 {desc.fragment = ""}
-	key := base.name_hash(desc.shader) ~ base.name_hash(desc.fragment) * 31 ~ (u64(desc.stage) + 1) << 56 ~ u64(transmute(u8)desc.targets) << 48 ~ u64(desc.blend) << 40 ~ u64(hardware) << 39 ~ u64(compute) << 37 ~ u64(desc.distortion && desc.stage == .Blend) << 36 ~ u64(program) * 0x9E3779B97F4A7C15
+	key := base.name_hash(desc.shader) ~ base.name_hash(desc.fragment) * 31 ~ (u64(desc.stage) + 1) << 56 ~ u64(transmute(u8)desc.targets) << 48 ~ u64(desc.blend) << 40 ~ u64(hardware) << 39 ~ u64(desc.depth && desc.stage == .Blend) << 38 ~ u64(compute) << 37 ~ u64(desc.distortion && desc.stage == .Blend) << 36 ~ u64(program) * 0x9E3779B97F4A7C15
 	if !compute {key ~= u64(desc.cull) << 32}
 	if variant >= 0 {key ~= u64(variant) << 34}
 	free, found := stage_pipeline_entry(r, key)
@@ -1202,6 +1203,7 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 		} else if desc.stage == .Blend || desc.stage == .Effect {
 			made.color_formats, made.color_count, made.blend = {0 = .RGBA16_Float, 1 = .R8_Unorm}, 2, {0 = desc.blend, 1 = .Additive}
 			made.depth_format, made.depth_test, made.depth_compare = .D32_Float, true, .Greater
+			made.depth_write = desc.depth && desc.stage == .Blend
 		} else {
 			for target in desc.targets {
 				made.color_formats[made.color_count], made.blend[made.color_count] = decal_format(.Emission in desc.targets), desc.blend
@@ -1220,8 +1222,12 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 	return free.pipeline if free.pipeline != 0 else plain
 }
 
-// The same, in a pass.
+// The same, in a pass. 0, and the problem said, for one that writes depth of a
+// node that does not declare it.
 pass_stage_pipeline :: proc(s: ^Stage_Pass, desc: Stage_Pipeline_Desc) -> rhi.Pipeline {
+	if desc.depth && desc.stage == .Blend {
+		if _, ok := pass_use(s, .Depth, false, true); !ok {return 0}
+	}
 	return stage_pipeline(s.pass.r, desc)
 }
 
@@ -1408,10 +1414,19 @@ pass_depth_pyramid_build :: proc(s: ^Stage_Pass) -> bool {
 	return true
 }
 
+// What a node writes stays in its pass: TAA, the lens and the blends after it
+// find the depth of the opaque scene.
 @(private)
 extension_blend_depth :: proc(s: ^Stage_Pass) -> rhi.Texture {
 	t := s.pass.t
 	if s.stage == .Effect {return t.depth}
+	for use in s.uses {
+		if use.resource == .Depth && use.access == .Write {
+			rhi.cmd_copy_texture(s.pass.cmd, t.depth, t.aux_depth)
+			s.pass.depth_copied = false
+			return t.aux_depth
+		}
+	}
 	for use in s.uses {
 		if use.resource == .Depth || use.resource == .Opaque_Depth && t.opaque_depth == t.depth {
 			return blend_depth(s.pass, t.depth)
@@ -1423,8 +1438,9 @@ extension_blend_depth :: proc(s: ^Stage_Pass) -> rhi.Texture {
 // Begins the pass in which an extension blends into the lit image of the
 // view, in the Blend stage: in render units before exposure, with the
 // coverage TAA reads (the share of each pixel drawn over, which keeps less of
-// its history) and the depth buffer of the view to test against. Ends with
-// pass_end.
+// its history) and the depth buffer of the view to test against: a copy of it
+// for a node that declares .Depth to write, for its pipelines with depth. Ends
+// with pass_end.
 pass_blend_begin :: proc(s: ^Stage_Pass, name := "blended") {
 	p := s.pass
 	t := p.t

@@ -174,7 +174,7 @@ pipeline_keys_reject_what_is_no_list :: proc(t: ^testing.T) {
 		{"a list", H + "3 Cull any -\r\n\n4 Contact_Ao hardware - screen unlayered\n7 Translucent software Water_Surface\n", 3},
 		{"an empty list", H, 0},
 		{"nothing", "", -1},
-		{"another version", "mirai pipeline keys 3\n1 Cull any -\n", -1},
+		{"another version", "mirai pipeline keys 4\n1 Cull any -\n", -1},
 		{"no day", H + "x Cull any -\n", -1},
 		{"a signed day", H + "-1 Cull any -\n", -1},
 		{"a day too long", H + "123456789 Cull any -\n", -1},
@@ -188,11 +188,12 @@ pipeline_keys_reject_what_is_no_list :: proc(t: ^testing.T) {
 		{"more keys than a list holds", strings.to_string(many), -1},
 		{"bytes past the size of a list", strings.concatenate({H, strings.repeat("1 Cull any -\n", PIPELINE_KEYS_BYTES / 12, context.temp_allocator)}, context.temp_allocator), -1},
 		{"a zero byte", H + "1 Cull\x00 any -\n", -1},
-		{"stages of extensions", H + "2 extension Lit fog_light - - Opaque 0 0 None\n2 extension Blend particle_sprite particle_distort Water_Surface Additive 9 1 None\n", 2},
+		{"stages of extensions", H + "2 extension Lit fog_light - - Opaque 0 0 None 0\n2 extension Blend particle_sprite particle_distort Water_Surface Additive 9 1 None 0\n", 2},
 		{"an extension short of a field", H + "2 extension Lit fog_light - - Opaque 0 0\n", -1},
-		{"an extension of too many targets", H + "2 extension Decal decal_box - - Premultiplied 256 0 None\n", -1},
-		{"an extension that half distorts", H + "2 extension Blend p - - Additive 0 2 None\n", -1},
-		{"an extension without a shader", H + "2 extension Lit - - - Opaque 0 0 None\n", -1},
+		{"an extension of too many targets", H + "2 extension Decal decal_box - - Premultiplied 256 0 None 0\n", -1},
+		{"an extension that half distorts", H + "2 extension Blend p - - Additive 0 2 None 0\n", -1},
+		{"an extension that half writes depth", H + "2 extension Blend p - - Additive 0 0 None 2\n", -1},
+		{"an extension without a shader", H + "2 extension Lit - - - Opaque 0 0 None 0\n", -1},
 	}
 	for c in cases {
 		out := make([dynamic]Pipeline_Key_Text, context.temp_allocator)
@@ -221,7 +222,7 @@ pipeline_keys_merge_and_expire :: proc(t: ^testing.T) {
 		{"one no run bound for long goes", fmt.tprintf("%s%d Cull any -\n%d Subsurface any -\n", H, today - PIPELINE_KEY_DAYS - 1, today - PIPELINE_KEY_DAYS), fmt.tprintf("%s%d Subsurface any -\n", H, today - PIPELINE_KEY_DAYS)},
 		{"a day past today is today", H + "30000 Cull any -\n", H + "20000 Cull any -\n"},
 		{"one that was no list", "mirai pipeline keys 0\n1 Cull any -\n", H},
-		{"stages of extensions as any other", H + "19999 extension Lit fog_light - - Opaque 0 0 None\n19990 extension Lit fog_light - - Opaque 0 0 None\n", H + "19999 extension Lit fog_light - - Opaque 0 0 None\n"},
+		{"stages of extensions as any other", H + "19999 extension Lit fog_light - - Opaque 0 0 None 0\n19990 extension Lit fog_light - - Opaque 0 0 None 0\n", H + "19999 extension Lit fog_light - - Opaque 0 0 None 0\n"},
 	}
 	for c in cases {
 		written := renderer_pipeline_keys(nil, c.previous, today, context.temp_allocator)
@@ -237,21 +238,22 @@ pipeline_keys_merge_and_expire :: proc(t: ^testing.T) {
 pipeline_keys_resolve_stages_of_extensions :: proc(t: ^testing.T) {
 	r := keys_renderer(t)
 	defer keys_renderer_free(r)
-	text := PIPELINE_KEYS_HEADER + "\n1 extension Lit fog_light - - Opaque 0 0 None\n1 extension Blend particle_sprite particle_distort - Additive 9 1 Back\n" +
-		"1 extension Nowhere fog_light - - Opaque 0 0 None\n1 extension Lit fog_light - - Opaque 0 0 Sideways\n1 extension Lit fog_light - - Sideways 0 0 None\n1 extension Blend particle_sprite - No_Such_Program Alpha 0 0 None\n1 extension Unknown g - - Opaque 0 0 None\n"
+	text := PIPELINE_KEYS_HEADER + "\n1 extension Lit fog_light - - Opaque 0 0 None 0\n1 extension Blend particle_sprite particle_distort - Additive 9 1 Back 1\n" +
+		"1 extension Nowhere fog_light - - Opaque 0 0 None 0\n1 extension Lit fog_light - - Opaque 0 0 Sideways 0\n1 extension Lit fog_light - - Sideways 0 0 None 0\n1 extension Blend particle_sprite - No_Such_Program Alpha 0 0 None 0\n1 extension Unknown g - - Opaque 0 0 None 0\n"
 	extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
 	keys, listed, problem := pipeline_keys_resolve(r, {text}, context.temp_allocator, &extensions)
 	testing.expect(t, listed && len(keys) == 0, problem)
 	testing.expect_value(t, len(extensions), 2)
 	if len(extensions) == 2 {
 		testing.expect(t, extensions[0] == Stage_Pipeline_Desc{stage = .Lit, shader = "fog_light", name = "fog_light", blend = .Opaque})
-		testing.expect(t, extensions[1] == Stage_Pipeline_Desc{stage = .Blend, shader = "particle_sprite", name = "particle_sprite", fragment = "particle_distort", blend = .Additive, cull = .Back, targets = {.Color, .Emission}, distortion = true})
+		testing.expect(t, extensions[1] == Stage_Pipeline_Desc{stage = .Blend, shader = "particle_sprite", name = "particle_sprite", fragment = "particle_distort", blend = .Additive, cull = .Back, targets = {.Color, .Emission}, distortion = true, depth = true})
 	}
 }
 
-// The faces a stage leaves out reach its pipeline and tell it from the one that draws both, live and from a list.
+// The faces a stage leaves out and the depth it writes reach its pipeline and tell it from the others, live and from a
+// list.
 @(test)
-stage_pipelines_cull_as_asked :: proc(t: ^testing.T) {
+stage_pipelines_cull_and_write_depth_as_asked :: proc(t: ^testing.T) {
 	r := keys_renderer(t)
 	defer keys_renderer_free(r)
 	threads := new(Pipeline_Thread)
@@ -260,13 +262,15 @@ stage_pipelines_cull_as_asked :: proc(t: ^testing.T) {
 	r.shader_assets.extensions = {r.shader_codes[.Ui_Vert], r.shader_codes[.Ui_Frag]}
 	r.shader_assets.extensions[0].name, r.shader_assets.extensions[1].name = "shield.vert", "shield.frag"
 	extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
-	text := PIPELINE_KEYS_HEADER + "\n1 extension Blend shield - - Additive 0 0 None\n1 extension Blend shield - - Additive 0 0 Back\n1 extension Blend shield - - Additive 0 0 Front\n"
+	text := PIPELINE_KEYS_HEADER + "\n1 extension Blend shield - - Additive 0 0 None 0\n1 extension Blend shield - - Additive 0 0 Back 0\n1 extension Blend shield - - Additive 0 0 Front 0\n1 extension Blend shield - - Additive 0 0 None 1\n"
 	pipeline_keys_resolve(r, {text}, context.temp_allocator, &extensions)
-	if !testing.expect_value(t, len(extensions), 3) {return}
+	if !testing.expect_value(t, len(extensions), 4) {return}
 	for listed in ([2]bool{false, true}) {
 		if listed {pipeline_keys_ahead(r, extensions[:])}
 		for cull in rhi.Cull_Mode {stage_pipeline(r, {stage = .Blend, shader = "shield", name = "shield", blend = .Additive, cull = cull})}
-		if !testing.expect(t, threads.busy == 3 && r.extension_key_count == 3, "a pipeline of each, asked for once") {return}
+		stage_pipeline(r, {stage = .Blend, shader = "shield", name = "shield", blend = .Additive, depth = true})
+		if !testing.expect(t, threads.busy == 4 && r.extension_key_count == 4, "a pipeline of each, asked for once") {return}
+		for i in 0 ..< 4 {testing.expect(t, threads.jobs[i].graphics.depth_write == (i == 3) && r.extension_keys[i].depth == (i == 3))}
 		for cull, i in rhi.Cull_Mode {
 			testing.expect_value(t, threads.jobs[i].graphics.cull, cull)
 			testing.expect_value(t, r.extension_keys[i].cull, cull)
@@ -299,7 +303,7 @@ pipeline_keys_replay_opaque_lit_attachments :: proc(t: ^testing.T) {
 		stage_pipelines_destroy(r)
 		threads.jobs, threads.busy = {}, 0
 
-		text := fmt.tprintf("%s\n1 extension Lit particle_mesh %s - Opaque 0 0 None\n",
+		text := fmt.tprintf("%s\n1 extension Lit particle_mesh %s - Opaque 0 0 None 0\n",
 		                    PIPELINE_KEYS_HEADER, kept)
 		extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
 		_, listed, problem := pipeline_keys_resolve(r, {text}, context.temp_allocator, &extensions)

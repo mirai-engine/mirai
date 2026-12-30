@@ -111,7 +111,7 @@ a_game_ships_the_settings_of_the_engine_and_of_its_project_merged :: proc(t:^tes
     testing.expect(t,os.write_entire_file(project.settings_file(.Project,root,engine,context.temp_allocator),`{"Graphics": {"vsync": false}}`)==nil)
     testing.expect(t,os.write_entire_file(project.settings_file(.Engine,root,engine,context.temp_allocator),`{"version": 3, "Graphics": {"vsync": true, "scale": 2}, "Net": {"port": 9}}`)==nil)
     // The pipelines its runs bound: the game makes them first.
-    keys:="mirai pipeline keys 2\n1 Cull any -\n"
+    keys:="mirai pipeline keys 3\n1 Cull any -\n"
     testing.expect(t,os.make_directory_all(project.cache_path(root,"",allocator=context.temp_allocator))==nil)
     testing.expect(t,os.write_entire_file(project.cache_path(root,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator),keys)==nil)
     p,open_error:=project.open(root,engine)

@@ -464,9 +464,9 @@ generation_for_development_defers_what_the_runs_of_the_project_do_not_run :: pro
     Case :: struct {name,keys:string,software:bool}
     for c in ([]Case{
         {"no run kept its pipelines","",false},
-        {"runs traced by hardware","mirai pipeline keys 2\n20000 direct_filter hardware - unlisted\n20000 translucent hardware Water\n",true},
-        {"a run traced by software","mirai pipeline keys 2\n20000 direct_filter hardware -\n20001 direct_filter software -\n",false},
-        {"only stages of extensions","mirai pipeline keys 2\n20000 extension Light fog_light_hw.comp - - Opaque 0 0 None\n",false},
+        {"runs traced by hardware","mirai pipeline keys 3\n20000 direct_filter hardware - unlisted\n20000 translucent hardware Water\n",true},
+        {"a run traced by software","mirai pipeline keys 3\n20000 direct_filter hardware -\n20001 direct_filter software -\n",false},
+        {"only stages of extensions","mirai pipeline keys 3\n20000 extension Light fog_light_hw.comp - - Opaque 0 0 None 0\n",false},
     }) {
         os.remove(keys)
         if c.keys!="" {shaders_write(t,keys,text=c.keys)}
