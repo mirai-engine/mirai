@@ -84,7 +84,8 @@ Programs, maps and layer response run at the receiving pixel only.
   view's focus/eye; one distant view adds a second set in the same atlas (shared budget/hit
   cache; `ddgi_transfer.comp` preserves continuing tiles on resize; toroidal scroll). The first
   nested view of the window past the finest cascade takes it (`ddgi_request`). A camera that draws
-  into a texture only borrows it, and keeps it `PROBE_FOCUS_KEEP` frames between its images.
+  into a texture only borrows it, and keeps it `PROBE_FOCUS_KEEP` frames between its images. A
+  point reads the set of its nearer focus, and the other until every probe around it is traced.
 - **Ray passes:** `ddgi_trace` resolves materials (including Surface program resumes), finishes
   sky and back faces, and hands packed surface hits to `ddgi_light` through `Probe_Work`.
   Physical emission passes through the coat at the ray's angle, using the mesh tangent for
