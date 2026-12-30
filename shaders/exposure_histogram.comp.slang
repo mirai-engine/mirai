@@ -39,7 +39,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
             nits = luminance(max(hdr.rgb, 0.0)) * hdr.a / params.light_scale;
         }
     }
-    if (nits > 0.0 && isfinite(nits)) InterlockedAdd(counts[exposure_bin(nits)], 1u);
+    if (nits > 0.0 && is_finite(nits)) InterlockedAdd(counts[exposure_bin(nits)], 1u);
     GroupMemoryBarrierWithGroupSync();
     if (index <= EXPOSURE_SKY && counts[index] != 0u) InterlockedAdd(histogram[index], counts[index]);
 }

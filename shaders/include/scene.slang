@@ -1336,7 +1336,7 @@ Mirai_Vertex_Context vertex_context(Mesh mesh, Mesh_Point at, float4 world[3], f
 // Where the function vertex puts a vertex, kept where it was in any value
 // it gives that is not finite, with unit normal and tangent.
 Mirai_Vertex vertex_finite(Mirai_Vertex v, Mirai_Vertex_Context ctx) {
-    bool finite = all(isfinite(v.position)) && all(isfinite(v.normal)) && all(isfinite(v.tangent));
+    bool finite = is_finite(v.position) && is_finite(v.normal) && is_finite(v.tangent);
     Mirai_Vertex kept;
     kept.position = finite ? v.position : ctx.position;
     kept.normal = finite && dot(v.normal, v.normal) > 1e-20 ? normalize(v.normal) : ctx.normal;

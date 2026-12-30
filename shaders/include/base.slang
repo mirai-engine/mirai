@@ -380,7 +380,7 @@ public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722))
 // that, below the smallest one and for NaN zero, of its sign.
 public uint half_bits(float value) {
     uint sign = (asuint(value) >> 16u) & 0x8000u;
-    if (value != value) return sign;
+    if ((asuint(value) & 0x7FFFFFFFu) > 0x7F800000u) return sign;
     uint bits = asuint(min(abs(value), 65504.0));
     int exponent = int(bits >> 23) - 112;
     if (exponent <= -10) return sign;
@@ -400,8 +400,13 @@ public uint2 half_bits(float4 value) {
 public float3 to_ycocg(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
 public float3 from_ycocg(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 
+// Whether a value is neither infinite nor NaN, by its bits: the fast math Metal
+// compiles with takes every float for finite and drops isnan, isinf and x != x.
+public bool is_finite(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
+public bool is_finite(float3 v) { return all((asuint(v) & 0x7F800000u) != 0x7F800000u); }
+public bool is_finite(float4 v) { return all((asuint(v) & 0x7F800000u) != 0x7F800000u); }
 // Histories never recover from NaN/Inf, so values entering them are guarded.
-public float3 finite_or_zero(float3 v) { return (any(isnan(v)) || any(isinf(v))) ? float3(0.0) : v; }
+public float3 finite_or_zero(float3 v) { return is_finite(v) ? v : float3(0.0); }
 
 // Integer hash (PCG) and uniform random numbers in [0,1).
 public uint hash_u32(uint v) {

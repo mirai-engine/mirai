@@ -66,7 +66,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float4 specular = float4(0.0, 0.0, 0.0, -1.0);
     if (lit && indirect_cached()) {
         glass_probes_read(g, s, g.roughness, diffuse, specular);
-        specular.a = isnan(specular.a) ? 0.0 : saturate(specular.a);
+        specular.a = is_finite(specular.a) ? saturate(specular.a) : 0.0;
     }
     out_probes[glass_probes_texel(q, 0u)] = float4(min(finite_or_zero(diffuse), 65000.0), specular.a);
     out_probes[glass_probes_texel(q, 1u)] = float4(min(finite_or_zero(specular.rgb), 65000.0), 0.0);

@@ -472,6 +472,6 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float part = open_luma > 0.0 ? saturate(luminance(lit) / open_luma) : 1.0;
     float width = hidden > 0.0 ? min(softness / hidden, SOFT_MOST) : 0.0;
     float flags = (rare ? 2.0 : 0.0) + (marked ? 1.0 : 0.0);
-    out_samples[p] = float4(open_luma, isfinite(part) ? part : 1.0, 16.0 * flags + (isfinite(width) ? width : SOFT_MOST), receiver_normal(plane));
-    out_sun[p] = isfinite(sun_part) ? sun_part : 1.0;
+    out_samples[p] = float4(open_luma, is_finite(part) ? part : 1.0, 16.0 * flags + (is_finite(width) ? width : SOFT_MOST), receiver_normal(plane));
+    out_sun[p] = is_finite(sun_part) ? sun_part : 1.0;
 }

@@ -39,7 +39,7 @@ Stage_Output main(Stage_Input input, float4 pixel_position : SV_Position) {
     float4 given = offsets.Load(int3(pixel, 0));
     float2 offset = given.xy;
     float shift = length(offset * params.size);
-    if (!(shift > DISTORTION_LEAST_PIXELS) || isinf(shift)) discard;
+    if (!(shift > DISTORTION_LEAST_PIXELS) || !is_finite(shift)) discard;
     float2 uv = clamp((float2(pixel) + 0.5) * params.inv_size + offset, 0.5 * params.inv_size, 1.0 - 0.5 * params.inv_size);
     // The depth of what displaces the pixel, by the weights it added; the sky at the place is behind anything.
     float distorter = given.z / max(given.w, 1e-6);
