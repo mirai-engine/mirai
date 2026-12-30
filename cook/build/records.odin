@@ -244,6 +244,7 @@ records_text :: proc(p:^project.Project,owners:[]Records_Owner,sources:[]Records
                 if names:=serial.text_field(c.type[:]);names!="" {append(&tags,fmt.tprintf("names=%s",names))}
             }
             if was:=serial.text_field(c.was[:]);was!="" {append(&tags,fmt.tprintf("was=%s",was))}
+            if mode:=serial.text_field(c.mode[:]);mode!="" {append(&tags,fmt.tprintf("mode=%s",mode))}
             fmt.sbprintf(&body,"    %s:%s",name,type)
             if len(tags)>0 {fmt.sbprintf(&body," `mirai:\"%s\"`",strings.join(tags[:],",",context.temp_allocator))}
             strings.write_byte(&body,',')

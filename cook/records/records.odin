@@ -332,6 +332,7 @@ schema_make :: proc(e:^Edit,info:^core.World_Info,stored:^serial.Schema,stored_t
         }
         field.description=serial.text_field(c.description[:])
         field.was=serial.text_field(c.was[:])
+        field.mode=serial.text_field(c.mode[:])
         append(&fields,field)
         offset+=t.size
         align=max(align,t.align)

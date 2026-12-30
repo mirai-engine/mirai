@@ -75,7 +75,7 @@ records_put :: proc(t:^testing.T,f:^Records_Fixture,path,type:string,columns:[]a
 @(private="file") Ammo_Row :: struct {count:i32}
 
 // A .records that declares its type generates, into the package of the game,
-// the struct of its rows with the tags and descriptions of its columns, the
+// the struct of its rows with the tags (mode among them) and descriptions of its columns, the
 // enums of its enum columns and its default; the generator reads it as a
 // record type of both worlds, whose steps receive core.Records(T); a table of
 // rows of another's type generates nothing.
@@ -95,6 +95,7 @@ fire :: proc(weapons:core.Records(Weapon),holders:^core.Table(Holder,.Read)) {}
     damage:=column("damage",.Float,description="per hit")
     damage.has_min=true
     base.text_set(damage.unit[:],"hp")
+    base.text_set(damage.mode[:],"rarity:Rare") // a column that applies only to some rows: their tag says which
     rarity:=column("rarity",.Enum,"Weapon_Rarity")
     base.text_set(rarity.values[:],"Common Rare")
     weapon:=[]asset.Records_Column{damage,rarity,column("ammo",.Record,"Ammo"),column("title",.Text)}
@@ -112,7 +113,7 @@ fire :: proc(weapons:core.Records(Weapon),holders:^core.Table(Holder,.Read)) {}
         `import "mirai:core"`,
         "Weapon_Rarity :: enum u8 {Common,Rare}",
         `@(record="weapons.records",description="A weapon a player can hold")`,
-        "    damage:f32 `mirai:\"min=0,unit=hp\"`, // per hit\n",
+        "    damage:f32 `mirai:\"min=0,unit=hp,mode=rarity:Rare\"`, // per hit\n",
         "    rarity:Weapon_Rarity,\n",
         "    ammo:core.Record(Ammo),\n",
         "    title:core.Text,\n",
