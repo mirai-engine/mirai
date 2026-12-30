@@ -90,6 +90,8 @@ their result.
 - **The owner of a body** is the connection of the seat that drives it.
 - **Clients send actions**, never devices, plus where the camera looked (`input.Seat_View`). Aiming
   and moving use that view on every end, never the transform of a camera.
+  Missing ticks repeat held actions. A late release stops the repeat until a fresh sample
+  arrives. Late presses never start an action.
 
 ## Opening and closing
 
@@ -169,14 +171,19 @@ late     send and receive
 - **On a client an entity is** simulated there (`Each`, or lent to it); *predicted* (what it drives,
   what touches it or soon will, and its predicted spawns); or *interpolated*, a bit in the past,
   with pose and components of the same tick. Changing between the last two fades.
+  A remote driver with `Move_Input` stays interpolated even on the same platform unless
+  `Replicate.predict` is set. Swept bounds still predict loose bodies. Locomotion quantizes yaw,
+  facing and movement velocities to 0.001 so rounding the look does not continually rewind it.
 - **A state that confirms** what was predicted at its tick writes nothing (`components_known`): the
   present is ahead of it. What names nothing here yet is not compared. A component that waits for a
   reference to an object leaves the replica until it arrives.
 - **Correction** restores a prediction slot and repeats the fixed ticks after the server tick.
-  Past the budget of time it places the entity where the server says. The ring shares unchanged
-  tables and storages and saves sparse row changes against a common layout. Stamps capture
-  local writes and structural changes too. `Replicate.predict` selects a simulation timeline
-  and does not filter history. Device input and streaming sources come from each tick's slot.
+  Past the budget of time it places the entity where the server says. A real-time client catching
+  up at the frame time clamp drops its replay credit and earns it again on shorter frames.
+  The ring shares unchanged tables and storages and saves sparse row changes against a common
+  layout. Stamps capture local writes and structural changes too. `Replicate.predict` selects a
+  simulation timeline and does not filter history. Device input and streaming sources come from
+  each tick's slot.
   A new scene resets the ring. Across a section topology or readiness change, a resolved
   reference or a replaced content generation the client takes the server state in the present.
   A first load keeps the ring. Replay sees only work available at its recorded generation.
@@ -190,7 +197,10 @@ late     send and receive
 - `multiplayer.predict_spawn(&spawns,e,seat)`, in a step that runs on both ends, shows a projectile
   at once. The one of the server adopts it; one that nobody confirms expires.
 - With input delay the seat gets its actions late, the same on both ends.
-- The look travels as a sum, so a lost packet does not lose the turn.
+  Analog axes use the wire step of 1/1024 on both ends before movement is simulated.
+  A body camera shows queued look immediately. Its simulation still takes the delayed sample.
+- The look travels as a sum, so a lost packet does not lose the turn. Each end tracks
+  the sum it consumed locally. Only simulation-imposed turns replicate back to the owner.
 
 ## Lag compensation
 

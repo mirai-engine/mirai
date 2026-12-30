@@ -1,6 +1,7 @@
 package multiplayer
 
 import "core:math"
+import "core:mem"
 import "core:testing"
 import "mirai:core"
 import inp "mirai:engine/input"
@@ -138,7 +139,7 @@ replaying_look_consumes_only_the_motion_missing_from_the_body :: proc(t:^testing
     s.client.taken=make([]Taken,16)
     defer delete(s.client.taken)
     s.client.taken[8]={tick=9,turn={3*1024,0}}
-    s.client.taken[10]={tick=11,delay=2}
+    s.client.taken[10]={tick=11,delay=2,turn={5*1024,max(u32)-1023}}
     w.time.tick,w.time.resimulating=10,true
     cases:=[]struct{had:[2]u32,want:[2]f32}{
         {{1024,2048},{2,-2}},{{max(u32)-1023,0},{4,0}},{{3072,0},{}},
@@ -148,6 +149,7 @@ replaying_look_consumes_only_the_motion_missing_from_the_body :: proc(t:^testing
         net_input_take(&s,core.read(&w.seats),&w.seat_runtime,w.time)
         net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,&w.move_inputs,core.ref(&w.bindings),w.time,nil)
         testing.expect_value(t,inp.seat_action(core.ref(&w.seat_runtime),seat,look).vector,c.want)
+        testing.expect_value(t,inp.seat_runtime(core.ref(&w.seat_runtime),seat).pending_look,[2]f32{2,-1})
         testing.expect_value(t,core.edit(&w.cursors,body).turn,s.client.taken[8].turn)
     }
     // On dismount the body still carries its cursor from before mounting.
@@ -223,4 +225,41 @@ a_server_tells_of_a_player_whose_inputs_all_come_too_early :: proc(t:^testing.T)
         told:=core.problem_find(&problems,core.NONE,"net.inputs_early")!=nil
         testing.expectf(t,told==(ahead==100),"%d ticks ahead: told %v",ahead,told)
     }
+}
+
+@(test)
+a_late_release_stops_repeated_movement_without_starting_new_actions :: proc(t:^testing.T) {
+    info,ok:=net_test_info(t)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    world:=new(Net_Test_World)
+    defer free(world)
+    net_test_init(world,&info)
+    defer core.world_destroy(&info,.World,world)
+    session:=new(Net_Session)
+    defer free(session)
+    append(&world.remote.entries,Remote_Input{connection=1<<32,tick=60})
+    entry:=&world.remote.entries[0]
+    move:=inp.Action(2)
+    held:=Input_Packet{}
+    held.actions.down=inp.action_bit(move)
+    held.actions.axes[0]={move,{0,1}}
+    held.actions.axis_count=1
+    server_actions(entry,&held,.Fresh,1)
+    server_actions(entry,&held,.Repeated,1)
+    testing.expect_value(t,entry.actions.down,held.actions.down)
+    late:=Input_Packet{}
+    late.actions.down=inp.action_bit(NET_TEST_FIRE)
+    commands:=[]wire.Command{{kind=.Input,connection=entry.connection,tick=59,data=mem.byte_slice(&late,size_of(late))}}
+    server_commands(session,core.world_ref(world,&info),nil,commands,&world.remote)
+    server_actions(entry,&held,.Repeated,1)
+    testing.expect_value(t,entry.actions.down,inp.Action_Mask(0))
+    late.actions=held.actions
+    commands[0].tick=60
+    server_commands(session,core.world_ref(world,&info),nil,commands,&world.remote)
+    for _ in 0..<120 {server_actions(entry,&held,.Repeated,1)}
+    testing.expect_value(t,entry.actions.down,inp.Action_Mask(0))
+    testing.expect_value(t,entry.actions.axis_count,u8(0))
+    server_actions(entry,&held,.Fresh,1)
+    testing.expect_value(t,entry.actions.down,held.actions.down)
 }

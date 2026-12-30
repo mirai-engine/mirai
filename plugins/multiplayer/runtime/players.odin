@@ -7,11 +7,11 @@ import wire "mirai:net"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
-// The relative look already consumed by this driven body. Rewinding the
-// body also rewinds this counter, so replay applies just the missing motion.
+// The owner replays turn with its local Move_Input. A server missing a packet
+// has consumed less motion and must not rewind the counter under that look.
 @(component,life="runtime",replicated="owner")
 Look_Cursor :: struct {
-    turn:[2]u32,
+    turn:[2]u32 `mirai:"local"`,
     next:u32 `mirai:"local"`, // next consecutive tick driving this body, rewound with it
     look:[2]f32 `mirai:"precision=0.001"`, // yaw and pitch a tick last gave the body over what its player asked: a place (core.place), a portal
     looks:u32,                             // how many times one did
@@ -326,10 +326,12 @@ net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read)
         c.fed_seat=seat.sample
         sent,ok:=input.seat_remote(core.ref(states),local,bindings)
         if !ok {core.report(problems,core.NONE,"net.input_axes","more than %d axis actions of the seat that drives were away from zero in one tick, and the server got only the first %d; give the actions that move together fewer axes, or make some of them buttons",input.REMOTE_AXES,input.REMOTE_AXES)}
-        for axis in sent.axes[:sent.axis_count] {
-            if axis.action!=session.look_action {continue}
-            for value,i in axis.value {
-                c.turn[i]+=u32(i32(math.round(clamp(value,-1e6,1e6)*1024)))
+        // Predict the same axes the server receives, including analog movement.
+        for &axis in sent.axes[:sent.axis_count] {
+            for &value,i in axis.value {
+                units:=i32(math.round(clamp(value,-1e6,1e6)*1024))
+                value=f32(units)/1024
+                if axis.action==session.look_action {c.turn[i]+=u32(units)}
             }
         }
         // Increasing the delay can hold the same sample, never go backwards.
@@ -363,6 +365,10 @@ net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read)
         }
     }
     input.seat_receive(seat,bindings.ptr,actions,time.dt)
+    seat.pending_look={}
+    if now.tick==tick+1 && taken.tick==from+1 && body!=core.NONE {
+        for value,i in now.turn {seat.pending_look[i]=f32(i32(value-taken.turn[i]))/1024}
+    }
 }
 
 // The seat a client drives with; nil on a server.

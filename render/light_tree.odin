@@ -126,13 +126,20 @@ light_node_holds :: proc "contextless" (n: Gpu_Light_Node) -> bool {
 // Only the first tree casts shadows. Its nodes are in preorder and a subtree
 // of n lights occupies 2*n-1 nodes, so an entire group can be skipped at once.
 @(private)
-shadowed_lights_reach :: proc "contextless" (nodes: []Gpu_Light_Node, frustum: mm.Frustum) -> bool {
+shadowed_lights_reach :: proc "contextless" (nodes: []Gpu_Light_Node, volume: $Volume) -> bool
+where Volume == mm.Frustum || Volume == mm.Aabb {
 	if len(nodes) == 0 || !light_node_holds(nodes[0]) {return false}
 	end := 2 * int(nodes[0].flags >> GPU_LIGHT_NODE_COUNT_SHIFT) - 1
 	for i := 0; i < end; {
 		node := &nodes[i]
 		reach := mm.Sphere{node.center_radius.xyz, node.power_reach.w}
-		if !mm.frustum_overlaps_sphere(frustum, reach) {
+		overlaps: bool
+		when Volume == mm.Frustum {
+			overlaps = mm.frustum_overlaps_sphere(volume, reach)
+		} else {
+			overlaps = mm.sphere_overlaps_aabb(reach, volume)
+		}
+		if !overlaps {
 			i += 2 * int(node.flags >> GPU_LIGHT_NODE_COUNT_SHIFT) - 1
 			continue
 		}

@@ -69,7 +69,7 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         row:=&q.match_game
         row.params=p^
         row.params.user_id=ka.hex(m.publisher[:])
-        row.title=launcher_game_title(base.text_get(item.entry[:]))
+        row.title=strings.clone(launcher_game_title(base.text_get(item.entry[:])),context.temp_allocator)
         row.author=fmt.tprintf("Publisher %.10s",row.params.user_id)
         row.download_size=fmt.tprintf("%.1f MB",f64(item.size)/1e6)
         q.match_details=fmt.tprintf("Publisher  %s\nVersion  %s",row.params.user_id,p.release_id)

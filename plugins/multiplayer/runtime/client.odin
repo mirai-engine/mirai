@@ -13,6 +13,7 @@ import input "mirai:engine/input"
 import "mirai:engine/render"
 import "mirai:engine/scene"
 import "mirai:host"
+import "mirai:platform"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import wire "mirai:net"
@@ -1243,12 +1244,14 @@ records_capture :: proc(s:^Net_Session,w:core.World_Ref,tick:u32) {
     for &r in c.replicas[:c.replica_high] {
         if r.object==0 || !core.alive(es,r.entity) {continue}
         motion,has_motion:=core.get(motions,r.entity)
-        if has_motion && motion.island!=0 {
+        // Sharing a platform does not give us the other driver's future inputs.
+        automatic:=has_motion && net_type(s,r.type).driver<0
+        if automatic && motion.island!=0 {
             for island in c.islands[:islands] {
                 if island==motion.island {r.touched,r.touched_set=tick,true;break}
             }
         }
-        if seconds:=f32(i32(tick-r.tick))/f32(s.host.desc.tick_rate);has_motion && r.role!=.Predicted && r.role!=.Held && seconds>0 {
+        if seconds:=f32(i32(tick-r.tick))/f32(s.host.desc.tick_rate);automatic && r.role!=.Predicted && r.role!=.Held && seconds>0 {
             from,swept:=r.pose.position,r.motion.linear*seconds
             for driven in c.driven[:c.driven_count] {
                 d:=&c.replicas[driven]
@@ -1453,6 +1456,9 @@ client_reconcile :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,dt:f32) {
     c.silence=u32(clock.rtt*clock.rate*1.5)+8
     c.budget=min(c.budget+max(dt,0)*f32(d.resimulate_budget),f32(max(d.resimulate_budget,d.max_resimulate)))
     c.frame_left=min(d.max_resimulate,c.history-1)
+    // At the frame clamp, catch-up alone can fill the next frame. Discard the
+    // burst so a slow frame cannot pay for another one of the same length.
+    if dt>=platform.FRAME_DT_MAX && dt>app.tick_dt && !s.wanted.stepped {c.budget=0}
     if !c.any {
         for &x in c.replicas[:c.replica_high] {x.pending=false}
         return

@@ -123,12 +123,12 @@ Locomotion_State :: struct {
     jumped:bool `mirai:"readonly,hidden"`,           // in the air by a jump: no coyote time
     jump_held:bool `mirai:"readonly,hidden"`,        // the jump button was down in the last tick
     ready:bool `mirai:"local,readonly,hidden"`, // its yaw was taken from where it stands
-    yaw:f32 `mirai:"readonly,hidden,angle"`,         // it faces, about its up
+    yaw:f32 `mirai:"readonly,hidden,precision=0.001,angle"`,         // it faces, about its up
     coyote:f32 `mirai:"readonly,hidden,unit=s"`,     // left
     jump_buffer:f32 `mirai:"readonly,hidden,unit=s"`, // left of a jump pressed in the air, which starts on landing
     added:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // what additive layered moves put in the last drive
-    driven:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // what the locomotion drove toward in the last tick without them, in the world
-    walked:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // of its velocity, what its walk made: what it brakes in the air without a move, and not what a launch, an impulse or a moving floor gave it
+    driven:[3]f32 `mirai:"readonly,hidden,precision=0.001,unit=m/s"`, // what the locomotion drove toward in the last tick without them, in the world
+    walked:[3]f32 `mirai:"readonly,hidden,precision=0.001,unit=m/s"`, // of its velocity, what its walk made: what it brakes in the air without a move, and not what a launch, an impulse or a moving floor gave it
     pace:f32 `mirai:"readonly,hidden"`,       // of its last move (core.Own_Pace): its velocity is that of its own time by it; 0: 1
     layer_time:f32 `mirai:"readonly,hidden"`, // part of a tick of its own time its layered moves have not spent
     move_count:u32 `mirai:"readonly,hidden"`,
@@ -150,10 +150,10 @@ Locomotion_State :: struct {
     crouch_held:bool `mirai:"readonly,hidden"`, // the crouch button was down in the last tick
     crouch_on:bool `mirai:"readonly,hidden"`,   // it asks to crouch: crouch held, or toggled on with crouch_toggle
     crouch_lock:bool `mirai:"readonly,hidden"`, // asked to walk with crouch held: crouch does nothing until it is let go
-    desired:[3]f32 `mirai:"readonly,hidden,unit=m/s"`,    // the velocity its mode heads to without layered moves, relative to the ground
+    desired:[3]f32 `mirai:"readonly,hidden,precision=0.001,unit=m/s"`,    // the velocity its mode heads to without layered moves, relative to the ground
     acceleration:f32 `mirai:"readonly,hidden,unit=m/s2"`, // at which it heads there
     braking:f32 `mirai:"readonly,hidden,unit=m/s2"`,      // at which it stops without a move
-    facing:[3]f32 `mirai:"readonly,hidden"`,              // where it turns to: the look of its input across its up
+    facing:[3]f32 `mirai:"readonly,hidden,precision=0.001"`,              // where it turns to: the look of its input across its up
     turn_speed:f32 `mirai:"readonly,hidden,angle,unit=deg/s"`, // at which it turns there; 0: at once
     told:u32 `mirai:"local,readonly,hidden"`, // 1 + the last settled mode
 }

@@ -726,7 +726,7 @@ net_test_physical_convergence :: proc(t:^testing.T,udp:bool) {
         if tick==320 {for e in entities[0] {core.add(&worlds[0].lates,e,Net_Test_Late{level=7})}}
         if tick==400 {core.edit(&worlds[0].lates,entities[0][1]).level=9}
         if tick==480 {core.remove(&worlds[0].lates,entities[0][0])}
-        worlds[1].input.gamepads[0]={connected=true,down={.South},axes={.Left_X=0.75,.Left_Y=0,.Right_X=0,.Right_Y=0,.Left_Trigger=0,.Right_Trigger=0}}
+        worlds[1].input.gamepads[0]={connected=true,down={.South},axes={.Left_X=0.731,.Left_Y=0,.Right_X=0,.Right_Y=0,.Left_Trigger=0,.Right_Trigger=0}}
         for &world,index in worlds {
             core.settle(&info,&world,nil)
             world.time.tick=u64(tick+(index==1?8:0))
@@ -749,7 +749,7 @@ net_test_physical_convergence :: proc(t:^testing.T,udp:bool) {
     testing.expect(t,status!=.None && remote.down&inp.action_bit(NET_TEST_FIRE)!=0)
     // The axis as the client's seat took it, past its dead zone.
     steer:=inp.seat_action(core.ref(&worlds[1].seat_runtime),inp.local_seat(&worlds[1].seats,0),NET_TEST_STEER).value
-    testing.expectf(t,steer>0.5 && abs(net_test_axis(remote,NET_TEST_STEER)-steer)<0.001,"steer %v at the client, %v at the server",steer,net_test_axis(remote,NET_TEST_STEER))
+    testing.expectf(t,steer>0.5 && net_test_axis(remote,NET_TEST_STEER)==steer,"steer %v at the client, %v at the server",steer,net_test_axis(remote,NET_TEST_STEER))
     // The input says what tick of the server the client showed, near the one
     // simulated. This fixture moves the client's tick by hand, not with its
     // clock, so how far behind is measured by the game, not here.
@@ -895,6 +895,24 @@ replicas_joined_to_any_of_many_driven_bodies_are_critical :: proc(t:^testing.T) 
     c.newest,c.any=1,true
     for k in 0..<PAIRS {testing.expectf(t,replica_wanted(&s,&c.replicas[1+PAIRS+k])==.Predicted,"the replica joined to body %d is not predicted",k)}
     testing.expect_value(t,replica_wanted(&s,&c.replicas[1+2*PAIRS]),Mode.Interpolated)
+    // Equal bounds predict a loose body. Another driver on the same platform
+    // stays interpolated unless explicitly predicted.
+    other:=&c.replicas[1+2*PAIRS]
+    other.pose.position=c.replicas[1].pose.position
+    records_capture(&s,ref,1)
+    testing.expect_value(t,replica_wanted(&s,other),Mode.Predicted)
+    other.touched_set=false
+    core.add(&world.move_inputs,alone,inp.Move_Input{})
+    core.settle(&info,&world,nil)
+    other.type=net_test_type(&s,ref,alone)
+    records_capture(&s,ref,1)
+    testing.expect_value(t,replica_wanted(&s,other),Mode.Interpolated)
+    driven_motion,_:=core.get(core.world_table_of(ref,core.Motion),driven[0])
+    core.edit(core.world_table_of(ref,core.Motion),alone).island=driven_motion.island
+    records_capture(&s,ref,1)
+    testing.expect_value(t,replica_wanted(&s,other),Mode.Interpolated)
+    other.pose.predict=true
+    testing.expect_value(t,replica_wanted(&s,other),Mode.Predicted)
     // And it is interpolated again once it has been out of reach for critical_ticks.
     c.newest=1+u32(s.desc.critical_ticks)
     testing.expect_value(t,replica_wanted(&s,&c.replicas[1+PAIRS]),Mode.Predicted)

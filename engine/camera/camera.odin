@@ -471,8 +471,14 @@ camera_follow :: proc(
             state.looking={mm.angle_wrap(state.looking.x-turn.x),clamp(state.looking.y-turn.y,low,high)}
             state.idle=0
         }
-        // The ticks of a frame take all it turned until then; between them the view turns on by itself.
-        if state.tick!=time.tick || input.seat_view(view.look_actions.runtime,driver).kind!=.Body {state.ahead,state.tick={},time.tick} else {state.ahead+=turn}
+        // On a tick the body consumes only the look past its input delay. Show the
+        // remaining motion immediately, then add each frame until the next tick.
+        source:=input.seat_runtime(view.look_actions.runtime,driver)
+        if held || source==nil || source.view.kind!=.Body {
+            state.ahead,state.tick={},time.tick
+        } else if state.tick!=time.tick {
+            state.ahead,state.tick=source.pending_look*input.LOOK_SPEED,time.tick
+        } else {state.ahead+=turn}
         vertical:=core.vertical_of(view.verticals,target)
         if core.has(view.verticals,target) {
             if placed,ok:=core.get(view.worlds,target);ok {vertical=vertical_between(vertical,placed,frame.alpha)}

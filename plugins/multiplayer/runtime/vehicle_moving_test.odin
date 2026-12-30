@@ -3,6 +3,7 @@ package multiplayer
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
+import "mirai:std/serial"
 import "mirai:core"
 import cam "mirai:engine/camera"
 import inp "mirai:engine/input"
@@ -391,5 +392,36 @@ a_diver_walks_a_turning_submarine_and_swims_out_and_back_under_latency :: proc(t
                 testing.expect(t,false,core.problem_text(&problem))
             }
         }
+    }
+}
+
+// A rounded input direction must not make the motor disagree at every tick.
+// A real turn or change of velocity must still reach the replica.
+@(test)
+look_rounding_does_not_correct_locomotion :: proc(t:^testing.T) {
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    p:wire.Protocol
+    wire.protocol_init(&p)
+    defer wire.protocol_destroy(&p)
+    kind,added:=serial.schema_add(&schema,loco.Locomotion_State)
+    if !testing.expect(t,added) {return}
+    id,registered:=wire.type_register(&p,"Motor",{{schema=&schema,type=kind}})
+    if !testing.expect(t,registered) {return}
+    _,sealed:=wire.protocol_seal(&p)
+    if !testing.expect(t,sealed) {return}
+    h:wire.Host
+    h.desc.protocol=&p
+    before,after:[wire.MAX_STATE_WORDS]u32
+    motor:=loco.Locomotion_State{yaw=1,facing={0,0,-1},desired={3,0,0},driven={3,0,0},walked={3,0,0}}
+    testing.expect(t,wire.object_pack(&h,id,0,&motor,before[:]))
+    for delta in ([2]f32{0.00004,0.01}) {
+        changed:=motor
+        changed.yaw+=delta
+        changed.facing.x=delta
+        changed.desired.z,changed.driven.z,changed.walked.z=3*delta,3*delta,3*delta
+        testing.expect(t,wire.object_pack(&h,id,0,&changed,after[:]))
+        testing.expect_value(t,before==after,delta<0.001)
     }
 }

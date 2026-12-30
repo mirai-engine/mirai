@@ -121,6 +121,7 @@ Seat_State :: struct {
     using sample:Seat_Sample,
     blocked:Action_Mask,
     contexts:Context_Stack,
+    pending_look:[2]f32, // local look points queued after this tick for the body camera
     received:bool, // the sample came from the network, including delayed local input
     holds:[HOLD_CAPACITY]Action_Hold, // actions given besides its devices (holds.odin)
     hold_count:u8,
@@ -295,7 +296,7 @@ seat_index_sync :: proc(es:core.Ref(core.Entities),seats:^core.Table(Seat,.Read)
     seen:=state.seen
     if !core.touched(seats,&seen) {return true}
     index:=&state.drivers
-    indices:=len(index.rows)
+    indices:=0
     for &slot in seats.values[:core.count(seats)] {
         if core.alive(es.ptr,slot.body) {indices=max(indices,core.entity_index(slot.body)+1)}
     }
@@ -426,6 +427,7 @@ input_seats :: proc(
 // down with the change, as jump on the button that closed a menu.
 seat_feed :: proc(seat:^Seat_State,device:^core.Input,bindings:^Input_Map,gained:bool,dt:f32) {
     if seat==nil {return}
+    seat.pending_look={}
     seat.received=false
     before:=seat.held
     previous:^Context_Stack

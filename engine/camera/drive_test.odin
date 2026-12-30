@@ -652,13 +652,17 @@ a_camera_that_looks_with_its_body_turns_in_every_frame :: proc(t:^testing.T) {
         STEP :: [2]f32{10,4}
         w.frame.slots[0].count=1
         w.frame.slots[0].states[DRIVE_LOOK].vector=STEP
-        turned,untaken:[2]f32
+        turned,untaken,queued:[2]f32
         tick:=u64(1)
         // 144 Hz over 60 Hz ticks: 5 ticks in 12 frames.
         for ran,frame in ([12]bool{false,false,true,false,true,false,false,true,false,true,false,true}) {
             untaken+=STEP
             if ran && c.turns {
-                input.seat_runtime_edit(&w.seat_runtime,seat).actions.states[DRIVE_LOOK].vector=untaken
+                // Hold one sample, then consume two together, as input delay changes.
+                state:=input.seat_runtime_edit(&w.seat_runtime,seat)
+                next:=tick%2==1?untaken:[2]f32{}
+                state.actions.states[DRIVE_LOOK].vector=queued+untaken-next
+                queued,state.pending_look=next,next
                 drive_run(w,&problems)
             }
             if ran {tick+=1;untaken={}}

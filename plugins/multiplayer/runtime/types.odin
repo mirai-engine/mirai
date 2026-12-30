@@ -273,6 +273,7 @@ Remote_Input :: struct {
     player:u64,
     actions:input.Remote_Actions,
     turn,late_turn:[2]u32,
+    released:input.Action_Mask, // releases learned late since the last on-time input
     late:bool,
     status:wire.Input_Status,
     tick:u32,

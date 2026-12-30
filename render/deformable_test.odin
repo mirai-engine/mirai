@@ -595,6 +595,27 @@ skin_dispatch_follows_views_and_deformation_distance :: proc(t: ^testing.T) {
 		testing.expect(t, !p.active_frame && p.gated && !p.trace)
 	}
 	testing.expect_value(t, poses_prepare(r, {camera = near}, true), 1)
+	// A first-person body can block local light even behind the eye or on an excluded layer.
+	desc.owner, desc.layers = 1, 2
+	testing.expect(t, scene_update(r, 0, {desc}))
+	spot := Light_Desc{position = {0, 6, 0}, direction = {0, -1, 0}, cone = 0.6,
+	                   intensity = 100, color = 1, range = 15}
+	testing.expect(t, scene_lights_given(r, {spot}, {}, {}) && scene_lights_settle(r))
+	eye := away
+	eye.own, eye.own_hidden = 1, 2
+	testing.expect_value(t, poses_prepare(r, {camera = eye}, false), 0)
+	testing.expect_value(t, poses_prepare(r, {camera = eye}, true), 1)
+	testing.expect(t, p.active_frame && p.retrace && pose_traced(r, p, {eye.position}))
+	eye.forward, eye.layers = near.forward, 1
+	testing.expect_value(t, poses_prepare(r, {camera = eye}, true), 1)
+	testing.expect_value(t, poses_prepare(r, {camera = far}, true), 0)
+	spot.shadowless = true
+	testing.expect(t, scene_light_update(r, 0, spot) && scene_lights_settle(r))
+	testing.expect_value(t, poses_prepare(r, {camera = away}, true), 0)
+	spot.shadowless, spot.position.x = false, 100
+	testing.expect(t, scene_light_update(r, 0, spot) && scene_lights_settle(r))
+	testing.expect_value(t, poses_prepare(r, {camera = away}, true), 0)
+	testing.expect(t, scene_lights_given(r, nil, {}, {}) && scene_lights_settle(r))
 	sun.shadowless = false
 	scene_set_environment(r, sun, {})
 	testing.expect_value(t, poses_prepare(r, {camera = below}, true), 1)

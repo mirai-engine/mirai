@@ -1813,10 +1813,10 @@ frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + T
 
 // Whether a Pose_Slot is needed by any visible instance within conservative
 // camera screen-size, shadow, or GI probe-volume reach for the current frame.
-// A skin outside the views and their sun caster volumes holds its last pose
+// A skin outside the views and the reach of their shadows holds its last pose
 // for indirect rays. Its CPU joint bounds still follow the latest palette.
 @(private)
-pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera, sides: []mm.Frustum, casters: [][2]mm.Frustum = nil) -> bool {
+pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera, sides: []mm.Frustum, casters: [][2]mm.Frustum = nil, local_shadows := false) -> bool {
 	if frame.ui_only {return false}
 	if p.external_read {return true}
 	if p.first_instance < 0 {return false}
@@ -1841,15 +1841,17 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 			   low.z <= b.z && high.z >= a.z {return true}
 		}
 		radius := 0.5 * linalg.length(high - low)
-		casts_sun := instance_casts(inst)
+		casts := instance_casts(inst)
+		in_reach := false
 		for cam, k in cams {
 			dist := linalg.length(cam.position - linalg.clamp(cam.position, low, high))
 			if p.has_skin && r.settings.deformation_distance > 0 && dist > r.settings.deformation_distance {continue}
-			if k < len(casters) && casts_sun &&
+			in_reach = true
+			if k < len(casters) && casts &&
 			   mm.frustum_overlaps_aabb(casters[k][0], {low, high}) &&
 			   mm.frustum_overlaps_aabb(casters[k][1], {low, high}) {return true}
 			if k < len(sides) && !mm.frustum_overlaps_aabb(sides[k], {low, high}) {continue}
-			if !p.has_skin && casts_sun && sun_reach > 0 && dist <= sun_reach {return true}
+			if !p.has_skin && casts && sun_reach > 0 && dist <= sun_reach {return true}
 			if p.has_skin && cam.layers & LAYERS_ALL != 0 && cam.layers & (inst.meta.w >> INSTANCE_LAYERS_SHIFT) == 0 {continue}
 			far_limit := cam.far if cam.far > 0 else max(f32)
 			switch cam.projection {
@@ -1864,6 +1866,11 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 					if radius * proj_scale >= SKIN_MIN_SCREEN_SIZE * max(dist, cam.near, 1e-3) {return true}
 				}
 			}
+		}
+		// Local rays can cross a caster behind the eye or outside its drawing layers.
+		if local_shadows && casts && in_reach &&
+		   (r.frame_layout.light_hooks || shadowed_lights_reach(s.light_tree[:], mm.Aabb{low, high})) {
+			return true
 		}
 	}
 	return false
@@ -1928,7 +1935,7 @@ poses_prepare :: proc(r: ^Renderer, frame: Frame_Desc, trace: bool) -> (job_coun
 		p.trace, p.active_frame, p.external_written = false, false, false
 		if mesh_pending(s, u32(p.source)) {continue}
 		if p.has_skin {
-			p.active_frame = pose_active_in_frame(r, p, frame, views, sides[:], casters)
+			p.active_frame = pose_active_in_frame(r, p, frame, views, sides[:], casters, trace)
 		} else {
 			reject := p.sways && p.reach > 0 && !p.fresh && !p.dirty &&
 			          !trace && !r.settings.gi_enabled && !r.settings.sun_shadows

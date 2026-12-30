@@ -383,6 +383,7 @@ server_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comm
             if entry!=nil && i32(command.tick-entry.tick)<=0 && len(command.data)==size_of(Input_Packet) {
                 packet:Input_Packet
                 mem.copy(&packet,raw_data(command.data),size_of(packet))
+                entry.released|=entry.actions.down&~packet.actions.down
                 entry.late_turn,entry.late=packet.turn,true
             }
         case .Disconnected:
@@ -560,8 +561,17 @@ take_turn :: proc(actions:^input.Remote_Actions,look:input.Action,now,previous:[
 
 @(private)
 server_actions :: proc(entry:^Remote_Input,packet:^Input_Packet,status:wire.Input_Status,look:input.Action) {
-    entry.actions=status==.Fresh?packet.actions:status==.Repeated?input.remote_repeated(packet.actions):{}
-    if status==.Fresh {entry.late_turn,entry.late=packet.turn,true}
+    switch status {
+    case .Fresh:
+        entry.actions,entry.released=packet.actions,0
+        entry.late_turn,entry.late=packet.turn,true
+    case .Repeated:
+        // A late release retires both the held bit and its axis until a fresh sample.
+        held:=packet.actions
+        held.motion|=entry.released
+        entry.actions=input.remote_repeated(held)
+    case .None: entry.actions={}
+    }
     // Even a held stick must not repeat a turn covered by the next counter.
     target:=entry.late?entry.late_turn:entry.turn
     if take_turn(&entry.actions,look,target,entry.turn) {
@@ -1098,10 +1108,8 @@ remote_look :: proc(
         entry:=remote_entry(inputs,net.connection)
         move:=core.edit(moves,body)
         if entry==nil {continue}
-        if session.look_action<input.ACTION_CAPACITY {
-            if old,has:=core.get(cursors,body);!has {
-                core.add(cursors,body,Look_Cursor{turn=entry.turn})
-            } else if old.turn!=entry.turn {core.edit(cursors,body).turn=entry.turn}
+        if session.look_action<input.ACTION_CAPACITY && !core.has(cursors,body) {
+            core.add(cursors,body,Look_Cursor{})
         }
         if move==nil {continue}
         now:=int(time.tick%len(entry.looks))

@@ -422,3 +422,25 @@ steady_input_keeps_the_authored_seats_clean_without_allocating :: proc(t:^testin
     testing.expect_value(t,seat_of(state,body),core.NONE)
     testing.expect_value(t,body_of(core.read(&w.seats),first),core.NONE)
 }
+
+// Rebuilding ownership after a replicated seat changes must reuse its pages.
+// The packed row array includes a directory as well as the entity slots.
+@(test)
+seat_index_reuses_pages_when_ownership_changes :: proc(t:^testing.T) {
+    w:Test_Seats
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    seat,body:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.seats,seat,Seat{body=body})
+    test_world_settle(&w)
+    state:=&w.seat_state
+    input_seat_index(core.ref(&w.entities),core.read(&w.seats),state,nil)
+    rows:=len(state.drivers.rows)
+    for tick in 0..<120 {
+        core.edit(&w.seats,seat).remote=tick%2==0
+        test_world_settle(&w)
+        input_seat_index(core.ref(&w.entities),core.read(&w.seats),state,nil)
+        testing.expect_value(t,seat_of(core.ref(state),body),seat)
+    }
+    testing.expect_value(t,len(state.drivers.rows),rows)
+}

@@ -587,3 +587,35 @@ the_diagnostic_rings_keep_the_newest_notes_newest_first :: proc(t:^testing.T) {
     kept:=resimulations_recent(&d,ran[:])
     testing.expect(t,len(kept)==2 && kept[0].from==RESIMULATIONS_KEPT+1 && kept[1].from==RESIMULATIONS_KEPT)
 }
+
+// A hitch leaves six ticks due. At 8 ms per tick and 4 ms of other work,
+// six fresh ticks and six replayed ticks sustain a 100 ms frame indefinitely.
+// Feed the actual number replayed into the next frame without sleeping.
+@(test)
+a_hitch_cannot_pay_for_its_own_replays_forever :: proc(t:^testing.T) {
+    f:=new(Correction_Fixture)
+    defer free(f)
+    defer correction_fixture_destroy(f)
+    if !correction_fixture_init(t,f,.Predicted,{max_objects=8,predicted_capacity=8}) {return}
+    s:=&f.session
+    ref:=core.world_ref(&f.world,&f.info)
+    dt:=f32(0.1)
+    for _ in 0..<60 {
+        before:=s.stats.resimulated
+        correction_fixture_state(f,s.client.newest-6,{0,0.1,0})
+        client_reconcile(s,ref,&f.app,dt)
+        due:=int(dt*60)
+        for _ in 0..<due {correction_fixture_tick(f,s.client.newest+1)}
+        dt=min(0.1,0.004+0.008*f32(due+int(s.stats.resimulated-before)))
+        if dt<0.06 {break}
+    }
+    testing.expectf(t,dt<0.06 && s.stats.placed>0,"frame %.3f s after %d replays, %d placements",dt,s.stats.resimulated,s.stats.placed)
+    for _ in 0..<6 {
+        correction_fixture_tick(f,s.client.newest+1)
+        client_reconcile(s,ref,&f.app,1.0/60)
+    }
+    before:=s.stats.resimulated
+    correction_fixture_state(f,s.client.newest-6,{0,0.1,0})
+    client_reconcile(s,ref,&f.app,1.0/60)
+    testing.expect_value(t,s.stats.resimulated-before,u64(6))
+}

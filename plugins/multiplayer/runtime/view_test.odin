@@ -335,3 +335,64 @@ a_place_of_the_server_turns_the_look_of_its_player :: proc(t:^testing.T) {
         for &found,i in f.problems {testing.expectf(t,found.count==0,"%v: end %d has %d problems",c,i,found.count)}
     }
 }
+
+@(test)
+continuous_first_person_look_over_wan :: proc(t:^testing.T) {
+    f:=new(View_Net_Test)
+    defer free(f)
+    defer view_net_destroy(f)
+    if !view_net_init(t,f,cam.camera_preset(.First_Person).follow,false) {return}
+    for &endpoint in f.network.endpoints {
+        endpoint.line.conditions={latency=0.06,jitter=0.03,loss=0.02}
+    }
+    client,s:=&f.worlds[1],&f.sessions[1]
+    client.time.tick=1
+    client.frame.dt=1.0/60
+    previous:f32
+    ticks,uneven,waits,missed:=0,0,0,0
+    for frame in 1..=720 {
+        driving:=view_net_receive(f,frame)
+        client_clock(s,core.world_ref(client,&f.info),&f.apps[1])
+        server:=&f.worlds[0]
+        server.time.tick=u64(frame)
+        if frame==500 {
+            testing.expect_value(t,s.stats.corrected,u64(0))
+            // Force a real position correction while the mouse keeps turning.
+            core.edit(&server.transforms,f.bodies[0]).position.y+=1
+        }
+        core.settle(&f.info,server,nil)
+        view_net_fixed(server,&f.shares[0],nil,&f.apps[0])
+        if frame>120 {
+            if !testing.expect(t,driving) {return}
+            client.input.mouse_delta.x=4
+            client.input.keys_down={.W}
+            if client.frame.dilation<=-1 {waits+=1}
+            if entry:=remote_entry(&server.remote,f.connected);entry!=nil && entry.status!=.Fresh {
+                missed+=1
+            }
+        }
+        client.frame.accumulator+=f64(client.frame.dt)*(1+f64(client.frame.dilation))
+        for client.frame.accumulator>=f64(client.frame.dt) {
+            client.frame.accumulator-=f64(client.frame.dt)
+            core.settle(&f.info,client,nil)
+            view_net_fixed(client,&f.shares[1],nil,&f.apps[1])
+            client.time.tick+=1
+            move,_:=core.get(&client.move_inputs,f.bodies[1])
+            if frame>120 {
+                ticks+=1
+                delta:=mm.angle_wrap(previous-move.look_yaw)
+                if ticks>int(s.host.front.clock.input_delay) && abs(delta-4*inp.LOOK_SPEED)>0.0001 {
+                    uneven+=1
+                }
+            }
+            previous=move.look_yaw
+        }
+        for &session in f.sessions {wire.host_update(&session.host,session.now)}
+    }
+    testing.expect(t,ticks>580 && missed>0 && s.stats.confirmed>0)
+    testing.expect_value(t,waits,0)
+    testing.expect_value(t,uneven,0)
+    testing.expect(t,s.stats.resimulated>0)
+    position,_:=core.get(&client.transforms,f.bodies[1])
+    testing.expect_value(t,position.position.y,f32(1))
+}
