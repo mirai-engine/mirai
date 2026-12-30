@@ -316,6 +316,8 @@ a_full_server_takes_no_release :: proc(t:^testing.T) {
     alice:Person
     defer person_close(&alice)
     if !person_open(t,&sv,&alice,folder,"alice") {return}
+    testing.expect_value(t,online.release_room(&alice.l,{0=1},1<<30),kai.Error.None)
+    testing.expect_value(t,online.release_room(&alice.l,{0=1},(1<<30)+1),kai.Error.No_Space)
     for said,i in ([]string{"disk","left on the server","no room","left on the server"}) {
         sv.own.options.disk_reserve=i==0?max(i64):0
         sv.own.options.release_quota=i==0?RELEASE_QUOTA:i==1?1000:0
