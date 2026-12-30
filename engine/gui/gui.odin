@@ -202,7 +202,7 @@ UI_Event :: struct {
     entity:core.Entity, // the one with the UI_Screen or the World_Widget
     name:u64,           // base.name_hash of the name of the node
     kind:UI_Event_Kind,
-    again:bool,         // a tick that ran again got it
+    again:bool `mirai:"transient"`, // a tick that ran again got it
     on:bool,
     item:i32,           // the element of the list the node is in; -1: in none
     value:f64,

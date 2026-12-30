@@ -15,3 +15,7 @@ Seats_Test_World :: struct {
     seat_runtime:inp.Seat_States,
     moves:core.Table(inp.Move_Input),
 }
+
+@(private)
+@(test_world)
+Events_Test_World :: struct {using world:Test_World,events:UI_Events}

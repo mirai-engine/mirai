@@ -162,6 +162,27 @@ a_tick_that_runs_again_gets_the_events_it_got :: proc(t:^testing.T) {
     testing.expect_value(t,len(got(&events,&seen)),0)
 }
 
+// That it got them again tells the frame phase alone: the state of the world is the one of the first time,
+// which is what a rollback check compares.
+@(test)
+a_tick_that_runs_again_leaves_the_state_it_left :: proc(t:^testing.T) {
+    straight,replay:Events_Test_World
+    if !test_world_init(t,&straight) {return}
+    defer test_world_destroy(&straight)
+    if !test_world_init(t,&replay) {return}
+    defer test_world_destroy(&replay)
+    gui:Gui
+    defer delete(gui.pending)
+    append(&gui.pending,UI_Event{entity=core.entity_make(1,1),name=7,kind=.Clicked})
+    empty:=core.world_state_hash(&straight,test_world_info(&straight))
+    gui_events_deliver(&straight.events,&gui,core.Time{tick=5},nil)
+    gui_events_deliver(&replay.events,&gui,core.Time{tick=5,resimulating=true},nil)
+    testing.expect(t,len(straight.events.items)==1 && len(replay.events.items)==1)
+    hash:=core.world_state_hash(&straight,test_world_info(&straight))
+    testing.expect(t,hash!=empty,"the events are state")
+    testing.expect_value(t,core.world_state_hash(&replay,test_world_info(&replay)),hash)
+}
+
 // A correction rewinds the log and the readers of the frame with it (events_rewind), and the ticks
 // that run again push their events again: the tick acts on them, the frame already did. A menu that
 // toggles in the frame phase would close by itself.
