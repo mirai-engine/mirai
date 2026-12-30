@@ -52,12 +52,7 @@ game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocato
         })
     }
     if cross.folder!="" {
-        shipped:[]string
-        switch cross.target {
-        case .Linux_X86_64: shipped={"libSDL3.so.0","libiconv.so.2","libiconv.txt"}
-        case .Windows_X86_64: shipped={"SDL3.dll","windows-runtime.txt"}
-        case .Darwin_Arm64: shipped={"libSDL3.0.dylib"}
-        }
+        shipped:=cross_files(cross.target)
         for name in shipped {
             append(&copies,Copy{from=project.path(cross.folder,name,allocator=a),
                                to=project.path(folder,name,allocator=a)})
@@ -242,4 +237,13 @@ engine_time_packages :: proc(sources:[]string,root,engine_root:string,developmen
     }
     slice.sort(found[:])
     return found[:]
+}
+
+cross_files :: proc(target:online.Release_Target) -> (shipped:[]string) {
+    switch target {
+    case .Linux_X86_64: return slice.clone([]string{"libSDL3.so.0","libiconv.so.2","libiconv.txt"},context.temp_allocator)
+    case .Windows_X86_64: return slice.clone([]string{"SDL3.dll","windows-runtime.txt"},context.temp_allocator)
+    case .Darwin_Arm64: return slice.clone([]string{"libSDL3.0.dylib"},context.temp_allocator)
+    }
+    return
 }

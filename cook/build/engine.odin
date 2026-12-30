@@ -518,8 +518,9 @@ main :: proc() {os.exit(author.command(os.args[1:],os.to_writer(os.stdout),os.to
 // and declared, and its entry. changed: what of the stage and of the
 // declarations was written.
 @(private)
-engine_library_stage :: proc(root:string,paths:Engine_Paths,library:Engine_Library,parsed:^Parsed=nil) -> (errors:[]string,changed:Declare_Changed,ok:bool) {
+engine_library_stage :: proc(root:string,paths:Engine_Paths,library:Engine_Library,parsed:^Parsed=nil,import_path:="") -> (errors:[]string,changed:Declare_Changed,ok:bool) {
     _,linked:=engine_library_files(paths,library,context.temp_allocator)
+    if import_path!="" {linked=import_path}
     errors,changed=declare({root=root,packages=library.packages,binary="mirai",library=linked,stage=paths.stage,decl=paths.decl,staged=STAGE_COLLECTION,names=true,slots=paths.mode==.Dev,definition=engine_definition(paths,library) when IMPORT_LIBRARIES_AHEAD else "",defines=paths.defines,parsed=parsed})
     if len(errors)>0 {return errors,changed,true}
     entry,written:=entry_write(paths.stage,engine_library_entry(library,context.temp_allocator),entry_imports(STAGE_COLLECTION,library.packages)[:])

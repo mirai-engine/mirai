@@ -200,7 +200,7 @@ the_code_of_a_project_compiles_into_libraries_without_its_tests :: proc(t:^testi
         single:=!dev || ODIN_OS==.Windows
         testing.expect_value(t,slice.contains(flags,"-use-single-module"),single)
         testing.expect_value(t,slice.contains(flags,"-use-separate-modules"),!single)
-        link:=cross_flags(&Job{cross=cross,optimized=!dev})
+        link:=cross_flags(cross,!dev)
         testing.expect_value(t,slice.contains(link[:],"-s"),!dev)
     }
     job:=Job{root=root,flags=target_flags(&p,.Editor,nil,context.temp_allocator,dev=true)}

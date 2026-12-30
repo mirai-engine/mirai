@@ -3,6 +3,7 @@ package main
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:cook/build"
 import "mirai:std/base"
 
 @(test)
@@ -61,7 +62,7 @@ package_play_binaries_copies_only_runtime_editor_and_shared_libs :: proc(t:^test
                           "mirai-author","engine.declared","mirai-editor.pdb","libmirai.lib","decl/a.decl"}) {
         testing.expect(t,os.write_entire_file(join(src,name),"x")==nil)
     }
-    if !testing.expect(t,package_play_binaries(src,dst)) {return}
+    if !testing.expect(t,package_play_binaries(src,dst,build.release_target())) {return}
     for kept in ([]string{editor_name,shared_name,"engine.stamp"}) {
         testing.expectf(t,os.is_file(join(dst,kept)),"missing %s",kept)
     }

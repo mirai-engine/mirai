@@ -103,11 +103,9 @@ package_macos_info_plist :: proc(version:string,desc:=MACOS_EDITOR_APP,allocator
 package_macos_app :: proc(root,out:string,desc:=MACOS_EDITOR_APP) -> bool {
     bundle,ok:=package_macos_app_scaffold(out,project.ENGINE_VERSION,desc)
     if !ok {return false}
-    sources:=join(root,"bin",fmt.aprintf(".package-app-%d.sources.json",os.get_pid()))
-    defer os.remove(sources)
     executable:=join(bundle,"Contents","MacOS",desc.executable)
-    command:=tool_command(root,desc.source,"-o:speed",executable,sources)
-    if code:=run_compiler(root,command[:],fmt.tprintf("mirai package (%s.app)",desc.bundle_name));code!=0 {return false}
+    if !package_copy(join(root,desc.executable=="Mirai"?"Mirai":"MiraiPlay"),executable) {return false}
+    when ODIN_OS!=.Darwin {return true}
     state,_,said,err:=subprocess.exec({command={"codesign","--force","--deep","--sign","-",bundle}},context.temp_allocator)
     if err!=nil || state.exit_code!=0 {
         fmt.eprintfln("mirai package: codesign failed for %s: %s",bundle,string(said))

@@ -12,17 +12,16 @@ Cross_Game :: struct {
     target:online.Release_Target,
 }
 
-@(private)
-cross_flags :: proc(job:^Job) -> [dynamic]string {
+cross_flags :: proc(cross:Cross_Game,optimized:bool) -> [dynamic]string {
     a:=context.temp_allocator
-    deps:=job.cross.folder
+    deps:=cross.folder
     args:=make([dynamic]string,a)
-    append(&args,job.cross.zig,"cc","-target")
-    switch job.cross.target {
+    append(&args,cross.zig,"cc","-target")
+    switch cross.target {
     case .Linux_X86_64:
         append(&args,"x86_64-linux-gnu.2.31","-Wl,-rpath,$ORIGIN","-lm","-ldl","-lpthread",
                project.path(deps,"libSDL3.so.0",allocator=a))
-        if job.optimized {append(&args,"-s")}
+        if optimized {append(&args,"-s")}
     case .Windows_X86_64:
         append(&args,
             "x86_64-windows-gnu","-municode","-s","-luser32","-lws2_32","-lshell32",
@@ -39,7 +38,7 @@ cross_flags :: proc(job:^Job) -> [dynamic]string {
 @(private)
 job_build_flags :: proc(job:^Job) -> []string {
     if job.cross.folder=="" {return job.flags}
-    args:=cross_flags(job)
+    args:=cross_flags(job.cross,job.optimized)
     stamp:=project.path(job.cross.folder,".ready",allocator=context.temp_allocator)
     key,_:=os.read_entire_file(stamp,context.temp_allocator)
     append(&args,string(key))
@@ -50,7 +49,7 @@ job_build_flags :: proc(job:^Job) -> []string {
 @(private)
 cross_link :: proc(job:^Job) -> bool {
     a:=context.temp_allocator
-    args:=cross_flags(job)
+    args:=cross_flags(job.cross,job.optimized)
     append(&args,"-o",job.staged)
     start:=len(args)
     for dir in ([]string{job.objects,job.cross.folder}) {

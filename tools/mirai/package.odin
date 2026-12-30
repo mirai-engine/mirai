@@ -13,7 +13,7 @@ import "mirai:online"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 
-PACKAGE_USAGE :: "package (engine | play) --out <folder>"
+PACKAGE_USAGE :: "package (engine | play) [--target all|TARGET[,TARGET]] --out <folder>"
 
 // What a package of the engine takes of what git keeps: the sources the
 // generator of a world reads and a shipped game compiles, the shaders the
@@ -45,139 +45,58 @@ PACKAGE_ODIN :: "linux-amd64/odin" when ODIN_OS==.Linux else "odin/dist"
 @(private="file")
 PACKAGE_SPIRV :: "spirv-tools"
 
-// mirai package engine --out <folder>: this checkout as an installed engine
-// (project.ENGINE_FILE), for whoever builds projects and not the engine: the
-// binaries of the engine built --release, the tool, the compiler, Slang and the
-// tools of SPIR-V, SDL3, the sources the generator and a shipped game read,
-// the shaders, the templates and the skills, and the libraries of the plugins
-// of the engine for every project without defines nor debug information, at
-// minimal and at speed. The workflow of the releases archives the folder.
+package_platform :: proc(target:online.Release_Target) -> string {
+    platforms:=[online.Release_Target]string{
+        .Linux_X86_64="linux-amd64",.Windows_X86_64="windows-amd64",.Darwin_Arm64="macos-arm64",
+    }
+    return platforms[target]
+}
+
 cmd_package :: proc(root:string,args:[]string) -> int {
-    if len(args)!=3 || (args[0]!="engine" && args[0]!="play") || args[1]!="--out" || args[2]=="" {
-        fmt.eprintfln("Usage: mirai %s",PACKAGE_USAGE)
-        return 2
-    }
-    out:=project.path_absolute(args[2])
-    if os.exists(out) {
-        entries,error:=os.read_all_directory_by_path(out,context.temp_allocator)
-        if !os.is_dir(out) || error!=nil || len(entries)>0 {fmt.eprintfln("mirai package: %s already exists and is not an empty folder",out);return 1}
-    }
-    if args[0]=="play" {return package_play(root,out)}
-
-    // What it takes from the deps of this checkout, found before anything is built.
-    deps:=workspace.deps_folder(root)
-    compiler,compiler_found:=build.compiler_find(root)
-    if !compiler_found {fmt.eprintfln("mirai package: cannot find the Odin compiler; install Odin %s in .deps/odin/dist",build.ODIN_RELEASE);return 1}
-    slangc,slang_found:=shaders.tool_find(root,.Slangc)
-    slang:=filepath.dir(filepath.dir(slangc))
-    if !slang_found || !project.path_same(slang,join(deps,"slang")) {fmt.eprintfln("mirai package: the package carries the Slang of %s/slang: mirai setup slang",deps);return 1}
-    spirv:[2]string
-    for tool,i in ([2]shaders.Tool{.Spirv_Val,.Spirv_Cross}) {
-        found:bool
-        if spirv[i],found=shaders.tool_find(root,tool);!found {fmt.eprintfln("mirai package: cannot find %v; the Vulkan SDK brings spirv-val and spirv-cross",tool);return 1}
-    }
-    sdl:=build.sdl_deps_folder(root)
-    when ODIN_OS==.Linux {
-        if sdl=="" {fmt.eprintln("mirai package: SDL3 is not under .deps/linux-amd64: uv run scripts/setup_linux_deps.py");return 1}
-    } else when ODIN_OS==.Darwin {
-        if sdl=="" {fmt.eprintln("mirai package: the package needs an SDL3 it can carry, which Homebrew's is not: uv run scripts/setup_macos_deps.py");return 1}
-    }
-    if tools_out:=fmt.tprintf("%s.tools",out);os.exists(tools_out) {
-        fmt.eprintfln("Cannot create %s. Choose a fresh package output.",tools_out)
-        return 1
-    }
-    revision:=build.engine_revision(root,require_clean=true)
-    if revision=="" {fmt.eprintln("mirai package: a clean Git revision is required for engine sources");return 1}
-
-    lock:=build_lock(root,"package engine")
-    defer workspace.lock_release(&lock)
-    engine_release("",build.engine_paths(root,.Release,context.temp_allocator).folder,"package engine")
-    if !ensure_runtime_dependencies(root) {fmt.eprintln("mirai package: the C libraries could not be built; mirai deps shows why");return 1}
-    if code:=engine_report(build.engine_build({engine_root=root,mode=.Release,backends={.Vulkan,.Metal}}),root);code!=0 {return code}
-
-    fmt.printfln("mirai package: writing %s",out)
-    from:=build.engine_paths(root,.Release,context.temp_allocator)
-    to:=build.engine_paths(out,.Release,context.temp_allocator)
-    if !package_sources(root,out,from.decl) {return 1}
-    if !package_binaries(from.folder,to.folder) {fmt.eprintfln("mirai package: could not copy %s",from.folder);return 1}
-    odin_version:=package_odin(compiler,join(out,".deps",PACKAGE_ODIN))
-    if odin_version=="" {fmt.eprintfln("mirai package: could not copy the compiler of %s",compiler);return 1}
-    if !package_game_tools(root,out) {
-        fmt.eprintln("mirai package: could not prepare the desktop game tools")
-        return 1
-    }
-    if !package_slang(slang,join(out,".deps","slang")) {fmt.eprintfln("mirai package: could not copy %s",slang);return 1}
-    if !package_spirv(spirv[:],join(out,".deps",PACKAGE_SPIRV)) {fmt.eprintln("mirai package: could not copy the tools of SPIR-V");return 1}
-    if sdl!="" && base.copy_directory_all(join(out,".deps",sdl),join(deps,sdl))!=nil {fmt.eprintfln("mirai package: could not copy %s/%s",deps,sdl);return 1}
-
-    // The tool, built for speed: it is what people run.
-    if os.make_directory_all(join(out,"bin"))!=nil {fmt.eprintfln("mirai package: could not write to %s",out);return 1}
-    sources:=join(root,"bin",fmt.aprintf(".package-%d.sources.json",os.get_pid()))
-    defer os.remove(sources)
-    command:=tool_command(root,"tools/mirai","-o:speed",join(out,"bin",fmt.aprintf("mirai%s",project.EXECUTABLE_SUFFIX)),sources)
-    if code:=run_compiler(root,command[:],"mirai package engine");code!=0 {return code}
-
-    when ODIN_OS==.Darwin {
-        if !package_macos_app(root,out) {return 1}
-    }
-
-    m:project.Engine_Manifest
-    base.text_set(m.version[:],project.ENGINE_VERSION)
-    base.text_set(m.commit[:],revision)
-    base.text_set(m.platform[:],project.ENGINE_PLATFORM)
-    base.text_set(m.odin[:],odin_version)
-    if version,answered:=shaders.slang_version(slangc,context.temp_allocator);answered {base.text_set(m.slang[:],version)}
-    if error:=project.engine_manifest_write(out,&m);error.code!=.None {fmt.eprintfln("mirai package: could not write %s",project.ENGINE_FILE);return 1}
-
-    // The plugin libraries, built by the engine just packaged: their fingerprints are those of its projects.
-    if !package_plugins(out) {return 1}
-    _=os.remove_all(join(out,".mirai","tmp"))
-    // Only the plugin libraries are reusable. The two synthetic projects never ship.
-    for folder in ([]string{"targets",shaders.CACHE_NAME,"locks"}) {
-        path:=join(out,".mirai/cache",folder)
-        if os.is_dir(path) && os.remove_all(path)!=nil {
-            fmt.eprintfln("mirai package: cannot remove temporary cache %s",path)
-            return 1
+    out,selection:="",""
+    if len(args)<3 || (args[0]!="engine" && args[0]!="play") {fmt.eprintln(PACKAGE_USAGE);return 2}
+    for i:=1;i<len(args);i+=2 {
+        if i+1>=len(args) || args[i+1]=="" {return 2}
+        switch args[i] {
+        case "--out": if out!="" {return 2};out=project.path_absolute(args[i+1])
+        case "--target": if selection!="" {return 2};selection=args[i+1]
+        case: return 2
         }
     }
-
-    total:i64
-    files:=0
-    walker:=os.walker_create(out)
-    defer os.walker_destroy(&walker)
-    for info in os.walker_walk(&walker) {
-        if info.type==.Regular {total+=info.size;files+=1}
+    targets:=game_targets(selection)
+    if out=="" || targets=={} {fmt.eprintln(PACKAGE_USAGE,GAME_TARGET_USAGE);return 2}
+    if os.exists(out) {
+        entries,error:=os.read_all_directory_by_path(out,context.temp_allocator)
+        if error!=nil || len(entries)>0 {fmt.eprintln("Expected an empty folder",out);return 1}
     }
-    fmt.printfln("%s ready: engine %s for %s, %d files, %.0f MB",out,project.ENGINE_VERSION,project.ENGINE_PLATFORM,files,f64(total)/(1<<20))
+    revision:=build.engine_revision(root,require_clean=true)
+    if revision=="" {fmt.eprintln("Packaging requires a clean Git revision");return 1}
+    lock:=build_lock(root,"package")
+    defer workspace.lock_release(&lock)
+    result:=shaders.generate({root=root,odin=true,ship=true,backends={.Vulkan,.Metal}})
+    if result.error!="" {fmt.eprintln(result.error);return 1}
+    for name,target in online.RELEASE_TARGETS {
+        if target not_in targets {continue}
+        kit,ok:=cross_prepare(root,target)
+        if !ok {return 1}
+        work:=join(root,".mirai","cache","package",revision,name)
+        if !package_cross(root,work,kit,args[0]=="play") {return 1}
+        if code:=package_write(root,work,game_folder(out,targets,target),revision,kit,args[0]=="play");code!=0 {return code}
+    }
     return 0
 }
 
-// mirai package play --out <folder>: Mirai Play, the standalone player launcher
-// (Explore, Friends, Account, Settings) without the editor, compiler, Slang,
-// templates, plugins or game tools. Runs immediately without a C/system linker.
-@(private="file")
-package_play :: proc(root,out:string) -> int {
-    compiler,compiler_found:=build.compiler_find(root)
-    if !compiler_found {fmt.eprintfln("mirai package: cannot find the Odin compiler; install Odin %s in .deps/odin/dist",build.ODIN_RELEASE);return 1}
-    sdl:=build.sdl_deps_folder(root)
-    when ODIN_OS==.Linux {
-        if sdl=="" {fmt.eprintln("mirai package: SDL3 is not under .deps/linux-amd64: uv run scripts/setup_linux_deps.py");return 1}
-    } else when ODIN_OS==.Darwin {
-        if sdl=="" {fmt.eprintln("mirai package: the package needs an SDL3 it can carry, which Homebrew's is not: uv run scripts/setup_macos_deps.py");return 1}
-    }
-    revision:=build.engine_revision(root,require_clean=true)
-    if revision=="" {fmt.eprintln("mirai package: a clean Git revision is required for engine sources");return 1}
-
-    lock:=build_lock(root,"package play")
-    defer workspace.lock_release(&lock)
-    engine_release("",build.engine_paths(root,.Release,context.temp_allocator).folder,"package play")
-    if !ensure_runtime_dependencies(root) {fmt.eprintln("mirai package: the C libraries could not be built; mirai deps shows why");return 1}
-    if code:=engine_report(build.engine_build({engine_root=root,mode=.Release,backends={shaders.HOST_BACKEND}}),root);code!=0 {return code}
-
-    fmt.printfln("mirai package: writing Mirai Play to %s",out)
-    from:=build.engine_paths(root,.Release,context.temp_allocator)
-    to:=build.engine_paths(out,.Release,context.temp_allocator)
-    if !package_play_binaries(from.folder,to.folder) {fmt.eprintfln("mirai package: could not copy %s",from.folder);return 1}
+package_write :: proc(root,work,out,revision:string,kit:build.Cross_Game,play:bool) -> int {
+    from:=build.engine_paths(work,.Release)
+    to:=build.engine_paths(out,.Release)
+    target:=kit.target
+    platform:=package_platform(target)
+    if os.write_entire_file(from.stamp,revision)!=nil {return 1}
+    if !play {
+        if !package_sources(root,out,from.decl) || !package_binaries(from.folder,to.folder) {return 1}
+        if base.copy_directory_all(join(out,"bin"),join(work,"bin"))!=nil {return 1}
+    } else {
+        if !package_play_binaries(from.folder,to.folder,target) {return 1}
     // The compiled stages and catalogs are flat. include/ and cook/ are build inputs.
     stages,read_error:=os.read_all_directory_by_path(join(root,"shaders","build"),context.temp_allocator)
     if read_error!=nil {
@@ -195,60 +114,28 @@ package_play :: proc(root,out:string) -> int {
     for notice in ([3]string{"LICENSE","NOTICE","THIRD_PARTY_NOTICES.md"}) {
         if !package_copy(join(root,notice),join(out,notice)) {return 1}
     }
-    // Build the minimal empty launcher project library once against the release engine.
-    scratch:=join(root,"bin",fmt.tprintf(".package-play-%d",os.get_pid()))
-    _=os.remove_all(scratch)
-    defer os.remove_all(scratch)
-    if os.make_directory_all(scratch)!=nil {fmt.eprintfln("mirai package: could not create %s",scratch);return 1}
-    app_manifest:=project.manifest_default("Mirai Play")
-    app_manifest.build.optimization=.Speed
-    if error:=project.manifest_write(join(scratch,project.PROJECT_FILE),&app_manifest);error.code!=.None {
-        fmt.eprintfln("mirai package: %s",project_error_text(scratch,error))
-        return 1
+        for name in ([]string{project.PROJECT_FILE,join(".mirai",build.package_library("editor",target))}) {
+            if !package_copy(join(work,"app",name),join(out,"app",name)) {return 1}
+        }
+        if target!=.Darwin_Arm64 {
+            exe:=target==.Windows_X86_64?"MiraiPlay.exe":"MiraiPlay"
+            if !package_copy(join(work,exe),join(out,exe)) {return 1}
+        }
     }
-    p,open_err:=project.open(scratch,root)
-    if open_err.code!=.None {fmt.eprintfln("mirai package: %s",project_error_text(scratch,open_err));return 1}
-    defer project.close(&p)
-    job:=build.job_run({project=&p,target=.Editor,compiler=compiler,engine=.Release})
-    defer build.job_destroy(job)
-    for diagnostic in job.result.diagnostics {
-        fmt.eprintfln("%s(%d:%d) %s: %s",diagnostic.file,diagnostic.line,diagnostic.column,diagnostic.severity==.Error?"Error":"Warning",diagnostic.message)
+    if target==.Darwin_Arm64 && !package_macos_app(work,out,play?MACOS_PLAY_APP:MACOS_EDITOR_APP) {return 1}
+    for file in build.cross_files(target) {
+        if !package_copy(join(kit.folder,file),join(to.folder,file)) {return 1}
     }
-    if job.result.status==.Failed {
-        if job.result.text!="" {fmt.eprintln(job.result.text)}
-        fmt.eprintfln("mirai package: launcher library build failed (%v)",job.result.failure)
-        return 1
-    }
-    app_dir:=join(out,"app")
-    if !package_copy(join(scratch,project.PROJECT_FILE),join(app_dir,project.PROJECT_FILE)) {return 1}
-    lib_from:=project.project_library(scratch,"editor",context.temp_allocator)
-    lib_to:=project.project_library(app_dir,"editor",context.temp_allocator)
-    if !package_copy(lib_from,lib_to) {return 1}
-
-    when ODIN_OS==.Darwin {
-        if !package_macos_app(root,out,MACOS_PLAY_APP) {return 1}
-    } else {
-        sources:=join(root,"bin",fmt.aprintf(".package-play-exe-%d.sources.json",os.get_pid()))
-        defer os.remove(sources)
-        exe:=join(out,fmt.aprintf("MiraiPlay%s",project.EXECUTABLE_SUFFIX))
-        command:=tool_command(root,"tools/mirai/play_launcher","-o:speed",exe,sources)
-        if code:=run_compiler(root,command[:],"mirai package play (MiraiPlay)");code!=0 {return code}
-    }
-
     m:project.Engine_Manifest
     base.text_set(m.version[:],project.ENGINE_VERSION)
     base.text_set(m.commit[:],revision)
-    base.text_set(m.platform[:],project.ENGINE_PLATFORM)
-    if error:=project.engine_manifest_write(out,&m);error.code!=.None {fmt.eprintfln("mirai package: could not write %s",project.ENGINE_FILE);return 1}
-
-    total:i64
-    files:=0
-    walker:=os.walker_create(out)
-    defer os.walker_destroy(&walker)
-    for info in os.walker_walk(&walker) {
-        if info.type==.Regular {total+=info.size;files+=1}
+    base.text_set(m.platform[:],platform)
+    if !play {
+        base.text_set(m.odin[:],build.ODIN_RELEASE)
+        base.text_set(m.slang[:],shaders.SLANG_VERSION)
     }
-    fmt.printfln("%s ready: Mirai Play %s for %s, %d files, %.0f MB",out,project.ENGINE_VERSION,project.ENGINE_PLATFORM,files,f64(total)/(1<<20))
+    if project.engine_manifest_write(out,&m).code!=.None {return 1}
+    fmt.println("Package ready",out)
     return 0
 }
 
@@ -256,11 +143,11 @@ package_play :: proc(root,out:string) -> int {
 // shared libraries. Drops mirai-player, mirai-import, mirai-author, decl/,
 // import libraries and debug symbols.
 @(private)
-package_play_binaries :: proc(from,to:string) -> bool {
+package_play_binaries :: proc(from,to:string,target:online.Release_Target) -> bool {
     if os.make_directory_all(to)!=nil {return false}
     entries,error:=os.read_all_directory_by_path(from,context.temp_allocator)
     if error!=nil {return false}
-    editor_name:="mirai-editor.exe" when ODIN_OS==.Windows else "mirai-editor"
+    editor_name:=target==.Windows_X86_64?"mirai-editor.exe":"mirai-editor"
     for entry in entries {
         if entry.type==.Directory {continue}
         name:=entry.name
@@ -353,7 +240,7 @@ package_c_source :: proc(file:string) -> bool {
     return false
 }
 
-@(private="file")
+@(private)
 package_copy :: proc(from,to:string) -> bool {
     folder:=filepath.dir(to)
     if os.make_directory_all(folder)!=nil || os.copy_file(to,from)!=nil {
