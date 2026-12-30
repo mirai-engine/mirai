@@ -381,6 +381,24 @@ simplify_refuses_broken_input_and_survives_degenerate_input :: proc(t:^testing.T
     _,failed=simplify(destination[:],{0,1,2},points,0,0,{},values,[]f32{1})
     testing.expect_value(t,failed,Simplify_Error.Invalid_Attributes)
 
+    pose_points,pose_normals:=make([]Vec3,10,context.temp_allocator),make([]Vec3,10,context.temp_allocator)
+    skin:=make([]Simplify_Skin,5,context.temp_allocator)
+    wild:=make([]Vec3,10,context.temp_allocator)
+    wild[7].y=nan
+    for poses in ([]Simplify_Poses{
+        {positions=pose_points[:4]},{normals=pose_normals},{skin=skin},{positions=pose_points,normals=pose_normals[:5]},
+        {positions=pose_points,skin=skin[:4]},{positions=wild},{positions=pose_points,normals=wild},
+    }) {
+        _,failed=simplify(destination[:],{0,1,2},points,0,0,poses=poses)
+        testing.expect_value(t,failed,Simplify_Error.Invalid_Poses)
+    }
+    _,failed=simplify(destination[:],{0,1,2},points,0,0,poses={positions=pose_points},out_positions=make([]Vec3,5,context.temp_allocator))
+    testing.expect_value(t,failed,Simplify_Error.Invalid_Poses)
+    for costs in ([][]f32{{1,1},{1,1,nan,1,1},{1,1,-1,1,1},{1,1,f32(0h7f800000),1,1}}) {
+        _,failed=simplify(destination[:],{0,1,2},points,0,0,vertex_costs=costs)
+        testing.expect_value(t,failed,Simplify_Error.Invalid_Attributes)
+    }
+
     // Repeated corners, three triangles on one edge and every point in one place give valid indices.
     for indices in ([][]u32{{0,0,1,2,2,2,0,1,2},{0,1,2,1,0,3,0,1,4},{0,1,2,0,2,3,0,3,1,1,3,2}}) {
         result,_,shape_failed:=simplified(indices,points,0,max(f32),{.Permissive,.Prune})
@@ -826,4 +844,217 @@ simplify_optimal_placement_falls_back_safely_on_sharp_and_degenerate_geometry ::
     _,e_err:=simplify(e_dst[:],{0,1,2,0,2,3,0,3,1,1,3,2},extreme,6,max(f32),{.Error_Absolute},out_positions=e_pos[:])
     testing.expect_value(t,e_err,Simplify_Error.None)
     for p in e_pos {testing.expect(t,finite3(p))}
+}
+
+// The edges by position more than two triangles share, and the triangles with the corners of another.
+@(private="file")
+manifold_defects :: proc(positions:[]Vec3,indices:[]u32) -> (branches,twins:int) {
+    weld:=make([]u32,len(positions),context.temp_allocator)
+    positions_weld(positions,0,weld)
+    edges:=make(map[[2]u32]int,context.temp_allocator)
+    faces:=make(map[[3]u32]int,context.temp_allocator)
+    for j:=0;j<len(indices);j+=3 {
+        a,b,c:=weld[indices[j]],weld[indices[j+1]],weld[indices[j+2]]
+        low,high:=min(a,b,c),max(a,b,c)
+        middle:=a~b~c~low~high
+        faces[{low,middle,high}]+=1
+        for edge in ([3][2]u32{{low,middle},{middle,high},{low,high}}) {edges[edge]+=1}
+    }
+    for _,count in edges {if count>2 {branches+=1}}
+    for _,count in faces {if count>1 {twins+=1}}
+    return
+}
+
+@(test)
+simplify_keeps_a_surface_manifold_when_asked :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        build:proc(out:^Mesh_Buffer),
+        target:int,
+        options:Simplify_Options,
+        closed:bool,
+    }
+    cases:=[]Case{
+        // A small closed piece (a tooth, a stud) folds flat onto itself.
+        {"ball",proc(out:^Mesh_Buffer) {icosphere_build(out,1,2)},2,{},true},
+        {"box",proc(out:^Mesh_Buffer) {cube_build(out)},2,{},true},
+        // The rings across a thin tube or its hole meet: a branch, which is no fold.
+        {"ring",proc(out:^Mesh_Buffer) {torus_build(out,1,0.1,24,6)},12,{},true},
+        {"ring by parts",proc(out:^Mesh_Buffer) {torus_build(out,1,0.35,24,12)},2,{.Sparse,.Permissive},true},
+        {"strip",proc(out:^Mesh_Buffer) {plane_build(out,{4,0.5},16,2)},0,{.Permissive},false},
+    }
+    broken:=0
+    for c in cases {
+        mesh:Mesh_Buffer
+        mesh_buffer_init(&mesh)
+        defer mesh_buffer_destroy(&mesh)
+        welded(&mesh,c.build)
+        positions:=mesh.positions[:]
+        free,_,_:=simplified(mesh.indices[:],positions,c.target,max(f32),c.options)
+        branches,twins:=manifold_defects(positions,free)
+        if branches+twins>0 {broken+=1}
+        kept,_,failed:=simplified(mesh.indices[:],positions,c.target,max(f32),c.options+{.Keep_Manifold})
+        testing.expect_value(t,failed,Simplify_Error.None)
+        branches,twins=manifold_defects(positions,kept)
+        testing.expectf(t,branches==0 && twins==0,"%s: %d edges of more than two triangles and %d triangles twice",c.name,branches,twins)
+        testing.expectf(t,len(kept)>0 && len(kept)<len(mesh.indices),"%s: %d of %d triangles",c.name,len(kept)/3,len(mesh.indices)/3)
+        if c.closed {testing.expectf(t,mesh_is_closed(positions,kept),"%s stays closed with %d triangles",c.name,len(kept)/3)}
+    }
+    testing.expectf(t,broken>=3,"without the option %d of the cases break",broken)
+}
+
+// A straight limb of rings along X with a joint at the middle, and it bent there by some angles.
+@(private="file")
+Limb :: struct {
+    positions,normals:[]Vec3,
+    indices:[]u32,
+    skin:[]Simplify_Skin,
+    posed,posed_normals:[]Vec3,
+}
+
+@(private="file")
+limb_make :: proc(rings,sides:int,angles:[]f32) -> (limb:Limb) {
+    count:=rings*sides
+    limb.positions,limb.normals=make([]Vec3,count,context.temp_allocator),make([]Vec3,count,context.temp_allocator)
+    limb.skin=make([]Simplify_Skin,count,context.temp_allocator)
+    limb.posed,limb.posed_normals=make([]Vec3,count*len(angles),context.temp_allocator),make([]Vec3,count*len(angles),context.temp_allocator)
+    indices:=make([dynamic]u32,context.temp_allocator)
+    for i in 0..<count {
+        ring,side:=i/sides,i%sides
+        x:=f32(ring)/f32(rings-1)*2-1
+        a:=f32(side)/f32(sides)*math.TAU
+        n:=Vec3{0,math.cos(a),math.sin(a)}
+        limb.positions[i],limb.normals[i]=Vec3{x,0,0}+n*0.2,n
+        w:=clamp(x*2+0.5,0,1)
+        second:=u8(math.round(w*255))
+        limb.skin[i]={joints={3,7,0,0,0,0,0,0},weights={255-second,second,0,0,0,0,0,0}}
+        for angle,k in angles {
+            turned :: proc(v:Vec3,angle,w:f32) -> Vec3 {
+                c,s:=math.cos(angle),math.sin(angle)
+                return v*(1-w)+Vec3{v.x*c-v.y*s,v.x*s+v.y*c,v.z}*w
+            }
+            limb.posed[k*count+i]=turned(limb.positions[i],angle,w)
+            bent:=turned(n,angle,w)
+            limb.posed_normals[k*count+i]=bent/math.sqrt(bent.x*bent.x+bent.y*bent.y+bent.z*bent.z)
+        }
+    }
+    for ring in 0..<rings-1 {
+        for side in 0..<sides {
+            a,b:=u32(ring*sides+side),u32(ring*sides+(side+1)%sides)
+            append(&indices,a,b,a+u32(sides),b,b+u32(sides),a+u32(sides))
+        }
+    }
+    limb.indices=indices[:]
+    return
+}
+
+// The error of a surface against another both ways, at the centers of their triangles.
+@(private="file")
+surfaces_apart :: proc(positions:[]Vec3,a,b:[]u32) -> f64 {
+    return max(surface_rms_error(positions,a,positions,b),surface_rms_error(positions,b,positions,a))
+}
+
+@(test)
+simplify_by_poses_keeps_the_bend_the_mesh_at_rest_hides :: proc(t:^testing.T) {
+    limb:=limb_make(33,16,{-1.9,1.2})
+    count:=len(limb.positions)
+    held_out:=limb_make(33,16,{-1.5,0.8,1.6})
+    Case :: struct {
+        name:string,
+        poses:Simplify_Poses,
+        gain:f64, // the error in poses is at most this share of that without them
+    }
+    cases:=[]Case{
+        {"positions",{positions=limb.posed},0.5},
+        {"positions and normals",{positions=limb.posed,normals=limb.posed_normals},0.5},
+        {"all",{positions=limb.posed,normals=limb.posed_normals,skin=limb.skin},0.5},
+    }
+    for target in ([]int{160,96}) {
+        rest,_,_:=simplified(limb.indices,limb.positions,target,max(f32))
+        for c in cases {
+            destination:=make([]u32,len(limb.indices),context.temp_allocator)
+            result,failed:=simplify(destination,limb.indices,limb.positions,target*3,max(f32),poses=c.poses)
+            testing.expect_value(t,failed,Simplify_Error.None)
+            by_poses:=destination[:result.index_count]
+            testing.expectf(t,len(by_poses)<=target*3 && len(by_poses)>=len(rest)*9/10,"%s: as many triangles, %d and %d",c.name,len(by_poses)/3,len(rest)/3)
+            for given,seen in ([2]Limb{limb,held_out}) {
+                before,after:f64
+                for first:=0;first<len(given.posed);first+=count {
+                    pose:=given.posed[first:][:count]
+                    before=max(before,surfaces_apart(pose,limb.indices,rest))
+                    after=max(after,surfaces_apart(pose,limb.indices,by_poses))
+                }
+                testing.expectf(t,after<before*c.gain,"%s at %d triangles, poses %s: an error of %.5f against %.5f",c.name,target,seen==0?"given":"held out",after,before)
+            }
+            testing.expectf(t,result.position_error<=result.result_error && surfaces_apart(limb.positions,limb.indices,by_poses)<0.04,"%s: at rest it stays close, %v",c.name,result)
+        }
+    }
+    // Of a part of a mesh and by the pose at rest alone, the poses are those of the vertices it names.
+    shifted:=make([]Vec3,count+5,context.temp_allocator)
+    shifted_posed:=make([]Vec3,2*(count+5),context.temp_allocator)
+    skin:=make([]Simplify_Skin,count+5,context.temp_allocator)
+    indices:=make([]u32,len(limb.indices),context.temp_allocator)
+    copy(shifted[5:],limb.positions);copy(skin[5:],limb.skin)
+    for k in 0..<2 {copy(shifted_posed[k*(count+5)+5:],limb.posed[k*count:][:count])}
+    for index,i in limb.indices {indices[i]=index+5}
+    whole,part:=make([]u32,len(indices),context.temp_allocator),make([]u32,len(indices),context.temp_allocator)
+    a,_:=simplify(whole,limb.indices,limb.positions,300,max(f32),poses={positions=limb.posed,skin=limb.skin})
+    b,_:=simplify(part,indices,shifted,300,max(f32),{.Sparse},poses={positions=shifted_posed,skin=skin})
+    testing.expect(t,a==b)
+    for index,i in whole[:a.index_count] {testing.expect(t,part[i]==index+5)}
+}
+
+@(test)
+simplify_leaves_more_where_vertices_cost_more :: proc(t:^testing.T) {
+    ball:Mesh_Buffer
+    mesh_buffer_init(&ball)
+    defer mesh_buffer_destroy(&ball)
+    welded(&ball,proc(out:^Mesh_Buffer) {icosphere_build(out,1,3)})
+    positions:=ball.positions[:]
+    costs,ones:=make([]f32,len(positions),context.temp_allocator),make([]f32,len(positions),context.temp_allocator)
+    for p,v in positions {costs[v],ones[v]=p.x>0?5:1,1}
+    right :: proc(positions:[]Vec3,indices:[]u32) -> (count:int) {
+        for j:=0;j<len(indices);j+=3 {if positions[indices[j]].x+positions[indices[j+1]].x+positions[indices[j+2]].x>0 {count+=1}}
+        return
+    }
+    TARGET :: 300
+    even,even_error,_:=simplified(ball.indices[:],positions,TARGET,max(f32))
+    destination:=make([]u32,len(ball.indices),context.temp_allocator)
+    result,failed:=simplify(destination,ball.indices[:],positions,TARGET*3,max(f32),vertex_costs=ones)
+    testing.expect(t,failed==.None && bytes_equal(destination[:result.index_count],even) && result.result_error==even_error,"costs of 1 change nothing")
+    result,failed=simplify(destination,ball.indices[:],positions,TARGET*3,max(f32),vertex_costs=costs)
+    testing.expect_value(t,failed,Simplify_Error.None)
+    kept:=destination[:result.index_count]
+    testing.expectf(t,right(positions,kept)*10>len(kept)/3*7,"the dear half keeps %d of %d triangles",right(positions,kept),len(kept)/3)
+    testing.expect(t,result.position_error<result.result_error,"the distance moved has no cost in it")
+    // Placed at the best points the costs weigh the same.
+    placed:=make([]Vec3,len(positions),context.temp_allocator)
+    result,failed=simplify(destination,ball.indices[:],positions,TARGET*3,max(f32),out_positions=placed,vertex_costs=costs)
+    kept=destination[:result.index_count]
+    testing.expectf(t,failed==.None && right(placed,kept)*10>len(kept)/3*7,"placed, it keeps %d of %d",right(placed,kept),len(kept)/3)
+}
+
+@(test)
+simplify_by_poses_holds_vertices_other_joints_move :: proc(t:^testing.T) {
+    sheet:Mesh_Buffer
+    mesh_buffer_init(&sheet)
+    defer mesh_buffer_destroy(&sheet)
+    plane_build(&sheet,{4,4},8,8)
+    count:=len(sheet.positions)
+    skin:=make([]Simplify_Skin,count,context.temp_allocator)
+    Case :: struct {name:string,joint:proc(v:int) -> u16,held:bool}
+    for c in ([]Case{
+        {"one joint, in any slot",proc(v:int) -> u16 {return 5},false},
+        {"a joint each",proc(v:int) -> u16 {return u16(v)},true},
+    }) {
+        for &s,v in skin {
+            s={}
+            s.joints[v%8],s.weights[v%8]=c.joint(v),255
+        }
+        destination:=make([]u32,len(sheet.indices),context.temp_allocator)
+        // Flat in every pose: only the joints cost.
+        result,failed:=simplify(destination,sheet.indices[:],sheet.positions[:],0,0.005,poses={positions=sheet.positions[:],skin=skin})
+        testing.expect_value(t,failed,Simplify_Error.None)
+        testing.expectf(t,c.held?result.index_count==len(sheet.indices):result.index_count<=8*3,"%s: %d triangles",c.name,result.index_count/3)
+    }
 }

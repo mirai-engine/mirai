@@ -18,6 +18,8 @@ import "core:math"
 // Each pass ranks allowed collapses by quadric error (plus attribute quadrics),
 // counting-sorts by the top bits of the error, and applies non-overlapping,
 // flip-free collapses until the target, error limit, or pass goal is reached.
+// Simplify_Poses adds to the error of a collapse its error in each pose the mesh
+// takes, so a skinned mesh keeps what its bends need and its shape at rest hides.
 
 Simplify_Option :: enum u8 {
     // Vertices on a border (an edge with a single triangle) do not move.
@@ -40,6 +42,10 @@ Simplify_Option :: enum u8 {
     // The error of the attributes of a place is at most the area it stands
     // for, so it reads as a distance as that of the positions does.
     Error_Clamped,
+    // No collapse joins parts of the surface that only meet at it: it makes no
+    // edge of more than two triangles and no triangle twice (the link condition).
+    // Those already there stay. No piece goes whole, so more than the target may.
+    Keep_Manifold,
 }
 Simplify_Options :: bit_set[Simplify_Option;u32]
 
@@ -52,17 +58,37 @@ Simplify_Vertex :: bit_set[Simplify_Vertex_Flag;u8]
 
 SIMPLIFY_MAX_ATTRIBUTES :: 32
 
+// The joints of a vertex and their weights, of 255; those of weight 0 do not count.
+Simplify_Skin :: struct {
+    joints:[8]u16,
+    weights:[8]u8,
+}
+
+// The mesh in the poses it is seen in, which weigh with its shape at rest.
+Simplify_Poses :: struct {
+    positions:[]Vec3,    // one per vertex of the mesh, pose after pose
+    normals:[]Vec3,      // of unit length: empty, or as many
+    skin:[]Simplify_Skin, // empty, or one per vertex: collapses between vertices the joints move apart cost more
+}
+
+// What the mean of the poses weighs against the shape at rest.
+@(private="file") POSES_WEIGHT :: 3
+// The shares of the extent of the mesh a change of 1 in a posed normal, and
+// one of all the weight of a vertex to another joint, cost as moves.
+@(private="file") POSES_NORMAL :: 0.024
+@(private="file") POSES_SKIN :: 0.014
+
 Simplify_Result :: struct {
     index_count:int,    // written to destination
-    // The largest error of a collapse made, of positions and weighted
-    // attributes, in the units of target_error.
+    // The largest error of a collapse made, of positions, weighted attributes
+    // and poses, by vertex_costs, in the units of target_error.
     result_error:f32,
-    // That of the positions alone, in the same units: how far the surface
-    // moved. Without attributes it is result_error.
+    // That of the positions at rest alone, in the same units: how far the
+    // surface moved. With nothing else to weigh it is result_error.
     position_error:f32,
 }
 
-Simplify_Error :: enum u8 {None,Invalid_Mesh,Invalid_Attributes,Out_Of_Memory}
+Simplify_Error :: enum u8 {None,Invalid_Mesh,Invalid_Attributes,Invalid_Poses,Out_Of_Memory}
 
 @(private="file") KIND_MANIFOLD :: u8(0) // on no seam and no border
 @(private="file") KIND_BORDER   :: u8(1) // on no seam, with exactly two open edges
@@ -883,6 +909,41 @@ pick_edge_collapses :: proc "contextless" (collapses:[]Collapse,indices:[]u32,re
     return collapse_count
 }
 
+// What the poses add to a collapse of a vertex onto another, once per place:
+// how far the surface moves in them and how differently the joints move the two.
+@(private="file")
+rank_pose_error :: proc "contextless" (r:^Rank,v,target:u32) -> (error:f64) #no_bounds_check {
+    for &pose in r.poses {error+=quadric_error(&pose.vertex_quadrics[r.remap[v]],pose.positions[target])}
+    error*=r.pose_weight
+    if len(r.skin)>0 {error+=skin_distance_squared(r.skin[v],r.skin[target])*(POSES_SKIN*POSES_SKIN)}
+    return
+}
+
+// Half the squared distance between the weights two vertices give the joints: 1 between two of a joint each.
+@(private="file")
+skin_distance_squared :: proc "contextless" (a,b:Simplify_Skin) -> f64 {
+    sum:=0
+    for wa,i in a.weights {
+        sum+=int(wa)*int(wa)
+        for wb,j in b.weights {
+            if a.joints[i]==b.joints[j] {sum-=2*int(wa)*int(wb)}
+        }
+    }
+    for wb in b.weights {sum+=int(wb)*int(wb)}
+    return f64(max(sum,0))/(2*255*255)
+}
+
+// The mesh in one of its poses, in the units of the positions at rest.
+@(private="file")
+Pose :: struct {
+    positions:[]Vec3d,
+    vertex_quadrics:[]Quadric, // of places
+    // With normals: three weighted values per vertex and their quadrics.
+    normals:[]f64,
+    normal_quadrics:[]Quadric,
+    normal_gradients:[]Quadric_Grad,
+}
+
 @(private="file")
 Rank :: struct {
     adjacency:^Edge_Adjacency,
@@ -897,15 +958,25 @@ Rank :: struct {
     loop,loopback:[]u32,
     collapse_positions:[]Vec3d,
     collapse_placed:[]u8,
+    poses:[]Pose,
+    pose_weight:f64, // of each
+    skin:[]Simplify_Skin,
+    costs:[]f32,     // of vertices, by which their squared error is multiplied
     clamped:bool,
     update_positions:bool,
     update_attributes:bool,
 }
 
+// The error of what a wedge holds of its own when it takes that of target: its attributes, and its normals in the poses.
 @(private="file")
-rank_attribute_error :: #force_inline proc "contextless" (r:^Rank,v,target:u32) -> f64 #no_bounds_check {
+rank_attribute_error :: #force_inline proc "contextless" (r:^Rank,v,target:u32) -> (error:f64) #no_bounds_check {
     n:=r.attribute_count
-    return quadric_error_attributes(&r.attribute_quadrics[v],r.attribute_gradients[int(v)*n:][:n],r.positions[target],r.attributes[int(target)*n:][:n],r.clamped)
+    if n>0 {error=quadric_error_attributes(&r.attribute_quadrics[v],r.attribute_gradients[int(v)*n:][:n],r.positions[target],r.attributes[int(target)*n:][:n],r.clamped)}
+    for &pose in r.poses {
+        if len(pose.normals)==0 {continue}
+        error+=r.pose_weight*quadric_error_attributes(&pose.normal_quadrics[v],pose.normal_gradients[int(v)*3:][:3],pose.positions[target],pose.normals[int(target)*3:][:3],r.clamped)
+    }
+    return
 }
 
 // Evaluates combined position + attribute error at candidate point p for a
@@ -1156,6 +1227,7 @@ rank_edge_collapses :: proc "contextless" (r:^Rank,collapses:[]Collapse) #no_bou
         // locked, border, seam, complex, and fringe targets keep their exact positions.
         if r.update_positions && bidi && r.vertex_kind[i0]==KIND_MANIFOLD {
             p,err,placed,keep_i0:=optimize_collapse_position(r,i0,i1)
+            if len(r.costs)>0 {err*=f64(max(r.costs[r.remap[i0]],r.costs[r.remap[i1]]))}
             c.v0=keep_i0?i1:i0
             c.v1=keep_i0?i0:i1
             c.bits=error_to_bits(err)
@@ -1167,7 +1239,11 @@ rank_edge_collapses :: proc "contextless" (r:^Rank,collapses:[]Collapse) #no_bou
         }
         ei:=quadric_error(&r.vertex_quadrics[r.remap[i0]],r.positions[i1])
         ej:=bidi?quadric_error(&r.vertex_quadrics[r.remap[i1]],r.positions[i0]):max(f64)
-        if r.attribute_count>0 {
+        if len(r.poses)>0 {
+            ei+=rank_pose_error(r,i0,i1)
+            ej+=bidi?rank_pose_error(r,i1,i0):0
+        }
+        if r.attribute_count>0 || len(r.poses)>0 {
             ei+=rank_attribute_error(r,i0,i1)
             ej+=bidi?rank_attribute_error(r,i1,i0):0
             if r.vertex_kind[i0]==KIND_SEAM {
@@ -1190,6 +1266,10 @@ rank_edge_collapses :: proc "contextless" (r:^Rank,collapses:[]Collapse) #no_bou
                     }
                 }
             }
+        }
+        if len(r.costs)>0 {
+            ei*=f64(r.costs[r.remap[i0]])
+            ej*=f64(r.costs[r.remap[i1]])
         }
         rev:=bidi && ej<ei
         c.v0=rev?i1:i0
@@ -1227,8 +1307,47 @@ sort_edge_collapses :: proc "contextless" (sort_order:[]u32,collapses:[]Collapse
 @(private="file")
 collapse_error :: #force_inline proc "contextless" (c:Collapse) -> f64 {return f64(transmute(f32)c.bits)}
 
+// Whether the collapse of place u onto v joins only triangles around their edge,
+// after the collapses of the pass so far: every place next to both is across
+// the edge in one of its triangles, and no triangle of u has its other two
+// corners in one of v. fringe: u is on a border, which its loops do not follow.
 @(private="file")
-perform_edge_collapses :: proc "contextless" (collapse_remap:[]u32,collapse_locked:[]u8,collapses:[]Collapse,collapse_order:[]u32,remap,wedge:[]u32,vertex_kind:[]u8,loop,loopback:[]u32,positions:[]Vec3d,collapse_positions:[]Vec3d,collapse_placed,vertex_moved,moved_pass:[]u8,adjacency:^Edge_Adjacency,triangle_collapse_goal:int,error_limit:f64,result_error:^f64) -> int #no_bounds_check {
+link_holds :: proc "contextless" (adjacency:^Edge_Adjacency,collapse_remap,remap:[]u32,u,v:u32,fringe:bool) -> bool #no_bounds_check {
+    across:=[2]u32{NONE,NONE}
+    count:=0
+    for edge in edges_of(adjacency,u) {
+        a,b:=remap[collapse_remap[edge.next]],remap[collapse_remap[edge.prev]]
+        if a==b || a!=v && b!=v {continue}
+        if count==2 {return false}
+        across[count]=a==v?b:a
+        count+=1
+    }
+    // An edge inside the surface between two places of its border would pinch it.
+    if count==0 || across[0]==across[1] || count==2 && fringe {return false}
+    others:=false
+    for edge in edges_of(adjacency,u) {
+        a,b:=remap[collapse_remap[edge.next]],remap[collapse_remap[edge.prev]]
+        if a==b || a==v || b==v {continue}
+        others=true
+        for other in edges_of(adjacency,v) {
+            c,d:=remap[collapse_remap[other.next]],remap[collapse_remap[other.prev]]
+            if c==d || c==u || d==u {continue}
+            on_a,on_b:=a==c || a==d,b==c || b==d
+            if on_a && on_b {return false}
+            if on_a && a!=across[0] && a!=across[1] || on_b && b!=across[0] && b!=across[1] {return false}
+        }
+    }
+    if others {return true}
+    // A piece does not go whole: v keeps a triangle.
+    for edge in edges_of(adjacency,v) {
+        a,b:=remap[collapse_remap[edge.next]],remap[collapse_remap[edge.prev]]
+        if a!=b && a!=u && b!=u {return true}
+    }
+    return false
+}
+
+@(private="file")
+perform_edge_collapses :: proc "contextless" (collapse_remap:[]u32,collapse_locked:[]u8,collapses:[]Collapse,collapse_order:[]u32,remap,wedge:[]u32,vertex_kind:[]u8,loop,loopback:[]u32,positions:[]Vec3d,collapse_positions:[]Vec3d,collapse_placed,vertex_moved,moved_pass:[]u8,adjacency:^Edge_Adjacency,triangle_collapse_goal:int,error_limit:f64,keep_manifold:bool,result_error:^f64) -> int #no_bounds_check {
     collapse_count:=len(collapses)
     edge_collapses:=0
     triangle_collapses:=0
@@ -1249,6 +1368,10 @@ perform_edge_collapses :: proc "contextless" (collapse_remap:[]u32,collapse_lock
         kind:=vertex_kind[i0]
         // A place moves once per pass, and nothing moves onto a place that moved.
         if collapse_locked[r0]|collapse_locked[r1]!=0 {continue}
+        if keep_manifold && !link_holds(adjacency,collapse_remap,remap,r0,r1,kind==KIND_FRINGE) {
+            edge_collapse_goal+=1
+            continue
+        }
         placed:=len(collapse_placed)>0 && collapse_placed[idx]!=0
         if placed {
             if has_triangle_flips_pair(adjacency,positions,collapse_remap,remap,r0,r1,collapse_positions[idx]) {
@@ -1291,7 +1414,7 @@ perform_edge_collapses :: proc "contextless" (collapse_remap:[]u32,collapse_lock
 }
 
 @(private="file")
-update_quadrics :: proc "contextless" (collapse_remap:[]u32,vertex_quadrics,attribute_quadrics:[]Quadric,attribute_gradients:[]Quadric_Grad,vertex_attributes:[]f64,attribute_count:int,positions:[]Vec3d,remap:[]u32,moved_pass:[]u8,update_attributes:bool,vertex_error:^f64) #no_bounds_check {
+update_quadrics :: proc "contextless" (collapse_remap:[]u32,vertex_quadrics,attribute_quadrics:[]Quadric,attribute_gradients:[]Quadric_Grad,vertex_attributes:[]f64,attribute_count:int,positions:[]Vec3d,remap:[]u32,moved_pass:[]u8,update_attributes:bool,vertex_error:^f64=nil) #no_bounds_check {
     n:=attribute_count
     for i in 0..<len(collapse_remap) {
         if collapse_remap[i]==u32(i) {continue}
@@ -1300,10 +1423,10 @@ update_quadrics :: proc "contextless" (collapse_remap:[]u32,vertex_quadrics,attr
         r0,r1:=remap[i0],remap[i1]
         // The quadric of a place is added once, with its first vertex.
         if i0==r0 {quadric_add(&vertex_quadrics[r1],vertex_quadrics[r0])}
+        moved:=len(moved_pass)>0 && moved_pass[r1]!=0
         if n>0 {
             quadric_add(&attribute_quadrics[i1],attribute_quadrics[i0])
             grads_add(attribute_gradients[int(i1)*n:][:n],attribute_gradients[int(i0)*n:][:n])
-            moved:=len(moved_pass)>0 && moved_pass[r1]!=0
             if moved && update_attributes && attribute_quadrics[i1].w>1e-12 {
                 inv_w:=1/attribute_quadrics[i1].w
                 p:=positions[r1]
@@ -1314,11 +1437,10 @@ update_quadrics :: proc "contextless" (collapse_remap:[]u32,vertex_quadrics,attr
                     if finite64(s) {va[k]=s}
                 }
             }
-            if i0==r0 {
-                // With attributes the collapses do not track the distance: it is measured here.
-                derr:=moved?quadric_error(&vertex_quadrics[r1],positions[r1]):quadric_error(&vertex_quadrics[r0],positions[r1])
-                vertex_error^=vertex_error^<derr?derr:vertex_error^
-            }
+        }
+        if vertex_error!=nil && i0==r0 {
+            derr:=moved?quadric_error(&vertex_quadrics[r1],positions[r1]):quadric_error(&vertex_quadrics[r0],positions[r1])
+            vertex_error^=vertex_error^<derr?derr:vertex_error^
         }
     }
 }
@@ -1454,6 +1576,52 @@ prune_components :: proc "contextless" (indices:[]u32,components:[]u32,component
     return write
 }
 
+// The poses of the vertices simplified and their quadrics, for a rank. False without memory.
+@(private="file")
+poses_build :: proc(rank:^Rank,given:Simplify_Poses,indices:[]u32,stride:int,sparse:[]u32,offset:Vec3d,extent:f64,scratch:runtime.Allocator) -> bool #no_bounds_check {
+    count:=len(rank.remap)
+    failed:[6]runtime.Allocator_Error
+    rank.poses,failed[0]=make([]Pose,len(given.positions)/stride,scratch)
+    rank.skin,failed[1]=make([]Simplify_Skin,len(given.skin)>0?count:0,scratch)
+    if failed!={} {return false}
+    rank.pose_weight=POSES_WEIGHT/f64(len(rank.poses))
+    for &skin,i in rank.skin {skin=given.skin[len(sparse)>0?int(sparse[i]):i]}
+    scale:=extent==0?f64(0):1/extent
+    for &pose,k in rank.poses {
+        lanes:=len(given.normals)>0?count:0
+        pose.positions,failed[0]=make([]Vec3d,count,scratch)
+        pose.vertex_quadrics,failed[1]=make([]Quadric,count,scratch)
+        pose.normals,failed[2]=make([]f64,lanes*3,scratch)
+        pose.normal_quadrics,failed[3]=make([]Quadric,lanes,scratch)
+        pose.normal_gradients,failed[4]=make([]Quadric_Grad,lanes*3,scratch)
+        if failed!={} {return false}
+        for i in 0..<count {
+            at:=k*stride+(len(sparse)>0?int(sparse[i]):i)
+            for axis in 0..<3 {
+                pose.positions[i][axis]=(f64(given.positions[at][axis])-offset[axis])*scale
+                if lanes>0 {pose.normals[i*3+axis]=f64(given.normals[at][axis])*POSES_NORMAL}
+            }
+        }
+        fill_face_quadrics(pose.vertex_quadrics,indices,pose.positions,rank.remap)
+        if lanes>0 {fill_attribute_quadrics(pose.normal_quadrics,pose.normal_gradients,indices,pose.positions,pose.normals,3)}
+    }
+    return true
+}
+
+@(private="file")
+poses_valid :: proc "contextless" (poses:Simplify_Poses,indices:[]u32,vertex_count:int) -> bool #no_bounds_check {
+    if len(poses.positions)==0 {return len(poses.normals)==0 && len(poses.skin)==0}
+    if vertex_count==0 || len(poses.positions)%vertex_count!=0 {return false}
+    if len(poses.normals)!=0 && len(poses.normals)!=len(poses.positions) {return false}
+    if len(poses.skin)!=0 && len(poses.skin)!=vertex_count {return false}
+    for first:=0;first<len(poses.positions);first+=vertex_count {
+        for index in indices {
+            if !finite3(poses.positions[first+int(index)]) || len(poses.normals)>0 && !finite3(poses.normals[first+int(index)]) {return false}
+        }
+    }
+    return true
+}
+
 // The extent of the positions: what a relative error is a share of.
 simplify_scale :: proc "contextless" (positions:[]Vec3) -> f32 {
     extent,_:=rescale_positions(nil,positions,len(positions),nil)
@@ -1473,10 +1641,13 @@ simplify_scale :: proc "contextless" (positions:[]Vec3) -> f32 {
 // Error_Absolute, and the errors of the result are in the same units.
 // attributes holds len(attribute_weights) values per vertex, which weigh
 // against the positions as their weight says; vertex_lock is empty or one per
-// vertex. Scratch memory comes from context.temp_allocator and is freed before
-// returning. Invalid input returns Invalid_Mesh or Invalid_Attributes and
-// writes nothing.
-simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:int,target_error:f32,options:Simplify_Options={},attributes:[]f32=nil,attribute_weights:[]f32=nil,vertex_lock:[]Simplify_Vertex=nil,out_positions:[]Vec3=nil,out_attributes:[]f32=nil) -> (result:Simplify_Result,error:Simplify_Error) #no_bounds_check {
+// vertex. poses weigh in subset mode alone: they say nothing of a vertex that
+// moves. vertex_costs is empty or one per vertex: what the error of moving it
+// counts times, above 1 for a small feature (a rim, a bend) that must keep more
+// triangles than its size earns. Scratch memory comes from
+// context.temp_allocator and is freed before returning. Invalid input returns
+// Invalid_Mesh, Invalid_Attributes or Invalid_Poses and writes nothing.
+simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:int,target_error:f32,options:Simplify_Options={},attributes:[]f32=nil,attribute_weights:[]f32=nil,vertex_lock:[]Simplify_Vertex=nil,out_positions:[]Vec3=nil,out_attributes:[]f32=nil,poses:=Simplify_Poses{},vertex_costs:[]f32=nil) -> (result:Simplify_Result,error:Simplify_Error) #no_bounds_check {
     orig_vertex_count:=len(positions)
     vertex_count:=orig_vertex_count
     if len(indices)%3!=0 || len(destination)<len(indices) || vertex_count>=int(NONE) || target_index_count<0 || !(target_error>=0) {return {},.Invalid_Mesh}
@@ -1484,6 +1655,11 @@ simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:i
     if raw_data(out_positions)!=nil && len(out_positions)<vertex_count {return {},.Invalid_Mesh}
     for index in indices {
         if int(index)>=vertex_count || !finite3(positions[index]) {return {},.Invalid_Mesh}
+    }
+    if !poses_valid(poses,indices,vertex_count) || len(poses.positions)>0 && len(out_positions)>0 {return {},.Invalid_Poses}
+    if len(vertex_costs)!=0 && len(vertex_costs)!=vertex_count {return {},.Invalid_Attributes}
+    for cost in vertex_costs {
+        if !(cost>=0) || cost-cost!=0 {return {},.Invalid_Attributes}
     }
     if len(attribute_weights)>SIMPLIFY_MAX_ATTRIBUTES || len(attributes)!=vertex_count*len(attribute_weights) {return {},.Invalid_Attributes}
     if raw_data(out_attributes)!=nil {
@@ -1636,6 +1812,18 @@ simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:i
         collapse_positions=collapse_positions,collapse_placed=collapse_placed,
         clamped=.Error_Clamped in options,update_positions=update_positions,update_attributes=update_attributes,
     }
+    weighed:=attribute_count>0 || len(poses.positions)>0 || len(vertex_costs)>0
+    if len(poses.positions)>0 && !poses_build(&rank,poses,out,orig_vertex_count,sparse,vertex_offset,vertex_scale,scratch) {return {},.Out_Of_Memory}
+    if len(vertex_costs)>0 {
+        failed:runtime.Allocator_Error
+        rank.costs,failed=make([]f32,vertex_count,scratch)
+        if failed!=nil {return {},.Out_Of_Memory}
+        // A place costs what the dearest of its wedges does, squared as the errors are.
+        for i in 0..<vertex_count {
+            cost:=vertex_costs[len(sparse)>0?sparse[i]:u32(i)]
+            rank.costs[remap[i]]=max(rank.costs[remap[i]],cost*cost)
+        }
+    }
     for result_count>target_index_count {
         // The adjacency follows the welded topology of the result so far.
         adjacency_update(&adjacency,out[:result_count],vertex_count,remap)
@@ -1649,12 +1837,15 @@ simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:i
         for &r,i in collapse_remap {r=u32(i)}
         for &l in collapse_locked {l=0}
         if update_positions {for &m in moved_pass {m=0}}
-        collapses:=perform_edge_collapses(collapse_remap,collapse_locked,picked,collapse_order,remap,wedge,vertex_kind,loop,loopback,vertex_positions,collapse_positions,collapse_placed,vertex_moved,moved_pass,&adjacency,triangle_collapse_goal,error_limit,&result_error_sq)
+        collapses:=perform_edge_collapses(collapse_remap,collapse_locked,picked,collapse_order,remap,wedge,vertex_kind,loop,loopback,vertex_positions,collapse_positions,collapse_placed,vertex_moved,moved_pass,&adjacency,triangle_collapse_goal,error_limit,.Keep_Manifold in options,&result_error_sq)
         // The error limit or the goal stop every collapse.
         if collapses==0 {break}
-        update_quadrics(collapse_remap,vertex_quadrics,attribute_quadrics,attribute_gradients,vertex_attributes,attribute_count,vertex_positions,remap,moved_pass,update_attributes,&vertex_error)
-        // Without attributes the error of the collapses is that of the positions.
-        vertex_error=attribute_count==0?result_error_sq:vertex_error
+        // Where more than the positions weighs, the collapses do not track their distance: it is measured.
+        update_quadrics(collapse_remap,vertex_quadrics,attribute_quadrics,attribute_gradients,vertex_attributes,attribute_count,vertex_positions,remap,moved_pass,update_attributes,weighed?&vertex_error:nil)
+        if !weighed {vertex_error=result_error_sq}
+        for &pose in rank.poses {
+            update_quadrics(collapse_remap,pose.vertex_quadrics,pose.normal_quadrics,pose.normal_gradients,pose.normals,len(pose.normals)>0?3:0,pose.positions,remap,nil,false)
+        }
         // Loops can still point at a vertex no longer joined, which does not change any collapse.
         remap_edge_loops(loop,collapse_remap)
         remap_edge_loops(loopback,collapse_remap)

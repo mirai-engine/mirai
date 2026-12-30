@@ -60,8 +60,16 @@ not drift. `polygon_convex_partition` is fast enough for play.
 
 ## Simplification (`simplify.odin`)
 
-Port of meshoptimizer: it removes vertices and never moves or adds one. Seams keep their outline
-unless `Permissive`; `vertex_lock` protects a place.
+Port of meshoptimizer: it removes vertices and moves them only with `out_positions`. Seams keep
+their outline unless `Permissive`; `vertex_lock` protects a place.
+
+- `Keep_Manifold` refuses collapses that would join parts of the surface (the link condition), so
+  thin or small closed pieces do not fold flat. It can stop above the target.
+- `poses` (`Simplify_Poses`) adds the error in each pose given, for a skinned mesh: sample the
+  extremes of its clips, skin positions and normals, and pass its joints and weights. It needs the
+  original vertices, so not `out_positions`.
+- `vertex_costs` multiplies the error of a vertex, to keep a rim or a face. `position_error` stays
+  the distance moved at rest.
 
 ## Clusters and DAG (`cluster.odin`, `partition.odin`, `cluster_dag.odin`)
 
@@ -81,4 +89,4 @@ Cuts by planes of the axes the most concave part until `concavity` or `max_hulls
 
 Port of MikkTSpace, for the downward V of Mirai. It splits vertices at seams.
 
-Not implemented: oblique planes when decomposing, and simplification by grid or that moves vertices.
+Not implemented: oblique planes when decomposing, and simplification by grid.

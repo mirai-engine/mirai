@@ -234,6 +234,12 @@ hostile_meshes_through_simplify_and_decompose :: proc(t:^testing.T) {
     defer delete(attributes)
     locks:[dynamic]Simplify_Vertex
     defer delete(locks)
+    posed:[dynamic]Vec3
+    defer delete(posed)
+    skin:[dynamic]Simplify_Skin
+    defer delete(skin)
+    costs:[dynamic]f32
+    defer delete(costs)
     weights:[4]f32
     for round in 0..<HOSTILE_ROUNDS {
         mesh:=hostile_mesh(&h,&b.positions,&b.indices,&b.normals,&b.materials)
@@ -244,8 +250,17 @@ hostile_meshes_through_simplify_and_decompose :: proc(t:^testing.T) {
         for &a in attributes {a=base.hostile_f32(&h)}
         resize(&locks,base.hostile_int(&h,2)==0?len(mesh.positions):base.hostile_int(&h,3))
         for &l in locks {l=transmute(Simplify_Vertex)u8(base.hostile_int(&h,8))}
-        options:=transmute(Simplify_Options)u32(base.hostile_int(&h,256))
-        result,failed:=simplify(destination[:],mesh.indices,mesh.positions,(base.hostile_int(&h,12)-2)*3,base.hostile_f32(&h),options,attributes[:],weights[:stride],locks[:])
+        options:=transmute(Simplify_Options)u32(base.hostile_int(&h,512))
+        resize(&posed,base.hostile_int(&h,3)==0?base.hostile_int(&h,9):len(mesh.positions)*base.hostile_int(&h,3))
+        for &p in posed {p=hostile_vec3(&h,base.hostile_int(&h,40)==0)}
+        resize(&skin,base.hostile_int(&h,4)==0?base.hostile_int(&h,9):len(mesh.positions))
+        for &s in skin {for &j,i in s.joints {j,s.weights[i]=u16(base.hostile_int(&h,4)),u8(base.hostile_int(&h,256))}}
+        poses:=Simplify_Poses{positions=posed[:]}
+        if base.hostile_int(&h,2)==0 {poses.normals=posed[:]}
+        if base.hostile_int(&h,2)==0 {poses.skin=skin[:]}
+        resize(&costs,base.hostile_int(&h,2)==0?len(mesh.positions):base.hostile_int(&h,3))
+        for &c in costs {c=base.hostile_int(&h,40)==0?base.hostile_f32(&h):f32(base.hostile_int(&h,9))}
+        result,failed:=simplify(destination[:],mesh.indices,mesh.positions,(base.hostile_int(&h,12)-2)*3,base.hostile_f32(&h),options,attributes[:],weights[:stride],locks[:],poses=poses,vertex_costs=costs[:])
         if failed==.None {
             for index in destination[:result.index_count] {testing.expect(t,int(index)<len(mesh.positions))}
         }
