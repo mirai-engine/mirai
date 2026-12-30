@@ -281,6 +281,8 @@ Remote_Input :: struct {
     look_behind:u8,
     looks:[wire.INPUT_DELAY_MAX+1][2]f32, // by tick modulo its length: the look that body had here after each of the last ticks
     looks_kept:u8,                   // how many of them are of this connection
+    missing:u32,                     // ticks since the last that had its input
+    early:u64,                       // of its inputs dropped for coming too early, those already told of or from before
 }
 
 // The connections stay when a scene replaces the world, and so do their seats.

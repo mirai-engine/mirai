@@ -25,6 +25,50 @@ rollback_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignmen
     return state.owner.procedure(state.owner.data,mode,size,alignment,old_memory,old_size,loc)
 }
 
+// An action let go of just before a correction stays let go: the past held it. What is asked for the next tick
+// waits for it, and what the past had asked is not asked again.
+@(test)
+a_correction_keeps_what_a_seat_holds_and_asks_now :: proc(t:^testing.T) {
+    info,described:=net_test_info(t)
+    if !described {return}
+    defer test_info_destroy(&info)
+    world:Net_Test_World;testing.expect(t,net_test_init(&world,&info));defer core.world_destroy(&info,.World,&world)
+    shared:=Net_Test_Shared{info=&info};defer phys.collider_meshes_free(&shared.colliders)
+    app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
+    defer {host.app_world_scratch_free(&app);delete(app.worlds)}
+    net_test_physics(&world,&shared,&app)
+    seat:=net_test_player(&world,&info)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,23)) {return}
+    defer transport.sim_destroy(&network)
+    session:Net_Session
+    if !testing.expect(t,net_test_session(&session,&world,&info,&app,&network,1,.Client)) {return}
+    defer session_destroy(&session)
+    shared.session=&session
+    tick :: proc(w:^Net_Test_World,at:u64) {
+        w.time.tick=at
+        inp.input_holds(core.read(&w.seats),&w.seat_runtime,&w.holds,w.time,nil)
+    }
+    held :: proc(w:^Net_Test_World,seat:core.Entity) -> int {return int(inp.seat_runtime(core.ref(&w.seat_runtime),seat).hold_count)}
+    core.queue_serve(&world.holds.queue,8,nil,"","","")
+    inp.hold(&world.holds,seat,NET_TEST_PUSH,{1,0})
+    tick(&world,1)
+    inp.hold(&world.holds,seat,NET_TEST_STEER,{1,0})
+    c:=&session.client
+    c.any,c.newest=true,2
+    testing.expect(t,core.prediction_save(&c.predictions,2,core.world_ref(&world,&info)))
+    c.frames[2].valid,c.frames[2].tick=true,2
+    inp.let_go(&world.holds,seat,NET_TEST_PUSH)
+    inp.let_go(&world.holds,seat,NET_TEST_STEER)
+    tick(&world,2)
+    testing.expect_value(t,held(&world,seat),0)
+    world.time.tick=3
+    inp.hold(&world.holds,seat,NET_TEST_FIRE,{1,0})
+    testing.expect(t,client_rollback(&session,core.world_ref(&world,&info),&app,1))
+    testing.expect_value(t,held(&world,seat),0)
+    testing.expect(t,len(world.holds.items)==1 && world.holds.items[0].action==NET_TEST_FIRE,"the request of the next tick waits, alone")
+}
+
 @(test)
 rollback_copy_failure_keeps_live_world_and_warm_publication_does_not_allocate :: proc(t:^testing.T) {
     info,described:=net_test_info(t)

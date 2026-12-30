@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:host"
@@ -40,6 +41,7 @@ Api_Play_Scenario_Params :: struct {
     capture_on_fail:bool `mirai:"optional,label=Save a game image on failure when possible"`,
     path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=A scenario file or a folder of them (its .mirai files) absolute or under the project; empty: tests/scenarios"`,
     rollback:bool `mirai:"optional,label=Restore and replay each standalone fixed tick and fail on the first different World state"`,
+    gpu_wait:int `mirai:"optional,min=0,max=3600,unit=s,label=Longest each step waits for the GPU work of other programs before it fails; 0: no limit"`,
     include_step_results:bool `mirai:"optional,label=Include full method results for passing steps; false omits them (keeping capture paths and full failing step results)"`,
 }
 
@@ -231,6 +233,9 @@ api_play_scenario_run :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Play_Scenario_Params)
     files,problem:=scenario_files(s.project_root,base.text_get(params.path[:]),call.allocator)
     if problem!="" {api.call_fail(call,api.INVALID_PARAMS,problem);return}
+    st:=api_state(s)
+    st.gpu_wait=time.Duration(params.gpu_wait)*time.Second
+    defer st.gpu_wait=0
     result:=api.call_result(call,Api_Play_Scenario_Result)
     result.scenarios=make([]Api_Scenario_Report,len(files),call.allocator)
     for file,i in files {

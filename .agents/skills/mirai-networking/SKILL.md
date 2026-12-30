@@ -121,7 +121,8 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   Sinks respect `Time.resimulating` and `Net_Outbox` skips re-sending,
   except what an end that is alone or the server sends itself (`Net_Pending`, of the World).
 - **Monotonic clocks and smooth timelines:** once synchronized, client simulation and display
-  ticks never move backward (bounded dilation, forward-only jumps). Corrections and
+  ticks never move backward (bounded dilation, forward-only jumps). A client slows down as far as
+  waiting for a server slower than real time, so its input fits the history. Corrections and
   predicted/interpolated switches fade through `Smoothing` without visual pops.
 - **Authority and scene boundaries:** players authenticate by secret hash (never raw client IDs);
   `multiplayer` never destroys player bodies or writes `core.Clock` directly; scene replacement

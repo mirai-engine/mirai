@@ -9,6 +9,7 @@ import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import "mirai:core"
 import input "mirai:engine/input"
 import "mirai:host"
@@ -108,9 +109,9 @@ Open_Request :: struct {
     port:int,          // server: 0: Net_Settings.port
     invite:bool,       // server: it lets in only who brings the code of its invitation, whose key it makes unless invite_give gave one (then it maps nothing on the router); without it, anyone who reaches its address
     connect:[128]u8 `mirai:"text"`, // client: the code of an invitation, or the address of a server without one
-    stepped:bool,      // loopback scenario: one transport tick per input frame
     latency,jitter:f64, // seconds a datagram is delayed each way, and how much that varies
     loss:f32,          // share of the datagrams lost each way
+    stepped:bool,      // the world advances only when asked: the clock of the session counts the frames it runs, and real time between them
     timeout:f64,       // seconds of silence that end a connection or an attempt; 0: those of the settings. A world that advances only when asked waits longer
     new_player:bool,   // client: a player of this world alone, which the session makes and keeps while the world lives, instead of the one of the profile (Net_Identity): one of several clients of a machine
 }
@@ -175,7 +176,8 @@ Net_Session :: struct {
     invite_code:string, // server: the code of the invitation, once the router answered
     mapping:transport.Port_Mapping, // server: of the port, when it made its own invitation
     mapping_on:bool,
-    now:f64,
+    now:f64,        // seconds, as last given to the host (session_clock)
+    real:f64,       // stepped: the real time its clock counted up to
     status:Status,
     reason:Disconnect_Reason,
     reason_text:string,
@@ -264,6 +266,7 @@ session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Ne
         return
     }
     if wanted.host_online {wanted.server=true}
+    s.real=host.app_seconds(app)
     if !wanted.server && wanted.match_join[0]==0 && wanted.connect[0]==0 && s.targets=={} {return}
     if s.launched {
         // A session keeps the time of the clock, and a client holds the script of the player until it joins.
@@ -311,6 +314,18 @@ session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Ne
         file,open_error:=os.open(s.status_path,{.Write,.Create,.Append},os.Permissions_Default_File)
         if open_error==nil {s.status_file=file}
     }
+}
+
+// Moves the clock of the session, that of its host, its connections and the link that delays them, right
+// before the host uses it: real time, except for a stepped world, whose frames count what they simulate
+// (frame_dt) however long they take, so the ticks in which a datagram arrives do not depend on the machine.
+// Between its frames (a negative frame_dt) real time goes on: whoever joins from outside is answered.
+@(private)
+session_clock :: proc(s:^Net_Session,app:^host.App,frame_dt:=f64(-1)) {
+    real:=host.app_seconds(app)
+    if !s.wanted.stepped {s.now=real;return}
+    s.now+=frame_dt>=0?frame_dt:real-s.real
+    s.real=real
 }
 
 // Keeps a copy of why the session ended, for a person; without memory for

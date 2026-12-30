@@ -9,6 +9,23 @@ import kai_assets "mirai:cook/kai"
 import "mirai:project"
 import "mirai:std/base"
 
+// A build of a game writes somewhere without --out: what it shares a project with keeps its own folder.
+@(test)
+a_game_build_without_out_has_a_folder_of_its_own :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    p:=project.Project{root="/games/crate"}
+    base.text_set(p.manifest.name[:],"Crate")
+    for c in ([]struct {selection:string,server,no_cook:bool,folder:string}{
+        {"",false,false,"game"},{"",true,false,"server"},{"",false,true,"link"},
+        {"linux_x86_64",false,false,"ship/linux_x86_64"},{"all",false,false,"ship"},
+        {"linux_x86_64,darwin_arm64",false,false,"ship"},
+    }) {
+        folder:=game_output(&p,c.selection,c.server,c.no_cook)
+        testing.expectf(t,project.path_same(folder,project.path(p.root,".mirai",c.folder)),
+            "target %q server %v no_cook %v: %q",c.selection,c.server,c.no_cook,folder)
+    }
+}
+
 // mirai new makes the project a Kai workspace of its own in the store it is
 // given; with --no-kai the project has no version control and the store is
 // not touched.

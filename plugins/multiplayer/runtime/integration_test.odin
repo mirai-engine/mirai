@@ -52,6 +52,7 @@ Net_Test_Tables :: struct {
     cursors:core.Table(Look_Cursor),
     seat_state:inp.Seats,
     seat_runtime:inp.Seat_States,
+    holds:inp.Hold_Requests,
     absents:core.Table(Seat_Absent),
     visibility:core.Table(Visibility),
     spawns:core.Table(Predicted_Spawn),

@@ -463,15 +463,21 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
         return 0,output,false
     }
     if !engine_current {engine_release(p.root,paths.folder,"build")}
-    if no_cook && out=="" {out=join(p.root,".mirai","link")}
-    if selection!="" && out=="" {
-        out=join(p.root,".mirai","ship")
-        if !strings.contains(selection,",") && selection!="all" {out=join(out,selection)}
-    }
+    if target==.Game && out=="" {out=game_output(&p,selection,server,no_cook)}
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
         server,store_root,library_only,shaders,verbose,launch,&parsed,game_targets(selection),selection!="",log,no_cook)
     if code==0 && target==.Editor && !library_only {session_take(p.root,paths,log)}
     return
+}
+
+// The folder a game, or its dedicated server, is built into without --out.
+game_output :: proc(p:^project.Project,selection:string,server,no_cook:bool) -> string {
+    switch {
+    case selection=="all" || strings.contains(selection,","): return join(p.root,".mirai","ship")
+    case selection!="": return join(p.root,".mirai","ship",selection)
+    case no_cook:       return join(p.root,".mirai","link")
+    }
+    return os.dir(build.target_output(p,.Game,"",context.temp_allocator,server))
 }
 
 // What build_project does once it has to compile, in its turn.

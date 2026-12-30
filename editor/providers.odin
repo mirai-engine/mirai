@@ -50,6 +50,7 @@ Play_Provider :: struct {
     play_begin:proc(s:^Session,r:^Run) -> bool, // the run of the user begins, before its first tick
     play_end:proc(s:^Session),          // the run of the user ended
     pump:proc(w:core.World_Ref,app:^host.App), // a run whose game is paused keeps what it holds open
+    input_delay:proc(w:core.World_Ref,app:^host.App) -> int, // ticks until the game acts on what its player gives
     // Adds the online players of a turn to its primary run. Returns why it could not.
     turn:proc(s:^Session,r:^Run,online,ping:int) -> string,
     offer:proc(s:^Session,out:[]u8) -> int, // what a shared session tells its guests of the game it serves; 0: none

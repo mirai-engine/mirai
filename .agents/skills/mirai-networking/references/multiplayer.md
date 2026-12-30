@@ -149,6 +149,8 @@ process per client, on a frozen copy of the scene
 
 - `play.start` takes `online` and `ping_ms`. `play.network.status` gives links, rollbacks and the
   last corrections with the field that differed: start there when something jumps.
+- The peers of a scenario or of a turn (`Open_Request.stepped`) count the time of their session and
+  of their link in the ticks `play.step` runs, and real time only between steps.
 - The router is touched only for a shared session. A guest of Kai Live plays in its own editor,
   without another process.
 
@@ -216,7 +218,7 @@ for the world, also after a change of scene.
 ## Problems
 
 `net.*` and `multiplayer.rewind`, with the setting to raise. `play.network.status` and `--status`
-list them.
+list them. `net.inputs_early` names a player without control: its inputs come before the history.
 
 ## Verification
 

@@ -298,7 +298,7 @@ game_clock_speed :: proc(world:core.World_Ref,frame:^core.Frame_Time) -> f64 {
 // the time of the frame completes, and the phases of the frame. The time of
 // the frame counts faster or slower by Frame_Time.dilation and by the
 // core.Clock the game asked for (none while paused); step runs one
-// tick whatever the frame lasted, for a world that advances only when asked;
+// tick whatever the frame lasted, and lasts it, for a world that advances only when asked;
 // a dt of zero or more is how long the frame lasts instead of what the
 // platform measured, for a world recorded at a fixed rate. record keeps what
 // the frame gave the world; replay gives it what a recorded frame did, in
@@ -331,8 +331,8 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
         (.Render in phases ? app.info.loops[loop][.Render]!=nil :
             .Ui in phases && !app.game_input_blocked && app.info.loops[.Editor][.Render]!=nil)
     if (replay!=nil?replay.frame_input.awaiting_view:waiting) && !step && local_clock(ref) {speed=0}
-    lasted:=dt>=0?dt:f64(frame.dt)
     tick:=f64(app.tick_dt)
+    lasted:=dt>=0?dt:step?tick:f64(frame.dt)
     due,dropped:int
     if replay!=nil {
         lasted,f.accumulator,f.lag,due=replay.dt,replay.accumulator,replay.lag,replay.ticks
