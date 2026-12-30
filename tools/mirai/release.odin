@@ -229,7 +229,7 @@ release_take_out :: proc(machine:string,p:Release_Options) -> (why:string) {
     case .None: return ""
     case .Missing: return "No such game there"
     case .Unauthorized: return p.operator!=""?"That is not the operator secret of the server":"Another account publishes that game"
-    case: return fmt.tprintf("%s %s",kai.error_text(e),l.why)
+    case: return strings.clone(remote.session_why(&l,e),context.temp_allocator)
     }
 }
 
@@ -366,14 +366,14 @@ release_publisher :: proc(l:^remote.Session,server:string,identity:kai.Identity,
     if e:=remote.session_open(l,server,identity);e!=.None {return {},kai.error_text(e)}
     account,e:=remote.user_read(l)
     if e==.Unauthorized {return {},fmt.tprintf("Publishing a game takes an account. %s",ACCOUNT_NONE)}
-    if e!=.None {return {},fmt.tprintf("Cannot identify publisher: %s %s",kai.error_text(e),l.why)}
+    if e!=.None {return {},fmt.tprintf("Cannot identify publisher: %s",remote.session_why(l,e))}
     return account.user.id,release_fits(l,game,size)
 }
 
 release_fits :: proc(l:^remote.Session,game:online.Game_Id,size:i64) -> string {
     e:=online.release_room(l,game,size)
-    if e==.No_Space {return fmt.tprintf("No room to publish: %s.",l.why)}
-    if e!=.None {return fmt.tprintf("Cannot publish: %s %s",kai.error_text(e),l.why)}
+    if e==.No_Space {return fmt.tprintf("No room to publish: %s.",remote.session_why(l,e))}
+    if e!=.None {return fmt.tprintf("Cannot publish: %s",remote.session_why(l,e))}
     return ""
 }
 
@@ -401,7 +401,7 @@ release_foreseen :: proc(l:^remote.Session,server,name:string,game:online.Game_I
     case .Version: return p.drop_targets || all?"":"The previous release uses an older manifest. Publish with --target all or explicitly --drop-targets."
     case .Missing: return public && !p.allow_duplicate_name?release_name_free(server,{name},game,publisher):""
     }
-    return fmt.tprintf("Cannot check current release: %s %s",kai.error_text(e),l.why)
+    return fmt.tprintf("Cannot check current release: %s",remote.session_why(l,e))
 }
 
 // Puts the folder of each platform in s, one after the other so what they share is
@@ -574,7 +574,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
     if !release_save(stamp,state^) {return "Cannot save release inputs in .mirai"}
     if err:=online.release_publish(&l,s,&m);err!=.None {
         os.remove(stamp)
-        return fmt.tprintf("Publish failed: %s %s",kai.error_text(err),l.why)
+        return fmt.tprintf("Publish failed: %s",remote.session_why(&l,err))
     }
     os.remove(kept)
     return ""
@@ -638,7 +638,7 @@ release_publish_prepare :: proc(l:^remote.Session,server:string,m:^online.Releas
         for &x in m.artifacts[:m.artifact_count] {append(&names,build.release_entry_name(base.text_get(x.entry[:])))}
         return release_name_free(server,names[:],m.game_id,m.publisher)
     }
-    if e!=.None {return fmt.tprintf("Cannot check current release: %s %s",kai.error_text(e),l.why)}
+    if e!=.None {return fmt.tprintf("Cannot check current release: %s",remote.session_why(l,e))}
     for &item in head.artifacts[:head.artifact_count] {
         i:=0
         for i<int(m.artifact_count) && m.artifacts[i].target<item.target {i+=1}
