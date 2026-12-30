@@ -662,6 +662,8 @@ gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^te
     if !skin_fixture(t,&f,false) {return}
     defer fixture_destroy(&f)
     r,device:=f.renderer,f.device
+    // A sun this sharp asks for level 0 up to a hundred metres of an error of a millimetre.
+    r.settings.sun_radius=1e-5
     // A grid large enough for its DAG to have several levels.
     SIDE :: 33
     verts:=make([]asset.Vertex,SIDE*SIDE,context.temp_allocator)
@@ -705,8 +707,8 @@ gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^te
     ps:=pose_get(s,suffix_pose)
     testing.expect(t,pf.first_vertex==0 && pf.vertices_posed==m.vertex_count && pf.flags&POSE_FLAG_LEVEL0==0)
     testing.expect(t,ps.first_level==1 && ps.first_vertex>0 && ps.vertices_posed<m.vertex_count && (ps.flags>>POSE_LEVEL_SHIFT)==1,"suffix pose covers levels [1..]")
-    // Coarse ray-LOD: full_pose selects ray_cut >= 1 with fewer triangles than LOD0.
-    testing.expectf(t,pf.ray_cut>=1 && pf.triangle_count>0 && pf.triangle_count<m.rays[0].triangle_count,"coarse ray cut %d: %d tris vs LOD0 %d",pf.ray_cut,pf.triangle_count,m.rays[0].triangle_count)
+    // Each starts at the finest cut of the clusters it holds.
+    testing.expect(t,pf.ray_cut==0 && pf.triangle_count==m.rays[0].triangle_count && ps.ray_cut>=1,"a new pose traces the finest cut it holds")
     // Persistent GPU bone pool read handle.
     bone_first,bone_count,has_bones:=skin_bones_range(r,full_pose)
     testing.expect(t,has_bones && bone_count==2 && bone_first==pf.joint_first)
@@ -723,6 +725,7 @@ gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^te
     camera:=Camera{position={3,6,10},forward={0,-4,-10},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
     if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
     testing.expect(t,skin_bones_buffer(r)!=0,"persistent GPU bone buffer allocated")
+    testing.expect(t,pf.ray_cut==0,"near the eye rays trace the triangles the view draws")
     // Verify dirty-only bone upload: unchanged palette marks 0 dirty ranges, changed marks only its range.
     testing.expect_value(t,len(s.skin_joints.dirty),0)
     testing.expect(t,skin_update(r,full_pose,palette0[:]))
@@ -732,6 +735,12 @@ gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^te
     testing.expect(t,len(s.skin_joints.dirty)==1 && s.skin_joints.dirty[0].first==pf.joint_first && s.skin_joints.dirty[0].count==2)
     if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
     rhi.device_wait_idle(device)
+    // Far away and out of view, the coarse cut it swaps to is posed in the same frame.
+    away:=camera
+    away.position,away.forward={0,0,1e5},{0,0,1}
+    if !testing.expect(t,fixture_frame(&f,{camera=away}),r.error) {return}
+    rhi.device_wait_idle(device)
+    testing.expectf(t,pf.ray_cut>=1 && pf.triangle_count>0 && pf.triangle_count<m.rays[0].triangle_count,"coarse ray cut %d: %d tris vs LOD0 %d",pf.ray_cut,pf.triangle_count,m.rays[0].triangle_count)
     // Verify coarse ray-LOD BVH hits the lifted mesh accurately (half of joint 1's +2.0 Y lift => +1.0 Y).
     nodes,triangles,read:=test_pose_tree(device,r,full_pose)
     if !testing.expect(t,read) {return}

@@ -64,6 +64,40 @@ ray_cut_distance :: proc "contextless" (settings: Settings, error: f32) -> f32 {
 	return distance
 }
 
+// The cut the distance of an instance from the eye asks of its mesh, starting at
+// the one it has (was) and never finer than finest: one the tracer has or can
+// build, of the clusters from first_cluster on.
+@(private = "file")
+ray_cut_asked :: proc(r: ^Renderer, m: Mesh_Record, inst: Gpu_Instance, eye: Vec3, was, finest, first_cluster: u32) -> (cut: u32, distance, scale: f32) {
+	distance = linalg.length(eye - linalg.clamp(eye, inst.bounds_min.xyz, inst.bounds_max.xyz))
+	for k in 0 ..< 3 {scale = max(scale, linalg.length(Vec3{inst.world[0][k], inst.world[1][k], inst.world[2][k]}))}
+	cut = max(was, finest)
+	for cut + 1 < m.ray_count && (r.hardware_rt || m.rays[cut + 1].bvh_node_count > 0) &&
+	    distance >= ray_cut_distance(r.settings, m.rays[cut + 1].error * scale) * RAY_CUT_HYSTERESIS &&
+	    pose_ray_cut_valid(&r.scene, m, first_cluster, cut + 1) {cut += 1}
+	for cut > finest && distance < ray_cut_distance(r.settings, m.rays[cut].error * scale) {cut -= 1}
+	return
+}
+
+// Gives a pose the finest cut any instance that shows it asks for.
+@(private = "file")
+pose_ray_cut_follow :: proc(r: ^Renderer, handle: Pose_Handle, eye: Vec3) {
+	s := &r.scene
+	p := pose_get(s, handle)
+	if p == nil || p.ray_cut_pinned || p.flags & POSE_FLAG_LEVEL0 != 0 || int(p.source) >= len(s.meshes) {return}
+	m := s.meshes[p.source]
+	if m.ray_count <= 1 {return}
+	finest := pose_ray_cut_finest(s, m, p.first_cluster)
+	want := max(u32)
+	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
+		inst := s.instances[index]
+		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 {continue}
+		cut, _, _ := ray_cut_asked(r, m, inst, eye, p.ray_cut, finest, p.first_cluster)
+		want = min(want, cut)
+	}
+	if want != max(u32) && want != p.ray_cut {pose_ray_cut_set(r, handle, want, false)}
+}
+
 // Chooses the cut rays trace each instance with by its distance from the eye
 // (Gpu_Mesh.rays), finer near, with hysteresis. Traced by hardware, a cut
 // other than the one a mesh always has (ray_cut_always) has its native BLAS
@@ -79,42 +113,20 @@ ray_cuts_update :: proc(r: ^Renderer, eye: Vec3) {
 	if !s.ray_cuts_stale && linalg.length(eye - s.ray_cut_eye) < RAY_CUT_STEP && r.frame < s.ray_cut_frame + RAY_CUT_KEEP {return}
 	s.ray_cuts_stale, s.ray_cut_eye, s.ray_cut_frame = false, eye, r.frame
 	stamp := r.frame + 1
+	for handle in s.pose_active {pose_ray_cut_follow(r, handle, eye)}
 	for &inst, index in s.instances {
 		mesh := inst.meta.x & INSTANCE_MESH_MASK
 		if int(mesh) >= len(s.meshes) || inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 {continue}
 		m := &s.meshes[mesh]
 		if m.ray_count <= 1 && inst.meta.x >> INSTANCE_RAY_SHIFT & 3 == 0 {continue}
-		// Posed instances manage their own coarse ray-LOD cut per Pose_Slot.
+		// A posed instance traces the cut of its Pose_Slot.
 		if index < len(s.instance_pose) && s.instance_pose[index] != 0 {
-			p := pose_get(s, s.instance_pose[index])
-			if p == nil {continue}
-			if !p.ray_cut_pinned && p.flags & POSE_FLAG_LEVEL0 == 0 && m.ray_count > 1 {
-				low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
-				distance := linalg.length(eye - linalg.clamp(eye, low, high))
-				c0 := Vec3{inst.world[0].x, inst.world[1].x, inst.world[2].x}
-				c1 := Vec3{inst.world[0].y, inst.world[1].y, inst.world[2].y}
-				c2 := Vec3{inst.world[0].z, inst.world[1].z, inst.world[2].z}
-				scale := max(linalg.length(c0), linalg.length(c1), linalg.length(c2))
-				min_cut := pose_ray_cut_default(s, m^, p.first_cluster, false)
-				want := max(p.ray_cut, min_cut)
-				for want + 1 < m.ray_count && pose_ray_cut_valid(s, m^, p.first_cluster, want + 1) && distance >= ray_cut_distance(r.settings, m.rays[want + 1].error * scale) * RAY_CUT_HYSTERESIS {want += 1}
-				for want > min_cut && distance < ray_cut_distance(r.settings, m.rays[want].error * scale) {want -= 1}
-				if want != p.ray_cut {pose_ray_cut_set(r, s.instance_pose[index], want, false)}
-			}
-			m.rays[p.ray_cut].wanted, m.rays[p.ray_cut].traced = stamp, stamp
+			if p := pose_get(s, s.instance_pose[index]); p != nil {m.rays[p.ray_cut].wanted, m.rays[p.ray_cut].traced = stamp, stamp}
 			continue
 		}
-		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
-		distance := linalg.length(eye - linalg.clamp(eye, low, high))
-		c0 := Vec3{inst.world[0].x, inst.world[1].x, inst.world[2].x}
-		c1 := Vec3{inst.world[0].y, inst.world[1].y, inst.world[2].y}
-		c2 := Vec3{inst.world[0].z, inst.world[1].z, inst.world[2].z}
-		scale := max(linalg.length(c0), linalg.length(c1), linalg.length(c2))
 		was := min(inst.meta.x >> INSTANCE_RAY_SHIFT & 3, max(m.ray_count, 1) - 1)
 		// The cut its distance asks for; a structure the tracer can build or has.
-		want := was
-		for want + 1 < m.ray_count && (r.hardware_rt || m.rays[want + 1].bvh_node_count > 0) && distance >= ray_cut_distance(r.settings, m.rays[want + 1].error * scale) * RAY_CUT_HYSTERESIS {want += 1}
-		for want > 0 && distance < ray_cut_distance(r.settings, m.rays[want].error * scale) {want -= 1}
+		want, distance, scale := ray_cut_asked(r, m^, inst, eye, was, 0, 0)
 		m.rays[want].wanted = stamp
 		cut := want
 		always := u32(ray_cut_always(m^))
@@ -122,7 +134,7 @@ ray_cuts_update :: proc(r: ^Renderer, eye: Vec3) {
 		m.rays[cut].wanted, m.rays[cut].traced = stamp, stamp
 		if cut == inst.meta.x >> INSTANCE_RAY_SHIFT & 3 {continue}
 		inst.meta.x = mesh | cut << INSTANCE_RAY_SHIFT | inst.meta.x & (INSTANCE_UNSHADOWED | INSTANCE_VIEWMODEL | INSTANCE_FLAG_GLASS)
-		if abs(m.rays[cut].error - m.rays[was].error) * scale > probe_spacing_at(r.settings, distance) * 0.5 {scene_changed_box(s, low, high)}
+		if abs(m.rays[cut].error - m.rays[was].error) * scale > probe_spacing_at(r.settings, distance) * 0.5 {scene_changed_box(s, inst.bounds_min.xyz, inst.bounds_max.xyz)}
 		instance_touch(s, u32(index))
 		s.tlas_dirty = true
 	}

@@ -948,12 +948,11 @@ pose_ray_cut_valid :: proc(s: ^Scene_State, m: Mesh_Record, first_cluster: u32, 
 	return false
 }
 
-// Default ray cut for a new pose: uses a coarse ray cut (cut >= 1) when the
-// source mesh has multiple ray cuts and the pose is not locked to level 0.
+// The finest ray cut a pose can trace: cut 0, or of one that starts above level 0 the
+// first of the clusters it holds. A new pose starts there, as an unposed instance does.
 @(private)
-pose_ray_cut_default :: proc(s: ^Scene_State, m: Mesh_Record, first_cluster: u32, level0_only: bool) -> u32 {
-	if level0_only || m.ray_count <= 1 {return 0}
-	for k in u32(1) ..< m.ray_count {
+pose_ray_cut_finest :: proc(s: ^Scene_State, m: Mesh_Record, first_cluster: u32) -> u32 {
+	for k in 0 ..< m.ray_count {
 		if pose_ray_cut_valid(s, m, first_cluster, k) {return k}
 	}
 	return 0
@@ -1153,7 +1152,8 @@ pose_ray_cut_set :: proc(r: ^Renderer, handle: Pose_Handle, cut: u32, pinned := 
 		pose_hw_indices_ensure(r, p)
 		pose_header_write(s, p)
 	}
-	p.retrace = true
+	// Its new structure holds no pose yet: out of every view it is posed in this frame all the same.
+	p.retrace, p.external_read = true, true
 	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
 		inst := &s.instances[index]
 		mesh_id := inst.meta.x & INSTANCE_MESH_MASK
@@ -1295,7 +1295,7 @@ pose_slot_alloc :: proc(r: ^Renderer, source: Mesh_Handle, first_level: u32, wit
 	defer if !success {pose_remove(r, handle)}
 	if with_part && !pose_part_ensure(r, p) {return 0, false}
 	if with_rest && !pose_rest_ensure(r, p) {return 0, false}
-	p.ray_cut = pose_ray_cut_default(s, s.meshes[source], first_cluster, flags & POSE_FLAG_LEVEL0 != 0)
+	p.ray_cut = pose_ray_cut_finest(s, s.meshes[source], first_cluster)
 	if !r.hardware_rt {
 		if !pose_sw_bvh_init(r, p) {return 0, false}
 	} else {

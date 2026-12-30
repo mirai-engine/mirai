@@ -167,9 +167,12 @@ larger cut runs alone. Between frames, synchronous geometry publication drains i
   inverse bind already composed** and morph weights (atomic validation; skips unchanged).
 - Pre-cull compute applies morphs + skinning, saves previous positions, and refits active ray
   structures (native BLAS rebuilds every `SKIN_REBUILD_INTERVAL` refits; untraced/below-error poses
-  skip refit; still poses equalize once). `Skin_Pool` uploads only dirty joint/morph rows.
-  `Stats.ray_builds` (`engine.status` `detail:true` → `ray_builds`) counts the last frame's
-  native operations: pose BLAS new/refit/rebuilt (`pose_blas_select`) and TLAS builds/refits.
+  skip refit; still poses equalize once). A pose traces cut 0 near the eye and coarser cuts by
+  `ray_cut_distance`, as static meshes do; the nearest instance that shows it decides
+  (`pose_ray_cut_follow`). The error is that of the mesh at rest, not of the bend. `Skin_Pool`
+  uploads only dirty joint/morph rows. `Stats.ray_builds` (`engine.status` `detail:true` →
+  `ray_builds`) counts the last frame's native operations: pose BLAS new/refit/rebuilt
+  (`pose_blas_select`) and TLAS builds/refits.
 - **Recompute tangents (`pose_recompute_tangents_set`):** Classifies vertices once per LOD on CPU:
   unshared interior vertices resolve in LDS (`pose_tangents_accum.comp`), while seam/boundary welds
   use 32-bit fixed-point atomics (`pose_tangents_resolve.comp`) across Vulkan/Metal. Runs after

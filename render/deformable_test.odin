@@ -66,6 +66,82 @@ a_deformable_poses_level_0_of_its_source_in_its_own_vertices :: proc(t: ^testing
 	testing.expect(t, pose_remove(r, every))
 }
 
+// Rays trace a pose with the cut of the instance nearest the eye that shows it, by the
+// distances of an unposed one, and a change of cut gives back what the one before held.
+@(test)
+a_pose_traces_level_0_near_the_eye_and_coarser_cuts_far_away :: proc(t: ^testing.T) {
+	r := new(Renderer);defer free(r)
+	r.allocator, r.settings = context.allocator, DEFAULT_SETTINGS
+	scene_init(r)
+	defer scene_destroy(r)
+	SIDE :: 65
+	vertices := make([]asset.Vertex, SIDE * SIDE, context.temp_allocator)
+	for &v, i in vertices {
+		x, z := f32(i % SIDE), f32(i / SIDE)
+		v = {position = {x, 0.3 * f32((i * 7) % 5), z}, normal = mm.normal_pack({0, 1, 0}), color = 0xffffffff, tangent = mm.tangent_pack({1, 0, 0}, 1), uv = {x / SIDE, z / SIDE}}
+	}
+	indices := make([dynamic]u32, context.temp_allocator)
+	for z in 0 ..< SIDE - 1 {
+		for x in 0 ..< SIDE - 1 {
+			a := u32(z * SIDE + x)
+			append(&indices, a, a + SIDE, a + 1, a + 1, a + SIDE, a + SIDE + 1)
+		}
+	}
+	g: asset.Mesh_Geometry
+	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices}, indices[:], &g, context.temp_allocator)) {return}
+	source, added := mesh_add_geometry(r, g, {0})
+	if !testing.expect(t, added) {return}
+	s := &r.scene
+	m := s.meshes[source]
+	if !testing.expectf(t, m.ray_count >= 3, "the mesh has %d cuts", m.ray_count) {return}
+	whole, whole_made := deformable_create(r, source)
+	coarse, coarse_made := deformable_create(r, source, 1)
+	pinned, pinned_made := deformable_create(r, source)
+	if !testing.expect(t, whole_made && coarse_made && pinned_made) {return}
+	testing.expect(t, pose_ray_cut_set(r, pinned, 1))
+	at :: proc(x: f32) -> Mat4 {m := Mat4(1);m[0, 3] = x;return m}
+	FAR :: f32(1e6)
+	descs := [6]Instance_Desc{
+		{object_id = 1, mesh = source, pose = whole, transform = at(0)},
+		{object_id = 2, mesh = source, pose = whole, transform = at(FAR)},
+		{object_id = 3, mesh = source, pose = whole, transform = at(-FAR), hidden = true},
+		{object_id = 4, mesh = source, pose = coarse, transform = at(0)},
+		{object_id = 5, mesh = source, pose = pinned, transform = at(0)},
+		{object_id = 6, mesh = source, transform = at(0)},
+	}
+	if !testing.expect(t, scene_update(r, 0, descs[:])) {return}
+	p, c, held := pose_get(s, whole), pose_get(s, coarse), pose_get(s, pinned)
+	last := m.ray_count - 1
+	finest := c.ray_cut
+	testing.expect(t, p.ray_cut == 0 && finest >= 1 && finest == pose_ray_cut_finest(s, m, c.first_cluster), "a new pose traces the finest cut it holds")
+	// Where cut 1 starts to serve, by the error rays may leave there.
+	serves := ray_cut_distance(r.settings, m.rays[1].error)
+	Step :: struct {name: string, x: f32, whole, coarse: u32}
+	steps := []Step{
+		{"beside it", 0, 0, finest},
+		{"short of where cut 1 serves", -serves * 0.9, 0, finest},
+		{"far from every one that shows", -FAR, last, last},
+		{"beside the other that shows it", FAR, 0, last},
+		{"far again", -FAR, last, last},
+		{"beside it again", 0, 0, finest},
+	}
+	nodes, triangles := 0, 0
+	for round in 0 ..< 3 {
+		for step in steps {
+			r.frame += 1
+			ray_cuts_update(r, {step.x, 0, 0})
+			testing.expectf(t, p.ray_cut == step.whole && c.ray_cut == step.coarse, "%s: cuts %d and %d", step.name, p.ray_cut, c.ray_cut)
+			testing.expect_value(t, p.triangle_count, m.rays[p.ray_cut].triangle_count)
+			testing.expect(t, held.ray_cut == 1, "a pinned cut stays")
+			for index in 0 ..< 2 {testing.expect_value(t, s.instances[index].meta.x >> INSTANCE_RAY_SHIFT & 3, p.ray_cut)}
+			if step.x == 0 {testing.expect_value(t, s.instances[5].meta.x >> INSTANCE_RAY_SHIFT & 3, p.ray_cut)}
+		}
+		if round == 0 {nodes, triangles = len(s.blas_nodes), len(s.blas_triangles)}
+	}
+	testing.expect(t, len(s.blas_nodes) == nodes && len(s.blas_triangles) == triangles, "the cuts it left are taken again")
+	for pose in ([3]Pose_Handle{whole, coarse, pinned}) {testing.expect(t, pose_remove(r, pose))}
+}
+
 @(private = "file")
 first :: proc(handle: Pose_Handle, ok: bool) -> bool {return ok}
 
