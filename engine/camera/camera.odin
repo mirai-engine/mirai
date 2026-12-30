@@ -80,6 +80,8 @@ Camera_Follow :: struct {
 @(component,life="runtime")
 Camera_Follow_State :: struct {
     looking:[2]f32,       // yaw and pitch it looks with now, radians
+    ahead:[2]f32,         // of a camera that looks with its target, radians the look action turned since tick, which the next one gives the Move_Input
+    tick:u64,
     pivot:Follow,
     zone:[3]f32,          // the center of the dead zone
     arm:Spring_Arm,
@@ -460,13 +462,17 @@ camera_follow :: proc(
         // unless that seat's look is held.
         driver:=input.seat_of(seat_state,target)
         held,_:=look_held(view.shown,driver)
-        if seat,local:=core.get(seats,driver);local && !held && input.seat_local(seat) && follow.turn && state.ready && follow.mode==.Orbit && !follow.aim {
-            if turn:=input.slot_frame_state(view.look_actions,int(seat.slot),.Look).vector*input.LOOK_SPEED;turn!={} {
-                low,high:=pitch_limits(follow^)
-                state.looking={mm.angle_wrap(state.looking.x-turn.x),clamp(state.looking.y-turn.y,low,high)}
-                state.idle=0
-            }
+        turn:[2]f32
+        if seat,local:=core.get(seats,driver);local && !held && input.seat_local(seat) {
+            turn=input.slot_frame_state(view.look_actions,int(seat.slot),.Look).vector*input.LOOK_SPEED
         }
+        if turn!={} && follow.turn && state.ready && follow.mode==.Orbit && !follow.aim {
+            low,high:=pitch_limits(follow^)
+            state.looking={mm.angle_wrap(state.looking.x-turn.x),clamp(state.looking.y-turn.y,low,high)}
+            state.idle=0
+        }
+        // The ticks of a frame take all it turned until then; between them the view turns on by itself.
+        if state.tick!=time.tick || input.seat_view(view.look_actions.runtime,driver).kind!=.Body {state.ahead,state.tick={},time.tick} else {state.ahead+=turn}
         vertical:=core.vertical_of(view.verticals,target)
         if core.has(view.verticals,target) {
             if placed,ok:=core.get(view.worlds,target);ok {vertical=vertical_between(vertical,placed,frame.alpha)}
@@ -702,7 +708,7 @@ follow_one :: proc(
         if follow.look_at && position!=pivot {world_rotation=mm.quat_look(position-pivot,up)}
     case .Orbit:
         if aiming && follow.aim {
-            s.looking={mm.angle_wrap(look.look_yaw+follow.yaw),clamp(follow.pitch-look.look_pitch,low,high)}
+            s.looking={mm.angle_wrap(look.look_yaw-s.ahead.x+follow.yaw),clamp(follow.pitch-look.look_pitch-s.ahead.y,low,high)}
         } else if held {
             s.idle=0
         } else if follow.recenter>0 {
@@ -733,7 +739,7 @@ follow_one :: proc(
         direction:=mm.quat_rotate(axes,orbit_direction(orbit))
         world_position=spring_arm_update(&s.arm,origin,direction,collide,probe,dt)
     case .Eyes:
-        if aiming {s.looking={look.look_yaw,clamp(look.look_pitch,low,high)}}
+        if aiming {s.looking={mm.angle_wrap(look.look_yaw-s.ahead.x),clamp(look.look_pitch+s.ahead.y,low,high)}}
         world_position=offset_position
         // Move_Input yaw is already measured from the vertical frame.
         look_frame:=aiming && follow.frame==.Heading?vertical:axes
