@@ -695,8 +695,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone=render_zone_begin(r,"views prepared")
     // A frame no window shows that draws only into textures leaves the views
     // of the window as they are: it records those alone.
-    alone:=frame.offscreen && len(frame.views)>0
-    for view in frame.views {if view.texture==0 {alone=false}}
+    alone:=frame_views_only(frame)
     prepared_ok:=(r.main.targets.ldr!=0 || create_targets(r,&r.main,r.window_width,r.window_height,window_render_scale(r,f32(r.window_height)),pixel_density(r),true)) &&
                  prepare_views(r,frame.views,alone) && (r.view_count>0 || alone || frame.ui_only || scene_targets(r,&r.main)) &&
                  (frame.ui_only || air_tables_ensure(r) && points_prepare(r))
@@ -1851,7 +1850,7 @@ frame_rays_needed :: proc(r: ^Renderer, frame: Frame_Desc) -> bool {
 		if view_rays_needed(r, plan, view.camera.projection, view.inspection) {return true}
 		stages += plan.stages
 	}
-	if !window && (!frame.offscreen || len(frame.views) == 0) {
+	if !window && !frame_views_only(frame) {
 		_, plan := view_plan(r, 0, true)
 		if view_rays_needed(r, plan, frame.camera.projection, frame.inspection) {return true}
 		stages += plan.stages

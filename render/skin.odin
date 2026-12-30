@@ -698,7 +698,7 @@ frame_eyes :: proc(frame: Frame_Desc, eyes: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPAC
 		eyes[count] = view.camera.position; count += 1
 		window ||= view.texture == 0
 	}
-	if !window {eyes[count] = frame.camera.position; count += 1}
+	if !window && !frame_views_only(frame) {eyes[count] = frame.camera.position; count += 1}
 	if frame.detail.on {eyes[count] = frame.detail.camera.position; count += 1}
 	return eyes[:count]
 }
@@ -1803,7 +1803,7 @@ frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + T
 		cams[count] = view.camera; count += 1
 		window ||= view.texture == 0
 	}
-	if !window && !(frame.offscreen && count > 0) {
+	if !window && !frame_views_only(frame) {
 		if len(sides) > 0 {sides[count] = pose_frustum(frame.camera, &r.main.targets)}
 		cams[count] = frame.camera; count += 1
 	}

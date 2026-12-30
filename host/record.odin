@@ -249,7 +249,7 @@ app_recording_frame :: proc(app:^App,rec:^World_Recording,world:rawptr,out:[]f32
         ui=extras.layers[:extras.layer_count] if rec.ui else nil,
         panels=extras.panels[:extras.panel_count] if rec.ui else nil,
         ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
-        texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,streamed=true,
+        texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,streamed=true,views_only=true,
         urgent_geometry=assets_load_urgent(app.assets),
     })
     extras.layer_count,extras.panel_count,extras.debug_count=0,0,0

@@ -163,6 +163,31 @@ ui_layers_are_drawn_in_order_and_clipped_by_their_scissors :: proc(t:^testing.T)
 }
 
 @(test)
+offscreen_game_draws_both_the_texture_view_and_the_ui_that_reads_it :: proc(t:^testing.T) {
+    f:Overlay_Fixture
+    if !overlay_fixture(t,&f,128,96) {return}
+    defer overlay_fixture_destroy(t,&f)
+    r:=f.renderer
+    wall_scene(&f)
+    image,made:=view_texture_add(r,64,48,"widget")
+    if !testing.expect(t,made,r.error) {return}
+    defer view_texture_remove(r,image)
+    widget:=quad(64,0,64,48,{1,1,1,1},ui_image(r,image))
+    frame:=Frame_Desc{camera=PANEL_CAMERA,offscreen=true,views_only=false,
+        views={{camera=PANEL_CAMERA,texture=image,rect={0,0,64,48}}},ui={{vertices=widget[:]}}}
+    pixels:=captured(t,&f,frame)
+    defer delete(pixels)
+    view,_,_,ok:=view_texture_capture(r,image)
+    if !testing.expect(t,ok && len(pixels)==128*96*4,r.error) {return}
+    defer delete(view)
+    // The wall covers the left half of both cameras. The widget shows it over black.
+    wall:=at(view,64,16,24)
+    testing.expect(t,wall.g>20 && !near_color(wall,{255,0,255,255}))
+    testing.expect(t,near_color(at(pixels,128,80,24),wall,4))
+    testing.expect(t,at(pixels,128,32,72).g>20 && at(pixels,128,80,72).g<10)
+}
+
+@(test)
 ui_draws_images_of_the_texture_table :: proc(t:^testing.T) {
     f:Overlay_Fixture
     if !overlay_fixture(t,&f,64,48) {return}
@@ -384,7 +409,7 @@ debug_lines_are_hidden_behind_the_scene_only_when_depth_tested :: proc(t:^testin
     testing.expect(t,made,r.error)
     defer view_texture_remove(r,image)
     views:=[1]Frame_View{{camera=PANEL_CAMERA,rect={0,0,128,96},texture=image}}
-    for _ in 0..<4 {testing.expect(t,renderer_frame(r,{camera=PANEL_CAMERA,views=views[:],offscreen=true,debug={tested,overlay}}),r.error)}
+    for _ in 0..<4 {testing.expect(t,renderer_frame(r,{camera=PANEL_CAMERA,views=views[:],offscreen=true,views_only=true,debug={tested,overlay}}),r.error)}
     rhi.device_wait_idle(f.device)
     alone,_,_,read:=view_texture_capture(r,image)
     testing.expect(t,read,r.error)

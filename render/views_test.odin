@@ -222,3 +222,16 @@ screen_reuses_only_the_same_ordered_revisions_of_static_layers :: proc(t:^testin
     f.ui[0].vertices[0].material=UI_MATERIAL_PROGRAM_BIT
     for _ in 0..<2 {testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)}
 }
+
+@(test)
+an_offscreen_widget_keeps_the_main_camera_for_deformation :: proc(t:^testing.T) {
+    r:=new(Renderer)
+    defer free(r)
+    cameras:[VIEW_CAPACITY+TEXTURE_VIEW_CAPACITY+2]Camera
+    eyes:[len(cameras)]Vec3
+    for c in ([]struct{offscreen,only:bool,count:int}{{true,false,2},{true,true,1},{false,true,2}}) {
+        f:=Frame_Desc{offscreen=c.offscreen,views_only=c.only,views={{texture=1}}}
+        testing.expect_value(t,len(frame_cameras(r,f,&cameras,nil)),c.count)
+        testing.expect_value(t,len(frame_eyes(f,&eyes)),c.count)
+    }
+}

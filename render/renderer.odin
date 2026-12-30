@@ -569,6 +569,7 @@ Frame_Desc :: struct {
 	// not shown: nothing reaches the window, and the probe volume keeps the
 	// light of the world that is.
 	offscreen: bool,
+	views_only: bool, // offscreen texture views alone, leaving the main image untouched
 	// With offscreen: textures stream for what this frame sees, as for the
 	// views of the window, until the next frame the window shows.
 	streamed: bool,
