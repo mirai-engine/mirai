@@ -110,6 +110,14 @@ Compiles `<project>/shaders/` and those of active plugins into the project's gen
 cancellation keeps the previous one. `mirai build editor` exits 1 on a shader error; `edit` and
 `play` report it and go on.
 
+## Desktop packaging
+
+`mirai package engine` and `mirai package play` share the desktop game kits below. Odin emits
+target objects for programs and shared libraries. Zig links them with target C archives and SDL3.
+The local package cache in `.mirai/cache/package` holds downloads verified with SHA-256 and build
+outputs by revision and target. Installed engine plugins for minimal and speed are under
+`.mirai/engine/release/plugins`. See [installed engine](projects.md#installed-engine) for releases.
+
 ## Shipped game
 
 `mirai build game P --target all` cooks once and writes a folder per platform under `P/.mirai/ship`

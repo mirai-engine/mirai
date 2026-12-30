@@ -13,7 +13,7 @@ import "mirai:online"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 
-PACKAGE_USAGE :: "package (engine | play) [--target all|TARGET[,TARGET]] --out <folder>"
+PACKAGE_USAGE :: "package (engine | play | release) [--target all|TARGET[,TARGET]] --out <folder> [--draft | --publish]"
 
 // What a package of the engine takes of what git keeps: the sources the
 // generator of a world reads and a shipped game compiles, the shaders the
@@ -43,15 +43,24 @@ package_platform :: proc(target:online.Release_Target) -> string {
 
 cmd_package :: proc(root:string,args:[]string) -> int {
     out,selection:="",""
-    if len(args)<3 || (args[0]!="engine" && args[0]!="play") {fmt.eprintln(PACKAGE_USAGE);return 2}
-    for i:=1;i<len(args);i+=2 {
+    release:=len(args)>0 && args[0]=="release"
+    mode:=""
+    if len(args)<3 || (!release && args[0]!="engine" && args[0]!="play") {fmt.eprintln(PACKAGE_USAGE);return 2}
+    for i:=1;i<len(args);i+=1 {
+        if release && (args[i]=="--draft" || args[i]=="--publish") {
+            if mode!="" {return 2}
+            mode=args[i]
+            continue
+        }
         if i+1>=len(args) || args[i+1]=="" {return 2}
         switch args[i] {
         case "--out": if out!="" {return 2};out=project.path_absolute(args[i+1])
         case "--target": if selection!="" {return 2};selection=args[i+1]
         case: return 2
         }
+        i+=1
     }
+    if release && selection=="" {selection="all"}
     targets:=game_targets(selection)
     if out=="" || targets=={} {fmt.eprintln(PACKAGE_USAGE,GAME_TARGET_USAGE);return 2}
     if os.exists(out) {
@@ -60,6 +69,22 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     }
     revision:=build.engine_revision(root,require_clean=true)
     if revision=="" {fmt.eprintln("Packaging requires a clean Git revision");return 1}
+    if release {
+        if build.release_target() not_in targets {
+            fmt.eprintln("A release must include the host for unpacked smoke tests")
+            return 2
+        }
+        self,e:=os.get_executable_path(context.temp_allocator)
+        if e!=nil {return 1}
+        labels:=online.RELEASE_TARGETS
+        command:=make([dynamic]string,context.temp_allocator)
+        append(&command,game_uv(root),"run","--script",join(root,"scripts/package_release.py"),
+               self,out,project.ENGINE_VERSION,revision,mode,labels[build.release_target()])
+        for name,target in labels {
+            if target in targets {append(&command,fmt.tprintf("%s=%s",name,package_platform(target)))}
+        }
+        return run(root,command[:])
+    }
     lock:=build_lock(root,"package")
     defer workspace.lock_release(&lock)
     result:=shaders.generate({root=root,odin=true,ship=true,backends={.Vulkan,.Metal}})
@@ -89,23 +114,23 @@ package_write :: proc(root,work,out,revision:string,kit:build.Cross_Game,play:bo
         if base.copy_directory_all(join(out,"bin"),join(work,"bin"))!=nil {return 1}
     } else {
         if !package_play_binaries(from.folder,to.folder,target) {return 1}
-    // The compiled stages and catalogs are flat. include/ and cook/ are build inputs.
-    stages,read_error:=os.read_all_directory_by_path(join(root,"shaders","build"),context.temp_allocator)
-    if read_error!=nil {
-        fmt.eprintln("mirai package: could not copy shaders/build")
-        return 1
-    }
-    for stage in stages {
-        if stage.type!=.Regular {continue}
-        if !package_copy(stage.fullpath,join(out,"shaders","build",stage.name)) {return 1}
-    }
-    if base.copy_directory_all(join(out,"assets","fonts"),join(root,"assets","fonts"))!=nil {
-        fmt.eprintln("mirai package: could not copy assets/fonts")
-        return 1
-    }
-    for notice in ([3]string{"LICENSE","NOTICE","THIRD_PARTY_NOTICES.md"}) {
-        if !package_copy(join(root,notice),join(out,notice)) {return 1}
-    }
+        // The compiled stages and catalogs are flat. include/ and cook/ are build inputs.
+        stages,read_error:=os.read_all_directory_by_path(join(root,"shaders","build"),context.temp_allocator)
+        if read_error!=nil {
+            fmt.eprintln("mirai package: could not copy shaders/build")
+            return 1
+        }
+        for stage in stages {
+            if stage.type!=.Regular {continue}
+            if !package_copy(stage.fullpath,join(out,"shaders","build",stage.name)) {return 1}
+        }
+        if base.copy_directory_all(join(out,"assets","fonts"),join(root,"assets","fonts"))!=nil {
+            fmt.eprintln("mirai package: could not copy assets/fonts")
+            return 1
+        }
+        for notice in ([3]string{"LICENSE","NOTICE","THIRD_PARTY_NOTICES.md"}) {
+            if !package_copy(join(root,notice),join(out,notice)) {return 1}
+        }
         for name in ([]string{project.PROJECT_FILE,join(".mirai",build.package_library("editor",target))}) {
             if !package_copy(join(work,"app",name),join(out,"app",name)) {return 1}
         }

@@ -46,8 +46,8 @@ Run commands from your project folder. `mirai doctor .` checks the setup and sug
 | `mirai release publish` | build and publish the three platforms together in Kai |
 | `mirai release remove GAME_ID` | take the game out of the server and free its room |
 | `mirai build server . [--out dir]` | a dedicated server folder, run with `--dedicated` |
-| `mirai package play --out dir` | assembles Mirai Play with Explore, Friends, Account and Settings, without development tools |
-| `mirai package engine --out dir` | assembles the engine itself as an installed engine |
+| `mirai package play [--target all] --out dir` | assembles Mirai Play with Explore, Friends, Account and Settings, without development tools |
+| `mirai package engine [--target all] --out dir` | assembles the engine itself as an installed engine |
 
 - `--target all` creates `linux_x86_64`, `windows_x86_64` and `darwin_arm64` under `.mirai/ship`
   or your `--out` folder. Use one of these names in place of `all` for a single platform.

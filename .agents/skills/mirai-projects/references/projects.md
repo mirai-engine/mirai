@@ -147,9 +147,17 @@ library holds only the generated world.
 
 ## Installed engine
 
-Made by `mirai package engine --out <folder>`, or by CI on a `v<version>` tag, and marked by
-`engine.mirai`. It compiles projects, never itself. Packaging needs clean sources, so its manifest
-names their commit.
+Run `mirai package engine --out <folder>` from a clean checkout. The installed engine compiles
+projects, never itself. Its `engine.mirai` names the source commit and target platform.
+Use `mirai package play` for the launcher without development tools. Both default to the host.
+Choose one target, a comma-separated list or `--target all` as for a shipped game. Multiple
+targets get separate folders. The engine writes each folder's matching game kits beside it.
+
+Run `mirai package release --out <empty-folder>` to build all three platforms locally. This writes
+both archives per platform, the game kits and release notes. It unpacks the host archives, runs
+Play headless, checks the engine, creates a project, builds its editor and all desktop players,
+and runs the native game. A subset must include the host. Only `--draft` or `--publish` invokes
+`gh release create` for the current commit and `v<ENGINE_VERSION>`. Review before publishing.
 
 - **Finding the root:** `--engine`, `MIRAI_ROOT`, or the nearest folder above with `engine.mirai` or
   a checkout.
@@ -205,7 +213,7 @@ working across several. Builds are [dev](../../../../AGENTS.md#common-commands) 
 | Editor session | `mirai session start\|restart\|stop\|status [project] [--release] [--sandbox] [--store dir]` |
 | RPC / Capture | `mirai rpc --project P <method> [k=v\|json] [--select c] [--wait-until c=v]` / `mirai capture [P] --out x.png [--camera N] [--reference r.png]` |
 | Perf / Images | `mirai render check` / `mirai bench compare --base main` / `mirai bench flight\|pipelines` / `mirai image ...` |
-| Locks / Measure | `mirai measure -- <cmd>` / `mirai locks` / `mirai doctor [project]` / `mirai setup path\|rg` / `mirai package engine --out dir` / `mirai package play --out dir` |
+| Locks / Measure | `mirai measure -- <cmd>` / `mirai locks` / `mirai doctor [project]` / `mirai setup path\|rg` / `mirai package engine\|play\|release --out dir [--target all]` |
 
 ```sh
 ./mirai session start demo

@@ -51,7 +51,12 @@ texts of the licenses are at the [end](#license-texts).
 - **Slang** (Apache-2.0 with LLVM exception; © Slang contributors), <https://shader-slang.org>.
   Package.
 - **SPIRV-Tools and SPIRV-Cross** (Apache-2.0; © The Khronos Group Inc.),
-  <https://github.com/KhronosGroup>. Package.
+  <https://github.com/KhronosGroup>. Package, from conda-forge.
+- The SPIR-V tools carry the conda-forge shared runtimes for their platform. Linux uses
+  [GCC 15.3](https://ftp.gnu.org/gnu/gcc/gcc-15.3.0/) libstdc++ and libgcc (GPL-3.0 with
+  GCC Runtime Library Exception). macOS uses LLVM libc++ (Apache-2.0 with LLVM exception).
+  Windows uses the Microsoft Visual C++ 2015-2022 runtime. Their notices are in
+  `.deps/spirv-tools`.
 
 FreeType: portions of this software are copyright © 2026 The FreeType Project
 (www.freetype.org). All rights reserved. Its licenses are in `third_party/freetype/LICENSE.TXT`

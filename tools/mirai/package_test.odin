@@ -1,6 +1,9 @@
 package main
 
 import "core:os"
+import "core:fmt"
+import "mirai:online"
+import "mirai:project"
 import "core:strings"
 import "core:testing"
 import "mirai:cook/build"
@@ -105,5 +108,18 @@ package_slang_preserves_sibling_library_aliases :: proc(t:^testing.T) {
         link:=join(dst,"lib",alias)
         name,e:=os.read_link(link,context.temp_allocator)
         testing.expect(t,e==nil && name=="libslang-compiler.1" && os.is_file(link))
+    }
+}
+
+@(test)
+package_assets_identify_the_installed_host_and_game_target :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    testing.expect_value(t,package_platform(build.release_target()),project.ENGINE_PLATFORM)
+    for name,target in online.RELEASE_TARGETS {
+        for _,host in online.RELEASE_TARGETS {
+            platform:=package_platform(host)
+            asset:=game_asset(target,platform)
+            testing.expect(t,strings.has_suffix(asset,fmt.tprintf("-%s-%s.tar.gz",platform,name)))
+        }
     }
 }

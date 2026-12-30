@@ -53,7 +53,12 @@ def spirv(platform, dest):
     win = platform == "windows-amd64"
     prefix, ext = ("Library/bin/", ".exe") if win else ("bin/", "")
     dest.mkdir(parents=True, exist_ok=True)
-    if not win:
+    if win:
+        runtime = {name: name for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")}
+        runtime["info/licenses/LICENSE.TXT"] = "vc-runtime-license.txt"
+        deps.conda(dest, "win-64/vc14_runtime-14.44.35211-hb23f87c_46.conda",
+                   "b30991eb5d5142bb97f062f9d56b737f4b0d024b0623c5ae117ca985943ba0ef", runtime)
+    else:
         (dest / "lib").mkdir(exist_ok=True)
     if platform == "macos-arm64":
         deps.conda(dest, "osx-arm64/libcxx-22.1.8-h55c6f16_1.conda",
@@ -108,6 +113,10 @@ def install(platform, out, version, slang, digest, kit, work):
     folder = {"linux-amd64": "linux", "macos-arm64": "macos-arm64", "windows-amd64": "windows"}[platform]
     for lib in (work / "c").glob("*.lib" if win else "*.a"):
         path = out / "third_party" / lib.stem / folder
+        if lib.stem == "cgltf":
+            path = odin / "vendor/cgltf/lib"
+            if platform == "macos-arm64":
+                path /= "darwin"
         path.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(lib, path / lib.name)
     spirv(platform, dest / "spirv-tools")

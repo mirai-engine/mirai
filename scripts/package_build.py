@@ -22,13 +22,16 @@ def libraries(plan):
     dest.mkdir(exist_ok=True)
     libs = []
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for lib in plan["libs"]:
+        cgltf = {"name": "cgltf", "sources": ["cgltf.c"], "includes": [], "definitions": []}
+        for lib in [*plan["libs"], cgltf]:
             name = lib["name"]
             archive = dest / (name + (".lib" if WIN else ".a"))
             libs.append(archive)
             if archive.exists():
                 continue
             root = deps.ROOT / "third_party" / name
+            if name == "cgltf":
+                root = KIT / "odin/vendor/cgltf/src"
             flags = ["-I" + str(root / d) for d in lib["includes"] or []]
             flags.extend("-D" + d for d in lib["definitions"] or [])
             if not WIN:

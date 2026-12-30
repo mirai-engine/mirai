@@ -35,7 +35,7 @@ COMMANDS :: [?]Command{
     {"kai",cli.USAGE_SETUP,"Signs in, creates or clones personal and team projects, and manages teams",cmd_kai},
     {"kai",cli.USAGE_ADMIN,"Administers a team (members, invites, repositories, tokens, cache), this machine's store, and a server (mirai kai serve)",cmd_kai},
     {"plugin",PLUGIN_USAGE,"Adds, updates or removes the plugins from Git of a project, by address or from the catalog",cmd_plugin},
-    {"package",PACKAGE_USAGE,"Packages this checkout as an installed engine, built --release with its tool, compiler, shader tools and plugin libraries, for building projects without building the engine",cmd_package},
+    {"package",PACKAGE_USAGE,"Builds desktop engine and Play packages or a local release from a clean checkout",cmd_package},
     {"worktree",WORKTREE_USAGE,"Creates a git worktree ready to build, with the dependencies and binaries of the main checkout",cmd_worktree},
     {"doctor",DOCTOR_USAGE,"Checks the machine and a project: what fails and how to fix it",cmd_doctor},
     {"test",TEST_USAGE,"Builds if needed and runs the tests of one or more packages",cmd_test},
