@@ -174,3 +174,23 @@ a_pulled_proxy_settles_with_its_entity_at_the_target_without_swinging :: proc(t:
     testing.expectf(t,linalg.length(entity.position-target)<0.02,"the entity is at %v, not at %v",entity.position,target)
     testing.expectf(t,abs(entity.rotation.w)>0.999 && spin<0.05,"it turned to %v and spins at %v rad/s",entity.rotation,spin)
 }
+
+@(test)
+a_kept_snapshot_follows_a_proxy_recentered_on_the_same_body :: proc(t:^testing.T) {
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    physics_test_step(f,0)
+    e,body,ok:=proxy_test_box(f,sim.BODY_DESC_DEFAULT,{0.5,0.5,0.5},{},{})
+    if !testing.expect(t,ok) {return}
+    saved:Physics_State
+    defer physics_state_free(&saved)
+    for center in ([][3]f32{{},{1,2,3},{-1,0,0}}) {
+        if !testing.expect(t,proxy_set(&f.state,e,body,center)) {return}
+        if !testing.expect(t,physics_state_copy_kept(&saved,&f.state)) {return}
+        if !testing.expect(t,proxy_set(&f.state,e,body,{9,9,9})) {return}
+        if !testing.expect(t,physics_state_copy(&f.state,&saved)) {return}
+        testing.expect_value(t,proxy_center(&f.state,e),center)
+    }
+}
