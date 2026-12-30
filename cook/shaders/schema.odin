@@ -260,6 +260,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
 
     u(&b,"RAY_SOLID",abi.RAY_SOLID)
     u(&b,"RAY_SMALL",abi.RAY_SMALL)
+    f(&b,"SMALL_INSTANCE_REACH",abi.SMALL_INSTANCE_REACH)
     u(&b,"RAY_SHADOW_ONLY",abi.RAY_SHADOW_ONLY)
     u(&b,"RAY_UNSHADOWED",abi.RAY_UNSHADOWED)
     u(&b,"TLAS_ALPHA_TESTED",rhi.TLAS_ALPHA_TESTED)

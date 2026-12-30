@@ -27,6 +27,20 @@ bool hit_inside(Material m, float3 geometric_normal, float3 arrived) {
     return !sheet && dot(geometric_normal, arrived) > 0.0;
 }
 
+// Whether an instance is within SMALL_INSTANCE_REACH of its centre, moved or
+// not (render.instance_small). It blocks and reflects light as any other, but
+// its glow is left to the light inside it: the few fixed rays of a probe meet
+// a small bright thing or miss it, and it would go out as it first moves.
+bool small_instance(uint instance) {
+    Instance inst = scene_instance(instance);
+    Mesh mesh = meshes[instance_mesh(inst)];
+    float3 half_size = (mesh.bounds_max.xyz - mesh.bounds_min.xyz) * 0.5;
+    float3 x = float3(inst.world[0].x, inst.world[1].x, inst.world[2].x) * half_size.x;
+    float3 y = float3(inst.world[0].y, inst.world[1].y, inst.world[2].y) * half_size.y;
+    float3 z = float3(inst.world[0].z, inst.world[1].z, inst.world[2].z) * half_size.z;
+    return dot(x, x) + dot(y, y) + dot(z, z) <= SMALL_INSTANCE_REACH * SMALL_INSTANCE_REACH;
+}
+
 // Adds the lanes of the wave that count to a word of the list of the chosen, once a wave.
 void count(uint word, bool counts) {
     uint lanes = WaveActiveCountBits(counts);
@@ -166,7 +180,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
             bool globe = hit_on_light(s, instance);
             albedo = globe ? float3(0.0) : s.albedo;
             through = globe ? float3(0.0) : surface_transmit(s);
-            emission = globe ? float3(0.0) : s.emission;
+            emission = globe || any(s.emission > float3(0.0)) && small_instance(instance) ? float3(0.0) : s.emission;
             hit.normal = hit_normal(s, arrived);
             hit.albedo = albedo;
             hit.through = through;

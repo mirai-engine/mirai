@@ -73,8 +73,12 @@ Programs, maps and layer response run at the receiving pixel only.
   (`pass_contact_layers`) also write the packed back-side irradiance and coat light into
   `Targets.contact_back` (RG32 at points). Stylized and subsurface responses alone use the
   ordinary pair. Only a tap that could raise the horizon needs to check thin transmission.
-- **Small instances (< `SMALL_INSTANCE_REACH`):** `RAY_SMALL` — seen by contact and direct light,
-  skipped by `MIRAI_TRACE_PROBES` (moves never wake probes).
+- **Small instances (<= `SMALL_INSTANCE_REACH`):** `RAY_SMALL` once they have moved since they
+  came — seen by contact and direct light, skipped by `MIRAI_TRACE_PROBES` (only the first move
+  wakes probes). One that never moved is `RAY_SOLID`: walls made of panels keep the sky out, but
+  probes take nothing of its glow (`small_instance` in `ddgi_trace`), which its light gives. Its
+  stand-in batch keeps that class (`Batch_Desc.moved`); other batches of small instances are
+  always `RAY_SMALL`.
 
 ## Probe volume
 

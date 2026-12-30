@@ -58,9 +58,9 @@ a_fade_is_given_to_its_instance_alone_without_a_row_or_an_allocation :: proc(t:^
             if (alpha<1)==(alphas[pass-1]<1) {testing.expect(t,!app.renderer.scene.tlas_dirty && !app.renderer.scene.tlas_nodes_dirty && !app.renderer.scene.tlas_refs_dirty,"another fade changes nothing rays trace")}
         }
         testing.expect_value(t,len(app.renderer.scene.translucent),0)
-        // A unit cube is small (gpu.SMALL_INSTANCE_REACH): opaque, it meets the rays of that class.
+        // A unit cube that never moved is solid to every ray, the size it has aside (gpu.INSTANCE_FLAG_SMALL).
         hw:=app.renderer.scene.hw_instances[0].mask_flags
-        testing.expect_value(t,hw&0xff,u32(gpu.RAY_SMALL))
+        testing.expect_value(t,hw&0xff,u32(gpu.RAY_SOLID))
         testing.expect_value(t,hw&rhi.TLAS_ALPHA_TESTED!=0,alpha<1)
         testing.expect_value(t,sync.drawn.entities[0],entities[0])
         testing.expect_value(t,sync.drawn.entities[1],entities[1])

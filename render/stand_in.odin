@@ -53,7 +53,7 @@ scene_stand_in :: proc(r: ^Renderer, index: u32) -> (desc: Batch_Desc, instance:
 	instance.position += r.origin
 	desc = {
 		mesh = handle, material = Material_Handle(inst.meta.y) if inst.meta.y != GPU_NONE else 0, slot_materials = own.slots,
-		tint = own.tint, layers = inst.meta.w >> INSTANCE_LAYERS_SHIFT, stands_in = true,
+		tint = own.tint, layers = inst.meta.w >> INSTANCE_LAYERS_SHIFT, stands_in = true, moved = inst.meta.w & INSTANCE_FLAG_SMALL != 0,
 		flags = {.Ray_Visible} if inst.meta.x & INSTANCE_UNSHADOWED != 0 else {.Ray_Visible, .Casts_Shadow},
 		kind = Draw_Kind(transmute(u32)inst.bounds_max.w),
 	}

@@ -240,19 +240,22 @@ medium_motion_relights_the_paths_to_lights_without_moving_hits :: proc(t: ^testi
 // A move of what the rays of the probes do not meet (a small instance) leaves
 // what they keep: no box of the light changes and no change for their rays,
 // while the shadows of the views still see it move. A move that crosses the
-// size of a small instance either way changes what the probes meet.
+// size of a small instance either way changes what the probes meet, and so
+// does the first move of a small one, solid to them until then.
 @(test)
 moves_of_what_probes_do_not_meet_leave_them_and_still_move_shadows :: proc(t: ^testing.T) {
 	Case :: struct {
 		name:     string,
 		from, to: f32, // the scale of the unit box before and after
 		probes:   bool, // what the probes keep changes
+		first:    bool, // it had not moved since it came
 	}
 	cases := [?]Case{
-		{"small moves", 1, 1, false},
-		{"large moves", 4, 4, true},
-		{"small grows past the reach of the small", 1, 4, true},
-		{"large shrinks to small", 4, 1, true},
+		{"small moves", 1, 1, false, false},
+		{"small moves for the first time", 1, 1, true, true},
+		{"large moves", 4, 4, true, false},
+		{"small grows past the reach of the small", 1, 4, true, false},
+		{"large shrinks to small", 4, 1, true, false},
 	}
 	for c in cases {
 		r := new(Renderer)
@@ -263,6 +266,7 @@ moves_of_what_probes_do_not_meet_leave_them_and_still_move_shadows :: proc(t: ^t
 		mesh := probe_box(r)
 		place := linalg.matrix4_scale_f32(c.from)
 		testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = place, tint = 1}}, nil, {}, {}))
+		if !c.first {testing.expect(t, scene_move(r, {0}, {linalg.matrix4_translate_f32({1, 0, 0}) * place}))}
 		r.scene.changes, r.scene.occluders, r.probe_hits.listed_count = {}, {}, 0
 		moved := linalg.matrix4_translate_f32({3, 0, 0}) * linalg.matrix4_scale_f32(c.to)
 		testing.expect(t, scene_move(r, {0}, {moved}))
@@ -295,9 +299,10 @@ turning_an_instance_never_changes_whether_it_is_small :: proc(t: ^testing.T) {
 	scene_init(r)
 	defer scene_destroy(r)
 	mesh := probe_box(r)
-	for c in cases {
-		testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = linalg.matrix4_scale_f32(c.scale), tint = 1}}, nil, {}, {}))
-		for step in 0 ..< 16 {
+	for c, i in cases {
+		testing.expect(t, scene_given(r, {{object_id = u64(i + 1), mesh = mesh, transform = linalg.matrix4_scale_f32(c.scale), tint = 1}}, nil, {}, {}))
+		testing.expectf(t, r.scene.instances[0].meta.w & INSTANCE_FLAG_SMALL == 0, "%s: solid to the probes until it moves", c.name)
+		for step in 1 ..= 16 {
 			angle := f32(step) * math.PI / 16
 			turned := linalg.matrix4_rotate_f32(angle, linalg.normalize(Vec3{0.3, 1, 0.2})) * linalg.matrix4_scale_f32(c.scale)
 			testing.expect(t, scene_move(r, {0}, {turned}))

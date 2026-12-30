@@ -102,7 +102,10 @@ same :: proc(t:^testing.T,a,b:map[u64]gpu.Gpu_Instance,what:string) {
         // The cut its rays trace it with is chosen from the eye, in the frame.
         one.meta.x&=gpu.INSTANCE_MESH_MASK
         other.meta.x&=gpu.INSTANCE_MESH_MASK
+        // Where it was, and whether it moved since it came, are of what it lived through.
         one.prev_world,other.prev_world={},{}
+        one.meta.w&~=u32(gpu.INSTANCE_FLAG_SMALL)
+        other.meta.w&~=u32(gpu.INSTANCE_FLAG_SMALL)
         testing.expectf(t,one==other,"%s: object %x is drawn as %v, not %v",what,object,one,other)
     }
 }

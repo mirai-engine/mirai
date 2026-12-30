@@ -1409,18 +1409,24 @@ instance_word_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
 // of the transform, which a rotation leaves, so turning never changes the
 // class (the box in the world grows and shrinks as it turns).
 @(private)
-instance_small :: proc "contextless" (transform: Mat4, low, high: Vec3) -> u32 {
-	m := transform
-	scale := Vec3{linalg.length(Vec3{m[0, 0], m[1, 0], m[2, 0]}), linalg.length(Vec3{m[0, 1], m[1, 1], m[2, 1]}), linalg.length(Vec3{m[0, 2], m[1, 2], m[2, 2]})}
+instance_small :: proc "contextless" (m: [3]Vec4, low, high: Vec3) -> bool {
+	scale := Vec3{linalg.length(Vec3{m[0].x, m[1].x, m[2].x}), linalg.length(Vec3{m[0].y, m[1].y, m[2].y}), linalg.length(Vec3{m[0].z, m[1].z, m[2].z})}
 	reach := linalg.length((high - low) * 0.5 * scale)
-	return INSTANCE_FLAG_SMALL if reach <= SMALL_INSTANCE_REACH else 0
+	return reach <= SMALL_INSTANCE_REACH
 }
 
-// The class of rays an instance meets follows its mesh box and the scale of its transform.
+// Whether an instance is small, moved or not: the probes take nothing of its glow (small_instance of ddgi_trace.comp).
+@(private)
+instance_sized_small :: proc "contextless" (s: ^Scene_State, inst: Gpu_Instance) -> bool {
+	mesh := &s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
+	return instance_small(inst.world, mesh.bounds_min, mesh.bounds_max)
+}
+
+// The class of rays an instance that moves meets follows its mesh box and the scale of its transform.
 @(private)
 instance_resized :: proc(s: ^Scene_State, index: int, transform: Mat4, low, high: Vec3) {
 	inst := &s.instances[index]
-	inst.meta.w = (inst.meta.w & ~u32(INSTANCE_FLAG_SMALL)) | instance_small(transform, low, high)
+	inst.meta.w = (inst.meta.w & ~u32(INSTANCE_FLAG_SMALL)) | (INSTANCE_FLAG_SMALL if instance_small(rows_3x4(transform), low, high) else 0)
 	s.hw_instances[index].mask_flags = instance_tlas_flags(s, inst^)
 }
 
@@ -2378,7 +2384,8 @@ scene_tint :: proc(r: ^Renderer, descs: []u32, tints, emissions: []Vec3, values:
 		}
 		if changes == {} {continue}
 		s.active_programs_dirty ||= changes & {.Slots, .Values} != {}
-		instance_changed_near(s, inst, glowed || instance_material_values_glow(s, inst.material_values))
+		// The glow of a small one is not of the light the probes keep.
+		if changes != {.Emission} || !instance_sized_small(s, inst^) {instance_changed_near(s, inst, glowed || instance_material_values_glow(s, inst.material_values))}
 		instance_touch(s, u32(index))
 	}
 	return true
@@ -2601,7 +2608,7 @@ instance_material_values_release :: proc(s: ^Scene_State, inst: ^Gpu_Instance) {
 
 // An instance of the scene described again at another index: `descriptor`
 // is what `from` was, and takes where that one was drawn as its previous
-// transform, so the next frame draws its motion, and what extensions gave it
+// transform, so the next frame draws its motion, whether it moves (INSTANCE_FLAG_SMALL), and what extensions gave it
 // (scene_set_instance_wet, scene_set_instance_colors). For whoever closes the
 // gap an instance leaves with another, before it truncates the scene. False
 // for a descriptor the scene does not have.
@@ -2612,6 +2619,10 @@ scene_instance_was :: proc(r: ^Renderer, descriptor, from: u32) -> bool {
 	if s.instance_keys[descriptor] != s.instance_keys[from] {return true}
 	was, inst := s.instances[from], &s.instances[descriptor]
 	inst.prev_world, inst.wet = was.world, was.wet
+	if was.meta.w & INSTANCE_FLAG_SMALL != 0 {
+		inst.meta.w |= INSTANCE_FLAG_SMALL
+		s.hw_instances[descriptor].mask_flags = instance_tlas_flags(s, inst^)
+	}
 	if was.color_count == s.meshes[inst.meta.x & INSTANCE_MESH_MASK].vertex_count {inst.colors, inst.color_count = was.colors, was.color_count}
 	instance_touch(s, descriptor)
 	return true
@@ -2690,10 +2701,10 @@ scene_set_instance_wet :: proc(r:^Renderer,descriptor:u32,wet:f32) -> bool {
 // the words it holds in the index pool (Gpu_Instance.material_values), which
 // what it is given next is written over.
 @(private)
-Instance_Given :: struct {wet:f32,colors,color_count,held:u32}
+Instance_Given :: struct {wet:f32,colors,color_count,held:u32,moves:bool}
 
 @(private)
-instance_given :: proc "contextless" (inst:Gpu_Instance) -> Instance_Given {return {inst.wet,inst.colors,inst.color_count,inst.material_values}}
+instance_given :: proc "contextless" (inst:Gpu_Instance) -> Instance_Given {return {inst.wet,inst.colors,inst.color_count,inst.material_values,inst.meta.w&INSTANCE_FLAG_SMALL!=0}}
 
 // Room for count instances in every table that holds one of each, and in
 // those of what rays and glass need of them. False without memory.
@@ -2773,7 +2784,8 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		if hidden {s.hidden_count += 1}
 		material := u32(desc.material) if desc.material != 0 && int(desc.material) < len(s.materials) else GPU_NONE
 		// Of the mesh box, not the pose, which changes as it plays (instance_small).
-		flags |= instance_small(desc.transform, mesh.bounds_min, mesh.bounds_max)
+		// One that has not moved since it came stays solid to the probes: a panel of a wall.
+		if (given.moves || previous != desc.transform) && instance_small(rows_3x4(desc.transform), mesh.bounds_min, mesh.bounds_max) {flags |= INSTANCE_FLAG_SMALL}
 		s.instances[index]=Gpu_Instance{
 			world = rows_3x4(desc.transform),
 			world_inv = rows_3x4(inverse),
@@ -3023,7 +3035,7 @@ instance_changed_near :: proc(s: ^Scene_State, inst: ^Gpu_Instance, glowed := fa
 instance_changed_around :: proc(s: ^Scene_State, inst: ^Gpu_Instance, glows: bool) {
 	if !instance_probes_see(inst^) {return}
 	radius := linalg.length(inst.bounds_max.xyz - inst.bounds_min.xyz) * 0.5
-	reach := LIGHT_CHANGE_REACH if glows else min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * radius)
+	reach := LIGHT_CHANGE_REACH if glows && !instance_sized_small(s, inst^) else min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * radius)
 	scene_changed_seen(s, inst.bounds_min.xyz, inst.bounds_max.xyz, reach)
 }
 

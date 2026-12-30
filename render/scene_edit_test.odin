@@ -368,17 +368,30 @@ scene_set_changes_the_light_only_around_what_comes_goes_or_changes :: proc(t:^te
     s.changes={}
     small:=Instance_Desc{object_id=4,mesh=handle,transform=at(40)*Mat4{0.1,0,0,0,0,0.1,0,0,0,0,0.1,0,0,0,0,1},tint={1,1,1}}
     scene_given(r,{a,moved,small},nil,{},{})
-    testing.expect(t,!s.changes.all && s.changes.count==0,"a small one, which the rays of the probes do not meet, changes no light they keep")
-    scene_given(r,{a,moved},nil,{},{})
-    small.shadowless=true
+    testing.expect(t,s.changes.count==1 && s.changes.spheres[0].w<2,"a small one that comes changes the light only within ten of its sizes")
+    small.transform[0,3]=41
+    scene_given(r,{a,moved,small},nil,{},{})
+    s.changes={}
+    small.transform[0,3]=42
+    scene_given(r,{a,moved,small},nil,{},{})
+    testing.expect(t,!s.changes.all && s.changes.count==0,"one that keeps moving, which the rays of the probes no longer meet, changes no light they keep")
+    scene_given(r,{a,moved,small,c},nil,{},{})
     s.changes={}
     scene_given(r,{a,moved,small},nil,{},{})
-    testing.expect(t,s.changes.count==1 && s.changes.spheres[0].w<2,"a small one they meet changes the light only within ten of its sizes")
+    testing.expect(t,s.changes.count==1 && s.instances[2].meta.w&INSTANCE_FLAG_SMALL!=0,"nor does it come back to them as others go")
+    small.shadowless=true
+    scene_given(r,{a,moved,small},nil,{},{})
     s.changes={}
     glowing:=small
     glowing.emission={1,1,1}
     scene_given(r,{a,moved,glowing},nil,{},{})
-    testing.expect(t,s.changes.count==2 && max(s.changes.spheres[0].w,s.changes.spheres[1].w)>LIGHT_CHANGE_REACH,"its glow, as far as a glow reaches")
+    testing.expect(t,s.changes.count==2 && max(s.changes.spheres[0].w,s.changes.spheres[1].w)<2,"its glow, which the probes take nothing of, no further")
+    s.changes={}
+    testing.expect(t,scene_tint(r,{2},{{1,1,1}},{{2,2,2}}) && s.changes.count==0,"nor does it change their light as it blinks")
+    glowing=moved
+    glowing.emission={1,1,1}
+    scene_given(r,{a,glowing,small},nil,{},{})
+    testing.expect(t,s.changes.count>=2 && max(s.changes.spheres[0].w,s.changes.spheres[1].w)>LIGHT_CHANGE_REACH,"the glow of a large one, as far as a glow reaches")
 }
 
 @(test)

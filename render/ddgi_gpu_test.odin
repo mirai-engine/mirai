@@ -175,6 +175,88 @@ room_camera :: proc(o: Vec3) -> Camera {
 	return {position = Vec3{1.5, 1.5, 3} + o, forward = {-0.4, 0.1, -1}, up = {0, 1, 0}, fov_y = 90, near = 0.05, far = 500, exposure = UNIT_EXPOSURE}
 }
 
+// A closed room under a bright sky stays dark when its ceiling is panels of
+// 1 m, each small enough to be left out were it to move, drawn by their rows
+// or by the batch that stands in for them. The probes above it see the open sky.
+@(test)
+ddgi_a_closed_room_of_small_panels_keeps_the_sky_out :: proc(t: ^testing.T) {
+	sky := Vec3{1.06, 0.45, 0.35}
+	for batched in ([]bool{false, true}) {
+		f: Fixture
+		if !fixture_init(t, &f, ROOM_IMAGE, ROOM_IMAGE, room_settings()) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		cube, added := unit_cube(r)
+		if !testing.expect(t, added) {return}
+		o := Vec3{0.24, 0.55, 0.87}
+		list := make([dynamic]Instance_Desc, context.temp_allocator)
+		room_walls(&list, cube, o)
+		first := len(list)
+		for x in -4 ..< 4 {
+			for z in -5 ..< 5 {
+				low := Vec3{f32(x), 3, f32(z)} + o
+				append(&list, Instance_Desc{object_id = u64(len(list) + 1), mesh = cube, transform = span(low, low + {1, 0.1, 1}), tint = {0.7, 0.5, 0.4}})
+			}
+		}
+		if !testing.expect(t, scene_given(r, list[:], nil, {}, {sky = sky}), r.error) {return}
+		if batched {
+			panels := make([]Batch_Instance, len(list) - first, context.temp_allocator)
+			desc: Batch_Desc
+			for &panel, i in panels {
+				fits: bool
+				desc, panel, fits = scene_stand_in(r, u32(first + i))
+				testing.expect(t, fits)
+			}
+			_, problem := batch_set(r, 0, r.world_key, desc, panels)
+			testing.expect_value(t, problem, "")
+			for i in first ..< len(list) {scene_stood_in(r, u32(i), true)}
+		}
+		inside := Frame_Desc{camera = room_camera(o), inspection = {mode = .Probes}}
+		room_settle(t, &f, inside, 1000)
+		sum, most: Vec3
+		for p in room_image(t, &f) {
+			for c in 0 ..< 3 {sum[c] += f32(p[c]) / (ROOM_IMAGE * ROOM_IMAGE); most[c] = max(most[c], f32(p[c]))}
+		}
+		for c in 0 ..< 3 {
+			testing.expectf(t, sum[c] < 0.002 * sky[c], "batched %v: channel %d holds %v of the sky", batched, c, sum[c] / sky[c])
+			testing.expectf(t, most[c] < 0.02 * sky[c], "batched %v: channel %d holds %v of the sky at most", batched, c, most[c] / sky[c])
+		}
+		above := inside
+		above.camera.position.y += 6
+		above.camera.forward = {-0.2, -1, -0.4}
+		room_settle(t, &f, above, 1000)
+		open: Vec3
+		for p in room_image(t, &f) {for c in 0 ..< 3 {open[c] += f32(p[c]) / (ROOM_IMAGE * ROOM_IMAGE)}}
+		for c in 0 ..< 3 {testing.expectf(t, open[c] > 0.4 * sky[c], "batched %v: outside, channel %d holds %v of the sky", batched, c, open[c] / sky[c])}
+		testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+	}
+}
+
+// A small thing that glows and never moved lights nothing through the probes,
+// which meet it, as one that moves, which they do not: its light is that of
+// the light inside it. A large one does.
+@(test)
+ddgi_the_glow_of_a_small_thing_is_left_to_its_light :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, ROOM_IMAGE, ROOM_IMAGE, room_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cube, added := unit_cube(r)
+	if !testing.expect(t, added) {return}
+	for size in ([]f32{1, 1.3}) {
+		list := make([dynamic]Instance_Desc, context.temp_allocator)
+		room_walls(&list, cube, {})
+		append(&list, Instance_Desc{object_id = 100, mesh = cube, transform = span({-3.1, 3, -4.1}, {3.1, 3.1, 4.1}), tint = {0.7, 0.5, 0.4}})
+		append(&list, Instance_Desc{object_id = 101, mesh = cube, transform = at({1.5, 1, -2}, {size, size, size}), tint = {0.7, 0.5, 0.4}, emission = {5, 5, 5}})
+		if !testing.expect(t, scene_given(r, list[:], nil, {}, {}), r.error) {return}
+		room_settle(t, &f, {camera = room_camera({}), inspection = {mode = .Probes}}, 1000)
+		mean: f32
+		for p in room_image(t, &f) {mean += f32(p.x) / (ROOM_IMAGE * ROOM_IMAGE)}
+		testing.expectf(t, mean < 1e-3 if size == 1 else mean > 0.05, "a glowing cube of %v m gives the probes %v", size, mean)
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // The most the mean of a channel of two images is apart, as a share of it.
 @(private = "file")
 room_apart :: proc(a, b: [][4]f16) -> (apart: Vec3) {

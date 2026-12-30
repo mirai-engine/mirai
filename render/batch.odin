@@ -84,6 +84,7 @@ Batch_Desc :: struct {
 	// world says. Zero: each instance its own.
 	basis:          matrix[3, 3]f32,
 	stands_in:      bool, // it draws instances of the scene as they were (stand_in.odin): it comes and goes without a change of the light, and picking meets the entities of those
+	moved:          bool, // with stands_in: they had moved since they came, and the small ones stay out of what the probes meet (INSTANCE_FLAG_SMALL)
 }
 
 // An instance of a batch as the GPU reads it, 24 bytes: where it is, its
@@ -240,7 +241,7 @@ Batch_Record :: struct {
 	bounds_min, bounds_max: Vec3,
 	reach:                  f32, // half the diagonal of the box of its largest instance
 	scale:                  f32, // the largest scale of its instances; of one the GPU fills, max_scale of batch_reserve
-	small:                  bool, // every instance within SMALL_INSTANCE_REACH of its centre
+	small:                  bool, // every instance within SMALL_INSTANCE_REACH of its centre, and none that stands in for one that never moved
 	drawn:                  i32,  // its row among those drawn; -1 when it is not drawn
 	reserved_values:        u32,  // material values before the first draw
 	slot, groups:           u32,  // while prepared or drawn: its first instance slot and its groups of BATCH_GROUP slots
@@ -711,7 +712,7 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 	record.desc = desc
 	record.used, record.gone, record.world, record.count = true, false, world, u32(len(instances))
 	record.colored, record.customized = len(colors) > 0, len(custom) > 0
-	record.bounds_min, record.bounds_max, record.reach, record.small, record.scale = {}, {}, 0, true, 0
+	record.bounds_min, record.bounds_max, record.reach, record.small, record.scale = {}, {}, 0, !desc.stands_in || desc.moved, 0
 	record.anchor = batch_anchor(instances, desc.basis)
 	// A hidden instance stretches the box only when every one is hidden.
 	low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}

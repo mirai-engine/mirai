@@ -213,6 +213,8 @@ RAY_SOLID       :: 1
 RAY_SMALL       :: 4
 RAY_SHADOW_ONLY :: 8
 RAY_UNSHADOWED  :: 16
+// Metres from the centre of a small instance to a corner of its box, at most.
+SMALL_INSTANCE_REACH :: f32(1)
 
 // Local lights and their tree.
 GPU_LIGHT_POINT            :: -2.0

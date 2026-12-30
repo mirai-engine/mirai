@@ -1669,7 +1669,7 @@ stand_ins_find :: proc(sync:^Render_Sync,r:^gpu.Renderer,world:u64) {
         if !fits {continue}
         found:=Standing{at=u32(at),desc=desc,instance=instance}
         for &c,axis in found.cell {c=i32(math.floor(clamp(instance.position[axis]/STAND_IN_CELL,-1e9,1e9)))}
-        look:=[10]u32{u32(desc.mesh),u32(desc.material),transmute(u32)desc.tint.x,transmute(u32)desc.tint.y,transmute(u32)desc.tint.z,desc.layers,u32(transmute(u8)desc.flags),u32(found.cell.x),u32(found.cell.y),u32(found.cell.z)}
+        look:=[11]u32{u32(desc.mesh),u32(desc.material),transmute(u32)desc.tint.x,transmute(u32)desc.tint.y,transmute(u32)desc.tint.z,desc.layers,u32(transmute(u8)desc.flags),u32(desc.moved),u32(found.cell.x),u32(found.cell.y),u32(found.cell.z)}
         found.key=base.hash64(mem.ptr_to_bytes(&look))~base.hash64(mem.slice_to_bytes(found.desc.slot_materials[:]))
         push(sync,&sync.standing,found)
     }

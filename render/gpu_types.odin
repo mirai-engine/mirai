@@ -229,14 +229,17 @@ INSTANCE_FLAG_HIDDEN :: abi.INSTANCE_FLAG_HIDDEN
 // GPU (geometry_uploads.odin). Nothing of it is drawn, outlined or traced
 // until a move gives it one and its mesh is there (the CPU reads it).
 INSTANCE_FLAG_COLLAPSED :: abi.INSTANCE_FLAG_COLLAPSED
-// Within SMALL_INSTANCE_REACH of its centre: rays of the RAY_SMALL class meet
-// it, and the probe volume, which does not ask for that class, never sees
-// it. What moves of that size changes no light they hold:
-// its shadow near it is the contact occlusion's, and what it gives off, the
-// light inside it (light_stands_for) gives. A few fixed rays of a probe met a
-// small thing that moves in some frames and not in others.
+// Within SMALL_INSTANCE_REACH of its centre, and it has moved since it came:
+// rays of the RAY_SMALL class meet it, and the probe volume, which does not
+// ask for that class, does not see it. One that stays where it came is solid
+// to the probes at any size, since walls are made of panels, but for its
+// glow (small_instance of ddgi_trace.comp). What moves of that
+// size changes no light they hold: its shadow near it is the contact
+// occlusion's, and what it gives off, the light inside it (light_stands_for)
+// gives. A few fixed rays of a probe met a small thing that moves in some
+// frames and not in others.
 INSTANCE_FLAG_SMALL :: abi.INSTANCE_FLAG_SMALL
-SMALL_INSTANCE_REACH :: f32(1) // metres
+SMALL_INSTANCE_REACH :: abi.SMALL_INSTANCE_REACH
 // Bits 8-12: outline level (0 none; see HIGHLIGHT_LEVELS), drawn in the
 // outline mask and outlined after tonemapping.
 INSTANCE_HIGHLIGHT_SHIFT :: abi.INSTANCE_HIGHLIGHT_SHIFT
