@@ -91,6 +91,8 @@ pixels (`Features.clip_distance` required), sharing visibility, histories, and l
   `pixel.slang` (`pixel_at`).
 - A `Mask` node that calls `pass_nested_add` or `pass_nested_faces` declares a write to
   `Nested_Views`. Other mask nodes keep the normal pose culling and target sizes.
+- `view_begin` clears `t.views` in a view with nested ones: `FRAME_FLAG_NESTED` reaches the passes
+  recorded before the masks too (`shadow_receivers`), and the openings of the last frame must not.
 - **Order** starts with main visibility and HiZ. The `Mask` stage seals opening depth. Each
   nested view culls, primes its masked pixels and writes visibility before depth merges.
   Contact and direct samples see the merged depth. Each camera keeps its region of the visible
