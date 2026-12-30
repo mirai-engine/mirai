@@ -197,6 +197,7 @@ cmd_build :: proc(root:string,args:[]string) -> int {
         final:=join(root,"bin",fmt.aprintf("%s%s",target.output,project.EXECUTABLE_SUFFIX))
         command:=tool_command(root,target.package_path,debug?"-debug":"-o:speed",staging,staged_sources)
         build.pdb_name_published(&command,final)
+        fmt.eprintfln("mirai: building %s...",target.name)
         if code:=run_compiler(root,command[:],fmt.tprintf("mirai build %s",target.name));code!=0 {os.remove(staging);os.remove(staged_sources);return code}
         if !executable_publish(root,staging,final,staged_sources,build_sources_file(root,target.output)) {return 1}
         fmt.printfln("%s ready.",final)

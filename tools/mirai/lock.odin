@@ -36,13 +36,13 @@ build_lock_folders :: proc(root,what:string,folders:[]string) -> workspace.Lock 
 // holds the folder of the engine only while they build, so the build of a
 // project that follows holds its own folder alone and another project builds
 // beside it. What the build says goes to stderr; false when it failed.
-project_engine_ready :: proc(root:string,p:^project.Project,mode:build.Engine_Mode,what:string) -> bool {
+project_engine_ready :: proc(root:string,p:^project.Project,mode:build.Engine_Mode,what:string,progress:^os.File=nil) -> bool {
     engine:=build.project_engine(p,mode,context.temp_allocator)
     if c_libraries_current(root) && build.engine_current(root,mode,engine.defines) {return true}
     lock:=build_lock(root,fmt.tprintf("%s: build engine",what))
     defer workspace.lock_release(&lock)
     if !ensure_runtime_dependencies(root) {return false}
-    return engine_report(build.engine_build({engine_root=root,mode=mode,defines=engine.defines}),root,os.stderr)==0
+    return engine_report(build.engine_build({engine_root=root,mode=mode,defines=engine.defines,progress=progress}),root,os.stderr)==0
 }
 
 // Shader generation writes the engine folder.

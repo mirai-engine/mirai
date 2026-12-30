@@ -16,6 +16,7 @@ esac
 exe="$root/bin/mirai$suffix"
 # A tool older than the copy of Kai may not know how to compile it.
 if [ ! -x "$exe" ] || [ ! -f "$exe.sources.json" ] || [ "$root/kai.lock" -nt "$exe" ]; then
+    echo "mirai: building CLI..." >&2
     mkdir -p "$root/bin"
     # MIRAI_ODIN, the Odin of .deps, the one of the main checkout of a worktree, or odin in PATH.
     common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"

@@ -250,6 +250,7 @@ ensure_c_library :: proc(root:string,library:C_Library,log:^strings.Builder) -> 
     if base.is_file(cached) && os.copy_file(files.library,cached)==nil {
         return os.write_entire_file(files.key,key)==nil
     }
+    if log==nil {fmt.eprintfln("mirai: building %s...",library.name)}
     folder,directory,library_file:=files.folder,files.directory,files.library
     when ODIN_OS==.Windows {object_extension:=".obj"} else {object_extension:=".o"}
     objects:=make([dynamic]string,context.temp_allocator)

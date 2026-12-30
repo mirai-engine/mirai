@@ -69,6 +69,7 @@ Action :: enum u8 {
 }
 
 Desc :: struct {
+    progress:^os.File,
     project:^project.Project,    // only read by job_start
     target:Target,
     cross:Cross_Game,
@@ -117,6 +118,7 @@ Result :: struct {
 }
 
 Job :: struct {
+    progress:^os.File,
     result:Result,
     allocator:runtime.Allocator,
     arena:virtual.Arena,
@@ -274,6 +276,8 @@ job_start :: proc(desc:Desc) -> ^Job {
         own=parsed_make(context.temp_allocator)
         parsed=&own
     }
+    job.progress=desc.progress
+    if job.progress!=nil {fmt.fprintln(job.progress,"mirai: generating world...")}
     generated,written:=generated_write(p,desc.target,parsed)
     job.result.reparsed=strings.clone(generated.reparsed,a)
     if desc.package_folder=="" {rollback_report(&generated)}
@@ -683,6 +687,10 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
     if compile.library>=0 && !compile.relink {
         running.charge=job.plugin_charge[compile.library]
         running.alone=job.plugin_retried[compile.library]
+    }
+    if job.progress!=nil {
+        fmt.fprintfln(job.progress,"mirai: building %s (%s)...",job.target==.Game?"game":"project libraries",job.optimized?"release":"dev")
+        job.progress=nil
     }
     if !compile_start(&running,job.engine_root,command,env) {
         job_fail(job,.Compiler_Failed)

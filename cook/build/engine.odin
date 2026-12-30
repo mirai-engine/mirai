@@ -315,6 +315,7 @@ define_name :: proc(define:string) -> string {
 }
 
 Engine_Desc :: struct {
+    progress:^os.File,
     engine_root:string,
     compiler:string,  // empty: compiler_find
     backends:shaders.Backends,
@@ -638,7 +639,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     mode:=desc.mode
     // Generated, not versioned: render embeds them and its table names them.
     retired_caches_remove(root)
-    done.shaders=shaders.generate({root=root,odin=true,ship=mode==.Release,backends=desc.backends,store_root=desc.store_root})
+    done.shaders=shaders.generate({root=root,odin=true,ship=mode==.Release,backends=desc.backends,store_root=desc.store_root,log=desc.progress})
     if done.shaders.error!="" {
         result.status,result.failure,result.step,result.text=.Failed,.Shaders,"shaders of the engine",done.shaders.error
         return
@@ -659,6 +660,10 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     if !desc.force && plan.current {
         result.status=.Up_To_Date
         return
+    }
+    if desc.progress!=nil {
+        modes:=ENGINE_MODE_FOLDERS
+        fmt.fprintfln(desc.progress,"mirai: building engine (%s)...",modes[mode])
     }
     when ODIN_OS==.Windows {
         retired:=project.path(paths.folder,ENGINE_RETIRED,allocator=context.temp_allocator)

@@ -3,11 +3,13 @@ package main
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "mirai:cook/build"
 import kai_assets "mirai:cook/kai"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/subprocess"
 
 // A build of a game writes somewhere without --out: what it shares a project with keeps its own folder.
 @(test)
@@ -103,4 +105,28 @@ installed_engine_supplies_schema_sources :: proc(t:^testing.T) {
     testing.expect(t,!slice.contains(paths,"scripts/setup_game_deps.py"))
     testing.expect(t,package_c_source("third_party/freetype/src/base/ftbase.c"))
     testing.expect(t,package_c_source("third_party/stb_vorbis/shared.c"))
+}
+
+// A type error reaches the compiler but keeps both commands from opening a window.
+@(test)
+launch_build_progress_goes_to_stderr :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"launch-progress")
+    if root=="" {return}
+    game:=project.path(root,"game")
+    if !testing.expect(t,os.make_directory_all(game)==nil) {return}
+    if !testing.expect(t,os.write_entire_file(project.path(root,"project.mirai"),`{"name":"Progress"}`)==nil) {return}
+    source:="package game\nbroken :: proc() {missing_for_progress_test()}\n"
+    if !testing.expect(t,os.write_entire_file(project.path(game,"broken.odin"),source)==nil) {return}
+    engine:=project.path_absolute(#directory+"../..")
+    cli:=project.path(engine,"bin","mirai"+project.EXECUTABLE_SUFFIX)
+    for command in ([2]string{"play","edit"}) {
+        state,out,err,problem:=subprocess.exec({working_dir=engine,
+            command={cli,command,root,"--headless","--no-gpu"}},context.allocator)
+        testing.expectf(t,problem==nil && state.exit_code==1 && len(out)==0 &&
+            strings.contains(string(err),"mirai: building project libraries (dev)...") &&
+            strings.contains(string(err),"missing_for_progress_test") &&
+            !strings.contains(string(err),"mirai: launching"),
+            "%s: %v %d stdout %s stderr %s",command,problem,state.exit_code,out,err)
+    }
 }

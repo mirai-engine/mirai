@@ -160,6 +160,7 @@ Options :: struct {
     idle:    []string, // stages compiled after the others, by their names in the manifest: those whose code the one who loads the generation does not run now
     active_output:string, // "": none. Once every stage but the idle ones compiles, a generation that loads alone is written there: the catalog and those stages of this one, the idle ones as the output has them. Not without an idle stage
     publish_active:bool, // with progress and an idle stage: that generation is also published as the output, which a run that loads it takes at once, and the whole one replaces it when it is done. A generation that fails after leaves it there, without the stamp, so the next one is not current
+    log:^os.File,
     progress:^Progress, // nil: none. One for each generation
     uses:    []Program_Uses_Of, // what the assets draw Surface programs as (build.program_uses), besides what their sources declare
     every:   abi.Program_Uses,  // uses of every Surface program: the tests of a package draw theirs every way
@@ -1496,6 +1497,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         result.engine=stamp.engine
         return
     }
+    if options.log!=nil {fmt.fprintfln(options.log,"mirai: preparing %s shaders...",odin?"engine":"project")}
     strings.builder_init(&g.warnings,scratch)
     stages_open(g,options.store_root,scratch)
     defer stages_close(g)

@@ -106,7 +106,7 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
 shaders_start :: proc(
     p:^project.Project,first:[]string={},idle:[]string={},previews:[]string={},launch:=false,
     allocator:=context.allocator,backends:shaders.Backends={},wanted:abi.Deferred_Stages={},
-    store_root:="",source:=cache.Source{},
+    store_root:="",source:=cache.Source{},log:^os.File=nil,
 ) -> ^Shaders_Job {
     job:=new(Shaders_Job,allocator)
     job.allocator=allocator
@@ -127,6 +127,7 @@ shaders_start :: proc(
     }
     if status!=.Running {return finish(job,status,problem)}
     job.options=options
+    job.options.log=log
     job.options.progress=&job.progress
     job.options.store_root=strings.clone(store_root,a)
     job.options.cache_source,job.options.team_cache=source,ka.team_cache_open
