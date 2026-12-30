@@ -55,7 +55,7 @@ correction_fixed :: proc(world,shared,editor,application:rawptr) {
         net_input_take(sh.session,core.read(&w.seats),&w.seat_runtime,w.time)
     }
     net_test_feed(w)
-    if sh.session!=nil {net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,sh.session.problems)}
+    if sh.session!=nil {net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,&w.cursors,&w.move_inputs,core.ref(&w.bindings),w.time,sh.session.problems)}
     push:f32
     if sh.server {
         sent,_:=remote_input(core.ref(&w.remote),sh.connection)

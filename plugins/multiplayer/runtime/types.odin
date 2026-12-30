@@ -146,6 +146,7 @@ Input_Packet :: struct {
     look_yaw:f32 `mirai:"min=-3.1416,max=3.1416,precision=0.0001"`,
     look_pitch:f32 `mirai:"min=-1.6,max=1.6,precision=0.0001"`,
     has_look:bool,
+    looks:u8 `mirai:"bits=4"`, // the last bits of how many of the looks the simulation gave that body are in it (Look_Cursor.taken)
     // How many ticks before the one of this input the others were shown at,
     // with fraction; has_view false while the clock has not placed it.
     view_behind:f32 `mirai:"min=0,max=255,precision=0.00390625"`,
@@ -278,7 +279,7 @@ Remote_Input :: struct {
     view:f64, // the tick of the server, with fraction, its client showed the others at when it sent this input; 0: unknown
     look:[2]f32, // yaw and pitch of the body it drives, as its client left them look_behind ticks before this one
     has_look:bool,
-    look_behind:u8,
+    look_behind,look_taken:u8,       // look_taken: Input_Packet.looks
     looks:[wire.INPUT_DELAY_MAX+1][2]f32, // by tick modulo its length: the look that body had here after each of the last ticks
     looks_kept:u8,                   // how many of them are of this connection
     missing:u32,                     // ticks since the last that had its input

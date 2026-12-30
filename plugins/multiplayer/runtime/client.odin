@@ -170,6 +170,8 @@ GONE_KEPT :: 256
 
 @(private)
 Client :: struct {
+    look_body:core.Entity,           // the body it drives, and the look the input of the tick that runs left it
+    look_given:[2]f32,
     jumps_pending:bool,
     replicas:[]Replica, // by object index
     replica_high:int,
@@ -1174,8 +1176,10 @@ client_tail :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,outbox:^Net_Outbox)
         delay:=u32(taken.delay)
         packet:=Input_Packet{actions=taken.actions,turn=taken.turn,look_behind=taken.delay}
         look:[2]f32
-        look,packet.has_look=driven_look(w)
+        looks:u8
+        look,looks,packet.has_look=driven_look(w)
         packet.look_yaw,packet.look_pitch=mm.angle_wrap(look[0]),look[1]
+        packet.looks=looks
         // What the others looked like on this player's screen when the input of this frame was
         // taken (frame_view_take): every tick of the frame runs that input.
         view,shown:=shown_tick(s,w,tick)
@@ -1938,14 +1942,20 @@ spawns_settle :: proc(s:^Net_Session,w:core.World_Ref,time:^core.Time) {
 }
 
 // Client: the look of the Move_Input of the body the seat of this machine
-// drives (the first local one), to send with the input.
+// drives (the first local one), to send with the input, and of how many of the
+// looks the simulation gave that body it is (Input_Packet.looks).
 @(private)
-driven_look :: proc(w:core.World_Ref) -> (look:[2]f32,ok:bool) {
+driven_look :: proc(w:core.World_Ref) -> (look:[2]f32,looks:u8,ok:bool) {
     seats:=core.world_table_of(w,input.Seat)
     moves:=core.world_table_of(w,input.Move_Input)
     if seats==nil || moves==nil {return}
-    move:=core.get(moves,input.body_of(core.read(seats),input.local_seat(core.read(seats),0))) or_return
-    return {move.look_yaw,move.look_pitch},true
+    body:=input.body_of(core.read(seats),input.local_seat(core.read(seats),0))
+    move:=core.get(moves,body) or_return
+    if cursors:=core.world_table_of(w,Look_Cursor);cursors!=nil {
+        cursor,_:=core.get(cursors,body)
+        looks=u8(cursor.taken&15)
+    }
+    return {move.look_yaw,move.look_pitch},looks,true
 }
 
 // Client, at the start of a frame, before its ticks: what the input the frame takes is aimed at,

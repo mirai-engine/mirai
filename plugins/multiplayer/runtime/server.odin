@@ -589,7 +589,7 @@ server_inputs :: proc(s:^Net_Session,tick:u32,inputs:^Remote_Inputs) {
             continue
         }
         // A look that was of another tick is not compared with this one's.
-        entry.look,entry.look_behind={packet.look_yaw,packet.look_pitch},packet.look_behind
+        entry.look,entry.look_behind,entry.look_taken={packet.look_yaw,packet.look_pitch},packet.look_behind,packet.looks
         entry.has_look=packet.has_look && status==.Fresh
         behind:=f64(packet.view_behind)
         if packet.has_view && s.desc.rewind_tolerance>0 {
@@ -1076,14 +1076,21 @@ server_scope :: proc(s:^Net_Session,slot:^Server_Object,config:Replicate,wait:bo
 // locomotion moves it (stage simulate). See Input_Packet. The look is of
 // look_behind ticks before the input (its input delay): what it differs by
 // from the look this end had then is put right now, and in the looks kept
-// since. Its move is of the view of the tick (input.Seat_View), which came
+// since. One from before the simulation turned that body (Look_Cursor.looks) is
+// left out: its turns come with the actions. Its move is of the view of the tick (input.Seat_View), which came
 // with its actions.
 @(step="fixed",loops="game",stage="intent")
 remote_look :: proc(
-    session:core.Ref(Net_Session),inputs:^Remote_Inputs,seats:^core.Table(input.Seat,.Read),nets:^core.Table(Net_Seat,.Read),
+    session:^Net_Session,inputs:^Remote_Inputs,seats:^core.Table(input.Seat,.Read),nets:^core.Table(Net_Seat,.Read),
     moves:^core.Table(input.Move_Input),cursors:^core.Table(Look_Cursor),time:core.Time,
 ) {
-    if session.ptr==nil || session.mode!=.Server {return}
+    if session.mode==.Client {
+        c:=&session.client
+        c.look_body=input.body_of(seats,input.local_seat(seats,0))
+        if move,has:=core.get(moves,c.look_body);has {c.look_given={move.look_yaw,move.look_pitch}} else {c.look_body=core.NONE}
+        return
+    }
+    if session.mode!=.Server {return}
     for row in 0..<core.count(nets) {
         net:=core.at(nets,row)
         body:=input.body_of(seats,core.entity_at(nets,row))
@@ -1092,13 +1099,14 @@ remote_look :: proc(
         move:=core.edit(moves,body)
         if entry==nil {continue}
         if session.look_action<input.ACTION_CAPACITY {
-            if old,has:=core.get(cursors,body);!has || old.turn!=entry.turn {
+            if old,has:=core.get(cursors,body);!has {
                 core.add(cursors,body,Look_Cursor{turn=entry.turn})
-            }
+            } else if old.turn!=entry.turn {core.edit(cursors,body).turn=entry.turn}
         }
         if move==nil {continue}
         now:=int(time.tick%len(entry.looks))
-        if behind:=int(entry.look_behind);entry.has_look && behind<=int(entry.looks_kept) {
+        cursor,_:=core.get(cursors,body)
+        if behind:=int(entry.look_behind);entry.has_look && behind<=int(entry.looks_kept) && entry.look_taken==u8(cursor.looks&15) {
             had:=behind==0?[2]f32{move.look_yaw,move.look_pitch}:entry.looks[(now+len(entry.looks)-behind)%len(entry.looks)]
             // The yaw comes wrapped: the shortest turn to it keeps the body's whole turns.
             off:=[2]f32{mm.angle_wrap(entry.look[0]-had[0]),entry.look[1]-had[1]}

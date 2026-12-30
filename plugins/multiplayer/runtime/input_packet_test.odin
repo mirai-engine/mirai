@@ -31,7 +31,7 @@ an_input_delay_acts_on_what_the_devices_gave_that_many_ticks_ago :: proc(t:^test
         w.input.gamepads[0]={connected=true,down=down?{.South}:{}}
         net_input_take(s,core.read(&w.seats),&w.seat_runtime,w.time)
         net_test_feed(w)
-        net_input_delay(s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,nil)
+        net_input_delay(s,core.read(&w.seats),&w.seat_runtime,&w.cursors,&w.move_inputs,core.ref(&w.bindings),w.time,nil)
     }
     for at in u64(1)..=12 {
         tick(&s,&w,at,at==5 || at==6)
@@ -74,7 +74,7 @@ a_look_of_some_ticks_ago_corrects_the_look_of_the_server_once :: proc(t:^testing
             move:=core.edit(&w.move_inputs,body)
             move.look_yaw+=0.01
             entry.look,entry.look_behind,entry.has_look={client(at-int(behind)),0.1},behind,at>int(behind)
-            remote_look(core.ref(&s),&w.remote,core.read(&w.seats),core.read(&w.nets),&w.move_inputs,&w.cursors,w.time)
+            remote_look(&s,&w.remote,core.read(&w.seats),core.read(&w.nets),&w.move_inputs,&w.cursors,w.time)
             wanted:=0.01*f32(at)+(at-int(behind)>=8?0.2:0)
             testing.expectf(t,math.abs(move.look_yaw-wanted)<1e-5 && (at<=int(behind) || math.abs(move.look_pitch-0.1)<1e-6),"%d ticks behind, tick %d: the server looks at %.3f, and should at %.3f",behind,at,move.look_yaw,wanted)
         }
@@ -146,7 +146,7 @@ replaying_look_consumes_only_the_motion_missing_from_the_body :: proc(t:^testing
     for c in cases {
         core.edit(&w.cursors,body)^={turn=c.had,next=10}
         net_input_take(&s,core.read(&w.seats),&w.seat_runtime,w.time)
-        net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,nil)
+        net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,&w.move_inputs,core.ref(&w.bindings),w.time,nil)
         testing.expect_value(t,inp.seat_action(core.ref(&w.seat_runtime),seat,look).vector,c.want)
         testing.expect_value(t,core.edit(&w.cursors,body).turn,s.client.taken[8].turn)
     }
@@ -154,7 +154,7 @@ replaying_look_consumes_only_the_motion_missing_from_the_body :: proc(t:^testing
     // Replay moved the dismount tick without changing the recorded device samples.
     core.edit(&w.cursors,body)^={turn={102400,102400},next=7}
     net_input_take(&s,core.read(&w.seats),&w.seat_runtime,w.time)
-    net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,nil)
+    net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,&w.move_inputs,core.ref(&w.bindings),w.time,nil)
     testing.expect_value(t,inp.seat_action(core.ref(&w.seat_runtime),seat,look).vector,[2]f32{})
     testing.expect_value(t,core.edit(&w.cursors,body)^,Look_Cursor{turn=s.client.taken[8].turn,next=11})
 }

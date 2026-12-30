@@ -5,6 +5,7 @@ import "mirai:core"
 import input "mirai:engine/input"
 import wire "mirai:net"
 import "mirai:std/base"
+import mm "mirai:std/math"
 
 // The relative look already consumed by this driven body. Rewinding the
 // body also rewinds this counter, so replay applies just the missing motion.
@@ -12,6 +13,49 @@ import "mirai:std/base"
 Look_Cursor :: struct {
     turn:[2]u32,
     next:u32 `mirai:"local"`, // next consecutive tick driving this body, rewound with it
+    look:[2]f32 `mirai:"precision=0.001"`, // yaw and pitch a tick last gave the body over what its player asked: a place (core.place), a portal
+    looks:u32,                             // how many times one did
+    taken:u32 `mirai:"local"`,             // of them, those the Move_Input of this end has
+}
+
+// The simulation can turn the look of a body a player drives: core.place, a
+// portal. The server tells the client with the state of that tick, which the
+// client takes in the tick after it (net_input_delay) when it did not turn it
+// alike, and until its inputs say it has it the look they bring is left out
+// (remote_look). given: the look the input of the tick left.
+@(private)
+look_given_note :: proc(cursors:^core.Table(Look_Cursor),moves:^core.Table(input.Move_Input,.Read),body:core.Entity,given:[2]f32) -> (look:[2]f32,turned:bool) {
+    move:=core.get(moves,body) or_return
+    look={move.look_yaw,move.look_pitch}
+    if look==given {return look,false}
+    cursor:=core.edit(cursors,body)
+    if cursor==nil {return look,false}
+    cursor.look,cursor.looks={mm.angle_wrap(look[0]),look[1]},cursor.looks+1
+    cursor.taken=cursor.looks
+    return look,true
+}
+
+// At the end of a tick, after what it simulates.
+@(step="fixed",loops="game",stage="end",before="net_tick_tail")
+looks_given :: proc(
+    session:^Net_Session,inputs:^Remote_Inputs,seats:^core.Table(input.Seat,.Read),nets:^core.Table(Net_Seat,.Read),
+    moves:^core.Table(input.Move_Input,.Read),cursors:^core.Table(Look_Cursor),time:core.Time,
+) {
+    if !session.host_ready {return}
+    if session.mode==.Client {
+        c:=&session.client
+        body:=input.body_of(seats,input.local_seat(seats,0))
+        if body!=core.NONE && c.look_body==body {look_given_note(cursors,moves,body,c.look_given)}
+        return
+    }
+    now:=int(time.tick%len(Remote_Input{}.looks))
+    for row in 0..<core.count(nets) {
+        entry:=remote_entry(inputs,core.at(nets,row).connection)
+        body:=input.body_of(seats,core.entity_at(nets,row))
+        if entry==nil || body==core.NONE || entry.looks_kept==0 {continue}
+        // The look its client sends is of the end of a tick too.
+        if look,turned:=look_given_note(cursors,moves,body,entry.looks[now]);turned {entry.looks[now]=look}
+    }
 }
 
 // The players of the connections. A server seats each player that connects
@@ -270,7 +314,7 @@ net_input_take :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read),
 }
 
 @(step="fixed",loops="game",stage="input",after="input_seats",before="camera_select")
-net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read),states:^input.Seat_States,cursors:^core.Table(Look_Cursor),bindings:core.Ref(input.Input_Map),time:core.Time,problems:^core.Problems) {
+net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read),states:^input.Seat_States,cursors:^core.Table(Look_Cursor),moves:^core.Table(input.Move_Input),bindings:core.Ref(input.Input_Map),time:core.Time,problems:^core.Problems) {
     seat:=delayed_seat(session,seats,states)
     if seat==nil {return}
     c:=&session.client
@@ -295,6 +339,13 @@ net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read)
         }
         c.taken[int(tick)%len(c.taken)]={tick+1,sent,c.turn,delay}
     }
+    if held,has:=core.get(cursors,body);has && held.taken!=held.looks {
+        core.edit(cursors,body).taken=held.looks
+        // A body it did not drive in the tick before starts from the look it has.
+        if held.next==tick {
+            if move:=core.edit(moves,body);move!=nil {move.look_yaw,move.look_pitch=held.look[0],held.look[1]}
+        }
+    }
     seat.sample=c.delayed
     now:=c.taken[int(tick)%len(c.taken)]
     from:=tick-u32(now.tick==tick+1?now.delay:0)
@@ -306,7 +357,8 @@ net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read)
             // must never consume motion accumulated while driving the mount.
             changed:=cursor.next!=tick
             if changed || take_turn(&actions,session.look_action,taken.turn,cursor.turn) {
-                core.edit(cursors,body)^={turn=taken.turn,next=tick+1}
+                next:=core.edit(cursors,body)
+                next.turn,next.next=taken.turn,tick+1
             }
         }
     }

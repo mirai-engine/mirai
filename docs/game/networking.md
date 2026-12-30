@@ -50,12 +50,13 @@ Lantern :: struct {
 }
 ```
 
-The pose includes `render.Hidden`. Use `core.place(placer,e,position,teleport=true)` to snap it.
-Joining removes destroyed scene entities with an Id, even those without `Replicate`.
-Set `Audio_Source.start_tick` to a nonzero `time.tick`: late joiners hear loops in phase and no
-one-shot that ended. `Particle_Emitter` sends its latest start, burst or restart while recent.
-Use `multiplayer.play_sound(outbox,sound,at,about=body,skip_owner=true)` on the server for a
-one-shot the owner predicted. Observers hear it. Ordinary `audio.play` stays local.
+The pose includes `render.Hidden`. Use `core.place(placer,e,position,teleport=true)` to snap it. The
+rotation the server gives a body a player drives turns the look of that player too. Joining removes
+destroyed scene entities with an Id, even those without `Replicate`. Set `Audio_Source.start_tick`
+to a nonzero `time.tick`: late joiners hear loops in phase and no one-shot that ended.
+`Particle_Emitter` sends its latest start, burst or restart while recent. Use
+`multiplayer.play_sound(outbox,sound,at,about=body,skip_owner=true)` on the server for a one-shot
+the owner predicted. Observers hear it. Ordinary `audio.play` stays local.
 
 [Moving platforms](world/vehicles.md) need matching hull and diver rates. Give the seat and
 camera to the diver, replay hull motion and switch `core.Parent` with swim mode.
