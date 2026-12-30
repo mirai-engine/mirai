@@ -23,7 +23,8 @@
           {"name": "join", "kind": "Button", "style": "action", "text": "Paste code and join",
            "set": {"Match_Menu.action": "Join_Clipboard"}}
         ]},
-        {"name": "copy", "kind": "Button", "style": "primary", "text": "Copy join code",
+        {"name": "copy", "kind": "Button", "style": "primary",
+         "text": "{Match_Menu.copied > 0 ? 'Copied' : 'Copy join code'}",
          "bind_visible": "Match_Menu.invite == Ready && !Match_Menu.joining_closed",
          "set": {"Match_Menu.action": "Copy_Code"}},
         {"name": "policy", "kind": "Box", "style": "line",
@@ -48,7 +49,6 @@
           ]}
         ]},
         {"name": "notice", "kind": "Text", "style": "banner",
-         "bind_variant": "Match_Menu.state == Hosting ? 'success' : 'warning'",
          "bind_visible": "Match_Menu.notice.len > 0", "text": "{Match_Menu.notice}"},
         {"name": "leave", "kind": "Button", "style": "danger", "text": "Leave and restart solo",
          "bind_visible": "Match_Menu.available && Match_Menu.state != Offline",

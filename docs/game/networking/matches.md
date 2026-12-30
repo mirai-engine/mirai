@@ -3,7 +3,7 @@
 In an installed game made with the game template, open **Esc > Multiplayer** and choose
 **Create match**. Use **Copy join code** to share the invitation. The host can close
 admission, replace the code or remove a player.
-Leaving starts a new solo world. Creating or joining also starts fresh.
+Creating a match hosts the game being played, where it is. Joining and leaving start a new world.
 
 - With the same version installed, open **Esc > Multiplayer** and choose **Paste code and join**.
 - In the Mirai launcher, open **Friends** and choose **Paste join code**. Review the download size,
@@ -26,7 +26,13 @@ Escape and gamepad Cancel return to pause. Solo time stays frozen and online pla
 
 Bind to `Match_Menu` from the multiplayer plugin. A frame step reads requests even during pause.
 Use `state` to show Unavailable, Offline, Hosting, Connecting, Connected or Disconnected.
-Show `status` for the current explanation and `notice` for clipboard feedback.
+Show `status` for the current explanation and `notice` for what the clipboard refused. `copied` is
+above 0 for two seconds after `Copy_Code`: let the button say it, so no other line moves the page.
+
+```json
+{"kind":"Button","text":"{Match_Menu.copied > 0 ? 'Copied' : 'Copy join code'}",
+ "set":{"Match_Menu.action":"Copy_Code"}}
+```
 
 | When | Set `Match_Menu.action` to |
 | --- | --- |

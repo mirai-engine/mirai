@@ -363,13 +363,7 @@
       "padding": [
         12,
         8
-      ],
-      "variants": {
-        "success": {
-          "fill": "backing",
-          "color": "text"
-        }
-      }
+      ]
     },
     "roster": {
       "width": "grow",

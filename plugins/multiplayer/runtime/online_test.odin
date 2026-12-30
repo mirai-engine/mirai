@@ -394,11 +394,11 @@ play_loopback :: proc(t:^testing.T,outage:bool) {
                 launch:Match_Launch
                 app:host.App
                 inputs:=core.ref(&worlds[0].remote)
-                match_menu_step(&app,&menu,&launch,server,inputs)
+                match_menu_step(&app,&menu,&launch,server,inputs,{})
                 if !testing.expect(t,menu.peer_count==1 && menu.players==2 &&
                                    menu.peers[0].connection==connection) {return}
                 menu.peers[0].kick=true
-                match_menu_step(&app,&menu,&launch,server,inputs)
+                match_menu_step(&app,&menu,&launch,server,inputs,{})
                 testing.expect(t,!menu.peers[0].kick)
                 stage=.Kicked
             case .Kicked:
@@ -554,20 +554,21 @@ installed_match_keeps_release_and_pin_across_worlds :: proc(t:^testing.T) {
     testing.expect(t,s.wanted==w && !s.interactive)
     menu.action=.Join_Clipboard
     platform.clipboard_set(&window,"invalid")
-    match_menu_step(&app,&menu,&launch,&s,{})
+    match_menu_step(&app,&menu,&launch,&s,{},{})
     testing.expect(t,menu.state==.Offline && menu.action==.None && menu.notice[0]!=0 &&
                      !app.restart_player && !launch.pending)
-    menu.action=.Create
-    match_menu_step(&app,&menu,&launch,&s,{})
-    testing.expect(t,launch.pending && app.restart_player && menu.action==.None)
+    // Hosting opens the server on the world that plays: only the session starts again.
+    s.opened,menu.action=true,.Create
+    match_menu_step(&app,&menu,&launch,&s,{},{})
+    testing.expect(t,launch.pending && !s.opened && !app.restart_player && menu.action==.None)
     menu.action=.Join_Clipboard
-    match_menu_step(&app,&menu,&launch,&s,{})
+    match_menu_step(&app,&menu,&launch,&s,{},{})
     match_configure(&launch,&app,&s)
-    testing.expect(t,s.wanted.host_online && !launch.pending && s.interactive)
+    testing.expect(t,s.wanted.host_online && !launch.pending && s.interactive && !app.restart_player)
     encoded:=wire.play_code_encode(join,context.temp_allocator)
     platform.clipboard_set(&window,fmt.tprintf(" %s ",encoded))
     menu.action=.Join_Clipboard
-    match_menu_step(&app,&menu,&launch,&s,{})
+    match_menu_step(&app,&menu,&launch,&s,{},{})
     match_configure(&launch,&app,&s)
     code,valid:=join_read(&s.wanted)
     testing.expect(t,app.restart_player && s.interactive && valid && code==join &&
@@ -575,11 +576,11 @@ installed_match_keeps_release_and_pin_across_worlds :: proc(t:^testing.T) {
     join.hub_key[0]+=1
     platform.clipboard_set(&window,wire.play_code_encode(join,context.temp_allocator))
     menu.action=.Join_Clipboard
-    match_menu_step(&app,&menu,&launch,&s,{})
+    match_menu_step(&app,&menu,&launch,&s,{},{})
     testing.expect(t,!launch.pending && menu.notice[0]!=0)
     s.status=.Connected
     menu.action=.Leave
-    match_menu_step(&app,&menu,&launch,&s,{})
+    match_menu_step(&app,&menu,&launch,&s,{},{})
     match_configure(&launch,&app,&s)
     testing.expect(t,s.wanted==w && !launch.pending)
 }
@@ -598,9 +599,9 @@ match_actions_follow_session_and_invite_state :: proc(t:^testing.T) {
     act :: proc(menu:^Match_Menu,launch:^Match_Launch,s:^Net_Session,app:^host.App,
                 inputs:^Remote_Inputs,action:Match_Action) {
         menu.action=action
-        match_menu_step(app,menu,launch,s,core.ref(inputs))
+        match_menu_step(app,menu,launch,s,core.ref(inputs),{})
     }
-    match_menu_step(&app,&menu,&launch,&s,{})
+    match_menu_step(&app,&menu,&launch,&s,{},{})
     testing.expect(t,menu.state==.Unavailable && menu.status[0]!=0 && !launch.pending &&
                      menu.action==.None)
     launch.available=true
@@ -619,6 +620,18 @@ match_actions_follow_session_and_invite_state :: proc(t:^testing.T) {
     testing.expect_value(t,base.text_get(menu.peers[0].name[:]),"New Name")
     copied,ok:=platform.clipboard_get(&window)
     testing.expect(t,ok && copied=="test invite" && menu.invite==.Ready && !menu.auto_open)
+    // The button itself says it was copied, for a while, and no other line shows.
+    testing.expect(t,menu.copied==MATCH_COPIED_SECONDS && menu.notice[0]==0)
+    for row in ([]struct {dt,left:f32}{{0.5,1.5},{1.25,0.25},{1,0},{1,0}}) {
+        match_menu_step(&app,&menu,&launch,&s,core.ref(&inputs),{dt=row.dt})
+        testing.expect_value(t,menu.copied,row.left)
+    }
+    app.platform=nil
+    act(&menu,&launch,&s,&app,&inputs,.Copy_Code)
+    testing.expect(t,menu.copied==0 && menu.notice[0]!=0,"a clipboard that takes nothing is said")
+    app.platform=&window
+    act(&menu,&launch,&s,&app,&inputs,.Copy_Code)
+    testing.expect(t,menu.copied>0 && menu.notice[0]==0)
     act(&menu,&launch,&s,&app,&inputs,.Toggle_Joining)
     testing.expect(t,menu.joining_closed && s.joining_closed && menu.notice[0]==0)
     act(&menu,&launch,&s,&app,&inputs,.Copy_Code)
@@ -626,7 +639,7 @@ match_actions_follow_session_and_invite_state :: proc(t:^testing.T) {
     act(&menu,&launch,&s,&app,&inputs,.Toggle_Joining)
     testing.expect(t,!menu.joining_closed && !s.joining_closed)
     act(&menu,&launch,&s,&app,&inputs,.Revoke_Code)
-    testing.expect(t,m.revoked && menu.invite==.Revoking)
+    testing.expect(t,m.revoked && menu.invite==.Revoking && menu.copied==0)
     m.closed=true
     act(&menu,&launch,&s,&app,&inputs,.None)
     testing.expect(t,menu.invite==.Closed)
@@ -657,11 +670,11 @@ creating_a_match_from_menu_ensures_a_listen_host_seat :: proc(t:^testing.T) {
     Case :: struct {initial,expected:int}
     for row in ([?]Case{{0,1},{2,2}}) {
         app:=host.App{launch={players=row.initial}}
-        s:Net_Session
+        s:=Net_Session{opened=true}
         launch:=Match_Launch{available=true}
         menu:=Match_Menu{action=.Create}
-        match_menu_step(&app,&menu,&launch,&s,{})
+        match_menu_step(&app,&menu,&launch,&s,{},{})
         testing.expect_value(t,app.launch.players,row.expected)
-        testing.expect(t,launch.pending && launch.next.host_online && app.restart_player)
+        testing.expect(t,launch.pending && launch.next.host_online && !s.opened && !app.restart_player)
     }
 }

@@ -32,15 +32,20 @@ Match_Menu :: struct {
     available,joining_closed:bool `mirai:"readonly"`,
     players:i32 `mirai:"readonly"`,
     auto_open:bool,
+    copied:f32 `mirai:"readonly,unit=s"`, // left of the time the copy button says the code was copied
     notice,status:[192]u8 `mirai:"text,readonly"`,
     peers:[MATCH_PEERS_MAX]Match_Peer,
     peer_count:i32 `mirai:"readonly"`,
 }
 
-// Only installation data and an explicit restart cross player worlds.
+// Match_Menu.copied once the join code is in the clipboard, s.
+MATCH_COPIED_SECONDS :: f32(2)
+
+// Only installation data and what the menu asked to open cross player worlds.
 @(storage,life="host")
 Match_Launch :: struct {
-    checked,available,invalid,pending:bool,
+    checked,available,invalid:bool,
+    pending:bool, // next opens in place of build
     build,next:Open_Request,
 }
 
@@ -119,9 +124,10 @@ match_act :: proc(menu:^Match_Menu,launch:^Match_Launch,app:^host.App,s:^Net_Ses
     case .Create:
         if menu.state!=.Offline {return}
         if app.launch.players==0 {app.launch.players=1}
-        w:=launch.build
-        w.host_online=true
-        match_restart(launch,app,w)
+        // The server opens on the world that plays, at its next frame (net_begin).
+        launch.next,launch.pending=launch.build,true
+        launch.next.host_online=true
+        s.opened=false
     case .Join_Clipboard:
         if menu.state!=.Offline {return}
         if app.platform!=nil {
@@ -136,8 +142,12 @@ match_act :: proc(menu:^Match_Menu,launch:^Match_Launch,app:^host.App,s:^Net_Ses
         if menu.available && menu.state!=.Offline {match_restart(launch,app,launch.build)}
     case .Copy_Code:
         if menu.invite!=.Ready || s.joining_closed {return}
-        copied:=app.platform!=nil && platform.clipboard_set(app.platform,join_code(core.ref(s)))
-        base.text_set(menu.notice[:],copied?"Join code copied.":"Cannot access clipboard.")
+        if app.platform!=nil && platform.clipboard_set(app.platform,join_code(core.ref(s))) {
+            menu.copied,menu.notice=MATCH_COPIED_SECONDS,{}
+        } else {
+            menu.copied=0
+            base.text_set(menu.notice[:],"Cannot access clipboard.")
+        }
     case .Toggle_Joining:
         if menu.invite!=.Ready {return}
         host_joining_set(s,s.joining_closed)
@@ -151,8 +161,9 @@ match_act :: proc(menu:^Match_Menu,launch:^Match_Launch,app:^host.App,s:^Net_Ses
 
 @(step="frame")
 match_menu_step :: proc(app:^host.App,menu:^Match_Menu,launch:^Match_Launch,s:^Net_Session,
-                        inputs:core.Ref(Remote_Inputs)) {
+                        inputs:core.Ref(Remote_Inputs),frame:core.Frame_Time) {
     menu.available=launch.available
+    menu.copied=max(menu.copied-frame.dt,0)
     state:=match_state(s,menu.available)
     if state!=menu.state {
         menu.state,menu.notice=state,{}
@@ -174,13 +185,13 @@ match_menu_step :: proc(app:^host.App,menu:^Match_Menu,launch:^Match_Launch,s:^N
     case .Unavailable:
         status=launch.invalid?"Invalid mirai.play. Reinstall the game.":
                               "Open an installed game to create or join a match."
-    case .Offline: status="Start a fresh game. Direct connections share your address with peers."
+    case .Offline: status="Host this game or join another. Direct connections share your address with peers."
     case .Connecting: status="Joining match over direct UDP..."
     case .Connected: status="Connected to host"
     case .Disconnected: status=s.reason_text!=""?s.reason_text:"Connection lost."
     case .Hosting:
         menu.invite=match_invite(s)
-        if menu.invite!=.Ready {menu.notice={}}
+        if menu.invite!=.Ready {menu.copied,menu.notice=0,{}}
         menu.joining_closed=s.joining_closed
         menu.players=i32(s.connections)+1
         switch menu.invite {
