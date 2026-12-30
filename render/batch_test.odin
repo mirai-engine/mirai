@@ -696,6 +696,37 @@ the_tree_of_a_traced_batch_is_built_for_rays_traced_by_software_alone :: proc(t:
 }
 
 @(test)
+a_move_after_batch_removal_keeps_only_the_remaining_boxes_in_the_tree :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	instance := Instance_Desc{object_id = 1, mesh = mesh, transform = 1, tint = 1}
+	testing.expect(t, scene_given(r, {instance}, nil, {}, {}))
+	items := [1]Batch_Instance{batch_instance({10, 0, 0}, 1, {1, 1, 1})}
+	raster, _ := batch_set(r, 0, 0, {mesh = mesh}, items[:])
+	traced, _ := batch_set(r, 0, 0, {mesh = mesh, flags = {.Ray_Visible}}, items[:])
+	batches_build(r)
+	s := &r.scene
+	testing.expect(t, slice.contains(s.tlas_refs[:], u32(2)))
+
+	// The traced row first takes the raster row's place, then leaves the table altogether.
+	for handle, i in ([2]Batch_Handle{raster, traced}) {
+		testing.expect(t, batch_remove(r, handle))
+		y := f32(i + 1)
+		testing.expect(t, scene_move(r, {0}, {linalg.matrix4_translate_f32({0, y, 0})}))
+		batches_build(r)
+		tlas_settle(s)
+		testing.expect_value(t, len(s.tlas_refs), 2 - i)
+		root := s.tlas_nodes[0]
+		testing.expect_value(t, root.bounds_max.y, y + 0.5)
+		testing.expect_value(t, root.bounds_max.x, f32(10.5 if i == 0 else 0.5))
+	}
+}
+
+@(test)
 a_batch_says_what_it_is_and_its_revision_moves_when_it_is_set_again :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
 	r.allocator = context.allocator

@@ -162,6 +162,40 @@ a_tick_that_runs_again_gets_the_events_it_got :: proc(t:^testing.T) {
     testing.expect_value(t,len(got(&events,&seen)),0)
 }
 
+// A correction rewinds the log and the readers of the frame with it (events_rewind), and the ticks
+// that run again push their events again: the tick acts on them, the frame already did. A menu that
+// toggles in the frame phase would close by itself.
+@(test)
+the_frame_does_not_get_again_the_events_of_a_tick_that_ran_again :: proc(t:^testing.T) {
+    gui:Gui
+    events:UI_Events
+    defer {delete(gui.pending);delete(events.items)}
+    clock:=core.CLOCK_DEFAULT
+    ticked,framed:u64
+    menu :: proc(events:^UI_Events,cursor:^u64) -> bool {
+        view:=events^
+        core.events_read(&view.queue,cursor)
+        return menu_pressed(core.ref(&view))
+    }
+    append(&gui.pending,UI_Event{kind=.Menu,item=-1})
+    gui_events_deliver(&events,&gui,core.Time{tick=5},nil)
+    gui_events_frame(&events,&gui,core.ref(&clock))
+    testing.expect(t,menu(&events,&ticked) && menu(&events,&framed))
+    // Back to before tick 5.
+    core.log_reset(&events.log)
+    ticked,framed=core.log_end(events.log),core.log_end(events.log)
+    gui_events_deliver(&events,&gui,core.Time{tick=5,resimulating=true},nil)
+    testing.expect(t,menu(&events,&ticked),"the tick that runs again gets what it got")
+    gui_events_deliver(&events,&gui,core.Time{tick=6},nil)
+    gui_events_frame(&events,&gui,core.ref(&clock))
+    testing.expect(t,!menu(&events,&framed),"the frame got the menu twice")
+    // The next press reaches both.
+    append(&gui.pending,UI_Event{kind=.Menu,item=-1})
+    gui_events_deliver(&events,&gui,core.Time{tick=7},nil)
+    gui_events_frame(&events,&gui,core.ref(&clock))
+    testing.expect(t,menu(&events,&ticked) && menu(&events,&framed))
+}
+
 @(test)
 the_top_screen_of_each_player_takes_input_and_the_rest_are_passive :: proc(t:^testing.T) {
     plan:=[?]Planned{

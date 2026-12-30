@@ -1241,6 +1241,8 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	}
 	pop(&b.drawn);pop(&b.rows);pop(&b.boxes)
 	b.changed = true
+	// A move can refit the tree before batches_build replaces its old row indices.
+	s.tlas_stale = true
 }
 
 // Gives the entries of a batch in the lists rays and targets read what it
