@@ -413,10 +413,12 @@ ddgi_bounds :: proc "contextless" (g: ^Ddgi_State, set: u32) -> (low, high: Vec3
 // the set would lose its light at each.
 PROBE_FOCUS_KEEP :: 8
 
-// Whether the inner two cascades around a center hold another.
+// Whether the inner cascades around a center hold another: the first for a
+// nested view, whose place the eye may take in the next frame and find its
+// finest light there, and the second for the camera of a texture.
 @(private)
-ddgi_near :: proc "contextless" (g: ^Ddgi_State, center, around: Vec3) -> bool {
-	spacing := g.spacing * (2 if g.levels > 1 else 1)
+ddgi_near :: proc "contextless" (g: ^Ddgi_State, center, around: Vec3, nested: bool) -> bool {
+	spacing := g.spacing * (1 if nested || g.levels == 1 else 2)
 	for n, i in g.counts {if abs(center[i] - around[i]) > f32(n / 2) * spacing {return false}}
 	return true
 }
@@ -428,9 +430,9 @@ ddgi_near :: proc "contextless" (g: ^Ddgi_State, center, around: Vec3) -> bool {
 @(private)
 ddgi_request :: proc "contextless" (g: ^Ddgi_State, focus: Vec3, nested: bool, frame: u64) {
 	center := focus - Vec3{0, g.spacing, 0}
-	if ddgi_near(g, center, g.centers[g.primary]) {return}
+	if ddgi_near(g, center, g.centers[g.primary], nested) {return}
 	if g.requested && (g.other_nested || !nested) {
-		if ddgi_near(g, center, g.other) {g.other_frame = frame}
+		if ddgi_near(g, center, g.other, nested) {g.other_frame = frame}
 		return
 	}
 	g.other, g.requested, g.other_nested, g.other_frame = center, true, nested, frame
