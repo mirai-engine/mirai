@@ -406,9 +406,10 @@ gi_coarse_contact_reflects_only_the_visible_sky :: proc(t: ^testing.T) {
 // The mean of the indirect light of the view in nits, over what it sees, the
 // frame `frames` frames after the last one drawn.
 @(private = "file")
-gi_mean_after :: proc(t: ^testing.T, f: ^Gi_Fixture, frames: int) -> f64 {
+gi_mean_after :: proc(t: ^testing.T, f: ^Gi_Fixture, frames: int, whole_frames := 0) -> f64 {
 	r := f.r
-	for _ in 0 ..< frames {
+	for i in 0 ..< frames {
+		if i < whole_frames {r.gi_warm = true}
 		testing.expect(t, renderer_frame(r, {camera = f.camera, time = r.time + 1.0 / 60, inspection = {mode = .Indirect}}), r.error)
 		free_all(context.temp_allocator)
 	}
@@ -567,7 +568,8 @@ a_world_gathers_its_light_in_its_first_frames_within_a_frame_budget :: proc(t: ^
 	}
 	testing.expect(t, !renderer_gi_settling(r), "indirect light in the room converged")
 	first := gi_mean_after(t, &f, 0)
-	settled := gi_mean_after(t, &f, 600)
+	// Let the reference gather all bounces even if the first quiet frames stopped warm-up early.
+	settled := gi_mean_after(t, &f, 600, whole_frames = int(ddgi_warm_frames(&r.ddgi, GI_WARM_UPDATES)))
 	testing.expectf(t, abs(first - settled) < 0.03 * settled, "a world shown anew shows %.4g nits of indirect light after %d frames, %.4g once settled", first, warm + 4, settled)
 	scene_world(r, lamp_world + 1)
 	gi_setup(&f, .Emissive)

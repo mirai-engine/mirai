@@ -29,9 +29,9 @@ IRRADIANCE_TILE :: abi.IRRADIANCE_TILE
 DISTANCE_TILE   :: abi.DISTANCE_TILE
 VOLUME_CASCADES_MAX :: abi.VOLUME_CASCADES_MAX
 PROBE_GRID_MAX :: 32
-// Each priority has a total, quota, cutoff and counts by range (ddgi_select.comp).
+// A total, quota, cutoff and counts by range per priority, then whether the view reads any probe.
 PROBE_BUCKETS :: abi.PROBE_BUCKETS
-PROBE_HISTOGRAM_WORDS :: (3 + abi.PROBE_RANGES) * PROBE_BUCKETS
+PROBE_HISTOGRAM_WORDS :: (3 + abi.PROBE_RANGES) * PROBE_BUCKETS + 1
 // The indirect dispatches of the update passes, in words: the trace, the
 // passes per probe and the passes per 32 probes.
 PROBE_DISPATCH_WORDS :: 12

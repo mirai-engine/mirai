@@ -51,6 +51,7 @@
 #define PROBE_WAITING_SHARE 8u
 // Frames since a pixel used a probe for it to count as in use.
 #define PROBE_IN_USE 8u
+#define PROBE_VIEW_USED ((3u + PROBE_RANGES) * PROBE_BUCKETS)
 // Updates a probe that is not chosen keeps its slot from another that is. One a
 // change keeps awake is chosen again within a few; one the pixels use, which
 // waits by turns, comes back after hundreds, and the others long after.
@@ -90,6 +91,8 @@ uint probe_bucket(uint index) {
     int3 cell = probe_slot_cell(index, cascade);
     Probe probe = probes[index];
     bool in_use = probe_in_use(probe.frames.y);
+    if (params.whole != 0u && WaveActiveAnyTrue(in_use) && WaveIsFirstLane())
+        InterlockedOr(histogram[PROBE_VIEW_USED], 1u);
     // What the slot was last read for is of the cell it held before.
     bool new_cell = !all(probe.cell.xyz == cell);
     // Once the volume settles, fill new cells before updating their neighbors.
@@ -232,6 +235,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         for (uint i = 0u; i < PROBE_NEAR_LEVELS; i++) {
             uint bucket = params.whole != 0u || params.moving != 0u ? 1u + i : PROBE_AWAKE_FIRST + 2u * i;
             visible += histogram[bucket];
+        }
+        // New cells can fill the budget before an unseen neighbor gets its next bounce.
+        // Only a view that reads the volume needs to wait for those bounces.
+        if (params.whole != 0u && histogram[PROBE_VIEW_USED] != 0u) {
+            for (uint b = PROBE_WARM_NEW; b < PROBE_WAITING_FIRST; b++) visible += histogram[b];
         }
         chosen[4u + 2u * params.room] = visible;
         chosen[5u + 2u * params.room] = 0u;
