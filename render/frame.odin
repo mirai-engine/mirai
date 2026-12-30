@@ -1231,6 +1231,12 @@ view_begin :: proc(p: ^Pass) -> bool {
 	p.draw_overlays = p.draw && transparency && s.overlay_count > 0
 	p.blend = transparency && stage_asked(r, .Blend)
 	nested := .Nested in p.plan.stages && nested_requested(r)
+	if nested {
+		// The GPU reads the constants of the view once it is all recorded: the passes before
+		// its masks know of its nested views too, and find every pixel of the view itself.
+		if !target(r, nil, &t.views, t.full_width, t.full_height, .R8_Uint, {.Color_Target, .Sampled}, "nested views", shared = true) {return false}
+		clear_textures(cmd, t.views)
+	}
 	if !nested && t.depth_copy != 0 {
 		shared_target_release(r, t.depth_copy)
 		t.depth_copy = 0

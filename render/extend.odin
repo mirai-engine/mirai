@@ -1272,16 +1272,13 @@ nested_block :: proc "contextless" (constants: rhi.Transient, at: int) -> ^Gpu_N
 // A Mask node declaring a write of Nested_Views adds a camera outside
 // a pass. Returns the index its mask writes for its pixels into the
 // views target; 0 when the view has no room for another, or the shaders in use
-// do not know nested views. The first one of a frame clears the views target,
-// which the view reads from then on (FRAME_FLAG_NESTED).
+// do not know nested views. The first one of a view has all its passes read the
+// views target (FRAME_FLAG_NESTED), also those recorded before (view_begin).
 pass_nested_add :: proc(s: ^Stage_Pass, nested: Nested_View) -> u32 {
 	if _, ok := pass_use(s, .Nested_Views, false, true); !ok {return 0}
 	p := s.pass
-	t := p.t
 	if p.view == nil || p.nested_count >= NESTED_VIEW_CAPACITY || !renderer_feature(p.r, .Nested) {return 0}
 	if p.nested_count == 0 {
-		if !target(p.r, nil, &t.views, t.full_width, t.full_height, .R8_Uint, {.Color_Target, .Sampled}, "nested views", shared = true) {return 0}
-		clear_textures(p.cmd, t.views)
 		p.frame.flags |= FRAME_FLAG_NESTED
 		if p.constants.ptr != nil {(^Gpu_Frame)(p.constants.ptr).flags = p.frame.flags}
 	}

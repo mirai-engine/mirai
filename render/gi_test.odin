@@ -104,8 +104,9 @@ gi_reference_gives_the_light_of_a_white_furnace :: proc(t: ^testing.T) {
 	}
 }
 
-// The right half of the view looks through a camera shifted along X.
-nested_right_half :: proc(r: ^Renderer, shift: ^int) -> bool {
+// Half of the view looks through a camera shifted along X.
+nested_right_half :: proc(r: ^Renderer, shift: ^int) -> bool {return nested_half(r, shift, false)}
+nested_half :: proc(r: ^Renderer, shift: ^int, $LEFT: bool) -> bool {
 	mask :: proc(s: ^Stage_Pass, user: rawptr) {
 		x := f32((^int)(user)^)
 		move := linalg.matrix4_translate(Vec3{x, 0, 0})
@@ -114,13 +115,66 @@ nested_right_half :: proc(r: ^Renderer, shift: ^int) -> bool {
 		if pipeline == 0 || !pass_mask_begin(s) {return}
 		pass_pipeline(s, pipeline)
 		left := i32(s.width / 2)
-		pass_scissor(s, {left, 0, i32(s.width) - left, i32(s.height)})
+		pass_scissor(s, {0, 0, left, i32(s.height)} when LEFT else {left, 0, i32(s.width) - left, i32(s.height)})
 		pass_draw(s, 3)
 		pass_scissor(s, {})
 		pass_end(s)
 	}
 	return frame_node(r, {stage = .Mask, name = "mask", record = mask, user = rawptr(shift),
 	                      uses = {{resource = .Nested_Views, access = .Write}}})
+}
+
+// The maps of the sun hold what the pixels of the view read in this frame: those an
+// opening showed in the one before and leaves have their shadows at once, with another
+// opening still in view (view_begin). The floor of each half has posts of its own.
+@(test)
+the_shadows_an_opening_uncovers_are_there_at_once :: proc(t: ^testing.T) {
+	WIDTH, HEIGHT :: 256, 192
+	settings := DEFAULT_SETTINGS
+	settings.taa, settings.gi_enabled = false, false
+	f: Fixture
+	if !fixture_init(t, &f, WIDTH, HEIGHT, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cube, added := gi_cube(r)
+	if !testing.expect(t, added && materials_set(r, {DEFAULT_MATERIAL}), r.error) {return}
+	posts: [13]Instance_Desc
+	posts[0].transform = gi_span({-40, -1, -60}, {40, 0, 10})
+	for &post, i in posts[1:] {
+		x, z := f32(2 + 3 * (i % 3)) * (1 if i < 6 else -1), f32(-8 - 5 * (i / 3 % 2))
+		post.transform = gi_span({x - 0.2, 0, z - 0.2}, {x + 0.2, 2, z + 0.2})
+	}
+	for &post, i in posts {post.object_id, post.mesh, post.tint = u64(i + 1), cube, {1, 1, 1}}
+	sun := Sun_Desc{enabled = true, direction = linalg.normalize(Vec3{0.5, 1, 0.3}), color = {1, 1, 1}, illuminance = 10}
+	if !testing.expect(t, scene_given(r, posts[:], nil, sun, {}), r.error) {return}
+	camera := Camera{position = {0, 4, 2}, forward = {0, -0.3, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	draw :: proc(t: ^testing.T, f: ^Fixture, camera: Camera) -> (pixels: [][4]f16, ok: bool) {
+		if !testing.expect(t, renderer_frame(f.renderer, {camera = camera, inspection = {mode = .Shadows}}), f.renderer.error) {return}
+		pixels = make([][4]f16, WIDTH * HEIGHT, context.temp_allocator)
+		return pixels, testing.expect(t, golden_read_texture(f.device, f.renderer.main.targets.display, slice.to_bytes(pixels)))
+	}
+	whole: [][4]f16
+	ok: bool
+	for _ in 0 ..< 3 {whole = draw(t, &f, camera) or_break}
+	if !testing.expect(t, len(whole) > 0) {return}
+	shift := 0
+	for turn in 0 ..< 4 {
+		left := turn % 2 == 1
+		if !testing.expect(t, nested_half(r, &shift, true) if left else nested_right_half(r, &shift), r.error) {return}
+		pixels: [][4]f16
+		pixels, ok = draw(t, &f, camera)
+		if !ok {return}
+		shaded, lost := 0, 0
+		for y in 0 ..< HEIGHT {for x in 0 ..< WIDTH {
+			// The half without the opening, but a few pixels its filter reaches.
+			if abs(x - WIDTH / 2) <= 16 || (x < WIDTH / 2) == left {continue}
+			i := y * WIDTH + x
+			if whole[i].x < 0.1 {shaded += 1}
+			if abs(f32(whole[i].x) - f32(pixels[i].x)) > 0.05 {lost += 1}
+		}}
+		testing.expectf(t, shaded > 200 && lost == 0, "opening %d: %d pixels of the view changed, %d are in shadow", turn, lost, shaded)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
 // The right half sees a blue furnace 100 m away. Only reflected light is
