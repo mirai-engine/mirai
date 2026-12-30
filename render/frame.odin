@@ -1275,6 +1275,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 	p.decal_emission = p.decals && (p.draw && .Decal_Emission in p.surface_needs || r.decal_emission_asked)
 	projected_decals_view(p, &f)
 	if !opaque_targets_prepare(p) || !transient_targets(p) {return false}
+	// The target may keep its slice for emission with no decal that emits in view, and the pipelines are of its format.
+	p.decal_emission = p.decals && r.transients[t.transient - 1].key.decal_layers == 4
 	if t.rest != 0 {f.flags |= FRAME_FLAG_SWAY}
 	// The function vertex of each program of the batches drawn moves them once its stages are made.
 	f.vertex_programs = batch_programs_ready(r)

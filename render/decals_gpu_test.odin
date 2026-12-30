@@ -607,3 +607,37 @@ the_decal_targets_keep_dark_colors_and_still_normals :: proc(t: ^testing.T) {
 decal_memory :: proc(r: ^Renderer) -> (bytes: u64) {
 	return rhi.texture_bytes(r.device, r.targets.decals)
 }
+
+// The target of the decals keeps its slice for emission while the camera looks away from the only decal that emits: the
+// others go on drawing into it as they did, and as in a view that never saw the one that emits.
+@(test)
+decals_draw_alike_once_the_one_that_emits_leaves_the_view :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, decal_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	floor := DEFAULT_MATERIAL
+	floor.base_color, floor.roughness = {0.5, 0.5, 0.5}, 0.8
+	glow := decal_material({0, 1, 0}, 1, {.Color, .Emission})
+	glow.emission = {0, 5, 0}
+	materials_set(r, {floor, decal_material({0.8, 0.1, 0.05}, 0.5, {.Color, .Surface}), glow})
+	quad := decal_quad(r)
+	AWAY :: Vec3{12, 0, 0}
+	testing.expect(t, scene_given(r, {
+		{object_id = 1, mesh = quad, transform = decal_placed({}, {60, 1, 60}), material = 1, tint = 1},
+		{object_id = 2, mesh = quad, transform = decal_placed({}, {1, 1, 1}), material = 2, tint = 1},
+		{object_id = 3, mesh = quad, transform = decal_placed(AWAY, {1, 1, 1}), material = 3, tint = 1},
+	}, nil, {}, {}), r.error)
+	under := Vec3{0.1, 0, 0.1}
+	wanted := decal_seen(t, &f, DECAL_ABOVE, under)
+	testing.expect_value(t, rhi.texture_desc(f.device, r.targets.decals).layers, 3)
+	beside := DECAL_ABOVE
+	beside.position += AWAY
+	decal_seen(t, &f, beside, under + AWAY)
+	testing.expect_value(t, rhi.texture_desc(f.device, r.targets.decals).layers, 4)
+	back := decal_seen(t, &f, DECAL_ABOVE, under)
+	testing.expect_value(t, rhi.texture_desc(f.device, r.targets.decals).layers, 4)
+	for c in 0 ..< 4 {testing.expectf(t, abs(back.albedo[c] - wanted.albedo[c]) <= 1, "the decal shows %v, not %v", back.albedo, wanted.albedo)}
+	testing.expectf(t, abs(back.normal.w - wanted.normal.w) < 0.01, "its roughness is %v, not %v", back.normal.w, wanted.normal.w)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
