@@ -11,7 +11,7 @@ import phys "plugins:physics/runtime"
 
 BOUNDS_SLACK :: f32(0.25) // of a radius: a body that turns in its box, or grows less than this, keeps its own
 
-@(storage,life="transient")
+@(storage)
 Bounds_Seen :: struct {
     colliders,replicates:core.Seen,
     waiting:bool, // a Collider had no shape yet when it was looked at: its mesh loads

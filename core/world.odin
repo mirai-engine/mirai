@@ -101,7 +101,7 @@ Storage_Info :: struct {
     keep:bool,    // @(storage,life="keep"): the state of the run, which clearing the World leaves
     plugin:string, // the plugin whose package declares it; empty for the engine and the project
     game:bool,     // the game of the project declares it, not the engine or a plugin
-    local:bool,    // @(storage,life="transient"): no copy or swap of the World touches it
+    local:bool,    // @(storage,life="transient"): stays on its timeline across copies and replacements
     procs:Storage_Procs,
     flat:bool,     // as that of Table_Info
 }

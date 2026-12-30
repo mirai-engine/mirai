@@ -341,8 +341,8 @@ world_exchange :: proc(info:^World_Info,a,b:rawptr,parking:bool) {
         x,y:=table_of(a,&t),table_of(b,&t)
         if parking {slice.ptr_swap_non_overlapping(x,y,size_of(Raw_Table))} else {raw_swap(x,y)}
     }
-    for &s in info.storages {
-        if s.place!=.World || s.local {continue}
+    for &s,i in info.storages {
+        if s.place!=.World || i==found.world_id || s.local && !parking {continue}
         x,y:=storage_of(a,&s),storage_of(b,&s)
         if !parking && s.procs.swap!=nil {s.procs.swap(x,y)} else {slice.ptr_swap_non_overlapping(x,y,s.info.size)}
     }

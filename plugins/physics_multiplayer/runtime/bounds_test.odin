@@ -62,6 +62,12 @@ what_replicates_without_a_radius_reaches_as_far_as_it_collides :: proc(t:^testin
     core.add(&w.parents,mast,core.Parent{entity=raft})
     core.add(&w.colliders,mast,phys.collider_box({0.5,0.5,0.5}))
     tick(&w,h,true)
+    saved:=new(Bounds_World)
+    defer free(saved)
+    if !test_world_init(t,saved) {return}
+    defer test_world_destroy(saved)
+    if !testing.expect(t,test_world_copy(saved,&w)) {return}
+    testing.expect_value(t,saved.seen,w.seen)
     cases:=[?]struct {name:string,e:core.Entity,radius:f32}{
         {"a hull",ship,13},
         {"a ball without a body, in its box",ball,2*linalg.SQRT_THREE},

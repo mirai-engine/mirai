@@ -78,6 +78,7 @@ rollback_compare :: proc(app:^App,world:rawptr,check:^Rollback_Check,tick:u64) {
     current.hash,_=core.world_state_hash_trace(world,app.info,current.trace)
     check.checked+=1
     ref:=app_world_ref(app,world)
+    fence:=core.prediction_fence(ref)
     core.prediction_park(app.info,world,check.live)
     defer {
         core.prediction_park(app.info,world,check.live)
@@ -85,7 +86,6 @@ rollback_compare :: proc(app:^App,world:rawptr,check:^Rollback_Check,tick:u64) {
     }
     first:=last
     if last==len(check.block)-1 && check.block[0].tick+u64(last)==tick {first=0}
-    fence:=core.prediction_fence(ref)
     for first<last && (check.block[first].tick<=fence.oldest || content_reloaded_after(app,check.block[first].content)) {first+=1}
     if !app_prediction_restore(app,world,&check.history,first,parked=check.work) {check.failed=true;return}
     for i in first..=last {
@@ -137,6 +137,7 @@ rollback_attribute :: proc(app:^App,world:rawptr,check:^Rollback_Check,index:int
         step:=&info.steps[i]
         if step.call==nil {return}
         core.prediction_park(info,world,straight)
+        if frame!=nil {frame.phase=.Fixed}
         clock.resimulating=false
         step.call(world,app.shared,nil,app)
         expected,_:=core.world_state_hash_trace(world,info,slot.trace)

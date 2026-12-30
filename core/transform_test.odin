@@ -526,3 +526,26 @@ parallel_transform_levels_match_serial_and_replay_bit_for_bit :: proc(t:^testing
     tick(&b,&parallel)
     compare(t,&a,&b,false)
 }
+
+@(test)
+parking_keeps_transform_change_cursors_with_their_timeline :: proc(t:^testing.T) {
+    live,replay:Hierarchy_Fixture
+    info:=test_worlds(t,[]^Hierarchy_Fixture{&live,&replay})
+    if info==nil {return}
+    for w,i in ([]^Hierarchy_Fixture{&live,&replay}) {
+        e:=create(&w.entities)
+        add(&w.locals,e,TRANSFORM_IDENTITY)
+        test_world_settle(w)
+        fixture_propagate(w,.Fixed)
+        fixture_propagate(w,.Fixed)
+        edit(&w.locals,e).position.x=f32(i+1)
+        test_world_settle(w)
+    }
+    // The same version in the two worlds describes different edits.
+    for x in ([]f32{2,1}) {
+        prediction_park(info,&live,&replay)
+        testing.expect(t,live.propagation.seen_locals.version<version(&live.locals))
+        fixture_propagate(&live,.Fixed)
+        testing.expect_value(t,at(&live.worlds,0).position.x,x)
+    }
+}
