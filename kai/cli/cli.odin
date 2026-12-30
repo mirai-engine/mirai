@@ -52,7 +52,7 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     if e:=remote.machine_open(&t,&s);e!=.None {return fail_why(a,verb,&t)}
     defer remote.machine_close(&t)
     switch verb {
-    case "signup","login","approve","join","whoami": return cmd_account(verb,&t,a)
+    case "signup","login","approve","join","whoami","repos": return cmd_account(verb,&t,a)
     case "team": return cmd_team(&t,a)
     case "clean": return cmd_clean(&s,&t,setup.cache,a)
     case "clone": return cmd_clone(&t,a)

@@ -244,6 +244,8 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     // The mean move of a texel, exposed.
     float seen = float(tile_moved) * 0.001 * peak / float((IRRADIANCE_TILE - 2) * (IRRADIANCE_TILE - 2)) * frame.exposure;
     if (held && !marked && (share <= 0.5 * PROBE_SETTLED || seen <= PROBE_UNSEEN)) chosen[chosen_traced(slot)] |= CHOSEN_STILL;
+    // A first fill has no previous light to compare. Visible first fills are counted at selection.
+    else if (held) InterlockedAdd(chosen[5u + 2u * params.room], 1u);
     if (held && share <= max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise)) return;
     bool passing = (chosen[chosen_traced(slot)] & CHOSEN_PASSING) != 0u;
     if (!passing || !held || marked) InterlockedMax(probes[probe].frames.z, params.frame_number + 1u);

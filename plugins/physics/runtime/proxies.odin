@@ -23,6 +23,7 @@ proxy_set :: proc(state:^Physics_State,e:core.Entity,body:sim.Body_Handle,center
         case l.kind==.Proxy && held==e && l.body==body:
             if l.pose.p!=center {
                 l.pose.p=center
+                slot_stamp(state,state.link_stamps[:],link_index(state,l))
                 link_touch(state,l)
             }
             return true

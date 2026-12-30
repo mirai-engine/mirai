@@ -78,6 +78,7 @@ rollback_compare :: proc(app:^App,world:rawptr,check:^Rollback_Check,tick:u64) {
     current.hash,_=core.world_state_hash_trace(world,app.info,current.trace)
     check.checked+=1
     ref:=app_world_ref(app,world)
+    fence:=core.prediction_fence(ref)
     core.prediction_park(app.info,world,check.live)
     defer {
         core.prediction_park(app.info,world,check.live)
@@ -85,7 +86,6 @@ rollback_compare :: proc(app:^App,world:rawptr,check:^Rollback_Check,tick:u64) {
     }
     first:=last
     if last==len(check.block)-1 && check.block[0].tick+u64(last)==tick {first=0}
-    fence:=core.prediction_fence(ref)
     for first<last && (check.block[first].tick<=fence.oldest || content_reloaded_after(app,check.block[first].content)) {first+=1}
     if !app_prediction_restore(app,world,&check.history,first,parked=check.work) {check.failed=true;return}
     for i in first..=last {
@@ -137,6 +137,7 @@ rollback_attribute :: proc(app:^App,world:rawptr,check:^Rollback_Check,index:int
         step:=&info.steps[i]
         if step.call==nil {return}
         core.prediction_park(info,world,straight)
+        if frame!=nil {frame.phase=.Fixed}
         clock.resimulating=false
         step.call(world,app.shared,nil,app)
         expected,_:=core.world_state_hash_trace(world,info,slot.trace)
@@ -248,7 +249,7 @@ app_recording_frame :: proc(app:^App,rec:^World_Recording,world:rawptr,out:[]f32
         ui=extras.layers[:extras.layer_count] if rec.ui else nil,
         panels=extras.panels[:extras.panel_count] if rec.ui else nil,
         ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
-        texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,streamed=true,
+        texture_writes=extras.texture_writes[:extras.texture_write_count],offscreen=true,streamed=true,views_only=true,
         urgent_geometry=assets_load_urgent(app.assets),
     })
     extras.layer_count,extras.panel_count,extras.debug_count=0,0,0

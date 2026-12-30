@@ -15,6 +15,8 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
     args:=a.positionals[:]
     server:=a.server!=""?a.server:t.server!=""?t.server:vcs.default_server()
     if _,_,valid:=vcs.server_parse(server);!valid {return usage_refuse(a)}
+    usage:vcs.Team_Usage
+    measured:=false
     switch verb {
     case "join": return join(t,a,server)
     case "approve":
@@ -36,7 +38,7 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
             fmt.println(url!=""?url:token)
             return 0
         }
-    case "whoami":
+    case "whoami","repos":
         if len(args)==2 {
             if t.user_id=={} {
                 if e:=client.resume(t);e!=.None && e!=.Unauthorized && e!=.Unreachable {
@@ -50,12 +52,45 @@ cmd_account :: proc(verb:string,t:^remote.Machine,a:^Args) -> int {
                 return 0
             }
             if e:=remote.machine_profile_update(t,args[0],args[1]);e!=.None {return fail_why(a,verb,t,e)}
-        } else if e:=refresh_account(t);e!=.None && (e!=.Unreachable || t.user_id=={}) {return fail_why(a,verb,t,e)}
+        } else if t.user_id=={} {
+            if e:=client.resume(t);e!=.None {return fail_why(a,verb,t,e)}
+        }
+        l:remote.Session
+        if e:=remote.machine_connect(t,&l);e==.None {
+            defer remote.session_close(&l)
+            if len(args)==0 {
+                if e=remote.machine_refresh(t,&l);e!=.None {return fail_why(a,verb,t,e)}
+            }
+            if verb=="repos" {return personal_repos(t,a,&l)}
+            usage,e=remote.team_usage(&l,vcs.Team_Id(t.user_id))
+            measured=e==.None
+        } else if verb=="repos" || e!=.Unreachable {return fail_why(a,verb,t,e)}
     }
     fmt.printfln("@%s  %s on %s  %s",t.handle,t.name,t.device,remote.server_host(t.server))
+    if measured {team_space("Storage",i64(usage.repo_bytes),i64(usage.repo_limit))}
     if u,e:=remote.machine_user(t);e==.None {
         for d in u.devices {if !d.revoked {fmt.printfln("  %s%s",d.name,d.key==t.identity.key?" (this device)":"")}}
     }
+    return 0
+}
+
+@(private)
+personal_repos :: proc(t:^remote.Machine,a:^Args,l:^remote.Session) -> int {
+    // A handle asks only for public repositories. List memberships and filter by owner.
+    ids,e:=remote.repo_list(l)
+    if e!=.None {return fail_why(a,"repos",t,remote.machine_said(t,l,e))}
+    Repo :: struct {repo_id,name,owner,visibility:string}
+    list:=make([dynamic]Repo,context.temp_allocator)
+    for id in ids {
+        x,re:=remote.machine_repo(t,id)
+        if re!=.None {return fail_why(a,"repos",t,re)}
+        if x.owner!=authority.user_owner(t.user_id) {continue}
+        row:=Repo{client.hex(x.id[:]),x.name,t.handle,x.visibility==.Public?"public":"private"}
+        append(&list,row)
+        if .Json not_in a.flags {fmt.printfln("%s/%s (%s)",row.owner,row.name,row.visibility)}
+    }
+    if .Json in a.flags {return print_report(list[:])}
+    if len(list)==0 {fmt.println("No personal repositories.")}
     return 0
 }
 

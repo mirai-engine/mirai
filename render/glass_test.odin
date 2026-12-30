@@ -1405,7 +1405,7 @@ glass_targets_follow_the_first_draw_of_each_view :: proc(t: ^testing.T) {
 		view = {texture = image, camera = away, rect = {0, 0, 96, 64}}
 	}
 	defer view_texture_remove(r, views[1].texture)
-	frame := Frame_Desc{offscreen = true, views = views[:]}
+	frame := Frame_Desc{offscreen = true, views_only = true, views = views[:]}
 	if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
 	a, b := texture_view_find(r, views[0].texture), texture_view_find(r, views[1].texture)
 	if !testing.expect(t, a != nil && b != nil) {return}

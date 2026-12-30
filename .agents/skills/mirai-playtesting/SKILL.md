@@ -16,9 +16,15 @@ Mirai unifies playtesting and visual QA into **three explicit modes** under one 
 
 | Mode | Purpose | GPU / Media | When to run |
 | --- | --- | --- | --- |
-| **Mode 1 — Fast playtest** | Controls, camera authority, rig continuity (`Camera_Frozen`, `Camera_Detached`, `Bone_Snap`, `Rig_Frozen`, `Stuck`, `Fell`, `Non_Finite`, `Problem`) | Headless CPU (`--no-gpu`), no video | During iteration on touched loops only |
-| **Mode 2 — Visual stills** | Settled lighting, GI, shaders, materials, asset stylization, UI and 1:1 port reference parity | Sandbox GPU (`Medium`), settled PNGs + crops | Look-dev, render/import/stylization passes, ports (no video needed) |
-| **Mode 3 — Feel recording** | Continuous motion, camera smoothness, combat timing, VFX in motion, HUD and audio sync | Sandbox GPU (`Medium`), 5–15s `play.record` + `scripts/playtest_video.py` | Once at close before handing a playable build or after camera/combat/locomotion/VFX/audio changes |
+| **Mode 1 — Fast playtest** | Controls, camera authority, rig continuity (`Camera_Frozen`, `Camera_Detached`, `Bone_Snap`, `Rig_Frozen`, `Stuck`, `Fell`, `Non_Finite`, `Problem`) | Headless CPU (`--no-gpu`), no video | During iteration and small targeted fixes on touched loops only |
+| **Mode 2 — Visual stills** | Settled lighting, GI, shaders, materials, asset stylization, UI and 1:1 port reference parity | Sandbox GPU (`Medium`), settled PNGs + crops | Major look-dev, render/import/stylization passes or ports (no video needed) |
+| **Mode 3 — Feel recording** | Continuous motion, camera smoothness, combat timing, VFX in motion, HUD and audio sync | Sandbox GPU (`Medium`), 5–15s `play.record` + `scripts/playtest_video.py` | Major milestones (first playable build, large camera/combat/locomotion/VFX/audio overhaul, or explicit QA request) |
+
+> **Small targeted tweaks bypass Mode 2/3 ceremony.** For isolated edits on an already-verified
+> game (hiding a mesh/hands, adjusting a parameter, tweaking UI text, fixing one small bug), run
+> only `mirai check`, the 1–2 touched scenarios (`--no-gpu`, no `--rollback`) and at most 1 quick
+> capture checked by yourself. Do **not** spawn an adversarial reviewer, re-run full suites, run
+> `--rollback`/`asset verify` sweeps or record `play.record` video.
 
 ## Map
 
@@ -113,9 +119,12 @@ combat, locomotion, animations, VFX or audio.
     `contact_dense.png`, peak `frame_*.png`s, `motion_summary.json` (or `review.mp4` on Gemini)
     and `play.qa.report` directly. Otherwise hand Round 1 to a separate Astra 6.3 (`low`/`medium`)
     or Gemini reviewer.
-  - **Mode 2 (Visual stills):** run Round 1 in a **fresh reviewer subagent** (never the author who
-    made the edits; pass only final captures, provenance, references, `LIMITES-MOTOR.md` and
-    approved-deviations contract — never author changelogs or source diffs).
+  - **Mode 2 (Visual stills):** run Round 1 in a **fresh reviewer subagent** only for ports,
+    stylization passes, or major look-dev/lighting/shader overhauls (never the author who made
+    those edits; pass only final captures, provenance, references, `LIMITES-MOTOR.md` and
+    approved-deviations contract — never author changelogs or source diffs). For small cosmetic or
+    isolated UI/mesh tweaks on an existing game, self-check 1 capture directly without spawning a
+    reviewer.
 - **Round 2+ (frozen scope, terminal 2-fix cap):** send fixes back to the **same reviewer thread**
   (`t3_thread_send`), never spawn a fresh reviewer per round. Verify prior
   `BLOCKER`/`MAJOR`/`UNVERIFIED` items at the same shot identity plus direct regressions (full

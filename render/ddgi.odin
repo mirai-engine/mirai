@@ -29,9 +29,9 @@ IRRADIANCE_TILE :: abi.IRRADIANCE_TILE
 DISTANCE_TILE   :: abi.DISTANCE_TILE
 VOLUME_CASCADES_MAX :: abi.VOLUME_CASCADES_MAX
 PROBE_GRID_MAX :: 32
-// Each priority has a total, quota, cutoff and counts by range (ddgi_select.comp).
+// A total, quota, cutoff and counts by range per priority, then whether the view reads any probe.
 PROBE_BUCKETS :: abi.PROBE_BUCKETS
-PROBE_HISTOGRAM_WORDS :: (3 + abi.PROBE_RANGES) * PROBE_BUCKETS
+PROBE_HISTOGRAM_WORDS :: (3 + abi.PROBE_RANGES) * PROBE_BUCKETS + 1
 // The indirect dispatches of the update passes, in words: the trace, the
 // passes per probe and the passes per 32 probes.
 PROBE_DISPATCH_WORDS :: 12
@@ -121,6 +121,8 @@ Ddgi_State :: struct {
 	budget:             u32,
 	corners:            [2 * VOLUME_CASCADES_MAX]Vec4, // of this frame: the place of the lowest probe of each cascade, relative to the origin, w its spacing
 	cells:              [2 * VOLUME_CASCADES_MAX][4]i32, // and its cell of the world
+	quiet:              u32, // consecutive updates with no visible backlog or changing light
+	pending:            [rhi.MAX_FRAMES_IN_FLIGHT]bool, // slots holding an update of this volume
 	moved:              bool,   // a cascade took other cells this frame
 	// The update, plus one, in which what rays meet last changed everywhere
 	// and the one in which the lights did: what a probe keeps of its rays
@@ -204,8 +206,8 @@ ddgi_ensure :: proc(r: ^Renderer) -> bool {
 	d := r.device
 	g.histogram = rhi.buffer_create(d, {size = PROBE_HISTOGRAM_WORDS * 4, usage = {.Storage}, name = "probe histogram"})
 	// After the count and the probes: whether each traced a ray, then the rays the update traced, the hits it lit
-	// and the rays whose walk of the trees it cut short (TRACE_STEPS_MAX of trace.slang).
-	g.chosen = rhi.buffer_create(d, {size = u64(1 + 2 * room + 3) * 4, usage = {.Storage}, name = "chosen probes"})
+	// and cut short, the visible backlog and the probes whose light moved.
+	g.chosen = rhi.buffer_create(d, {size = u64(1 + 2 * room) * 4 + size_of(Probe_Counts), usage = {.Storage}, name = "chosen probes"})
 	g.dispatch = rhi.buffer_create(d, {size = PROBE_DISPATCH_WORDS * 4, usage = {.Storage, .Indirect}, name = "probe dispatch"})
 	g.rays = rhi.texture_create(d, {width = g.rays_per_probe, height = room, format = .RGBA16_Float, usage = {.Sampled, .Storage}, name = "probe rays"})
 	// No probe holds light: every slot stands for a cell it was not traced for.
@@ -231,14 +233,20 @@ ddgi_warm_frames :: proc "contextless" (g: ^Ddgi_State, updates: u32) -> u32 {
 	return (probes + g.budget - 1) / g.budget
 }
 
-// Whether the probe volume of the world shown still gathers light: warm-up
-// frames remain, the cascades moved, or the last readback traced at least
-// half a frame budget of probes. False when GI is off.
+// A full trace budget can be entirely background work in an open sky.
+@(private)
+ddgi_feedback :: proc(r: ^Renderer, counts: Probe_Counts) {
+	g := &r.ddgi
+	if counts.visible != 0 || counts.moving != 0 {g.quiet = 0; return}
+	g.quiet = min(g.quiet + 1, 2)
+	if g.quiet == 2 {r.gi_warm_spread = 0}
+}
+
 renderer_gi_settling :: proc "contextless" (r: ^Renderer) -> bool {
 	if r == nil || !r.settings.gi_enabled {return false}
 	g := &r.ddgi
 	if !g.valid || g.needs_clear != .None || r.gi_warm || r.gi_warm_spread > 0 || g.moved {return true}
-	return r.stats.probes_traced >= max(g.budget / 2, 1)
+	return g.quiet < 2
 }
 
 // Probes the list of the chosen has room for: those of an update.

@@ -8,8 +8,8 @@
 // keeps its drops in CULL_DROPPED. Raster: the vertices
 // written and the triangles listed for the raster of the visibility target,
 // and the clusters a round left to the next (raster_lists.slang);
-// probe_rays: what the probes
-// traced and lit, which the renderer copies in; lists: what the lists of the
+// probe_counts: the footer of the chosen probes (render.Probe_Counts);
+// lists: what the lists of the
 // lights without shadows of the view held (render.Light_List_Stats);
 // shadow: what the maps of the shadows of the view drew
 // (render.Shadow_Stats); probe: how the cull treated the instance
@@ -63,5 +63,5 @@ uint draw_kind(Instance inst) { return min(asuint(inst.bounds_max.w), DRAW_KINDS
 #define CULL_LIST_RASTER_VERTICES 6u
 #define CULL_LIST_RASTER_TRIANGLES 7u
 #define CULL_LISTS 8u
-struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[3 * DRAW_KINDS]; uint tested[3 * DRAW_KINDS]; uint rastered[DRAW_KINDS]; uint small[DRAW_KINDS]; uint late[3]; uint dropped[CULL_LISTS]; uint raster[3]; uint probe_rays[2]; uint lists[4]; uint shadow[SHADOW_STATS]; uint probe[2]; uint most_dropped[CULL_LISTS]; uint most_raster_need[2]; uint views_shadow[SHADOW_STATS]; uint shadow_need[2]; uint shadow_rows[SHADOW_SUN_MAPS * SHADOW_ROW_WORDS]; };
+struct Stats_Block { uint visible_instances; uint visible_triangles; uint culled_instances; uint occluded_instances; uint probes_traced; uint visible_clusters; uint kinds[3 * DRAW_KINDS]; uint tested[3 * DRAW_KINDS]; uint rastered[DRAW_KINDS]; uint small[DRAW_KINDS]; uint late[3]; uint dropped[CULL_LISTS]; uint raster[3]; uint probe_counts[5]; uint lists[4]; uint shadow[SHADOW_STATS]; uint probe[2]; uint most_dropped[CULL_LISTS]; uint most_raster_need[2]; uint views_shadow[SHADOW_STATS]; uint shadow_need[2]; uint shadow_rows[SHADOW_SUN_MAPS * SHADOW_ROW_WORDS]; };
 #endif

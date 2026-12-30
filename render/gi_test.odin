@@ -406,9 +406,10 @@ gi_coarse_contact_reflects_only_the_visible_sky :: proc(t: ^testing.T) {
 // The mean of the indirect light of the view in nits, over what it sees, the
 // frame `frames` frames after the last one drawn.
 @(private = "file")
-gi_mean_after :: proc(t: ^testing.T, f: ^Gi_Fixture, frames: int) -> f64 {
+gi_mean_after :: proc(t: ^testing.T, f: ^Gi_Fixture, frames: int, whole_frames := 0) -> f64 {
 	r := f.r
-	for _ in 0 ..< frames {
+	for i in 0 ..< frames {
+		if i < whole_frames {r.gi_warm = true}
 		testing.expect(t, renderer_frame(r, {camera = f.camera, time = r.time + 1.0 / 60, inspection = {mode = .Indirect}}), r.error)
 		free_all(context.temp_allocator)
 	}
@@ -558,9 +559,17 @@ a_world_gathers_its_light_in_its_first_frames_within_a_frame_budget :: proc(t: ^
 		most = max(most, r.stats.probes_traced)
 	}
 	testing.expectf(t, most > 0 && most <= r.ddgi.budget, "the first frames of a world shown anew trace %d probes, past the %d of a frame", most, r.ddgi.budget)
-	warm := int(r.gi_warm_spread)
-	first := gi_mean_after(t, &f, warm)
-	settled := gi_mean_after(t, &f, 600)
+	testing.expect(t, renderer_gi_settling(r), "the first bounces still move light in the room")
+	warm := 0
+	for renderer_gi_settling(r) && warm < 600 {
+		if !testing.expect(t, renderer_frame(r, {camera = f.camera, time = r.time + 1.0 / 60, inspection = {mode = .Indirect}}), r.error) {return}
+		free_all(context.temp_allocator)
+		warm += 1
+	}
+	testing.expect(t, !renderer_gi_settling(r), "indirect light in the room converged")
+	first := gi_mean_after(t, &f, 0)
+	// Let the reference gather all bounces even if the first quiet frames stopped warm-up early.
+	settled := gi_mean_after(t, &f, 600, whole_frames = int(ddgi_warm_frames(&r.ddgi, GI_WARM_UPDATES)))
 	testing.expectf(t, abs(first - settled) < 0.03 * settled, "a world shown anew shows %.4g nits of indirect light after %d frames, %.4g once settled", first, warm + 4, settled)
 	scene_world(r, lamp_world + 1)
 	gi_setup(&f, .Emissive)
@@ -570,6 +579,24 @@ a_world_gathers_its_light_in_its_first_frames_within_a_frame_budget :: proc(t: ^
 	again := gi_mean_after(t, &f, 1)
 	testing.expectf(t, abs(again - settled) < 0.03 * settled, "the world shown again shows %.4g nits of indirect light, not the %.4g it had", again, settled)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+@(test)
+an_empty_sky_settles_within_the_offscreen_capture_budget :: proc(t: ^testing.T) {
+	settings := DEFAULT_SETTINGS
+	settings.probe_budget, settings.probe_rays = 256, 96 // Medium
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	if !testing.expect(t, scene_given(r, nil, nil, {}, {sky = {0.2, 0.4, 0.8}}), r.error) {return}
+	for i in 1 ..< 48 { // host.CAPTURE_LIGHT_MAX
+		frame := Frame_Desc{camera = EMPTY_CAMERA, time = f32(i) / 60, offscreen = true, settle_gi = true}
+		if !testing.expect(t, renderer_frame(r, frame), r.error) {return}
+		if !renderer_gi_settling(r) {break}
+	}
+	testing.expect(t, !renderer_gi_settling(r) && r.gi_warm_spread == 0 && r.stats.probes_traced > 0)
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
 @(test)

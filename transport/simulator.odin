@@ -177,6 +177,7 @@ sim_receive :: proc(data: rawptr, batch: []Datagram) -> int {
 Conditioner :: struct {
     inner: Transport,
     start: time.Tick,
+    clock: ^f64, // seconds supplied by the caller, or nil for elapsed wall time
     out, back: Line,
 }
 
@@ -211,9 +212,15 @@ conditioner_flush :: proc(c: ^Conditioner, now: f64) {
 }
 
 @(private)
+conditioner_now :: proc(c: ^Conditioner) -> f64 {
+    if c.clock != nil { return c.clock^ }
+    return time.duration_seconds(time.tick_since(c.start))
+}
+
+@(private)
 conditioner_send :: proc(data: rawptr, batch: []Datagram) {
     c := (^Conditioner)(data)
-    now := time.duration_seconds(time.tick_since(c.start))
+    now := conditioner_now(c)
     for datagram in batch { line_push(&c.out, now, datagram.address, datagram.bytes) }
     conditioner_flush(c, now)
 }
@@ -221,7 +228,7 @@ conditioner_send :: proc(data: rawptr, batch: []Datagram) {
 @(private)
 conditioner_receive :: proc(data: rawptr, batch: []Datagram) -> int {
     c := (^Conditioner)(data)
-    now := time.duration_seconds(time.tick_since(c.start))
+    now := conditioner_now(c)
     conditioner_flush(c, now)
     buffer: [DATAGRAM_BYTES]u8
     for {

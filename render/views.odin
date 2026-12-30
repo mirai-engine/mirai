@@ -332,3 +332,8 @@ compose_views :: proc(r:^Renderer,cmd:^rhi.Command_List,frame:Frame_Desc,slot:in
     ui_layers_pass(r,cmd,ui_surface_of(t),slot,ui_written,frame.ui,points,ui_scale(r),thumbnails)
     rhi.cmd_end_render_pass(cmd)
 }
+
+@(private)
+frame_views_only :: proc "contextless" (frame:Frame_Desc) -> bool {
+    return frame.offscreen && frame.views_only && len(frame.views)>0
+}

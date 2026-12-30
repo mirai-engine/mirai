@@ -55,7 +55,7 @@ net_begin :: proc(launch:^Match_Launch,world:core.World_Ref,app:^host.App,sessio
         frame_view_take(session,world)
         client_sync_test(session,world,app)
     }
-    if net_receive(session,world,app,inputs) && session.mode==.Client {
+    if net_receive(session,world,app,inputs,step=true) && session.mode==.Client {
         frame:=core.world_storage_of(world,core.Frame_Time)
         client_reconcile(session,world,app,frame!=nil?frame.dt:0)
         client_clock(session,world,app)
@@ -213,7 +213,7 @@ net_end :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,problems
         server_clock(session,world,false)
     }
     if session.host_ready {
-        wire.host_update(&session.host,host.app_seconds(app))
+        session_update(session,app)
     }
     report_update(session,app)
     if session.launched && (app.platform==nil || app.platform.headless) {
@@ -253,10 +253,21 @@ pump :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App) {
     if net_receive(session,world,app,inputs) {
         // Its ticks stand still while it is pumped: its clients' estimate of them too.
         if session.mode==.Server {server_clock(session,world,true)}
-        wire.host_update(&session.host,host.app_seconds(app))
+        session_update(session,app)
     }
     authority_follow(session,world)
     report_update(session,app)
+}
+
+// A stepped peer sends, receives and pumps at the same time until the next input frame.
+@(private)
+session_update :: proc(session:^Net_Session,app:^host.App,step:=false) {
+    if session.wanted.stepped {
+        if step {session.now+=f64(app.tick_dt)}
+    } else {
+        session.now=host.app_seconds(app)
+    }
+    wire.host_update(&session.host,session.now)
 }
 
 // What arrived, as commands of the host, for net_begin and pump. Drains the
@@ -265,9 +276,8 @@ pump :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App) {
 // rather than delayed a full render interval. false when the session of a
 // client ended with it, and is destroyed.
 @(private)
-net_receive :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App,inputs:^Remote_Inputs) -> bool {
-    session.now=host.app_seconds(app)
-    wire.host_update(&session.host,session.now)
+net_receive :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App,inputs:^Remote_Inputs,step:=false) -> bool {
+    session_update(session,app,step)
     commands:=wire.host_poll(&session.host)
     if session.mode==.Server {
         server_commands(session,world,app.assets,commands,inputs)

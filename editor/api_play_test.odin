@@ -26,7 +26,7 @@ import "mirai:ui"
 @(private) Probe_Health :: struct {points:f32,target:core.Entity}
 @(private) Probe_State :: enum u8 {Waiting,Playing,Won}
 @(private) Probe_Score :: struct {points:int,state:Probe_State,seen:core.Seen,shapes:[2]core.Shape}
-@(private) Probe_Link :: struct {open:struct {jitter:f64,loss:f32,other:int}}
+@(private) Probe_Link :: struct {open:struct {jitter:f64,loss:f32,other:int,stepped:bool}}
 @(private) Probe_Ping :: struct {entity:core.Entity,amount:int}
 @(private) Probe_Pings :: struct {queue:core.Queue(Probe_Ping)}
 @(private) Probe_Ping_Events :: struct {using queue:core.Events(Probe_Ping)}
@@ -2151,6 +2151,9 @@ network_scenarios_step_all_peers_and_drive_and_check_only_the_selected_player ::
     result:=run(t,f,path,step)
     testing.expect(t,strings.contains(result,"multiplayer"),result)
     // The provider owns transport. The real Play loop advances all three independent worlds.
+    for &storage in f.info.storages {
+        if storage.type==Probe_Link {storage.name="Session_Request"}
+    }
     p:=providers(&f.s)
     p.plays=true
     p.play.start=proc(s:^Session,players,online,ping:int) -> (bool,string) {
@@ -2179,11 +2182,11 @@ network_scenarios_step_all_peers_and_drive_and_check_only_the_selected_player ::
     testing.expect(t,api.json_member(result,"passed")=="true",result)
     result=run(t,f,path,steps+`,{"method":"play.check","params":{"player":2,"conditions":[{"storage":"Probe_Score","field":"points","compare":"Equal","number":9}]}}`)
     testing.expect(t,strings.contains(result,"player 2") && strings.contains(result,"got 6"),result)
-    for &storage in f.info.storages {
-        if storage.type==Probe_Link {storage.name="Session_Request"}
-    }
     f.info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
         w:=cast(^Probe_World)data
+        link:=w.link.open
+        if link.stepped && (link.other==0 && link.jitter==0 && link.loss==0 ||
+           link.other!=0 && link.jitter==0.008 && link.loss==0.015) {w.score.points+=1}
         if w.link.open.jitter==0.01 && w.link.open.loss==0.025 && w.link.open.other==2 {
             core.report(host.app_world_storage(cast(^host.App)app,data,core.Problems),
                 core.NONE,"probe.link","impaired client")
@@ -2203,6 +2206,14 @@ network_scenarios_step_all_peers_and_drive_and_check_only_the_selected_player ::
     testing.expect(t,strings.contains(failed.failure,"player 2"),answer)
     testing.expect(t,len(failed.evidence.recent_events)>0 &&
         failed.evidence.recent_events[0].code=="probe.link",answer)
+    text=`{"network":{"clients":2,"latency_ms":35,"loss_percent":1.5,"jitter_ms":8},
+        "steps":[{"method":"play.step","params":{"for":180}},
+        {"method":"play.check","params":{"player":0,"conditions":[{"storage":"Probe_Score","field":"points","value":180}]}},
+        {"method":"play.check","params":{"player":2,"conditions":[{"storage":"Probe_Score","field":"points","value":180}]}}]}`
+    if !testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil) {return}
+    err,answer=probe_call(f,"play.scenario.run",fmt.tprintf(`{{"path":%s}}`,serial.text_quote(path)))
+    testing.expect_value(t,err.code,0)
+    testing.expect(t,api.json_member(answer,"passed")=="true",answer)
 }
 
 @(test)
