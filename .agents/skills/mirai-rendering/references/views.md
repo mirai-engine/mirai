@@ -65,9 +65,10 @@ rays/TLAS/other views so ordinary shaders never test for it.
 - `viewmodels_place` overwrites its GPU row after `upload_scene` with `viewmodel_matrix * world`
   (`VIEWMODEL_SCALE` around eye, optional viewmodel FOV), maintaining its own `prev_world`
   (`Viewmodel_Instance.drawn`).
-- Only its owner's window view (phase 0, never nested) runs `cull.comp` with specialization
-  constant `viewmodel` over `viewmodel_list` (no layer/occlusion test) and clamps near plane to
-  `VIEWMODEL_NEAR`.
+- Only its owner's view (phase 0, never nested) of the window, or of a frame that draws only into
+  textures (`Frame_Desc.views_only`: captures of a size and recordings), runs `cull.comp` with
+  specialization constant `viewmodel` over `viewmodel_list` (no layer/occlusion test) and clamps
+  near plane to `VIEWMODEL_NEAR`.
 
 ## Texture views
 

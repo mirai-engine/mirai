@@ -178,6 +178,10 @@ via Vulkan `VkSpecializationInfo` or Metal `[[function_constant(id)]]`.
 - **Metal:** Deduplicates concurrent compiles per code via `Device.shaders`
   (`rhi/shader_share.odin`) and loads optional `<stage>.metallib` via `newLibraryWithData`. **Do not
   add `MTLBinaryArchive`**: measured 54x slower warm and 3x slower cold than the OS shader cache.
+  Again on an M4 with macOS 27.3: a second launch of the game template makes its 109 pipelines in
+  53 ms from the OS cache. An archive of 67 of the engine's stages opens and finds them in 4.7 ms
+  where the OS cache takes 4.6, and leaves out the MSL front end, two thirds of a cold compile.
+  The OS cache is of the path of the executable: a game moved or renamed compiles once more.
 
 ## Pipelines from other threads
 
