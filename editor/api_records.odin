@@ -60,6 +60,7 @@ Api_Records_Column :: struct {
     asset_kind:string `mirai:"optional,label=Of an asset: the extensions it takes"`,
     description:string `mirai:"optional"`,
     was:string `mirai:"optional,label=Names it had: rows stored under them keep their values"`,
+    mode:string `mirai:"optional,label=When it applies: an enum column and its values, as density_model:Linear|Polynomial"`,
     default:serial.Json `mirai:"optional,label=What a new row holds in it"`,
 }
 @(private)
@@ -329,7 +330,7 @@ records_api_register :: proc(s:^Session,st:^Api_State) {
 // The keys of the params of a call that changes a column, null ones among them.
 @(private)
 records_api_given :: proc(call:^api.Call) -> []string {
-    keys:=[?]string{"name","kind","count","length","min","max","unit","type","values","asset_kind","description","default"}
+    keys:=[?]string{"name","kind","count","length","min","max","unit","type","values","asset_kind","description","mode","default"}
     given:=make([dynamic]string,context.temp_allocator)
     for key in keys {
         if api.json_member(call.raw,key)!="" {append(&given,key)}
@@ -363,6 +364,7 @@ records_api_columns :: proc(e:^records.Edit,allocator:=context.temp_allocator) -
         shown.asset_kind=strings.clone(serial.text_field(c.asset_kind[:]),allocator)
         shown.description=strings.clone(serial.text_field(c.description[:]),allocator)
         shown.was=strings.clone(serial.text_field(c.was[:]),allocator)
+        shown.mode=strings.clone(serial.text_field(c.mode[:]),allocator)
         if field,found:=records.column_field(e,at);found && e.defaults!=nil {
             part:=e.defaults[field.offset:][:e.schema.types[field.type].size]
             if !mem.check_zero(part) {

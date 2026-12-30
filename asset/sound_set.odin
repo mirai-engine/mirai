@@ -78,7 +78,7 @@ Sound_Curve :: struct {
     parameter:u8 `mirai:"max=4"`, // 1 to SOUND_SET_PARAMETERS; 0: unused
     target:Sound_Curve_Target,
     layer:u8 `mirai:"max=16"`,    // the sound it shapes, 1 to SOUND_SET_CAPACITY; 0: every sound
-    count:u8 `mirai:"min=1,max=4"`, // points used
+    count:u8 `mirai:"max=4"`, // points used: 1 to 4 when parameter is set (sound_set_problem); 0 in an unused curve
     points:[SOUND_CURVE_POINTS]Sound_Curve_Point, // by rising at
 }
 

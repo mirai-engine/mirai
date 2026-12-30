@@ -88,3 +88,22 @@ a_field_that_names_something_lists_the_names :: proc(t:^testing.T) {
     _,plain:=ui.widget_rect(&ctx,ui.id(&ctx,"text",int(offset_of(Named_Value,other))+1))
     testing.expect(t,plain)
 }
+
+// A field shows by the enum its mode names, or by the field mode of its struct; one that names no enum always does.
+@(test)
+a_field_shows_by_the_enum_its_mode_names :: proc(t:^testing.T) {
+    Model :: enum u8 {Constant,Linear,Polynomial}
+    Fluid :: struct {mode:Model,density_model:Model,density:f32}
+    schema:serial.Schema;serial.schema_init(&schema);defer serial.schema_destroy(&schema)
+    index,_:=serial.schema_add(&schema,Fluid)
+    type:=schema.types[index]
+    fields:=schema.fields[type.first:][:type.count]
+    value:=Fluid{mode=.Constant,density_model=.Linear}
+    c:=Inspect{schema=&schema,value=cast([^]u8)&value,size=size_of(value)}
+    for x in ([]struct {modes:string,shows:bool}{
+        {"density_model:Linear|Polynomial",true},{"density_model:Constant",false},{"density_model:Polynomial",false},
+        {"Constant",true},{"Linear|Polynomial",false},{"density:Linear",true},{"absent:Linear",true},
+    }) {
+        testing.expectf(t,mode_shows(&c,fields,0,x.modes)==x.shows,"%s: shows %v",x.modes,!x.shows)
+    }
+}

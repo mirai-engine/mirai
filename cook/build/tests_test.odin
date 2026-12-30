@@ -49,6 +49,16 @@ a_test_executable_is_current_by_the_content_of_what_its_build_read :: proc(t:^te
     wrong:Test_Run
     testing.expect(t,!test_run_start(&wrong,&checked,"pkg",{names={"one"}}))
     testing.expect(t,len(wrong.lines)==1 && strings.contains(wrong.lines[0],"selection changed"))
+    // Compiled under a staging name, a debug build names the PDB it is published with.
+    debug:=test_build_plan(root,compiler,file(root,"pkg"),executable,{"-debug"})
+    names_pdb :: proc(command:[]string) -> bool {
+        for argument in command {
+            if strings.has_prefix(argument,"-extra-linker-flags:") && strings.contains(argument,"/PDBALTPATH:pkg.pdb") {return true}
+        }
+        return false
+    }
+    testing.expectf(t,names_pdb(debug.command)==(ODIN_OS==.Windows),"%v",debug.command)
+    testing.expectf(t,!names_pdb(planned.command),"%v",planned.command)
     // What the compiler would leave.
     if !testing.expect(t,os.make_directory_all(file(root,"tests"))==nil) {return}
     if !testing.expect(t,os.write_entire_file(planned.compile.staged,"executable")==nil) {return}
