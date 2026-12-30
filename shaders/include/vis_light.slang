@@ -54,7 +54,7 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
         int2 sp = clamp(int2(uv * frame.resolution), int2(0), res - 1);
         if (any(sp != p)) {
             float sample_raw = opaque_depth_at(g_depth, sp);
-            if (!depth_empty(sample_raw) && pixel_view(sp) == pixel_view(p)) {
+            if (!depth_empty(sample_raw) && depth_same_side(sample_raw, depth)) {
                 float diff = (start_depth + delta_depth * sample_t) - depth_distance(sample_raw);
                 if (diff > min_bias && diff < thickness) {
                     float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 20.0);
