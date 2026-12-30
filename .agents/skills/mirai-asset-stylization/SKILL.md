@@ -48,7 +48,7 @@ never credit importer fixes to stylization.
 | Organic hero prop / flora / fabric | Standard attribute-aware QEM (keep organic silhouettes; never planarize) | Anisotropic Kuwahara -> Real-ESRGAN `4K` (close-up hero) or `2K` (play budget); clean 2K bilateral -> Real-ESRGAN when markings are delicate |
 | Realistic hard-surface (Fab/kit) | Selective planar QEM + selective bevels + Weighted Normals | Material-class cleanup and distinct roughness ranges |
 | Old low-poly prop | Selective bevels + Weighted Normals | Cautious de-lighting + clean 2K upscale from original resolution |
-| Rigged character / creature | **Pose-Space / Skinning-Aware QEM** across real animation keyframes (keep 100% native weights) | Anisotropic Kuwahara -> Real-ESRGAN hero albedo (`2K`) + slope-filtered normal (`1K`/`2K`) + per-material-class roughness map (`512`/`1K` when one slot spans mixed materials; scalar only for uniform slots) |
+| Rigged character / creature | **Pose-Space / Skinning-Aware QEM** across real animation keyframes (keep 100% native weights) | Anisotropic Kuwahara -> Real-ESRGAN hero albedo (`2K`) + slope-filtered normal (`1K`/`2K`); preserve original roughness/ORM maps and scalar values verbatim (only clean micro-noise in existing maps) |
 | Terrain / foliage | Preserve silhouette and wind/mask contracts | Broad/medium frequency cleanup, coherent roughness |
 | Glass / layered / emissive | Preserve parts, sockets and readable text | Inspect shader contract before any material edit |
 
@@ -76,14 +76,15 @@ never credit importer fixes to stylization.
   tangent-space normal maps. Filter/attenuate slopes in gradient/height space, attenuate micro-pits
   matching albedo despeckling, and renormalize unit vectors. Rely on Mirai's visibility-buffer
   Specular AA instead of over-flattening maps.
-- **Shader-aware roughness and layers:** inspect how the material shader consumes roughness
-  (e.g. custom `gloss_range` or layered shaders instead of unused scalar roughness). Set ranges
-  **by material class** (matte stone/concrete/rubber, satin wood/paint, controlled metal, glossy
-  vinyl/wet mud, cloth `fuzz`, skin `subsurface`, subtle `coat`)—never one global clamp. When a
-  single UV/material slot spans distinct material classes (e.g. glossy vinyl suit + matte rubber
-  gas mask on one atlas), **never** replace its roughness with one global scalar; bake a compact
-  per-material-class roughness map (e.g. vinyl ~0.45 vs matte rubber ~0.85) or split slots so
-  glossy surfaces never turn matte accessories shiny.
+- **Shader-aware roughness and layers (never invent material properties):** inspect how the
+  material shader consumes roughness (e.g. custom `gloss_range` or layered shaders instead of
+  unused scalar roughness). **Preserve the source asset's roughness, metallic and surface finish
+  deterministically**—never invent glossy vinyl, shiny visors/lenses, painted roughness masks or
+  global scalar overrides that did not exist in the original material. Only modify roughness to
+  clean high-frequency noise inside an existing roughness/ORM map (preserving its original mean
+  and contrast per region) or to repair a proven legacy import defect (such as a broken mirror-like
+  `gloss_range` floor). If a material genuinely spans mixed classes in source maps, keep its
+  per-pixel map rather than collapsing it to one scalar.
 - **Hero rigged character & creature textures:** run **anisotropic Kuwahara -> Real-ESRGAN** (or
   tight bilateral -> Real-ESRGAN) from clean original/2K maps with coupled slope-filtered normals
   rather than reusing blurry 1K/512 generative passes that wash out facial features, cloth seams
@@ -175,6 +176,8 @@ drifted material identity or shimmer.
 ## Invariants
 
 - Never replace original lighting or delete scene objects to make stylization look stronger.
+- Never invent roughness, metallic or glossy finishes that do not exist in the source material
+  (keep source roughness/ORM verbatim except for noise cleanup or fixing broken legacy decoders).
 - Never apply RGB blur/Kuwahara directly to tangent-space normal maps, Kuwahara to tiling rocks,
   synthetic tiling detail normals to stylized assets, or one roughness range across unrelated
   material classes.
