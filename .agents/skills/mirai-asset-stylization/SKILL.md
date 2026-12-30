@@ -48,7 +48,7 @@ never credit importer fixes to stylization.
 | Organic hero prop / flora / fabric | Standard attribute-aware QEM (keep organic silhouettes; never planarize) | Anisotropic Kuwahara -> Real-ESRGAN `4K` (close-up hero) or `2K` (play budget); clean 2K bilateral -> Real-ESRGAN when markings are delicate |
 | Realistic hard-surface (Fab/kit) | Selective planar QEM + selective bevels + Weighted Normals | Material-class cleanup and distinct roughness ranges |
 | Old low-poly prop | Selective bevels + Weighted Normals | Cautious de-lighting + clean 2K upscale from original resolution |
-| Rigged character / creature | **Pose-Space / Skinning-Aware QEM** across real animation keyframes (keep 100% native weights) | Clean resolution budget (`2K` hero albedo/mask, `1K` normal/ORM, `512` secondary, scalar roughness where clean) |
+| Rigged character / creature | **Pose-Space / Skinning-Aware QEM** across real animation keyframes (keep 100% native weights) | Anisotropic Kuwahara -> Real-ESRGAN hero albedo (`2K`) + slope-filtered normal (`1K`/`2K`) + per-material-class roughness map (`512`/`1K` when one slot spans mixed materials; scalar only for uniform slots) |
 | Terrain / foliage | Preserve silhouette and wind/mask contracts | Broad/medium frequency cleanup, coherent roughness |
 | Glass / layered / emissive | Preserve parts, sockets and readable text | Inspect shader contract before any material edit |
 
@@ -79,7 +79,15 @@ never credit importer fixes to stylization.
 - **Shader-aware roughness and layers:** inspect how the material shader consumes roughness
   (e.g. custom `gloss_range` or layered shaders instead of unused scalar roughness). Set ranges
   **by material class** (matte stone/concrete/rubber, satin wood/paint, controlled metal, glossy
-  vinyl/wet mud, cloth `fuzz`, skin `subsurface`, subtle `coat`)—never one global clamp.
+  vinyl/wet mud, cloth `fuzz`, skin `subsurface`, subtle `coat`)—never one global clamp. When a
+  single UV/material slot spans distinct material classes (e.g. glossy vinyl suit + matte rubber
+  gas mask on one atlas), **never** replace its roughness with one global scalar; bake a compact
+  per-material-class roughness map (e.g. vinyl ~0.45 vs matte rubber ~0.85) or split slots so
+  glossy surfaces never turn matte accessories shiny.
+- **Hero rigged character & creature textures:** run **anisotropic Kuwahara -> Real-ESRGAN** (or
+  tight bilateral -> Real-ESRGAN) from clean original/2K maps with coupled slope-filtered normals
+  rather than reusing blurry 1K/512 generative passes that wash out facial features, cloth seams
+  and skin texture.
 - **VRAM and compression physics:** at fixed BC7/BC5 resolution, VRAM stays fixed regardless of how
   clean a texture is (and zstd saves only ~10–35% on disk). Real 4x VRAM and disk reductions come
   from stepping down resolution once micro-noise is gone (`2K` hero albedos -> `1K` normals/ORM ->
@@ -139,8 +147,10 @@ Do **not** use these methods in automatic stylization pipelines:
 - **Truncating rigged skinning to 4 bone weights:** introduces measurable pose drift (up to >10 mm).
 - **Dark-speckle lift on metal, machinery or aged wood:** erases rust streaks, grime and Rule #0
   weathering, turning worn props factory-new.
-- **Tinting interior lights red or crushing EV during exterior atmosphere passes:** preserve
-  clean interior readability under `PBR_Neutral` instead of using `AgX` or heavy red light tints.
+- **Tinting global `Sky Light` or interior lights during exterior atmosphere passes:** tinting
+  `Sky Light` cyan/blue leaks into enclosed interiors through DDGI probes, and tinting interior
+  lights red or crushing EV muddies interiors; keep `Sky Light` neutral under `PBR_Neutral` and
+  style only visible sky background, distant fog and exterior lights.
 - **Image-to-3D reconstruction (e.g. Hunyuan3D), Borderlands/ink outlines, blanket beveling,
   automatic debris deletion, relighting in asset-only comparisons, or activating broken fixtures.**
 
