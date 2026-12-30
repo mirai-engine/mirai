@@ -14,7 +14,7 @@ Package_Plan :: struct {
     units:[]build.Package_Unit,
 }
 
-package_cross :: proc(root,work:string,kit:build.Cross_Game,play:bool) -> bool {
+package_cross :: proc(root,work,revision:string,kit:build.Cross_Game,play:bool) -> bool {
     context.allocator=context.temp_allocator
     units,ok:=build.package_engine_units(root,work,kit.target,play)
     if !ok {return false}
@@ -36,12 +36,13 @@ package_cross :: proc(root,work:string,kit:build.Cross_Game,play:bool) -> bool {
         append(&args,..decl[:])
         append(&args,fmt.tprintf("-collection:generated=%s",build.generated_root(scratch)))
         append(&units,build.Package_Unit{build.generated_folder(scratch,.Editor),
-            join(scratch,".mirai",build.package_library("editor",kit.target)),args[:],true})
-        append(&units,build.Package_Unit{MACOS_PLAY_APP.source,join(work,fmt.tprintf("MiraiPlay%s",ext)),flags[:],false})
+            join(scratch,".mirai",build.package_library("editor",kit.target)),args[:],true,nil})
+        append(&units,build.Package_Unit{MACOS_PLAY_APP.source,join(work,fmt.tprintf("MiraiPlay%s",ext)),flags[:],false,nil})
     } else {
-        append(&units,build.Package_Unit{"tools/mirai",join(work,"bin",fmt.tprintf("mirai%s",ext)),flags[:],false})
+        if !build.package_plugin_units(root,work,revision,kit.target,&units) {return false}
+        append(&units,build.Package_Unit{"tools/mirai",join(work,"bin",fmt.tprintf("mirai%s",ext)),flags[:],false,nil})
         if kit.target==.Darwin_Arm64 {
-            append(&units,build.Package_Unit{MACOS_EDITOR_APP.source,join(work,"Mirai"),flags[:],false})
+            append(&units,build.Package_Unit{MACOS_EDITOR_APP.source,join(work,"Mirai"),flags[:],false,nil})
         }
     }
     labels:=online.RELEASE_TARGETS

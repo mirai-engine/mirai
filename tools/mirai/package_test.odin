@@ -95,7 +95,7 @@ package_slang_preserves_sibling_library_aliases :: proc(t:^testing.T) {
         alias:="libslang.dylib" when ODIN_OS==.Darwin else "libslang.so"
         testing.expect(t,os.symlink("libslang-compiler.1",join(src,"lib",alias))==nil)
     }
-    if !testing.expect(t,package_slang(src,dst)) {return}
+    if !testing.expect(t,package_slang(src,dst,build.release_target())) {return}
     for name in ([]string{"LICENSE","LICENSES/terms","third-party-notices/deps",join("bin",exe)}) {
         testing.expect(t,os.is_file(join(dst,name)))
     }

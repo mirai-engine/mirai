@@ -8,7 +8,6 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,8 +47,11 @@ def compile_unit(unit, tmp):
     cmd = [P["compiler"], "build", unit["source"], *unit["flags"],
            "-target:" + {"linux_x86_64": "linux_amd64", "windows_x86_64": "windows_amd64",
                          "darwin_arm64": "darwin_arm64"}[P["target"]],
-           "-use-single-module", "-custom-attribute:" + P["attributes"],
+           "-use-separate-modules", "-thread-count:6", "-custom-attribute:" + P["attributes"],
            "-path-prefix-map:" + str(deps.ROOT) + "=."]
+    if Path(unit["output"]).parent.name == "plugins":
+        cmd.remove("-thread-count:6")
+        cmd.append("-thread-count:3")
     if not any(f.startswith("-o:") for f in cmd):
         cmd.append("-o:speed")
     if MAC:
@@ -65,9 +67,10 @@ def compile_unit(unit, tmp):
         cmd += ["-build-mode:obj", "-out:" + str(obj)]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
                    env=dict(os.environ, ODIN_ROOT=str(KIT / "odin")))
-    if not obj.is_file():
+    objects = sorted(tmp.glob("*" + obj.suffix))
+    if not objects:
         sys.exit(f"Odin did not emit {obj}")
-    return obj
+    return objects
 
 
 def build(unit, libs, imports):
@@ -78,29 +81,39 @@ def build(unit, libs, imports):
     print("Building", out.name, flush=True)
     with tempfile.TemporaryDirectory(dir=P["work"]) as folder:
         tmp = Path(folder)
-        obj = compile_unit(unit, tmp)
+        objects = compile_unit(unit, tmp)
         args = list(P["link"])
         if unit["library"]:
             args.append("-shared")
             if WIN:
                 args.remove("-municode")
                 args.append("-Wl,--out-implib," + str(out.with_suffix(".lib")))
-            elif MAC:
-                args += ["-Wl,-install_name,@rpath/" + out.name, "-Wl,-rpath,@loader_path"]
+            else:
+                if MAC:
+                    args += ["-Wl,-install_name,@rpath/" + out.name, "-Wl,-rpath,@loader_path"]
+                else:
+                    args += ["-Wl,-soname," + out.name, "-Wl,-z,defs", "-Wl,-Bsymbolic"]
                 # ld64.lld has no -init. Register Odin's entry in __mod_init_func.
                 init = tmp / "init.c"
                 init.write_text("extern void _odin_entry_point(void);\n"
                                 "__attribute__((constructor)) static void start(void)"
-                                "{_odin_entry_point();}\n")
+                                "{_odin_entry_point();}\n"
+                                "extern void _odin_exit_point(void);\n"
+                                "__attribute__((destructor)) static void stop(void)"
+                                "{_odin_exit_point();}\n")
                 args.append(init)
-            else:
-                args += ["-Wl,-soname," + out.name, "-Wl,-init,_odin_entry_point",
-                         "-Wl,-fini,_odin_exit_point", "-Wl,-z,defs"]
         if not WIN and not MAC:
             args += ["-Wl,--disable-new-dtags"]
         if WIN:
             args += ["-lcrypt32", "-lwinhttp", "-lcomdlg32", "-lshlwapi", "-lversion"]
-        args += [obj, *imports, *libs, *sorted(KIT.glob("stb*.o")), *sorted(KIT.glob("*.tbd"))]
+        if unit["source"].startswith("tools/"):
+            args = [a for a in args if "SDL3" not in a]
+        if MAC:
+            args.append("-Wl,-dead_strip_dylibs")
+        args += [*objects, *imports, *libs, *sorted((KIT / "odin/vendor/stb/lib").rglob("stb*.*")), *sorted(KIT.glob("*.tbd"))]
+        rsp = tmp / "link.rsp"
+        rsp.write_text("\n".join('"' + str(a).replace("\\", "/") + '"' for a in args[2:]))
+        args = [*args[:2], "@" + str(rsp)]
         subprocess.run([*args, "-o", tmp / out.name], check=True)
         (tmp / out.name).replace(out)
 
@@ -111,8 +124,25 @@ if __name__ == "__main__":
     WIN, MAC = P["target"] == "windows_x86_64", P["target"] == "darwin_arm64"
     libs = libraries(P)
     imports = []
-    for unit in P["units"]:
-        out = Path(unit["output"])
-        build(unit, libs, [] if unit["source"].startswith("tools/") else imports)
-        if unit["library"] and out.parent.name == "release":
-            imports.append(out.with_suffix(".lib") if WIN else out)
+    plugins = {}
+
+    def linked(path):
+        return path.with_suffix(".lib") if WIN else path
+
+    def plugin(unit):
+        paths = [Path(f) for f in unit["imports"] or []]
+        for path in paths:
+            plugins[path].result()
+        build(unit, libs, [*imports, *map(linked, paths)])
+
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        for unit in P["units"]:
+            out = Path(unit["output"])
+            if out.parent.name == "plugins":
+                plugins[out] = pool.submit(plugin, unit)
+                continue
+            build(unit, libs, [] if unit["source"].startswith("tools/") else imports)
+            if unit["library"] and out.parent.name == "release":
+                imports.append(linked(out))
+        for task in plugins.values():
+            task.result()

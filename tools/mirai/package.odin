@@ -34,17 +34,6 @@ PACKAGE_GENERATED :: [?]string{"render/shaders_gen.odin","shaders/build"}
 // What a C library of third_party keeps besides its sources: its binding and its notices.
 @(private="file")
 PACKAGE_C_LIBRARIES :: [?]string{"third_party/freetype","third_party/stb_vorbis","third_party/ufbx","third_party/sqlite"}
-// Of the folder of the Odin compiler, what projects do not use.
-@(private="file")
-PACKAGE_ODIN_SKIPPED :: [?]string{"examples","tests","misc","docs","src","ci",".git",".github"}
-// Where a package puts the compiler under its deps, where workspace.deps_compiler
-// looks: on Linux with the C libraries of vendor compiled, as ODIN_ROOT.
-@(private="file")
-PACKAGE_ODIN :: "linux-amd64/odin" when ODIN_OS==.Linux else "odin/dist"
-// Where it puts the tools of SPIR-V, one level under its deps.
-@(private="file")
-PACKAGE_SPIRV :: "spirv-tools"
-
 package_platform :: proc(target:online.Release_Target) -> string {
     platforms:=[online.Release_Target]string{
         .Linux_X86_64="linux-amd64",.Windows_X86_64="windows-amd64",.Darwin_Arm64="macos-arm64",
@@ -80,7 +69,7 @@ cmd_package :: proc(root:string,args:[]string) -> int {
         kit,ok:=cross_prepare(root,target)
         if !ok {return 1}
         work:=join(root,".mirai","cache","package",revision,name)
-        if !package_cross(root,work,kit,args[0]=="play") {return 1}
+        if !package_cross(root,work,revision,kit,args[0]=="play") {return 1}
         if code:=package_write(root,work,game_folder(out,targets,target),revision,kit,args[0]=="play");code!=0 {return code}
     }
     return 0
@@ -94,6 +83,9 @@ package_write :: proc(root,work,out,revision:string,kit:build.Cross_Game,play:bo
     if os.write_entire_file(from.stamp,revision)!=nil {return 1}
     if !play {
         if !package_sources(root,out,from.decl) || !package_binaries(from.folder,to.folder) {return 1}
+        if !build.package_declarations(out,target) {return 1}
+        if base.copy_directory_all(join(to.folder,"plugins"),join(from.folder,"plugins"))!=nil {return 1}
+        if !package_deps(root,work,out,kit) || !package_game_tools(root,out,target) {return 1}
         if base.copy_directory_all(join(out,"bin"),join(work,"bin"))!=nil {return 1}
     } else {
         if !package_play_binaries(from.folder,to.folder,target) {return 1}
@@ -217,13 +209,6 @@ package_sources :: proc(root,out,decl:string) -> bool {
         to:=join(out,relative)
         if !os.is_file(to) && !package_copy(from,to) {return false}
     }
-    for library in c_libraries() {
-        files:=c_library_files(root,library)
-        built:=fmt.tprintf("third_party/%s/%s",library.name,filepath.base(files.directory))
-        for file in ([2]string{files.library,files.key}) {
-            if !package_copy(file,join(out,built,filepath.base(file))) {return false}
-        }
-    }
     fmt.printfln("mirai package: %d sources",copied)
     return true
 }
@@ -264,43 +249,24 @@ package_binaries :: proc(from,to:string) -> bool {
         if strings.has_suffix(entry.name,".obj") || strings.has_suffix(entry.name,".o") || strings.has_suffix(entry.name,".exp") || strings.has_suffix(entry.name,".ilk") {continue}
         if os.copy_file(join(to,entry.name),entry.fullpath)!=nil {return false}
     }
-    return base.copy_directory_all(join(to,"decl"),join(from,"decl"))==nil
+    return true
 }
 
-// Copies the folder of the compiler without what projects do not use and,
-// when ODIN_ROOT is elsewhere with the C libraries of vendor compiled
-// (platform_environment on Linux), that vendor over its own. The release of
-// the compiler; "" when it fails.
-@(private="file")
-package_odin :: proc(compiler,to:string) -> string {
-    folder:=filepath.dir(compiler)
-    entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
-    if error!=nil || os.make_directory_all(to)!=nil {return ""}
-    skipped:=PACKAGE_ODIN_SKIPPED
-    copy: for entry in entries {
-        for name in skipped {if entry.name==name {continue copy}}
-        target:=join(to,entry.name)
-        if entry.type==.Directory {
-            if base.copy_directory_all(target,entry.fullpath)!=nil {return ""}
-        } else if os.copy_file(target,entry.fullpath)!=nil {
-            return ""
-        }
+package_deps :: proc(root,work,out:string,kit:build.Cross_Game) -> bool {
+    targets:=[online.Release_Target]workspace.Target{
+        .Linux_X86_64=.Linux_X64,.Windows_X86_64=.Windows_X64,.Darwin_Arm64=.Macos_Arm64,
     }
-    odin_root,_:=os.lookup_env("ODIN_ROOT",context.temp_allocator)
-    if odin_root!="" && !project.path_same(odin_root,folder) && os.is_dir(join(odin_root,"vendor")) {
-        if base.copy_directory_all(join(to,"vendor"),join(odin_root,"vendor"))!=nil {return ""}
-    }
-    _,said,_,run_error:=subprocess.exec({command={compiler,"version"}},context.temp_allocator)
-    fields:=strings.fields(string(said),context.temp_allocator)
-    if run_error!=nil || len(fields)==0 {return ""}
-    return strings.clone(fields[len(fields)-1])
+    slang,ok:=shaders.slang_prebuilt(targets[kit.target])
+    if !ok || run(root,{game_uv(root),"run","--script",join(root,"scripts/package_deps.py"),
+        package_platform(kit.target),out,build.ODIN_RELEASE,slang.url,slang.sha256,kit.folder,work})!=0 {return false}
+    return package_slang(join(work,"slang"),join(out,".deps","slang"),kit.target)
 }
 
 // Mirai emits SPIR-V for both backends. slangc and the compiler workers need the
 // compiler, its GLSL module and the dynamically loaded SPIR-V optimizer.
 @(private)
-package_slang :: proc(from,to:string) -> bool {
-    exe:=join("bin","slangc"+project.EXECUTABLE_SUFFIX)
+package_slang :: proc(from,to:string,target:online.Release_Target) -> bool {
+    exe:=join("bin",target==.Windows_X86_64?"slangc.exe":"slangc")
     if !package_copy(join(from,exe),join(to,exe)) {return false}
     for file in ([]string{"LICENSE","README.md"}) {
         if !package_copy(join(from,file),join(to,file)) {return false}
@@ -308,13 +274,13 @@ package_slang :: proc(from,to:string) -> bool {
     for dir in ([]string{"LICENSES","third-party-notices"}) {
         if base.copy_directory_all(join(to,dir),join(from,dir))!=nil {return false}
     }
-    when ODIN_OS==.Windows {
+    if target==.Windows_X86_64 {
         for file in ([]string{"slang.dll","slang-compiler.dll","slang-glslang.dll","slang-glsl-module.dll"}) {
             if !package_copy(join(from,"bin",file),join(to,"bin",file)) {return false}
         }
         return true
     } else {
-        entry:="libslang.dylib" when ODIN_OS==.Darwin else "libslang.so"
+        entry:=target==.Darwin_Arm64?"libslang.dylib":"libslang.so"
         libs,err:=os.read_all_directory_by_path(join(from,"lib"),context.temp_allocator)
         if err!=nil || os.make_directory_all(join(to,"lib"))!=nil {return false}
         optimizer,module:=false,false
@@ -332,64 +298,8 @@ package_slang :: proc(from,to:string) -> bool {
     }
 }
 
-// The tools of SPIR-V side by side, each with the libraries of SPIR-V of its
-// folder that it may load, and the licenses of its folder and of the one above.
-@(private="file")
-package_spirv :: proc(tools:[]string,to:string) -> bool {
-    if os.make_directory_all(to)!=nil {return false}
-    for tool in tools {
-        if os.copy_file(join(to,filepath.base(tool)),tool)!=nil {return false}
-        folder:=filepath.dir(tool)
-        for searched,above in ([2]string{folder,filepath.dir(folder)}) {
-            entries,_:=os.read_all_directory_by_path(searched,context.temp_allocator)
-            for entry in entries {
-                if entry.type==.Directory {continue}
-                name:=strings.to_lower(entry.name,context.temp_allocator)
-                library:=strings.has_suffix(name,".dll") || strings.has_suffix(name,".dylib") || strings.contains(name,".so")
-                license:=strings.has_prefix(name,"license")
-                if !license && (above==1 || !library || !strings.contains(name,"spirv")) {continue}
-                if os.copy_file(join(to,entry.name),entry.fullpath)!=nil {return false}
-            }
-        }
-    }
-    return true
-}
-
-// Builds the libraries of every plugin of the engine at out into its shared
-// cache, at minimal and at speed, through a project that activates them all:
-// a project of that engine with the same flags takes them from there.
-@(private="file")
-package_plugins :: proc(out:string) -> bool {
-    compiler,found:=workspace.deps_compiler(out,context.temp_allocator)
-    if !found {fmt.eprintfln("mirai package: %s has no compiler",out);return false}
-    m:=project.manifest_default("plugins")
-    for optimization in ([2]project.Optimization{.Minimal,.Speed}) {
-        scratch:=join(out,".mirai","tmp",fmt.tprintf("plugins-%v",optimization))
-        _=os.remove_all(scratch)
-        if os.make_directory_all(scratch)!=nil {fmt.eprintfln("mirai package: could not write to %s",scratch);return false}
-        m.build.optimization=optimization
-        if error:=project.manifest_write(join(scratch,project.PROJECT_FILE),&m);error.code!=.None {fmt.eprintfln("mirai package: %s",project_error_text(scratch,error));return false}
-        p,error:=project.open(scratch,out,engine_plugin_parts={.Runtime,.Editor})
-        if error.code!=.None {fmt.eprintfln("mirai package: %s",project_error_text(scratch,error));return false}
-        defer project.close(&p)
-        job:=build.job_run({project=&p,target=.Editor,compiler=compiler,engine=build.ENGINE_MODE_INSTALLED})
-        defer build.job_destroy(job)
-        result:=&job.result
-        for diagnostic in result.diagnostics {
-            fmt.eprintfln("%s(%d:%d) %s: %s",diagnostic.file,diagnostic.line,diagnostic.column,diagnostic.severity==.Error?"Error":"Warning",diagnostic.message)
-        }
-        if result.status==.Failed {
-            if result.text!="" {fmt.eprintln(result.text)}
-            fmt.eprintfln("mirai package: the plugin libraries at %v failed (%v)",optimization,result.failure)
-            return false
-        }
-        fmt.printfln("mirai package: %d plugin libraries at %v in %.1f s",result.plugins_built,optimization,result.seconds)
-    }
-    return true
-}
-
 // Separate release assets let the editor fetch only the selected runtimes.
-package_game_tools :: proc(root,out:string) -> (ok:bool) {
+package_game_tools :: proc(root,out:string,host:online.Release_Target) -> (ok:bool) {
     archives:Game_Archives
     dest:=fmt.tprintf("%s.tools",out)
     if base.folder_create_new(dest)!=nil {
@@ -397,9 +307,9 @@ package_game_tools :: proc(root,out:string) -> (ok:bool) {
         return false
     }
     defer if !ok {os.remove_all(dest)}
-    vendor:=join(out,".deps",PACKAGE_ODIN,"vendor")
+    vendor:=join(out,".deps",host==.Linux_X86_64?"linux-amd64/odin":"odin/dist","vendor")
     for _,target in online.RELEASE_TARGETS {
-        archive:=join(dest,game_asset(target))
+        archive:=join(dest,game_asset(target,package_platform(host)))
         kit,ready:=cross_prepare(root,target,archive)
         if !ready {return false}
         data,e:=os.read_entire_file(archive,context.temp_allocator)
@@ -410,7 +320,7 @@ package_game_tools :: proc(root,out:string) -> (ok:bool) {
             sub:="stb/lib" if target!=.Darwin_Arm64 else "stb/lib/darwin"
             file:=fmt.tprintf("%s%s",stem,target==.Windows_X86_64?".lib":".a")
             to:=join(vendor,sub,file)
-            if !os.is_file(to) && !package_copy(join(kit.folder,"odin/vendor",sub,file),to) {return false}
+            if !package_copy(join(kit.folder,"odin/vendor",sub,file),to) {return false}
         }
         if target==.Windows_X86_64 && !os.is_file(join(vendor,"sdl3/SDL3.lib")) &&
            !package_copy(join(kit.folder,"SDL3.lib"),join(vendor,"sdl3/SDL3.lib")) {return false}

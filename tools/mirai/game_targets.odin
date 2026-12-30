@@ -106,10 +106,10 @@ Game_Archive :: struct {
 Game_Archives :: [online.Release_Target]Game_Archive
 GAME_ARCHIVES :: ".deps/game-tools.json"
 
-game_asset :: proc(target:online.Release_Target) -> string {
+game_asset :: proc(target:online.Release_Target,platform:=project.ENGINE_PLATFORM) -> string {
     names:=online.RELEASE_TARGETS
     return fmt.tprintf("mirai-tools-%s-%s-%s.tar.gz",project.ENGINE_VERSION,
-                       project.ENGINE_PLATFORM,names[target])
+                       platform,names[target])
 }
 
 game_cache :: proc() -> string {

@@ -97,7 +97,8 @@ FRAMEWORKS = {
     "CoreFoundation": "CFDictionaryCreateMutable CFDictionarySetValue CFNumberCreate CFRelease "
                       "kCFBooleanTrue kCFTypeDictionaryKeyCallBacks kCFTypeDictionaryValueCallBacks",
     "CoreGraphics": "CGEventGetLocation",
-    "IOSurface": "IOSurfaceCreate IOSurfaceGetID kIOSurfaceBytesPerElement kIOSurfaceHeight "
+    "IOSurface": "IOSurfaceCreate IOSurfaceGetID IOSurfaceLookup IOSurfaceGetWidth "
+                 "IOSurfaceGetHeight IOSurfaceGetPixelFormat kIOSurfaceBytesPerElement kIOSurfaceHeight "
                  "kIOSurfaceIsGlobal kIOSurfacePixelFormat kIOSurfaceWidth",
     "Metal": "MTLCommandBufferEncoderInfoErrorKey MTLCopyAllDevices MTLCreateSystemDefaultDevice",
     "objc": "class_respondsToSelector objc_getMetaClass objc_lookUpClass objc_msgSend sel_registerName",

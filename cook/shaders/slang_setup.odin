@@ -14,27 +14,27 @@ Slang_Package :: struct {suffix,sha256:string}
 
 // The official prebuilt package of this platform and its pinned SHA-256.
 @(private)
-slang_package :: proc() -> (package_info:Slang_Package,ok:bool) {
+slang_package :: proc(target:=workspace.TARGET) -> (package_info:Slang_Package,ok:bool) {
     packages:=#partial [workspace.Target]Slang_Package{
         .Macos_Arm64={"macos-aarch64.tar.gz","e32ec16326f23a1fe707d8006c185497f74e85075645ecf87c628d7d7b1f362f"},
         .Linux_X64={"linux-x86_64.tar.gz","3f44ec49175057f46ec4391d632c0ee32088e44c84b621694f744684cf39bafc"},
         .Linux_Arm64={"linux-aarch64.tar.gz","baed51d976d78514d89d1715cc5a6420ac1b4374d909c3f4326558cd5dd3d830"},
         .Windows_X64={"windows-x86_64.zip","fb138ece3d9d67ecd34006a19cd08e60e089e3bbe2fab6949f6ae7f09bada757"},
     }
-    package_info=packages[workspace.TARGET]
+    package_info=packages[target]
     return package_info,package_info.suffix!=""
 }
 
 // The pinned Slang of this platform, installed into <root>/.deps/slang, where
 // the generator looks for it before PATH.
-slang_prebuilt :: proc() -> (p:Prebuilt,ok:bool) {
-    package_info,supported:=slang_package()
+slang_prebuilt :: proc(target:=workspace.TARGET) -> (p:Prebuilt,ok:bool) {
+    package_info,supported:=slang_package(target)
     if !supported {return}
     asset:=fmt.tprintf("slang-%s-%s",SLANG_VERSION,package_info.suffix)
     return {
         name="Slang",version=SLANG_VERSION,folder="slang",asset=asset,
         url=fmt.tprintf("https://github.com/shader-slang/slang/releases/download/v%s/%s",SLANG_VERSION,asset),
-        sha256=package_info.sha256,required=strings.concatenate({"bin/slangc",project.EXECUTABLE_SUFFIX},context.temp_allocator),
+        sha256=package_info.sha256,required=strings.concatenate({"bin/slangc",target==.Windows_X64?".exe":""},context.temp_allocator),
     },true
 }
 

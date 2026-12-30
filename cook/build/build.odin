@@ -446,10 +446,18 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     defer fingerprints_close(&fingerprints)
     complete:=true
     made:=make([dynamic]Stub_Made,context.temp_allocator)
+    installed:=""
+    if project.engine_installed(p.engine_root) && !p.manifest.build.debug &&
+       len(manifest_defines(&p.manifest,context.temp_allocator))==0 &&
+       (desc.dev || p.manifest.build.optimization==.Minimal || p.manifest.build.optimization==.Speed) {
+        installed=engine_revision(p.engine_root)
+    }
     for &lib,i in job.plugins {
         named:u64
         job.plugin_hashes[i],job.plugin_compile_hashes[i],named=plugin_library_hashes(&fingerprints,job.plugins,i,job.plugin_flags,engine,declared,parsed)
+        packaged:=installed!="" && !lib.project
         lib.build=job.plugin_compile_hashes[i]
+        if packaged {lib.build=package_plugin_key(installed,lib.family)}
         // The name the last build gave it, which its declarations keep while they stand.
         saved,built,stamped:=stamp_read(lib.stamp)
         if stamped && plugin_library_named(p.root,&lib,built,a) && !desc.force &&
@@ -461,8 +469,15 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         // Its declarations are about to name the library of these sources: until
         // that one is published, no stamp says the part stands.
         if stamped {_=os.remove(lib.stamp)}
-        if lib.file=="" {plugin_library_name(p.root,&lib,named,a)}
-        if errors:=plugin_library_declare(p.root,&lib,manifest_defines(&p.manifest,context.temp_allocator),named,job.plugin_hashes[i],parsed,a);len(errors)>0 {
+        errors:[]string
+        if packaged {
+            plugin_library_name(p.root,&lib,lib.build,a)
+            errors,_=plugin_library_prepare(&lib,nil,parsed)
+        } else {
+            if lib.file=="" {plugin_library_name(p.root,&lib,named,a)}
+            errors=plugin_library_declare(p.root,&lib,manifest_defines(&p.manifest,context.temp_allocator),named,job.plugin_hashes[i],parsed,a)
+        }
+        if len(errors)>0 {
             job.result.text=strings.join(errors,"\n",a)
             return .Generate
         }
@@ -474,6 +489,18 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
             continue
         }
         append(&made,Stub_Made{plugin_definition(&lib),lib.linked,lib.library})
+        if packaged {
+            from:=project.path(engine.folder,"plugins",os.base(lib.library),allocator=context.temp_allocator)
+            if os.copy_file(lib.library,from)!=nil {
+                job.result.text=fmt.aprintf("Cannot install engine plugin %s",from,allocator=a)
+                return .Write_Failed
+            }
+            job_plugin_stamp(job,i)
+            job.plugin_published[i]=true
+            job.result.plugins_restored+=1
+            job.result.plugins_built+=1
+            continue
+        }
         // Another checkout built it from the same sources: its declarations
         // are the ones just written, and the library is copied.
         if !desc.force && job.plugin_cache && job_plugin_restore(job,i) {continue}
