@@ -414,6 +414,7 @@ Follow_View :: struct {
     look_actions:input.Frame_Input_Of(input.Look_Action),
     queries:core.Ref(core.World_Queries),
     verticals:^core.Table(core.Vertical,.Read),
+    clock:core.Ref(core.Clock),
 }
 
 @(step="late",stale="Propagation")
@@ -462,8 +463,9 @@ camera_follow :: proc(
         // unless that seat's look is held.
         driver:=input.seat_of(seat_state,target)
         held,_:=look_held(view.shown,driver)
+        paused:=view.clock.ptr!=nil && view.clock.paused
         turn:[2]f32
-        if seat,local:=core.get(seats,driver);local && !held && input.seat_local(seat) {
+        if seat,local:=core.get(seats,driver);local && !held && !paused && input.seat_local(seat) {
             turn=input.slot_frame_state(view.look_actions,int(seat.slot),.Look).vector*input.LOOK_SPEED
         }
         if turn!={} && follow.turn && state.ready && follow.mode==.Orbit && !follow.aim {
@@ -473,12 +475,14 @@ camera_follow :: proc(
         }
         // On a tick the body consumes only the look past its input delay. Show the
         // remaining motion immediately, then add each frame until the next tick.
-        source:=input.seat_runtime(view.look_actions.runtime,driver)
-        if held || source==nil || source.view.kind!=.Body {
-            state.ahead,state.tick={},time.tick
-        } else if state.tick!=time.tick {
-            state.ahead,state.tick=source.pending_look*input.LOOK_SPEED,time.tick
-        } else {state.ahead+=turn}
+        if !paused {
+            source:=input.seat_runtime(view.look_actions.runtime,driver)
+            if held || source==nil || source.view.kind!=.Body {
+                state.ahead,state.tick={},time.tick
+            } else if state.tick!=time.tick {
+                state.ahead,state.tick=source.pending_look*input.LOOK_SPEED,time.tick
+            } else {state.ahead+=turn}
+        }
         vertical:=core.vertical_of(view.verticals,target)
         if core.has(view.verticals,target) {
             if placed,ok:=core.get(view.worlds,target);ok {vertical=vertical_between(vertical,placed,frame.alpha)}

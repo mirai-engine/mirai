@@ -774,3 +774,39 @@ a_held_look_keeps_an_orbit_still_and_its_lens_free :: proc(t:^testing.T) {
     testing.expectf(t,abs(held.looking.x-(1-10*input.LOOK_SPEED))<1e-5,"then it turns from there: %v",held.looking)
     testing.expect_value(t,problems.count,0)
 }
+
+@(test)
+a_paused_clock_stops_frame_mouse_look_from_turning_the_camera :: proc(t:^testing.T) {
+    w:=new(Drive_World)
+    defer free(w)
+    if !drive_init(t,w) {return}
+    defer test_world_destroy(w)
+    w.seat_state.local_count=1
+    seat,body,eye:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.seats,seat,input.Seat{slot=0,body=body})
+    core.add(&w.worlds,body,core.World_Transform{transform={rotation=1,scale=1}})
+    core.add(&w.moves,body,input.Move_Input{})
+    core.add(&w.parents,eye,core.Parent{entity=body})
+    core.add(&w.cameras,eye,render.CAMERA_DEFAULT)
+    core.add(&w.transforms,eye,core.Transform{rotation=1,scale=1})
+    core.add(&w.follows,eye,Camera_Follow{mode=.Eyes})
+    core.add(&w.states,eye,Camera_Follow_State{ready=true})
+    input.seat_runtime_edit(&w.seat_runtime,seat).view={kind=.Body}
+    w.frame.slots[0].count=1
+    w.frame.slots[0].states[DRIVE_LOOK].vector={25,-10}
+    drive_settle(w)
+    problems:core.Problems
+    input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,&problems)
+    clock:=core.Clock{paused=true,scale=1}
+    camera_follow(
+        &w.follows,&w.states,&w.cameras,&w.transforms,
+        {world=core.world_read(test_world_ref(w)),worlds=core.read(&w.worlds),parents=core.read(&w.parents),
+         moves=core.read(&w.moves),shown=core.ref(&w.shown),
+         look_actions={actions=core.ref(&w.frame),state=core.ref(&w.seat_state),runtime=core.ref(&w.seat_runtime),
+                       seats=core.read(&w.seats),base=DRIVE_LOOK},
+         queries=core.ref(&w.queries),verticals=core.read(&w.verticals),clock=core.ref(&clock)},
+        &w.look_input,&w.changes,{dt=1.0/60,alpha=1},{dt=1.0/60,tick=1},&problems,&w.shakes,&w.modifiers,
+    )
+    state,_:=core.get(&w.states,eye)
+    testing.expect_value(t,state.ahead,[2]f32{})
+}
