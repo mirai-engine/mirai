@@ -25,11 +25,15 @@
 //
 // A probe follows a change of its light whole. Its light moves between traces
 // also by the noise of the bounces its rays read from the volume: it measures how much
-// (Probe.frames.w, as a share of its light), and a change within it moves the
+// (Probe.frames.w, as shares of its light: how far it moves, and which way on
+// the whole). What goes one way is light still arriving, not noise: only the
+// rest counts, else a probe that comes to its light by even steps takes them for
+// noise and stops short of it. A change within the noise moves the
 // probe by PROBE_BLEND only, so that it comes to the mean of that noise
 // instead of keeping the noise of its last trace. A probe whose light moved
 // by more than its noise, or PROBE_SETTLED, is traced again next frame with
-// the probes beside it, which read it: what its rays meet is still settling,
+// the probes beside it, which read it, unless what moved adds up to nothing
+// a view shows (PROBE_ASLEEP): what its rays meet is still settling,
 // and a probe new to its cell is traced twice. One whose light stays is left
 // alone until a change reaches it, or one beside it moves. One whose light
 // moved by no more than half of PROBE_SETTLED, or by less than the view can
@@ -55,6 +59,9 @@
 // A move of the light of a probe, in exposed scene-linear units, below what
 // the view shows: a third of the smallest step of an 8-bit display.
 #define PROBE_UNSEEN 1e-4
+// The same of a move too small to add up to one the view shows: light that
+// fades out in a closed room moves by the same share of itself for good.
+#define PROBE_ASLEEP (0.01 * PROBE_UNSEEN)
 // How many times its noise the light of a probe must move to be a change, the
 // share of the new light a move within it takes, and how fast the noise
 // follows what the probe measures.
@@ -91,6 +98,11 @@ groupshared uint backfaces;
 groupshared uint tile_light;
 groupshared uint tile_moved;
 groupshared uint tile_peak;
+groupshared int tile_drift;
+
+float max3(float3 v) { return max(v.x, max(v.y, v.z)); }
+float min3(float3 v) { return min(v.x, min(v.y, v.z)); }
+float2 unpack_halves(uint bits) { return float2(half_value(bits & 0xffffu), half_value(bits >> 16u)); }
 
 // The alpha of each decoded ray is its share of sky.
 float4 probe_lobe<let NARROW : bool>(float3 dir, uint rays) {
@@ -157,7 +169,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     if (slot >= chosen[0]) return;
     uint probe = chosen[1u + slot];
     uint rays = min(params.rays_per_probe, uint(MAX_RAYS));
-    if (local_index == 0u) { backfaces = 0u; tile_light = 0u; tile_moved = 0u; tile_peak = 0u; }
+    if (local_index == 0u) { backfaces = 0u; tile_light = 0u; tile_moved = 0u; tile_peak = 0u; tile_drift = 0; }
     GroupMemoryBarrierWithGroupSync();
     for (uint r = local_index; r < rays; r += (MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
         float4 ray_value = ray_data.Load(int3(int2(r, slot), 0));
@@ -180,7 +192,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     uint per_row = frame.volume_atlas.x;
     int2 origin = int2(int(probe % per_row), int(probe / per_row)) * IRRADIANCE_TILE;
     bool interior = all(local >= int2(1)) && all(local < int2(IRRADIANCE_TILE - 1));
-    float light = 0.0, moved = 0.0;
+    float light = 0.0, moved = 0.0, drift = 0.0;
     float4 stored = interior ? kept.Load(int3(origin + local, 0)) : float4(0.0);
     float4 before = float4(probe_light_decode(stored.rgb), stored.a);
     if (interior) {
@@ -198,10 +210,11 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
         }
         value /= filter_weight;
         tile_values[local.y][local.x] = value;
-        light = luminance(value.rgb);
-        float shown = luminance(before.rgb);
-        moved = abs(light - shown);
-        light = max(light, shown);
+        // By channel: a change of hue may leave the luminance where it was.
+        float3 step = value.rgb - before.rgb;
+        light = max3(max(value.rgb, before.rgb));
+        moved = max3(abs(step));
+        drift = max3(step) > -min3(step) ? moved : -moved;
         InterlockedMax(tile_peak, asuint(light));
     }
     GroupMemoryBarrierWithGroupSync();
@@ -209,10 +222,12 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     if (interior && peak > 0.0) {
         InterlockedAdd(tile_light, uint(light / peak * 1000.0 + 0.5));
         InterlockedAdd(tile_moved, uint(min(moved / peak, 1.0) * 1000.0 + 0.5));
+        InterlockedAdd(tile_drift, int(round(clamp(drift / peak, -1.0, 1.0) * 1000.0)));
     }
     GroupMemoryBarrierWithGroupSync();
     float share = float(tile_moved) / max(float(tile_light), 1.0);
-    float noise = asfloat(probes[probe].hits.w);
+    float2 usual = held ? unpack_halves(probes[probe].hits.w) : float2(0.0);
+    float noise = max(usual.x - abs(usual.y), 0.0);
     bool marked = (state.w & PROBE_MARKED) != 0;
     bool change = !held || marked || share > max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise);
     if (interior && !change) tile_values[local.y][local.x] = probe_blend(stored, before, tile_values[local.y][local.x], PROBE_BLEND);
@@ -240,13 +255,17 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
         irradiance[gloss_origin + at] = float4(probe_light_encode(gloss.rgb), gloss.a);
     }
     if (local_index != 0u || buried) return;
-    if (held && !marked) probes[probe].frames.w = asuint(lerp(noise, share, PROBE_NOISE_RATE));
+    if (!marked) {
+        float turned = held ? float(tile_drift) / max(float(tile_light), 1.0) : 0.0;
+        usual = lerp(usual, float2(held ? share : 0.0, turned), PROBE_NOISE_RATE);
+        probes[probe].frames.w = half_bits(usual.x) | (half_bits(usual.y) << 16u);
+    }
     // The mean move of a texel, exposed.
     float seen = float(tile_moved) * 0.001 * peak / float((IRRADIANCE_TILE - 2) * (IRRADIANCE_TILE - 2)) * frame.exposure;
     if (held && !marked && (share <= 0.5 * PROBE_SETTLED || seen <= PROBE_UNSEEN)) chosen[chosen_traced(slot)] |= CHOSEN_STILL;
     // A first fill has no previous light to compare. Visible first fills are counted at selection.
     else if (held) InterlockedAdd(chosen[5u + 2u * params.room], 1u);
-    if (held && share <= max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise)) return;
+    if (held && (share <= max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise) || (!marked && seen <= PROBE_ASLEEP))) return;
     bool passing = (chosen[chosen_traced(slot)] & CHOSEN_PASSING) != 0u;
     if (!passing || !held || marked) InterlockedMax(probes[probe].frames.z, params.frame_number + 1u);
     // What the probes beside it read of it moved: they are traced again next

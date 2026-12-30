@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:math"
+import "core:slice"
 import "core:testing"
 import "mirai:render/abi"
 import "mirai:rhi"
@@ -124,4 +125,95 @@ ddgi_many_movers_retrace_only_the_rays_that_cross_them :: proc(t: ^testing.T) {
 		testing.expectf(t, compared > int(h.count * h.rays) / 2 && wrong == 0, "%s: %d of %d kept rays differ from tracing them again", c.name, wrong, compared)
 		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 	}
+}
+
+@(private = "file")
+span :: proc(low, high: Vec3) -> Mat4 {return at((low + high) * 0.5, high - low)}
+
+// The volume a closed room is lit by: cells of 1 m, the presets' High.
+@(private = "file")
+room_settings :: proc() -> Settings {
+	settings := DEFAULT_SETTINGS
+	settings.taa, settings.contact_occlusion = false, false
+	settings.probe_grid, settings.probe_cascades, settings.probe_spacing = 24, 6, 1
+	settings.probe_budget, settings.probe_rays = 256, 128
+	return settings
+}
+
+@(private = "file")
+ROOM_IMAGE :: 64
+
+@(private = "file")
+room_image :: proc(t: ^testing.T, f: ^Fixture) -> [][4]f16 {
+	pixels := make([][4]f16, ROOM_IMAGE * ROOM_IMAGE, context.temp_allocator)
+	testing.expect(t, golden_read_texture(f.device, f.renderer.main.targets.display, slice.to_bytes(pixels)), f.renderer.error)
+	return pixels
+}
+
+// Draws until the light says it settled. How many frames it took.
+@(private = "file")
+room_settle :: proc(t: ^testing.T, f: ^Fixture, frame: Frame_Desc, most: int) -> int {
+	for n in 0 ..< most {
+		if !testing.expect(t, fixture_frame(f, frame), f.renderer.error) {return n}
+		if n > 8 && !renderer_gi_settling(f.renderer) {return n}
+	}
+	testing.expectf(t, false, "the light did not settle in %d frames", most)
+	return most
+}
+
+// The walls, the floor and the furniture of a room of 6 by 3 by 8 m, open above.
+@(private = "file")
+room_walls :: proc(list: ^[dynamic]Instance_Desc, cube: Mesh_Handle, o: Vec3) {
+	for box in ([][2]Vec3{
+		{{-3.1, 0, -4.1}, {-3, 3, 4.1}}, {{3, 0, -4.1}, {3.1, 3, 4.1}}, {{-3, 0, -4.1}, {3, 3, -4}}, {{-3, 0, 4}, {3, 3, 4.1}},
+		{{-3.1, -0.1, -4.1}, {3.1, 0, 4.1}}, {{-2, 0, -3}, {-1, 1.2, -2}}, {{-3, 2.4, -1}, {3, 2.7, -0.7}},
+	}) {append(list, Instance_Desc{object_id = u64(len(list) + 1), mesh = cube, transform = span(box[0] + o, box[1] + o), tint = {0.7, 0.5, 0.4}})}
+}
+
+@(private = "file")
+room_camera :: proc(o: Vec3) -> Camera {
+	return {position = Vec3{1.5, 1.5, 3} + o, forward = {-0.4, 0.1, -1}, up = {0, 1, 0}, fov_y = 90, near = 0.05, far = 500, exposure = UNIT_EXPOSURE}
+}
+
+// The most the mean of a channel of two images is apart, as a share of it.
+@(private = "file")
+room_apart :: proc(a, b: [][4]f16) -> (apart: Vec3) {
+	for p, i in a {
+		q := b[i]
+		light := f32(q.x) + f32(q.y) + f32(q.z)
+		if light < 1e-4 {continue}
+		for c in 0 ..< 3 {apart[c] += abs(f32(p[c]) - f32(q[c])) / (f32(q[c]) + 0.02 * light) / f32(len(a))}
+	}
+	return
+}
+
+// Once the light says it settled it is the light the volume comes to, in each
+// channel: at first, and after its lamps turn to another hue of the same
+// luminance, which the luminance of the probes does not tell.
+@(test)
+ddgi_what_settles_is_the_light_it_comes_to_in_every_channel :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, ROOM_IMAGE, ROOM_IMAGE, room_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cube, added := unit_cube(r)
+	if !testing.expect(t, added) {return}
+	o := Vec3{0.36, 0.05, 0.07}
+	list := make([dynamic]Instance_Desc, context.temp_allocator)
+	room_walls(&list, cube, o)
+	append(&list, Instance_Desc{object_id = 100, mesh = cube, transform = span(Vec3{-3.1, 3, -4.1} + o, Vec3{3.1, 3.1, 4.1} + o), tint = {0.7, 0.5, 0.4}})
+	frame := Frame_Desc{camera = room_camera(o), inspection = {mode = .Indirect}}
+	for color, i in ([]Vec3{{1, 0.2, 0.1}, {0.1, 0.4675, 0.1}}) {
+		lamps := [2]Light_Desc{
+			{position = Vec3{0, 2.2, -2} + o, color = color, intensity = 120, range = 5, indirect = 1, scattering = 1},
+			{position = Vec3{2, 2.6, 2} + o, color = color, intensity = 60, range = 5, indirect = 1, scattering = 1},
+		}
+		if !testing.expect(t, scene_given(r, list[:], lamps[:], {}, {}), r.error) {return}
+		frames := room_settle(t, &f, frame, 1000)
+		settled := room_image(t, &f)
+		for _ in 0 ..< 1500 {r.gi_warm = true; fixture_frame(&f, frame)}
+		apart := room_apart(settled, room_image(t, &f))
+		for c in 0 ..< 3 {testing.expectf(t, apart[c] < 0.08, "light %d, settled in %d frames: channel %d is %v from where it comes to", i, frames, c, apart[c])}
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
