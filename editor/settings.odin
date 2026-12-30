@@ -78,6 +78,36 @@ settings_all :: proc(s:^Session) -> []project.Setting {
     return host.app_settings(s.info,s.edit_world,s.app.device)
 }
 
+// The graphics settings among list; nil for a project without the render library.
+@(private)
+settings_graphics :: proc(list:[]project.Setting) -> ^erender.Graphics_Settings {
+    for setting in list {
+        if setting.name=="Graphics_Settings" {return (^erender.Graphics_Settings)(setting.value)}
+    }
+    return nil
+}
+
+// Gives list what the code and the files of layers leave, with VSync and the
+// frame limit settled: files that set both say VSync.
+@(private)
+settings_layers_read :: proc(s:^Session,list:[]project.Setting,layers:project.Settings_Layers) -> (error:project.Error,layer:project.Settings_Layer) {
+    error,layer=project.settings_load(list,s.project_root,s.engine_root,layers,machine=s.settings_machine)
+    if g:=settings_graphics(list);g!=nil {erender.graphics_pacing_settle(g,g^)}
+    return
+}
+
+// Writes bytes at an offset of the value of a setting, and settles VSync and
+// the frame limit by which of them it changes.
+@(private)
+setting_bytes_write :: proc(info:^core.Storage_Info,value:rawptr,offset:int,bytes:[]u8) {
+    at:=rawptr(uintptr(value)+uintptr(offset))
+    if info.type!=erender.Graphics_Settings {mem.copy(at,raw_data(bytes),len(bytes));return}
+    g:=(^erender.Graphics_Settings)(value)
+    before:=g^
+    mem.copy(at,raw_data(bytes),len(bytes))
+    erender.graphics_pacing_settle(g,before)
+}
+
 // Opens Project Settings, as the File menu does, on the setting of the world named name.
 settings_open :: proc(s:^Session,name:string) {
     if command_state(s,"settings").disabled || s.info==nil {return}
@@ -98,7 +128,7 @@ settings_load :: proc(s:^Session) {
     if !s.has_project {return}
     all:=settings_all(s)
     layers:=project.settings_layers_of_process()
-    if error,layer:=project.settings_load(all,s.project_root,s.engine_root,layers,machine=s.settings_machine);error.code!=.None {notify(s,settings_error_text(s,error,layer))}
+    if error,layer:=settings_layers_read(s,all,layers);error.code!=.None {notify(s,settings_error_text(s,error,layer))}
     if s.render_scale>0 {settings_apply_scale(s,all)}
     if .Engine not_in layers {return}
     if misplaced:=project.settings_misplaced(all,s.project_root,s.engine_root);len(misplaced)>0 {
@@ -155,12 +185,10 @@ settings_machine_drop :: proc(s:^Session) {
 // Graphics_Settings overrides stay intact: the resolution is Native, or Auto
 // at that render scale.
 settings_apply_scale :: proc(s:^Session,all:[]project.Setting) {
-    for setting in all {
-        if setting.name!="Graphics_Settings" {continue}
-        g:=(^erender.Graphics_Settings)(setting.value)
-        if s.render_scale>=100 {g.resolution=gpu.RESOLUTION_NATIVE;continue}
-        g.resolution,g.render_scale=0,u32(s.render_scale)
-    }
+    g:=settings_graphics(all)
+    if g==nil {return}
+    if s.render_scale>=100 {g.resolution=gpu.RESOLUTION_NATIVE;return}
+    g.resolution,g.render_scale=0,u32(s.render_scale)
 }
 
 // Writes the values of a layer into its file, or keeps the engine layer in
@@ -199,7 +227,7 @@ settings_save :: proc(s:^Session,layer:=project.Settings_Layer.Project) -> bool 
 settings_engine_load :: proc(s:^Session) {
     settings_engine_free(s)
     s.settings_engine=project.settings_clone(settings_all(s))
-    if error,layer:=project.settings_load(s.settings_engine,s.project_root,s.engine_root,{.Engine},machine=s.settings_machine);error.code!=.None {notify(s,settings_error_text(s,error,layer))}
+    if error,layer:=settings_layers_read(s,s.settings_engine,{.Engine});error.code!=.None {notify(s,settings_error_text(s,error,layer))}
 }
 
 @(private)
@@ -243,7 +271,7 @@ setting_set :: proc(s:^Session,type:typeid,value:rawptr,save:bool) -> bool {
     if s.info==nil || value==nil {return false}
     for &info,i in s.info.storages {
         if info.type!=type || info.setting==.None {continue}
-        mem.copy(setting_project_data(s,i),value,info.info.size)
+        setting_bytes_write(&info,setting_project_data(s,i),0,mem.byte_slice(value,info.info.size))
         if save {settings_save(s,.Project)}
         return true
     }
@@ -275,7 +303,7 @@ setting_write :: proc(s:^Session,storage,offset:int,bytes:[]u8) {
     info:=&s.info.storages[storage]
     if offset<0 || offset+len(bytes)>info.info.size {return}
     if info.setting==.None || s.settings_layer==.Engine && info.setting!=.Machine {return}
-    mem.copy(rawptr(uintptr(setting_data(s,storage))+uintptr(offset)),raw_data(bytes),len(bytes))
+    setting_bytes_write(info,setting_data(s,storage),offset,bytes)
     s.settings_unsaved=true
 }
 
@@ -954,7 +982,7 @@ api_settings_write :: proc(s:^Session,call:^api.Call,keep:[]bool) {
         return
     }
     project.settings_default(code)
-    if error,layer:=project.settings_load(engine,s.project_root,s.engine_root,{.Engine},machine=s.settings_machine);error.code!=.None {
+    if error,layer:=settings_layers_read(s,engine,{.Engine});error.code!=.None {
         api.call_fail(call,api.SERVER_ERROR,settings_error_text(s,error,layer))
         return
     }
@@ -1024,7 +1052,7 @@ api_settings_set :: proc(s:^Session,call:^api.Call) {
                 return
             }
         }
-        if error,failed:=project.settings_load(next,s.project_root,s.engine_root,{.Engine},machine=s.settings_machine);error.code!=.None {
+        if error,failed:=settings_layers_read(s,next,{.Engine});error.code!=.None {
             api.call_fail(call,api.SERVER_ERROR,settings_error_text(s,error,failed))
             return
         }
@@ -1051,10 +1079,14 @@ api_settings_set :: proc(s:^Session,call:^api.Call) {
         }
     }
     if sections!="" {
+        graphics:=settings_graphics(next)
+        before:erender.Graphics_Settings
+        if graphics!=nil {before=graphics^}
         if error:=project.settings_parse(sections,next,strict=true);error.code!=.None {
             api.call_failf(call,api.INVALID_PARAMS,"settings: %s at line %d, column %d",error.detail,error.line,error.column)
             return
         }
+        if graphics!=nil {erender.graphics_pacing_settle(graphics,before)}
     }
     for setting in next {
         if problem:=setting_problem(s,setting.info,setting.value);problem!="" {

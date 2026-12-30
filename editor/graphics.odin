@@ -58,13 +58,10 @@ settings_graphics_preset :: proc(list:[]project.Setting,name:string) -> (message
     labels:=GRAPHICS_QUALITY_LABELS
     for label,preset in labels {
         if preset==.Custom || !strings.equal_fold(label,name) {continue}
-        for setting in list {
-            if setting.name=="Graphics_Settings" {
-                erender.graphics_preset_apply((^erender.Graphics_Settings)(setting.value),preset)
-                return ""
-            }
-        }
-        return "The project has no graphics settings"
+        g:=settings_graphics(list)
+        if g==nil {return "The project has no graphics settings"}
+        erender.graphics_preset_apply(g,preset)
+        return ""
     }
     return fmt.tprintf("%q is not a preset: Low, Medium, High or Ultra",name)
 }
@@ -72,15 +69,18 @@ settings_graphics_preset :: proc(list:[]project.Setting,name:string) -> (message
 // Keeps the graphics settings in the edited World and the settings of the project.
 // Graphics are a preference of this machine: the change goes to the engine
 // layer, and the editor draws with it now. A value the project fixes wins
-// again when the settings are read.
+// again when the settings are read. VSync and the frame limit are settled in
+// each value that is kept, so what one turns off goes with it.
 graphics_commit :: proc(s:^Session,next:erender.Graphics_Settings) -> bool {
     g:=graphics_settings(s)
     if g==nil {return false}
+    next:=next
+    erender.graphics_pacing_settle(&next,g^)
     if s.engine_root!="" {
         if s.settings_engine==nil {settings_engine_load(s)}
         if engine:=(^erender.Graphics_Settings)(setting_engine_value(s,"Graphics_Settings"));engine!=nil {
             // Only the fields that change: what the project fixes stays its own.
-            before,after:=g^,next
+            before,after,under:=g^,next,engine^
             for field in reflect.struct_fields_zipped(erender.Graphics_Settings) {
                 size:=field.type.size
                 was:=([^]u8)(&before)[field.offset:][:size]
@@ -88,6 +88,7 @@ graphics_commit :: proc(s:^Session,next:erender.Graphics_Settings) -> bool {
                 if mem.compare(was,now)==0 {continue}
                 mem.copy(rawptr(uintptr(engine)+field.offset),raw_data(now),size)
             }
+            erender.graphics_pacing_settle(engine,under)
             settings_save(s,.Engine)
             g=graphics_settings(s)
             if g==nil {return false}
@@ -417,6 +418,13 @@ graphics_setting_of :: proc(s:^Session,info:^core.Storage_Info) -> rawptr {
 graphics_row_commit :: proc(s:^Session,row:^Graphics_Row,choice:int) -> bool {
     if choice<0 || choice>=len(row.choices) {return false}
     info:=&s.info.storages[row.storage]
+    if info.type==erender.Graphics_Settings {
+        g:=graphics_settings(s)
+        if g==nil {return false}
+        next:=g^
+        graphics_row_write(row,&next,choice)
+        return graphics_commit(s,next)
+    }
     graphics_row_write(row,graphics_setting_of(s,info),choice)
     if s.engine_root=="" {settings_save(s);return true}
     if s.settings_engine==nil {settings_engine_load(s)}

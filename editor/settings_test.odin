@@ -7,6 +7,7 @@ import "core:testing"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
+import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:project"
 import "mirai:std/base"
@@ -360,4 +361,104 @@ settings_touched_counts_what_a_preset_changes :: proc(t:^testing.T) {
     list:=[?]project.Setting{{name="Graphics_Settings"},{name="Other"}}
     keep:=settings_touched(list[:],`{}`,"Graphics_Settings")
     testing.expect(t,keep[0] && !keep[1])
+}
+
+@(test_world,editor="Layer_Editor") @(private) Pacing_World :: struct {using world:Test_World,graphics:erender.Graphics_Settings}
+
+// VSync and a frame limit exclude each other in every way the editor writes
+// them, and what a choice turns off is kept with it: the settings read again
+// from their files say the same.
+@(test)
+the_editor_keeps_vsync_or_a_frame_limit_and_never_both :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"editor-pacing")
+    if folder=="" {return}
+    root,engine:=project.path(folder,"project",allocator=context.temp_allocator),project.path(folder,"engine",allocator=context.temp_allocator)
+    testing.expect(t,os.make_directory_all(root)==nil && os.make_directory_all(project.machine_folder(engine,context.temp_allocator))==nil)
+    world:Pacing_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    info:=test_world_info(&world)
+    selection:history.Selection;defer delete(selection.entities)
+    viewport:Viewport;gui:Editor_Ui;edits:history.Edits;defer history.edits_free(&edits)
+    inspector:Inspector
+    editor:Layer_Editor
+    app:host.App
+    session:=Session{info=info,edit_world=&world,editor_world=&editor,app=&app,selection=&selection,viewport=&viewport,gui=&gui,edits=&edits,inspector=&inspector,project_root=root,engine_root=engine,has_project=true}
+    defer settings_engine_free(&session)
+    history.edits_rebase(&edits,edited_world(&session))
+    api_opened,api_problem:=api_open(&session,0,true)
+    if !testing.expectf(t,api_opened==.None,"%v: %s",api_opened,api_problem) {return};defer api_close(&session)
+    state:=api_state(&session);state.poll_temp=context.temp_allocator
+    if api.method_find(&state.server,"settings.set")==nil {settings_api_register(&session,state)}
+
+    Pacing :: struct{vsync:bool,limit:u32}
+    // choice: a row of the Graphics popup and its choice. field: one of the dialog, written with to.
+    // set: the parameters of settings.set.
+    Case :: struct{engine,project:string,choice:[2]string,field:string,to:Pacing,set:string,want:Pacing}
+    LIMITED :: `{"version": 3, "Graphics_Settings": {"vsync": false, "frame_limit": 60}}`
+    for c in ([]Case{
+        // Files with both, as those written while both were the default.
+        {engine=`{"version": 3, "Graphics_Settings": {"vsync": true, "frame_limit": 60}}`,want={true,0}},
+        {engine=`{"version": 3, "Graphics_Settings": {"frame_limit": 144}}`,want={true,0}},
+        {project=`{"Graphics_Settings": {"vsync": true, "frame_limit": 60}}`,want={true,0}},
+        {engine=LIMITED,want={false,60}},
+        // The Graphics popup.
+        {choice={"Frame limit","60"},want={false,60}},
+        {engine=LIMITED,choice={"VSync","On"},want={true,0}},
+        {engine=LIMITED,choice={"Frame limit","144"},want={false,144}},
+        {engine=LIMITED,choice={"Frame limit","Off"},want={false,0}},
+        {choice={"VSync","Off"},want={false,0}},
+        {choice={"Frame limit","Off"},want={true,0}},
+        {project=`{"Graphics_Settings": {"vsync": false, "frame_limit": 60}}`,choice={"VSync","On"},want={true,0}},
+        {project=`{"Graphics_Settings": {"vsync": false}}`,choice={"Frame limit","30"},want={false,30}},
+        // The dialog of the project.
+        {field="frame_limit",to={limit=60},want={false,60}},
+        {engine=LIMITED,field="vsync",to={vsync=true},want={true,0}},
+        // The API, in both layers. One field, or both, over what there was.
+        {set=`{"settings":{"Graphics_Settings":{"frame_limit":60}}}`,want={false,60}},
+        {set=`{"layer":"engine","settings":{"Graphics_Settings":{"frame_limit":60}}}`,want={false,60}},
+        {engine=LIMITED,set=`{"settings":{"Graphics_Settings":{"vsync":true}}}`,want={true,0}},
+        {engine=LIMITED,set=`{"layer":"engine","settings":{"Graphics_Settings":{"vsync":true}}}`,want={true,0}},
+        {engine=LIMITED,set=`{"settings":{"Graphics_Settings":{"vsync":true,"frame_limit":120}}}`,want={true,0}},
+        {engine=LIMITED,set=`{"settings":{"Graphics_Settings":{"frame_limit":0}}}`,want={false,0}},
+    }) {
+        for text,layer in ([project.Settings_Layer]string{.Engine=c.engine,.Project=c.project,.Player=""}) {
+            if layer==.Player {continue}
+            file:=project.settings_file(layer,root,engine,context.temp_allocator)
+            os.remove(file)
+            if text!="" {testing.expect(t,os.write_entire_file(file,text)==nil)}
+        }
+        settings_engine_free(&session)
+        settings_load(&session)
+        switch {
+        case c.choice[0]!="":
+            committed:=false
+            for &row in graphics_rows_of(&session) {
+                if row.label!=c.choice[0] {continue}
+                for label,i in row.choices {
+                    if label==c.choice[1] {committed=graphics_row_commit(&session,&row,i)}
+                }
+            }
+            testing.expectf(t,committed,"%v",c)
+        case c.field!="":
+            to:=c.to
+            settings_engine_load(&session)
+            if c.field=="vsync" {
+                setting_write(&session,info.storages_by_type[erender.Graphics_Settings],int(offset_of(erender.Graphics_Settings,vsync)),mem.ptr_to_bytes(&to.vsync))
+            } else {
+                setting_write(&session,info.storages_by_type[erender.Graphics_Settings],int(offset_of(erender.Graphics_Settings,frame_limit)),mem.ptr_to_bytes(&to.limit))
+            }
+            // The other control shows it before the gesture ends and the file takes it.
+            testing.expectf(t,Pacing{world.graphics.vsync,world.graphics.frame_limit}==c.want,"%v: %v %d",c,world.graphics.vsync,world.graphics.frame_limit)
+            settings_flush(&session)
+        case c.set!="":
+            out:serial.Writer;serial.writer_init(&out);defer serial.writer_destroy(&out)
+            base.arena_reset(&state.server.scratch)
+            error,_:=api.method_execute(&state.server,api.method_find(&state.server,"settings.set"),c.set,&out)
+            testing.expectf(t,error.code==0,"%v: %s",c,error.message)
+        }
+        testing.expectf(t,Pacing{world.graphics.vsync,world.graphics.frame_limit}==c.want,"%v: %v %d",c,world.graphics.vsync,world.graphics.frame_limit)
+        settings_load(&session)
+        testing.expectf(t,Pacing{world.graphics.vsync,world.graphics.frame_limit}==c.want,"%v, read again: %v %d",c,world.graphics.vsync,world.graphics.frame_limit)
+    }
 }

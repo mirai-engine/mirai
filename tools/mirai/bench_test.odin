@@ -338,7 +338,7 @@ bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) 
             "validation":false,"device_type":"Discrete","refresh_hz":0,
             "backend":"Vulkan","device":"GPU","mode":"Edit","manual":true,"headless":true,
             "window":[1628,804],"render":[1280,720],"preset":"Medium","resolution":0,
-            "vsync":true,"frame_limit":60,"document":"lake.scene","entities":10,"workers":7},
+            "vsync":true,"frame_limit":0,"document":"lake.scene","entities":10,"workers":7},
         "gpu":[{"name":"resolve","mean_ms":1}],
         "run":{"engine":"abc","project":"xyz","pipeline_store":"Read","tick_before":0,
             "resized":false,"camera":{"position":[1,2,3],"forward":[0,0,-1],

@@ -187,7 +187,7 @@ app_window_open :: proc(app:^App,window:platform.Window_Desc) -> App_Error {
     app.window=window
     app.paced=true
     p.fixed_dt=0
-    platform.set_pacing(p,{limit=platform.FRAME_PACING_DEFAULT.limit,vsync=true})
+    platform.set_pacing(p,{vsync=true})
     if app.mixer!=nil && platform.audio_device_is_open(p) {
         platform.audio_device_close(p)
         if platform.audio_device_open(p,app.mixer)!=.None {log.warn("the window opened without sound: the audio output of the system could not open")}

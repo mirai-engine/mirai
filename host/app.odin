@@ -366,7 +366,7 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
             allocator=app.counter.inner if app.borrowed_platform else allocator,
         }
         if desc.fixed_dt>0 {platform_desc.pacing=platform.Frame_Pacing{}}
-        else if desc.vsync {platform_desc.pacing=platform.Frame_Pacing{limit=platform.FRAME_PACING_DEFAULT.limit,vsync=true}}
+        else if desc.vsync {platform_desc.pacing=platform.Frame_Pacing{vsync=true}}
         platform_error:platform.Error
         if app.platform,platform_error=platform.create(platform_desc);platform_error!=.None {
             app_destroy(app)

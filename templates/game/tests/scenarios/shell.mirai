@@ -98,6 +98,27 @@
      "params": {"segments": [
        {"for": 2,"keys": ["Right"]}, {"for": 6}
      ]}},
+    {"name": "a frame limit chosen", "method": "play.step",
+     "params": {"segments": [
+       {"for": 2,"keys": ["Down"]}, {"for": 4}, {"for": 2,"keys": ["Down"]}, {"for": 4},
+       {"for": 2,"keys": ["Down"]}, {"for": 4}, {"for": 2,"keys": ["Down"]}, {"for": 4},
+       {"for": 2,"keys": ["Down"]}, {"for": 4}, {"for": 2,"keys": ["Down"]}, {"for": 4},
+       {"for": 2,"keys": ["Left"]}, {"for": 6}
+     ]}},
+    {"name": "turns VSync off", "method": "play.check",
+     "params": {"conditions": [
+       {"storage": "Graphics_Settings","field": "frame_limit","compare": "Above","number": 0},
+       {"storage": "Graphics_Settings","field": "vsync","compare": "Equal","number": 0}
+     ]}},
+    {"name": "VSync chosen", "method": "play.step",
+     "params": {"segments": [
+       {"for": 2,"keys": ["Down"]}, {"for": 4}, {"for": 2,"keys": ["Enter"]}, {"for": 6}
+     ]}},
+    {"name": "leaves no frame limit", "method": "play.check",
+     "params": {"conditions": [
+       {"storage": "Graphics_Settings","field": "vsync","compare": "Equal","number": 1},
+       {"storage": "Graphics_Settings","field": "frame_limit","compare": "Equal","number": 0}
+     ]}},
     {"name": "Escape goes back to the pause menu", "method": "play.step",
      "params": {"segments": [
        {"for": 2,"keys": ["Escape"]}, {"for": 10}

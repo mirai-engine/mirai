@@ -62,11 +62,10 @@ frame_generation_waits_for_a_cap_that_leaves_sixty_frames_of_the_game :: proc(t:
     cases:=[?]struct{vsync:bool,limit:u32,refresh:f32,generates:bool,note:string}{
         {vsync=true,refresh=60,generates=false,note="VSync at 60 Hz"},
         {vsync=true,refresh=144,generates=true},
-        {vsync=true,limit=60,refresh=144,generates=false,note="frame limit of 60"},
         {vsync=false,limit=60,refresh=60,generates=false,note="frame limit of 60"},
         {vsync=false,refresh=60,generates=true},
-        {vsync=true,limit=240,refresh=119.88,generates=true},
-        {vsync=true,limit=240,refresh=75,generates=false,note="VSync at 75 Hz"},
+        {vsync=true,refresh=119.88,generates=true},
+        {vsync=true,refresh=75,generates=false,note="VSync at 75 Hz"},
         {vsync=false,limit=120,refresh=60,generates=true},
     }
     r:=new(gpu.Renderer)
@@ -669,6 +668,50 @@ a_preset_binding_follows_manual_changes_and_keeps_non_quality_settings :: proc(t
     }
 }
 
+// VSync and a frame limit exclude each other, whatever writes the settings of
+// a game: a control of its menu, its code, or the files it starts from.
+@(test)
+vsync_and_a_frame_limit_turn_each_other_off :: proc(t:^testing.T) {
+    Pacing :: struct{vsync:bool,limit:u32}
+    testing.expect(t,GRAPHICS_SETTINGS_DEFAULT.vsync && GRAPHICS_SETTINGS_DEFAULT.frame_limit==0)
+    for c in ([]struct{note:string,before,written,settled:Pacing}{
+        {"VSync turned on sets the limit to 0",{false,60},{true,60},{true,0}},
+        {"VSync turned on without a limit",{false,0},{true,0},{true,0}},
+        {"a limit chosen turns VSync off",{true,0},{true,60},{false,60}},
+        {"another limit leaves VSync off",{false,60},{false,144},{false,144}},
+        {"no limit leaves VSync off",{false,60},{false,0},{false,0}},
+        {"no limit leaves VSync on",{true,0},{true,0},{true,0}},
+        {"VSync turned off leaves no limit",{true,0},{false,0},{false,0}},
+        {"both turned on at once: VSync",{false,0},{true,60},{true,0}},
+        {"one for the other",{true,0},{false,30},{false,30}},
+    }) {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.vsync,g.frame_limit=c.before.vsync,c.before.limit
+        state:Graphics_Preset
+        graphics_preset_sync(&state,&g)
+        g.vsync,g.frame_limit=c.written.vsync,c.written.limit
+        // Settled in the frame that sees it, and the next ones change nothing.
+        for _ in 0..<2 {
+            graphics_preset_sync(&state,&g)
+            testing.expectf(t,Pacing{g.vsync,g.frame_limit}==c.settled,"%s: %v %d",c.note,g.vsync,g.frame_limit)
+        }
+    }
+    // A game that starts from a file with both, or with a limit over the VSync of the code.
+    for c in ([]struct{text:string,settled:Pacing}{
+        {`{"Graphics_Settings": {"vsync": true, "frame_limit": 60}}`,{true,0}},
+        {`{"Graphics_Settings": {"frame_limit": 144}}`,{true,0}},
+        {`{"Graphics_Settings": {"vsync": false, "frame_limit": 60}}`,{false,60}},
+        {`{"Graphics_Settings": {"vsync": false}}`,{false,0}},
+    }) {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        setting:=[1]project.Setting{{name="Graphics_Settings",info=type_info_of(Graphics_Settings),value=&g,machine=true}}
+        testing.expect_value(t,project.settings_parse(c.text,setting[:]).code,project.Error_Code.None)
+        state:Graphics_Preset
+        graphics_preset_sync(&state,&g)
+        testing.expectf(t,Pacing{g.vsync,g.frame_limit}==c.settled,"%s: %v %d",c.text,g.vsync,g.frame_limit)
+    }
+}
+
 // Only the display changes, as on a window moving between monitors. A
 // previously applied settings value can stand for a different frame budget.
 @(test)
@@ -678,8 +721,7 @@ the_graphics_budget_follows_the_display_of_the_window :: proc(t:^testing.T) {
     sync:=new(Render_Sync)
     defer free(sync)
     g:=GRAPHICS_SETTINGS_DEFAULT
-    g.frame_limit=120
-    for c in ([]struct{hz,ms:f32}{{60,15},{144,7.5},{0,7.5},{75,12},{60,15}}) {
+    for c in ([]struct{hz,ms:f32}{{60,15},{144,6.25},{0,0},{75,12},{60,15}}) {
         p.window.refresh_hz=c.hz
         graphics_apply({&g},sync,&app)
         testing.expectf(t,abs(sync.graphics_budget_ms-c.ms)<1e-3,
@@ -688,18 +730,17 @@ the_graphics_budget_follows_the_display_of_the_window :: proc(t:^testing.T) {
 }
 
 // Under dynamic resolution the GPU may take nine in ten of a frame of the cap
-// (the frame limit, or VSync at a lower refresh), none without a cap or with
+// (the frame limit, or the refresh under VSync), none without a cap or with
 // the setting off; the least share drawn is that of the preset.
 @(test)
 dynamic_resolution_takes_its_budget_from_the_cap_and_its_floor_from_the_preset :: proc(t:^testing.T) {
     cases:=[?]struct{on,paced,vsync:bool,limit:u32,refresh:f32,budget:f32}{
-        {true,true,true,60,144,15},
+        {true,true,true,0,144,6.25},
         {true,true,true,0,120,7.5},
-        {true,true,true,240,60,15},
         {true,true,false,30,60,30},
         {true,true,false,0,60,0},    // no cap
-        {false,true,true,60,60,0},   // off
-        {true,false,true,60,60,0},   // a window no one paces (a capture)
+        {false,true,true,0,60,0},    // off
+        {true,false,true,0,60,0},    // a window no one paces (a capture)
     }
     for c in cases {
         p:platform.Platform
