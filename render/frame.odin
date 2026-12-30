@@ -1766,6 +1766,8 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		f.eye_origin = {origin.x, origin.y, origin.z, 0}
 		eye := point_carried(nested.to_world, f.eye.xyz) if f.eye.w > 0.5 else vector_carried(nested.to_world, f.eye.xyz)
 		f.eye = {eye.x, eye.y, eye.z, f.eye.w}
+		detail := point_carried(nested.to_world, f.detail_eye.xyz)
+		f.detail_eye = {detail.x, detail.y, detail.z, f.detail_eye.w}
 		f.depth_plane = plane_carried(f.depth_plane, inverse)
 		f.prev_depth_plane = plane_carried(f.prev_depth_plane, inverse_previous)
 		f.clip_plane = nested.clip_plane
