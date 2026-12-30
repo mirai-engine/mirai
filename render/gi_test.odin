@@ -220,6 +220,53 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
+// A view that asks for a second set of probes in the same hall takes over the
+// far end of it, whose light stays while the new set has none.
+@(test)
+gi_second_set_starts_with_the_light_of_the_first :: proc(t: ^testing.T) {
+	settings := DEFAULT_SETTINGS
+	settings.taa = false
+	settings.probe_grid, settings.probe_cascades = 16, 2
+	settings.probe_budget, settings.probe_rays = 256, 96
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cube, added := gi_cube(r)
+	if !testing.expect(t, added) {return}
+	wall := DEFAULT_MATERIAL
+	wall.base_color = {0.4, 0.4, 0.4}
+	if !testing.expect(t, materials_set(r, {wall}), r.error) {return}
+	instances: [6]Instance_Desc
+	for span, i in gi_room_walls({-3.5, -0.5, -3.5}, {10.5, 4.5, 3.5}, 0.2) {
+		instances[i] = {object_id = u64(i + 1), mesh = cube, transform = span, tint = {1, 1, 1}, emission = {0, 0, 1}}
+	}
+	if !testing.expect(t, scene_given(r, instances[:], nil, {}, {}), r.error) {return}
+	camera := Camera{position = {0, 2, 0}, forward = {1, 0, 0}, up = {0, 1, 0},
+	                 fov_y = 60, near = 0.05, far = 50, exposure = UNIT_EXPOSURE}
+	// The wall at the end of the hall, left of the opening of the nested view.
+	end :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, shift: int, frames: int) -> f32 {
+		shift := shift
+		for _ in 0 ..< frames {
+			if shift > 0 {testing.expect(t, nested_right_half(f.renderer, &shift))}
+			if !testing.expect(t, fixture_frame(f, {camera = camera, inspection = {mode = .Lighting}}), f.renderer.error) {return 0}
+			free_all(context.temp_allocator)
+		}
+		image := make([][4]f16, 64 * 48, context.temp_allocator)
+		if !testing.expect(t, golden_read_texture(f.device, f.renderer.main.targets.display, slice.to_bytes(image))) {return 0}
+		return f32(image[24 * 64 + 29].z)
+	}
+	alone := end(t, &f, camera, 0, 192)
+	count := r.ddgi.total
+	// Its finer probes see the wall somewhat brighter as they arrive; it never goes dark.
+	for frame in 1 ..= 4 {
+		seen := end(t, &f, camera, 9, 1)
+		testing.expectf(t, r.ddgi.total == 2 * count && alone > 0.2 && seen > 0.9 * alone && seen < 1.25 * alone,
+		                "frame %d of the second set: %v, %v before it", frame, seen, alone)
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // A red corridor in a blue sky. Walk through the entire 5.5..6 m blend and
 // past the grid handoff in both directions, watching the same patch of hull.
 @(test)
