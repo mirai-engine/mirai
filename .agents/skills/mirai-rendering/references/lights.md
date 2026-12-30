@@ -125,8 +125,8 @@ Visibility shading evaluates the final direct light for the current pixel in `vi
 - **Grid.** World cells list reaching shadowed lights (alias table past `DIRECT_FEW`) and
   [shadowless lights](#lists-of-a-cell). The GPU rebuilds them when lights change.
   Shadowless lights use full material shading per pixel, with the same list on both sides.
-- **Shadow rays.** Local shadow casters, extension lights and sun receivers outside atlas
-  coverage (orthographic or nested views) require sampled points. With `detail_rays`, thin
+- **Shadow rays.** Local shadow casters, extension lights and the sun of an orthographic view,
+  which has no maps, require sampled points. With `detail_rays`, thin
   sheets also trace through intervening leaves. The grid bounds the work per point by
   `direct_samples`, independent of the number of lights.
 - **Receivers.** A point covers 2x2 pixels at half resolution, otherwise one pixel. Each

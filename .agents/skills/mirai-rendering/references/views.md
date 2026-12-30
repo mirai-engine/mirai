@@ -55,6 +55,7 @@ the layers and the scene copy used by refraction and distortion.
 
 `Frame_View.carried` / `core.View.carried` applies a rigid teleport delta to camera and visible
 scene since last frame, reprojecting histories instead of cutting them (0 = none).
+`core.View.ahead` carries the body it rides, in the frames a portal took the camera and not it.
 
 ## Viewmodel
 
@@ -92,9 +93,12 @@ pixels (`Features.clip_distance` required), sharing visibility, histories, and l
   `Nested_Views`. Other mask nodes keep the normal pose culling and target sizes.
 - **Order** starts with main visibility and HiZ. The `Mask` stage seals opening depth. Each
   nested view culls, primes its masked pixels and writes visibility before depth merges.
-  Contact and direct samples see the merged depth. Each camera keeps its cluster list and
-  frame constants until its pixels are shaded. Forward draws replace signed depth only
-  where they pass the main camera depth test.
+  Contact and direct samples see the merged depth. Each camera keeps its region of the visible
+  list (`visible_region`) and frame constants until its pixels are shaded. Forward draws replace
+  signed depth only where they pass the main camera depth test.
+- **Light** is that of the view it stands for, so nothing changes as an eye goes through: the
+  triangles, materials and probes of its pixels, and maps of the sun around its own eye, drawn
+  before its pixels are shaded (`nested_maps`) into one texture that nested views share.
 - **Limits:** Glass, `Blend`, overlays, grid, and outlines skip nested pixels; main-view blends
   clip against sealed depth.
 
