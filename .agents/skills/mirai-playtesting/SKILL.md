@@ -68,15 +68,15 @@ locomotion, animations, VFX or audio.
      spikes, `camera_frozen_count`, `camera_detached_count` and WAV RMS/peak/silence metrics.
 4. Call `play.qa.report` and `engine.diagnostics` to confirm zero QA violations and zero
    validation errors.
-5. **Review the evidence (`contact_dense.png`, raw `frame_*.png` around peaks/transitions,
+5. **Review the evidence (`review.mp4` with audio, `contact_dense.png`, raw `frame_*.png`,
    `motion_summary.json` and `play.qa.report`):**
    - **If the implementing agent is Astra or Gemini:** review the evidence directly (no extra
-     reviewer subagent needed). Inspect `contact_dense.png`, full-resolution frames around every
-     transition/attack/VFX peak, `motion_summary.json` and audio metrics (or `review.mp4` directly
-     on Gemini), applying strict defect-first hygiene.
+     reviewer subagent needed). On Gemini, **always watch `review.mp4` with both `frames` and
+     `audio`** (`read_file` with `VideoOptions`, 4–5 FPS) so temporal animation glitches and audio
+     bugs (e.g. 60 Hz stuttering loops) are caught directly; never rely on silent stills alone.
    - **If the implementing agent is neither Astra nor Gemini:** hand Round 1 to a separate
      adversarial multimodal reviewer subagent (**prefer Astra 6.3**, `gpt-6.3-astra`, high
-     reasoning; Gemini optional for raw MP4+audio).
+     reasoning, or Gemini for native `review.mp4` video+audio inspection).
 6. **Reuse the same reviewer thread for Round 2+.** When using a separate reviewer, send Round 2+
    bundles to the **same reviewer thread** (`t3_thread_send` / follow-up) rather than spawning a
    new reviewer each round. Freeze scope to Round 1 findings plus regressions from the fixes, with
