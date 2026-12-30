@@ -1746,14 +1746,19 @@ opaque_copy :: proc(p: ^Pass, index: u32) -> bool {
 // depth buffer that lets through the pixels its mask gave it and no other.
 @(private)
 nested_views_record :: proc(p: ^Pass) -> bool {
-	open := raster_view_open(p.r, &p.view.raster_seen[1], int(p.nested_count), false)
-	if p.nested_count == 0 {return true}
+	// The openings of the view, then those seen through them, as many as there is room for.
+	first, seen := p.nested_count, p.view.raster_seen[1]
+	open := raster_view_open(p.r, &seen, first, false)
+	defer p.view.raster_seen[1] = p.nested_count
+	if first == 0 {return true}
 	r, cmd, t := p.r, p.cmd, p.t
 	d := r.device
 	s := &r.scene
-	if !aux_depth(p) || !visible_regions_ensure(r, cmd, p.nested_count) {return false}
+	if !aux_depth(p) {return false}
 	rhi.cmd_timestamp(cmd, "nested views")
-	for &nested, at in p.nested[:p.nested_count] {
+	for at := 0; at < p.nested_count; at += 1 {
+		if !visible_regions_ensure(r, cmd, p.nested_count) {return false}
+		nested := &p.nested[at]
 		index := u32(at + 1)
 		inverse := linalg.inverse(nested.to_world)
 		inverse_previous := linalg.inverse(nested.previous)
@@ -1771,7 +1776,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		forward := vector_carried(nested.to_world, f.camera_forward.xyz)
 		f.camera_position = {position.x, position.y, position.z, f.camera_position.w}
 		f.camera_forward = {forward.x, forward.y, forward.z, f.camera_forward.w}
-		f.frustum = nested_frustum(p.frame.frustum, &nested)
+		f.frustum = nested_frustum(p.frame.frustum, nested)
 		for row in ([]^Vec4{&f.eye_du, &f.eye_dv, &f.ray_origin, &f.ray_du, &f.ray_dv}) {
 			v := vector_carried(nested.to_world, row.xyz)
 			row^ = {v.x, v.y, v.z, 0}
@@ -1842,6 +1847,17 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		}
 		cull_stats_fold(r, cmd, .Nested)
 		if !opaque_copy(p, index) {return false}
+		if at < first && p.nested_count < len(p.nested) {
+			inner := nested_pass(p, at)
+			stage_run(inner, .Mask)
+			for k in p.nested_count ..< inner.nested_count {
+				block := nested_block(inner.constants, k)^
+				nested_block(p.constants, k)^ = block
+			}
+			p.nested, p.nested_count = inner.nested, inner.nested_count
+			seen = p.view.raster_seen[1]
+			open ||= raster_view_open(r, &seen, p.nested_count, false)
+		}
 	}
 	bind_scene_table(p)
 	return true

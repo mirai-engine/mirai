@@ -402,16 +402,26 @@ visibility_shade :: proc(p: ^Pass, mode := Visibility_Output.Color) {
 	}
 }
 
+// The pass of a view as one of its nested views records it.
+@(private)
+nested_pass :: proc(p: ^Pass, at: int) -> ^Pass {
+	camera := new_clone(p^, context.temp_allocator)
+	camera.nested_camera, camera.frame, camera.constants = u32(at + 1), p.nested_frames[at], p.nested_constants[at]
+	camera.unjittered, camera.translucent = camera.frame.view_proj_unjittered, nil
+	return camera
+}
+
 // The maps of the sun of a nested view, over those of the one before.
 @(private)
 nested_maps :: proc(p: ^Pass, at: int) {
 	r, cmd := p.r, p.cmd
-	camera := new_clone(p^, context.temp_allocator)
-	camera.nested_camera, camera.frame, camera.constants = u32(at + 1), p.nested_frames[at], p.nested_constants[at]
-	camera.translucent = nil
+	camera := nested_pass(p, at)
 	rhi.cmd_bind_transient(cmd, SLOT_FRAME, camera.constants)
 	rhi.cmd_fill_buffer(cmd, r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, shadow)), size_of(Shadow_Stats), 0)
-	shadow_atlas_pass(camera)
+	if !shadow_atlas_pass(camera) {
+		if r.error == "" {set_error(r, "missing sun shadow atlas for a nested view")}
+		(^Gpu_Frame)(camera.constants.ptr).sun_maps = {}
+	}
 	cull_stats_fold(r, cmd, .Nested_Maps)
 }
 
@@ -439,7 +449,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display if lighting else r.dummy_output)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, texture_or_dummy(r, t.direct_points) if lighting && p.direct_points else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS8, (t.shadow_atlas.depth if view == 0 else t.nested_shadows) if p.maps else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS8, (t.shadow_atlas.depth if view == 0 else texture_or_dummy(r, t.nested_shadows)) if p.maps else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_TLAS_REFS, t.subsurface[0] if lighting && .Subsurface in p.surface_needs else r.dummy_scatter)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
 	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, texture_or_dummy(r, p.gi) if lighting else r.dummy_texture)

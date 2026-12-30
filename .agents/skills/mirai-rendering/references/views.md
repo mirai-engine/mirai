@@ -82,7 +82,7 @@ omits outlines, grid, UI, and backdrop.
 
 ## Nested views
 
-`Nested_View` renders up to `NESTED_VIEW_CAPACITY` non-recursive rigid/mirror views inside masked
+`Nested_View` renders up to `NESTED_VIEW_CAPACITY` rigid/mirror views inside masked
 pixels (`Features.clip_distance` required), sharing visibility, histories, and lighting:
 
 - **Encoding** uses negative reversed Z and `1 + index` in the R8 views target. Only cameras
@@ -99,6 +99,10 @@ pixels (`Features.clip_distance` required), sharing visibility, histories, and l
 - **Light** is that of the view it stands for, so nothing changes as an eye goes through: the
   triangles, materials and probes of its pixels, and maps of the sun around its own eye, drawn
   before its pixels are shaded (`nested_maps`) into one texture that nested views share.
+- **One inside another:** after each view of the first level, the nodes that write `Nested_Views`
+  run again from its eye and mask its depth. What they add is one more nested view of the main
+  one, both transforms composed, in the room left of `NESTED_VIEW_CAPACITY`. There is no third
+  level, and without an opening in sight there it costs nothing.
 - **Limits:** Glass, `Blend`, overlays, grid, and outlines skip nested pixels; main-view blends
   clip against sealed depth.
 

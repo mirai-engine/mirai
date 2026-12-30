@@ -531,7 +531,7 @@ the_second_probe_set_stays_with_one_distant_view :: proc(t: ^testing.T) {
 			testing.expectf(t, g.requested == c.requested, "%s: asked %v", c.name, g.requested)
 			if c.requested {testing.expectf(t, g.centers[1 - g.primary] == c.center - {0, g.spacing, 0}, "%s: the second set is at %v", c.name, g.centers[1 - g.primary])}
 		}
-		// Nobody looks far any more: a window view lets go at once, a texture after its wait.
+		// Nobody looks far any more.
 		for _ in 0 ..= PROBE_FOCUS_KEEP {frame(r, 0, false)}
 		testing.expectf(t, !g.requested, "%s: the second set is not given back", c.name)
 	}

@@ -20,10 +20,10 @@ struct Params_Block { uint camera; uint pad0; uint pad1; uint pad2; };
 void main(uint3 lane : SV_GroupThreadID) {
     uint t = lane.x;
     if (params.camera != 1u && t < SHADOW_STATS) stats[0].views_shadow[t] += stats[0].shadow[t];
-    if (params.camera == 2u) return;
     if (t < CULL_LISTS) {
+        // The maps count what they drop apart from the cull of the view they are of.
         uint dropped = cull_state[CULL_DROPPED + t];
-        if (params.camera == 0u) dropped = max(dropped, stats[0].dropped[t]);
+        if (params.camera != 1u) dropped = max(dropped, stats[0].dropped[t]);
         stats[0].most_dropped[t] = max(stats[0].most_dropped[t], dropped);
     }
     if (t < 2u) {
