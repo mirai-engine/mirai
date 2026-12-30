@@ -71,6 +71,7 @@ Pass :: struct {
 	plan:      ^Render_Plan, // of the pipeline the view is drawn with
 	invalid_access: bool, // an extension attempted an undeclared resource access
 	texture:   bool, // drawn into a texture: nothing of the window goes over it
+	alone:     bool, // of a frame that draws only into textures (frame_views_only)
 	offscreen: bool, // a frame no window shows: it leaves what lights the world to those that are
 	settle_gi: bool, // with offscreen: updates the probe volume of the world shown without presenting
 	inspection: View_Inspection,
@@ -806,7 +807,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         if view.texture==0 || view.disabled || !recorded_ok || frame.ui_only {continue}
         state:=texture_view_find(r,view.texture)
         if state==nil {continue}
-        recorded_ok=record_view(r,cmd,state,view,{ui=frame.ui if first else nil,panels=frame.panels if first else nil,debug=frame.debug if first else nil,offscreen=frame.offscreen,settle_gi=frame.settle_gi},slot,&ui_written,first)
+        recorded_ok=record_view(r,cmd,state,view,{ui=frame.ui if first else nil,panels=frame.panels if first else nil,debug=frame.debug if first else nil,offscreen=frame.offscreen,views_only=frame.views_only,settle_gi=frame.settle_gi},slot,&ui_written,first)
         first=false
         if recorded_ok {texture_view_show(r,cmd,state,slot,view.readback)}
     }
@@ -971,7 +972,7 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
     shown:=generate && state.resources_frames>0
     if generate && !ensure_generated_target(r,&state.targets) {return false}
     extension_textures_release(r,state)
-    p:=Pass{r=r,cmd=cmd,view=state,t=&state.targets,camera=view.camera,slot=slot,first=first,index=index,plan=plan,texture=view.texture!=0,offscreen=frame.offscreen,settle_gi=frame.settle_gi,inspection=view.inspection,wide=view.texture!=0?view.wide:.None}
+    p:=Pass{r=r,cmd=cmd,view=state,t=&state.targets,camera=view.camera,slot=slot,first=first,index=index,plan=plan,texture=view.texture!=0,alone=frame.offscreen && frame.views_only,offscreen=frame.offscreen,settle_gi=frame.settle_gi,inspection=view.inspection,wide=view.texture!=0?view.wide:.None}
     p.cost=cost_take(r,first,view.texture!=0,state.targets.hiz_valid)
     p.current=int(state.frames%2)
     p.previous=1-p.current

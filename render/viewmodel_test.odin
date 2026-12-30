@@ -509,6 +509,44 @@ the_viewmodel_is_of_the_view_of_the_window_and_one_of_no_field_of_view_is_where_
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// The view of a frame that draws only into textures, as a recording and a
+// capture of the game do, is that of the player: it draws the weapon too, and
+// one of another player none of it.
+@(test)
+a_frame_drawn_only_into_a_texture_shows_the_viewmodel_of_its_view :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	s := viewmodel_scene(r)
+	// In the dark, only the mark glows.
+	s.mark.emission = {0, 1, 0}
+	scene_given(r, {s.floor, s.bar, s.mark}, nil, {}, {})
+	image, made := view_texture_add(r, WIDTH, HEIGHT, "recording")
+	if !testing.expect(t, made, r.error) {return}
+	defer view_texture_remove(r, image)
+	own := project(MARK, VIEWMODEL_FOV)
+	for slot in ([]u8{1, 2}) {
+		camera := FIRST_PERSON
+		camera.own = slot
+		views := []Frame_View{{camera = camera, camera_cut = true, texture = image, rect = {0, 0, WIDTH, HEIGHT}}}
+		for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera, views = views, offscreen = true, views_only = true}), r.error)}
+		pixels, _, _, read := view_texture_capture(r, image, context.temp_allocator)
+		if !testing.expect(t, read, r.error) {return}
+		mark: Vec2
+		marks := 0
+		for i in 0 ..< WIDTH * HEIGHT {
+			if pixels[i * 4 + 1] < 64 {continue}
+			mark += {f32(i % WIDTH) + 0.5, f32(i / WIDTH) + 0.5}
+			marks += 1
+		}
+		if slot != 1 {testing.expectf(t, marks == 0, "the view of another player draws %d pixels of the mark", marks); continue}
+		mark /= f32(max(marks, 1))
+		testing.expectf(t, marks > 0 && abs(mark.x - own.x) < 0.75 && abs(mark.y - own.y) < 0.75, "the texture shows the mark at %v in %d pixels, its projection of 55 degrees at %v", mark, marks, own)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A blended sight before the muzzle is drawn in the frame the camera turns
 // with the weapon toward a wall a metre ahead.
 @(test)

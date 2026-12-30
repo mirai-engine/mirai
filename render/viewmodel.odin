@@ -111,13 +111,14 @@ viewmodel_keep :: proc(s: ^Scene_State, index: u32, kept: bool) -> bool {
 	return reserve(&s.viewmodel_list_words, len(s.viewmodel_instances) + 1) == nil
 }
 
-// The camera of the first view of the window of a local body in a frame,
-// whether it cut and what carried it.
+// The camera of the view of a local body in a frame that draws its viewmodel,
+// whether it cut and what carried it: the first of the window or, in a frame
+// that draws only into textures (a capture, a recording), the first of all.
 @(private = "file")
 viewmodel_camera :: proc(frame: Frame_Desc, own: u8) -> (camera: Camera, cut: bool, carried: Mat4, found: bool) {
 	if len(frame.views) == 0 {return frame.camera, frame.camera_cut, frame.carried, frame.camera.own == own}
 	for view in frame.views {
-		if !view.disabled && view.texture == 0 && view.camera.own == own {return view.camera, view.camera_cut, view.carried, true}
+		if !view.disabled && (view.texture == 0 || frame_views_only(frame)) && view.camera.own == own {return view.camera, view.camera_cut, view.carried, true}
 	}
 	return
 }
@@ -168,7 +169,7 @@ viewmodels_place :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc
 viewmodel_list :: proc(p: ^Pass) -> (count: u32, ok: bool) {
 	s := &p.r.scene
 	own := p.camera.own
-	if own == 0 || int(own) > OWNER_SLOTS || p.texture || len(s.viewmodel_instances) == 0 {return 0, true}
+	if own == 0 || int(own) > OWNER_SLOTS || p.texture && !p.alone || len(s.viewmodel_instances) == 0 {return 0, true}
 	placed := s.viewmodel_cameras[own - 1]
 	if placed.own != own || placed.position != p.camera.position || placed.forward != p.camera.forward || placed.fov_y != p.camera.fov_y {return 0, true}
 	clear(&s.viewmodel_list_words)
