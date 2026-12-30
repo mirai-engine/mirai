@@ -23,11 +23,14 @@ This is a Mirai game project.
 
 - Write a scenario in `tests/scenarios/<name>.mirai` and run it in one call with
   `mirai play test . <name>`, instead of stepping and inspecting by hand.
-- **Iterate locally; run full sweeps once at close.** During iteration, run only the 1–2 scenarios
-  touched by your edit with `--no-gpu` and without `--rollback`. Never re-run untouched scenarios,
-  untouched `mirai asset verify` sweeps, or Mirai engine tests when only game code changed. Run
-  the full scenario suite, `--rollback`, `mirai asset verify` and live GPU feel/visual checks once
-  before handoff.
+- **Keep verification proportional.** For small targeted tweaks on an already-working game
+  (hiding a mesh, tuning a number, changing text/color, fixing one isolated bug), run only
+  `mirai check`, the 1–2 touched scenarios (`--no-gpu`, without `--rollback`) and, if visual,
+  1 quick capture checked directly by yourself—never spawn an adversarial reviewer or re-run the
+  full suite, `--rollback`, `mirai asset verify` or `play.record`. Never run Mirai engine tests
+  when only game code changed. Reserve full suites, `--rollback`, `mirai asset verify` and full
+  GPU/video QA for major milestones (first playable build, large gameplay/camera/render changes,
+  or an explicit QA request).
 - A route or a chase is a scenario with the drive step of `play.step` (it steers the player to a
   point), never a bot script around `mirai rpc`.
 - Few turns: every turn pays for the whole context. Plan the change, make it in one edit, run

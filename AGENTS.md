@@ -81,10 +81,14 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   skill/source before claiming a Mirai feature is missing, writing boilerplate/workarounds or
   logging an engine limit (cite exact `file:line`). Raise real engine defects and authoring
   friction instead of adding game-side workarounds. Read and update the project root `AGENTS.md`.
-  Iterate fast on only the touched scenarios (`--no-gpu`, no `--rollback`); run full suites,
-  `--rollback`, `asset verify` and live QA
-  ([mirai-playtesting](.agents/skills/mirai-playtesting/SKILL.md)) once at handoff, and never run
-  engine tests when engine code did not change. Never hand a playable build on CPU tests alone.
+  Keep verification proportional: for small targeted tweaks on an already-verified game (hiding a
+  mesh, tuning a value, changing UI text, fixing one isolated bug), run only `mirai check`, the
+  1–2 touched scenarios (`--no-gpu`, no `--rollback`) and at most 1 quick self-checked capture—no
+  adversarial reviewer, no full suite, no `--rollback` sweep, no `asset verify` and no
+  `play.record`. Run full suites, `--rollback`, `asset verify` and live QA
+  ([mirai-playtesting](.agents/skills/mirai-playtesting/SKILL.md)) only at major milestones (first
+  playable build, major gameplay/camera/combat/render overhaul, or explicit QA request), and never
+  run engine tests when engine code did not change. Never certify a new build on CPU tests alone.
 - **Ports & remasters.** When porting, remastering or remaking an existing game, also follow
   [mirai-porting](.agents/skills/mirai-porting/SKILL.md) (and
   [mirai-asset-stylization](.agents/skills/mirai-asset-stylization/SKILL.md) for grounded stylized
