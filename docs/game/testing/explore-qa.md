@@ -37,10 +37,9 @@ With a GPU it measures the frame. During stepped playback it checks animation.
 - `render.effect_unseen` means an effect covers at least 64 projected pixels but removing it
   changes fewer than 16 pixels above threshold in a 256-wide frame. Check color and distortion
   separately, testing refraction against an edge.
-- `animation.static_clip_playing` identifies playback of a single pose: an idle of one, or the hold
-  of a clip in the ticks watched, which `play.qa` allows. `animation.rig_frozen` flags a rig that
-  stays still while its clip moves. Compare `animation.bone_snap` with one tick of source motion
-  relative to the carrier or free rig. Resolve errors even when scenarios pass.
+- `animation.static_clip_playing` identifies a clip that holds one pose while watched, which
+  `play.qa` allows. `animation.rig_frozen` flags a rig that stays still while its clip moves.
+  Compare `animation.bone_snap` with one tick of source motion relative to the carrier or free rig.
 
 ## Explore
 
