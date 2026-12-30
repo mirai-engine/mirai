@@ -108,6 +108,7 @@ Open_Request :: struct {
     port:int,          // server: 0: Net_Settings.port
     invite:bool,       // server: it lets in only who brings the code of its invitation, whose key it makes unless invite_give gave one (then it maps nothing on the router); without it, anyone who reaches its address
     connect:[128]u8 `mirai:"text"`, // client: the code of an invitation, or the address of a server without one
+    stepped:bool,      // loopback scenario: one transport tick per input frame
     latency,jitter:f64, // seconds a datagram is delayed each way, and how much that varies
     loss:f32,          // share of the datagrams lost each way
     timeout:f64,       // seconds of silence that end a connection or an attempt; 0: those of the settings. A world that advances only when asked waits longer
@@ -398,6 +399,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
             session_destroy(s)
             return .Out_Of_Memory,{}
         }
+        if wanted.stepped {s.conditioner.clock=&s.now}
         network=transport.conditioner_transport(&s.conditioner)
     }
     host_desc:=wire.Host_Desc{

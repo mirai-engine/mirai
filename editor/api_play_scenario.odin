@@ -373,8 +373,7 @@ api_scenario_evidence :: proc(s:^Session,call:^api.Call,r:^Run,step:^Api_Scenari
     return
 }
 
-// The network provider queues each client's open request before its first tick.
-// Use the world's schema to change only the link conditions, preserving the invitation.
+// Both ends step together. Only the client conditions the two directions of its link.
 @(private)
 scenario_link :: proc(s:^Session,r:^Run,sc:^Scenario) -> bool {
     st:=api_state(s)
@@ -383,8 +382,11 @@ scenario_link :: proc(s:^Session,r:^Run,sc:^Scenario) -> bool {
         request:=core.world_storage_at(run_ref(s,r),i)
         if request==nil {return false}
         data:=mem.byte_slice(request,info.info.size)
-        patch:=fmt.tprintf(`{{"open":{{"jitter":%.17g,"loss":%.17g}}}}`,
-            f64(sc.network.jitter_ms)/1000,sc.network.loss_percent/100)
+        patch:=`{"open":{"stepped":true}}`
+        if r.player>0 {
+            patch=fmt.tprintf(`{{"open":{{"stepped":true,"jitter":%.17g,"loss":%.17g}}}}`,
+                f64(sc.network.jitter_ms)/1000,sc.network.loss_percent/100)
+        }
         reader:serial.Text_Reader
         serial.text_reader_init(&reader,patch,context.temp_allocator)
         defer serial.text_reader_destroy(&reader)
@@ -403,9 +405,8 @@ scenario_peers :: proc(s:^Session,owner:int,sc:^Scenario) -> string {
         r:=run_player(s,owner,player)
         if r==nil {return "network: missing peer after play.start"}
         if history_of(s,r,scenario=true)==nil {return "No memory for network scenario history"}
-        if player>0 && (sc.network.loss_percent!=0 || sc.network.jitter_ms!=0) &&
-           !scenario_link(s,r,sc) {
-            return "network: multiplayer Session_Request does not support jitter and loss"
+        if !scenario_link(s,r,sc) {
+            return "network: multiplayer Session_Request does not support stepped links"
         }
     }
     return ""
