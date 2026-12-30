@@ -64,15 +64,33 @@ frame_budget_follows_the_limit_the_display_and_what_was_shown :: proc(t:^testing
     testing.expect_value(t,pacing_budget_ns({limit=0},false,60),IDLE_FRAME_NS)
     testing.expect_value(t,pacing_budget_ns({limit=250},false,60),IDLE_FRAME_NS)
     testing.expect_value(t,pacing_budget_ns({limit=10},false,60),100*ms)
-    // With vsync a presented frame lasts a refresh period when the limit is not below the rate.
-    testing.expect_value(t,pacing_budget_ns({limit=60,vsync=true},true,60),u64(16_666_667))
-    testing.expect_value(t,pacing_budget_ns({limit=60,vsync=true},true,59.94),u64(16_683_350))
-    testing.expect_value(t,pacing_budget_ns({limit=144,vsync=true},true,60),u64(16_666_667))
-    testing.expect_value(t,pacing_budget_ns({limit=0,vsync=true},true,60),u64(16_666_667))
-    testing.expect_value(t,pacing_budget_ns({limit=50,vsync=true},true,144),20*ms)
+    // With vsync a presented frame lasts a refresh period.
+    testing.expect_value(t,pacing_budget_ns({vsync=true},true,60),u64(16_666_667))
+    testing.expect_value(t,pacing_budget_ns({vsync=true},true,59.94),u64(16_683_350))
+    testing.expect_value(t,pacing_budget_ns({vsync=true},true,144),u64(6_944_444))
     // Unknown display, or nothing presented: vsync paced nothing.
-    testing.expect_value(t,pacing_budget_ns({limit=100,vsync=true},true,0),10*ms)
-    testing.expect_value(t,pacing_budget_ns({limit=100,vsync=true},false,60),IDLE_FRAME_NS)
+    testing.expect_value(t,pacing_budget_ns({vsync=true},true,0),u64(0))
+    testing.expect_value(t,pacing_budget_ns({vsync=true},false,60),IDLE_FRAME_NS)
+}
+
+// However it is given its pacing, a platform holds no limit under vsync: 60
+// on a display of 144 Hz would show its frames for two and three periods.
+@(test)
+a_platform_holds_no_limit_under_vsync :: proc(t:^testing.T) {
+    for c in ([]struct{given,held:Frame_Pacing}{
+        {{limit=60,vsync=true},{vsync=true}},
+        {{vsync=true},{vsync=true}},
+        {{limit=60},{limit=60}},
+        {{},{}},
+    }) {
+        p,error:=create({headless=true,pacing=c.given})
+        if !testing.expect_value(t,error,Error.None) {return}
+        defer destroy(p)
+        testing.expect_value(t,pacing(p),c.held)
+        set_pacing(p,{limit=1})
+        set_pacing(p,c.given)
+        testing.expect_value(t,pacing(p),c.held)
+    }
 }
 
 @(test)
@@ -84,7 +102,7 @@ background_limits_an_unfocused_window_whatever_it_carries :: proc(t:^testing.T) 
     // Without the focus: the background limit, shown, hidden or minimized.
     testing.expect_value(t,frame_budget_ns(pacing,10,true,false,60,1),100*ms)
     testing.expect_value(t,frame_budget_ns(pacing,10,false,false,60,1),100*ms)
-    testing.expect_value(t,frame_budget_ns({limit=60,vsync=true},10,false,false,120,1),100*ms)
+    testing.expect_value(t,frame_budget_ns({vsync=true},10,false,false,120,1),100*ms)
     // Minimized or hidden with the focus: an idle frame.
     testing.expect_value(t,frame_budget_ns(pacing,10,false,true,60,1),IDLE_FRAME_NS)
     // A background without a limit leaves an unfocused window as a focused one.

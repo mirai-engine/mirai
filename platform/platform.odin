@@ -96,7 +96,7 @@ platform_init :: proc(p:^Platform,desc:Platform_Desc) -> Error {
     allocator:=p.allocator
     p.headless=desc.headless
     p.frame_context=context
-    p.pacing=desc.pacing.? or_else FRAME_PACING_DEFAULT
+    p.pacing=frame_pacing_settled(desc.pacing.? or_else FRAME_PACING_DEFAULT)
     p.fixed_dt=desc.fixed_dt
 
     events:=desc.event_capacity if desc.event_capacity>0 else 256

@@ -90,8 +90,8 @@ Graphics_Settings :: struct {
     detail:Detail `mirai:"graphics=Detail"`,
     foliage:Foliage_Quality `mirai:"graphics=Foliage"`,
     wind:bool `mirai:"graphics=Wind"`, // the wind moves foliage, as far from the eye as the detail reaches (GRAPHICS_WIND_DISTANCE); off, it stands still and its shadows stay drawn
-    frame_limit:u32 `mirai:"section=Frames,graphics=Frame limit,choices=30|60|120|144|240|Off:0"`, // frames per second; 0: none
-    vsync:bool `mirai:"graphics=VSync"`,
+    frame_limit:u32 `mirai:"section=Frames,graphics=Frame limit,choices=30|60|120|144|240|Off:0"`, // frames per second; 0: none. One above 0 turns vsync off (graphics_pacing_settle)
+    vsync:bool `mirai:"graphics=VSync"`, // the frames follow the refresh of the display; on, it sets frame_limit to 0
     frame_generation:bool `mirai:"graphics=Frame generation"`, // a technique that generates frames (FSR 3.1) shows one between each two, with the memory of its passes and half a frame more of latency; frame_limit and vsync count the frames shown
     show_fps:bool `mirai:"graphics=Show FPS"`, // the frames per second in the editor and the game
     texture_memory:u32 `mirai:"min=0,max=65536,unit=MB,section=Memory,advanced"`, // GPU memory of textures, past which they load without their largest levels; 0: a share of the device's past a reserve (graphics_texture_pool_megabytes)
@@ -103,7 +103,7 @@ Graphics_Settings :: struct {
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
     render_scale=83,dynamic_resolution=true,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
     light_samples=15,light_half_resolution=true,subsurface=.High,fog=true,volumetric_fog=.High,shadows=.High,contact_shadows=true,
-    textures=.High,detail=.High,foliage=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
+    textures=.High,detail=.High,foliage=.High,wind=true,vsync=true,frame_generation=true,show_fps=true,
 }
 
 // The presets, in their order, and Custom: none. No setting stores one: a
@@ -143,7 +143,7 @@ GRAPHICS_DYNAMIC_SHARE :: f32(0.9)
 // without a cap or with dynamic resolution off.
 graphics_frame_budget :: proc(graphics:Graphics_Settings,app:^host.App) -> f32 {
     if !graphics.dynamic_resolution {return 0}
-    shown,_:=graphics_frames_shown(graphics,app)
+    shown:=graphics_frames_shown(graphics,app)
     return 1000*GRAPHICS_DYNAMIC_SHARE/shown if shown>0 else 0
 }
 
@@ -169,14 +169,12 @@ graphics_base_needed :: proc(app:^host.App) -> f32 {
     return FRAME_GENERATION_BASE_MIN*FRAME_GENERATION_BASE_KEEP if generating else FRAME_GENERATION_BASE_MIN
 }
 
-// The frames a second the window shows at most, 0 for no cap, and whether
-// what caps them is VSync on the refresh of the display, not the frame limit.
+// The frames a second the window shows at most, by VSync on the refresh of
+// the display or by the frame limit; 0 for no cap.
 @(private)
-graphics_frames_shown :: proc(graphics:Graphics_Settings,app:^host.App) -> (shown:f32,by_vsync:bool) {
-    if !app.paced || app.platform==nil {return 0,false}
-    shown=f32(graphics.frame_limit)
-    if refresh:=platform.window_refresh_rate(app.platform);graphics.vsync && refresh>0 && (shown==0 || refresh<shown) {return refresh,true}
-    return shown,false
+graphics_frames_shown :: proc(graphics:Graphics_Settings,app:^host.App) -> f32 {
+    if !app.paced || app.platform==nil {return 0}
+    return platform.window_refresh_rate(app.platform) if graphics.vsync else f32(graphics.frame_limit)
 }
 
 // Whether a technique that generates frames should: the settings ask for it,
@@ -186,9 +184,20 @@ graphics_frames_shown :: proc(graphics:Graphics_Settings,app:^host.App) -> (show
 // (graphics_base_fps), or nine in ten of them while it generates frames.
 graphics_generates :: proc(graphics:Graphics_Settings,app:^host.App) -> bool {
     if !graphics.frame_generation {return false}
-    shown,_:=graphics_frames_shown(graphics,app)
+    shown:=graphics_frames_shown(graphics,app)
     if shown!=0 && shown<2*FRAME_GENERATION_BASE_MIN-0.5 {return false}
     return graphics_base_fps(app)>=graphics_base_needed(app)-0.5
+}
+
+// VSync and a frame limit exclude each other: what changed since before wins.
+// A limit chosen while VSync was on turns it off; VSync turned on, or both
+// found together with no change that says which (a file), sets the limit to 0.
+// Whoever writes the settings from outside the loop of a game, or reads them
+// from files, calls it before they are kept; a game does each frame
+// (graphics_preset_sync).
+graphics_pacing_settle :: proc(g:^Graphics_Settings,before:Graphics_Settings) {
+    if !g.vsync || g.frame_limit==0 {return}
+    if before.vsync && before.frame_limit!=g.frame_limit {g.vsync=false} else {g.frame_limit=0}
 }
 
 // What names a preset (a control, a layer of the settings, the code of a
@@ -218,7 +227,8 @@ graphics_quality_of :: proc(g:Graphics_Settings) -> Graphics_Quality {
 }
 
 // A selector can write quality directly. Its value follows manual changes to the
-// graphics fields too. Only the settings themselves are saved.
+// graphics fields too, and the step that follows them settles their pacing.
+// Only the settings themselves are saved.
 @(storage)
 Graphics_Preset :: struct {
     quality:Graphics_Quality,
@@ -233,6 +243,7 @@ graphics_preset_sync :: proc(preset:^Graphics_Preset,settings:^Graphics_Settings
     if preset.ready && preset.quality!=preset.shown {
         graphics_preset_apply(settings,preset.quality)
     }
+    graphics_pacing_settle(settings,preset.previous if preset.ready else settings^)
     preset.quality=graphics_quality_of(settings^)
     preset.shown,preset.previous,preset.ready=preset.quality,settings^,true
 }
@@ -458,10 +469,10 @@ graphics_effective :: proc(graphics:Graphics_Settings,app:^host.App) -> Graphics
     for &d in antialiasing_offered(r) {offered||=base.text_get(d.name[:])==named}
     if !offered && named!="" && named!=ANTIALIASING_OFF && named!=ANTIALIASING_TAA {e.antialiasing_note=fmt.tprintf("TAA: no active plugin offers %s",named)}
     needed:=2*FRAME_GENERATION_BASE_MIN
-    shown,by_vsync:=graphics_frames_shown(graphics,app)
+    shown:=graphics_frames_shown(graphics,app)
     switch {
     case !graphics.frame_generation || e.generated:
-    case shown!=0 && shown<needed-0.5 && by_vsync:
+    case shown!=0 && shown<needed-0.5 && graphics.vsync:
         e.frame_generation_note=fmt.tprintf("Off: VSync at %.0f Hz is under the %.0f frames it needs",shown,needed)
     case shown!=0 && shown<needed-0.5:
         e.frame_generation_note=fmt.tprintf("Off: the frame limit of %.0f is under the %.0f it needs",shown,needed)

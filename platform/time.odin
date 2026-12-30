@@ -18,15 +18,19 @@ sleep_coarse :: proc "contextless" (nanoseconds:u64) {
 
 // limit: frames per second, 0 for no limit. vsync: the swapchain waits for
 // the display; the GPU backend applies it, the pacing only accounts for it.
+// One or the other paces: a platform holds no limit under vsync
+// (frame_pacing_settled), since one that does not divide the refresh rate
+// shows its frames for uneven times.
 Frame_Pacing :: struct {limit:u32,vsync:bool}
-FRAME_PACING_DEFAULT :: Frame_Pacing{limit=60}
+FRAME_PACING_DEFAULT :: Frame_Pacing{limit=60} // without a display to follow
+@(private)
+frame_pacing_settled :: proc "contextless" (pacing:Frame_Pacing) -> Frame_Pacing {return {vsync=true} if pacing.vsync else pacing}
 FRAME_DT_MAX :: f32(0.1)
 // A frame that shows nothing (minimized, hidden, not presented) still polls
 // its events at this rate instead of spinning.
 IDLE_FRAME_NS :: u64(1_000_000_000/30)
 
-// Time a frame has to last. With vsync on and a limit at or above the
-// refresh rate of the display (or none), a presented frame lasts one refresh
+// Time a frame has to last. With vsync on a presented frame lasts one refresh
 // period: the swapchain alone can let the loop go unevenly (through the
 // compositor of Windows, frames in pairs 28 and 5 ms apart at 60 Hz), and
 // the input and the motion of each frame would follow it.
@@ -34,7 +38,7 @@ pacing_budget_ns :: proc "contextless" (pacing:Frame_Pacing,presented:bool,refre
     budget:=u64(0)
     if pacing.limit>0 {budget=1_000_000_000/u64(pacing.limit)}
     if !presented {return max(budget,IDLE_FRAME_NS)}
-    if pacing.vsync && refresh_hz>0 && (pacing.limit==0 || f32(pacing.limit)>=refresh_hz-0.5) {return refresh_period_ns(refresh_hz)}
+    if pacing.vsync && refresh_hz>0 {return refresh_period_ns(refresh_hz)}
     return budget
 }
 refresh_period_ns :: proc "contextless" (refresh_hz:f32) -> u64 {return u64(1e9/f64(refresh_hz)+0.5)}
@@ -89,7 +93,7 @@ frame_clock_dt :: proc(p:^Platform,now:u64,presented:bool) -> f32 {
 }
 
 pacing :: proc(p:^Platform) -> Frame_Pacing {return p.pacing}
-set_pacing :: proc(p:^Platform,pacing:Frame_Pacing) {p.pacing=pacing}
+set_pacing :: proc(p:^Platform,pacing:Frame_Pacing) {p.pacing=frame_pacing_settled(pacing)}
 
 // The rate a window without focus goes at, at most; 0: as with it. An
 // application that does not need to run behind others (an editor out of

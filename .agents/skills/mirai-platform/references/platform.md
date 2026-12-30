@@ -27,8 +27,9 @@ carried over: the sum never strays more than one period from real time.
 
 ### Pacing
 
-`Frame_Pacing{limit,vsync}`: `vsync` is data that the graphics backend applies. `frame_end` waits
-what is left of `1/limit`, and also:
+`Frame_Pacing{limit,vsync}`: `vsync` is data that the graphics backend applies. One or the other
+paces: `create` and `set_pacing` drop the `limit` given with `vsync`. `frame_end` waits what is left
+of `1/limit`, and also:
 
 - without a presented image, or minimized or hidden, an idle budget, so the loop does not spin;
 - with `on_demand` in a focused window and no presentation, until that budget or an SDL event.
@@ -36,7 +37,7 @@ what is left of `1/limit`, and also:
 - without focus and with `set_background`, `1/limit`: for whoever does not need to run behind other
   windows (the editor outside Play), not a game. Work the screen does not show runs on its own
   threads, never at the loop's pace;
-- with `vsync` and no lower `limit`, one refresh period: the swapchain releases the loop unevenly
+- with `vsync`, one refresh period: the swapchain releases the loop unevenly
   (the Windows compositor, in pairs) and input and movement would follow it.
 
 Each end is spaced from the one the previous frame aimed at, so errors do not accumulate, and a

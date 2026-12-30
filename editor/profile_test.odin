@@ -672,8 +672,10 @@ two_captures_compare_zone_by_zone_and_say_when_they_were_measured_apart :: proc(
 // lift each.
 @(test)
 a_capture_refuses_what_keeps_the_frame_time_from_being_the_cost :: proc(t:^testing.T) {
-    testing.expect_value(t,profile_limits({vsync=true,frame_limit=60}),Profile_Losses{.Vsync,.Frame_Limit})
-    testing.expect_value(t,profile_limits({headless=true,vsync=true,frame_limit=60}),Profile_Losses{})
+    testing.expect_value(t,profile_limits({vsync=true}),Profile_Losses{.Vsync})
+    testing.expect_value(t,profile_limits({frame_limit=60}),Profile_Losses{.Frame_Limit})
+    testing.expect_value(t,profile_limits({headless=true,vsync=true}),Profile_Losses{})
+    testing.expect_value(t,profile_limits({headless=true,frame_limit=60}),Profile_Losses{})
     testing.expect_value(t,profile_limits({headless=true,validation=true}),Profile_Losses{.Validation})
     for pending in ([]host.App_Pending{{programs=1},{pipelines=2},{assets=3}}) {
         testing.expect_value(t,profile_limits({headless=true,pending=pending}),Profile_Losses{.Stand_Ins})

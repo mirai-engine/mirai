@@ -46,6 +46,11 @@
   Max x3.6, Ultra x7.2), discrete GPUs with ray queries by memory (8 GB = 100), discrete without
   them 40, integrated 15; capped at Medium without ray queries. `MIRAI_GPU_INDEX=<n>` overrides it.
 
+- **VSync or a frame limit, never both:** VSync, the default, sets `frame_limit` to 0; a limit above
+  0 turns VSync off. `graphics_pacing_settle` compares with the values before: the one that changed
+  wins, and VSync wins when both turned on or files set both. A game settles each frame
+  (`graphics_preset_sync`); the editor settles each value before it keeps it.
+
 ## Dynamic resolution
 
 - `Graphics_Settings.dynamic_resolution` (on by default, no preset changes it) sets

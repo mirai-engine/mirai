@@ -29,6 +29,9 @@ data folder (`project.user_folder`).
 One section per setting, named by its type; enums by name. `Input_Settings` holds the bindings
 the project or the player changed, an entry per action by its name
 ([actions](../character/actions-seats.md#declare)).
+VSync and a frame limit exclude each other: `vsync`, on by default, sets `frame_limit` to 0, and a
+limit above 0 turns `vsync` off. A file that limits the frames sets both, `"vsync": false` and
+`"frame_limit": 60`: with VSync on, its limit reads as 0.
 `mirai build game` writes next to the executable one `settings.mirai` that merges the machine
 sections of the engine file with the project's: the shipped game reads no engine file.
 
@@ -75,7 +78,7 @@ field of `Audio_Volumes` ([audio](../audio.md)); language and interface scale ar
 - A choice may not be what runs: `graphics.status` says what does and why (`ray_tracing_active`
   with `ray_tracing_note`, `scaler` with `antialiasing_note`, `generated` with
   `frame_generation_note`), as the Graphics popup does under each row. `ray_tracing` is `Auto`,
-  `Software` (Vulkan) or `Hardware`; frame generation needs a frame limit and a VSync refresh
+  `Software` (Vulkan) or `Hardware`; frame generation needs a frame limit or a VSync refresh
   of 120 or more, or neither, and 60 frames a second of the game's own.
 - A settings file names no preset: `Graphics_Settings` holds the fields of one, which
   `graphics_preset` of `settings.set` or `render.graphics_preset_apply` write.
