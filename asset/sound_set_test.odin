@@ -4,6 +4,7 @@ import "core:math"
 import "core:fmt"
 import "core:testing"
 import "mirai:std/base"
+import "mirai:std/serial"
 
 @(test)
 sound_sets_keep_their_sounds_and_ranges_and_depend_on_their_sounds :: proc(t:^testing.T) {
@@ -131,4 +132,23 @@ sound_set_curves_shape_their_sounds :: proc(t:^testing.T) {
         ok:=abs(got.gain-c.want.gain)<1e-5 && abs(got.pitch-c.want.pitch)<1e-5 && abs(got.lowpass-c.want.lowpass)<c.want.lowpass*1e-4+1e-5
         testing.expectf(t,ok,"layer %d at %v: %v, want %v",c.layer,c.values,got,c.want)
     }
+}
+
+// What `mirai asset verify` checks by the schema: a new sound set, whose curves are unused and have no points, holds; a
+// curve in use without points is refused by the rules of the kind.
+@(test)
+a_new_sound_set_verifies_with_its_curves_unused :: proc(t:^testing.T) {
+    schema:serial.Schema;serial.schema_init(&schema);defer serial.schema_destroy(&schema)
+    type,_:=serial.schema_add(&schema,Sound_Set_Info)
+    path:[64]u8
+    info:=SOUND_SET_DEFAULTS
+    info.sounds[0].sound={1,2}
+    problem:=serial.value_check(&schema,type,([^]u8)(&info)[:size_of(info)],path[:])
+    testing.expectf(t,problem.fault==.None,"%v at %q",problem.fault,problem.path)
+    info.curves[0].count=5
+    testing.expect_value(t,serial.value_check(&schema,type,([^]u8)(&info)[:size_of(info)],path[:]).fault,serial.Value_Fault.Above_Max)
+    info.curves[0]={parameter=1}
+    base.text_set(info.parameters[0].name[:],"rpm")
+    _,message:=sound_set_problem(info)
+    testing.expect(t,message!="","a curve in use needs a point")
 }
