@@ -195,7 +195,7 @@ cull_stats_fold :: proc(r: ^Renderer, cmd: ^rhi.Command_List, nested: bool) {
 }
 
 @(private)
-read_stats :: proc(r: ^Renderer, slot: int) {
+read_stats :: proc(r: ^Renderer, slot: int, consume := false) {
 	if ptr := rhi.buffer_mapped(r.device, r.stats_readback[slot]); ptr != nil {
 		stats := (cast(^Gpu_Cull_Stats)ptr)^
 		r.stats.visible_instances = stats.visible_instances
@@ -224,7 +224,11 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.culled_instances = stats.culled_instances
 		r.stats.occluded_instances = stats.occluded_instances
 		r.stats.probes_traced = stats.probes_traced
-		r.stats.probe_rays_traced, r.stats.probe_hits_lit = stats.probe_rays[0], stats.probe_rays[1]
+		r.stats.probe_rays_traced, r.stats.probe_hits_lit = stats.probe_counts.rays, stats.probe_counts.hits
+		if consume && r.ddgi.pending[slot] {
+			r.ddgi.pending[slot] = false
+			ddgi_feedback(r, stats.probe_counts)
+		}
 		r.stats.light_lists = stats.lists
 		r.stats.shadow = stats.views_shadow
 		r.stats.shadow_rows = stats.shadow_rows
@@ -722,7 +726,10 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     begun:=time.tick_now()
     slot:=int(rhi.frame_number(d)%rhi.MAX_FRAMES_IN_FLIGHT)
     zone=render_zone_begin(r,"readbacks")
-    read_stats(r,slot)
+    if switched || r.ddgi.moved || r.ddgi.needs_clear!=.None || r.scene.changes.all {
+        r.ddgi.pending,r.ddgi.quiet={},0
+    }
+    read_stats(r,slot,consume=true)
     if !frame.ui_only && !alone {dynamic_resolution_apply(r,frame)}
     gpu_submission_keep(r)
     points_read(r,slot)
@@ -865,7 +872,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         if r.settings.gi_enabled {
             if r.ddgi.valid {
                 rhi.cmd_copy_buffer(cmd,r.ddgi.chosen,0,r.stats_buffer,u64(offset_of(Gpu_Cull_Stats,probes_traced)),4)
-                rhi.cmd_copy_buffer(cmd,r.ddgi.chosen,ddgi_counts_offset(&r.ddgi),r.stats_buffer,u64(offset_of(Gpu_Cull_Stats,probe_rays)),8)
+                rhi.cmd_copy_buffer(cmd,r.ddgi.chosen,ddgi_counts_offset(&r.ddgi),r.stats_buffer,u64(offset_of(Gpu_Cull_Stats,probe_counts)),size_of(Probe_Counts))
             }
         }
         r.submissions.counted_end[slot]=rhi.frame_number(d)+1
@@ -2003,6 +2010,7 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 			light_grid_record(r, cmd)
 			rhi.cmd_timestamp(cmd, "ddgi")
 			if !ddgi_focus_views(p) || !ddgi_update(p, warm) {return false}
+			g.pending[p.slot] = true
 			ddgi_hold(g)
 		}
 		r.light_frame += 1

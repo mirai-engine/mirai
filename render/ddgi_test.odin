@@ -82,8 +82,7 @@ renderer_gi_settling_reports_active_warm_or_urgent_probe_work :: proc(t: ^testin
 		warm:     bool,
 		spread:   u32,
 		moved:    bool,
-		budget:   u32,
-		traced:   u32,
+		quiet:    u32,
 		expected: bool,
 	}
 	cases := [?]Case{
@@ -92,11 +91,11 @@ renderer_gi_settling_reports_active_warm_or_urgent_probe_work :: proc(t: ^testin
 		{name = "new atlas", gi = true, valid = true, clear = .All, expected = true},
 		{name = "abrupt dimming", gi = true, valid = true, clear = .Light, expected = true},
 		{name = "world restarted", gi = true, valid = true, warm = true, expected = true},
-		{name = "warm spread remaining", gi = true, valid = true, spread = 4, budget = 512, expected = true},
-		{name = "cascades scrolled", gi = true, valid = true, moved = true, budget = 512, expected = true},
-		{name = "urgent probes filling budget", gi = true, valid = true, budget = 512, traced = 256, expected = true},
-		{name = "settled below half budget", gi = true, valid = true, budget = 512, traced = 64, expected = false},
-		{name = "settled zero traced", gi = true, valid = true, budget = 512, traced = 0, expected = false},
+		{name = "warm spread remaining", gi = true, valid = true, spread = 4, quiet = 2, expected = true},
+		{name = "cascades scrolled", gi = true, valid = true, moved = true, quiet = 2, expected = true},
+		{name = "moving light", gi = true, valid = true, expected = true},
+		{name = "one quiet update", gi = true, valid = true, quiet = 1, expected = true},
+		{name = "two quiet updates", gi = true, valid = true, quiet = 2, expected = false},
 	}
 	testing.expect_value(t, renderer_gi_settling(nil), false)
 	for c in cases {
@@ -108,8 +107,7 @@ renderer_gi_settling_reports_active_warm_or_urgent_probe_work :: proc(t: ^testin
 		r.gi_warm = c.warm
 		r.gi_warm_spread = c.spread
 		r.ddgi.moved = c.moved
-		r.ddgi.budget = c.budget
-		r.stats.probes_traced = c.traced
+		r.ddgi.quiet = c.quiet
 		testing.expectf(t, renderer_gi_settling(r) == c.expected, "%s: got %v, want %v", c.name, renderer_gi_settling(r), c.expected)
 	}
 }
@@ -472,4 +470,20 @@ probe_changes_follow_the_origin :: proc(t: ^testing.T) {
 	for change in h.listed[:2] {testing.expect_value(t, change.low.x + r.origin.x, 1000)}
 	testing.expect_value(t, h.listed[0].light.x + r.origin.x, 1001)
 	testing.expect_value(t, h.listed[1].light, Vec4{})
+}
+
+@(test)
+two_quiet_probe_updates_end_warmup_even_at_full_budget :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings.gi_enabled, r.ddgi.valid = true, true
+	r.ddgi.budget, r.stats.probes_traced, r.gi_warm_spread = 256, 256, 512
+	for c in ([]struct {counts: Probe_Counts, settling: bool}{
+		{{}, true}, {{moving = 1}, true}, {{}, true}, {{visible = 1}, true},
+		{{}, true}, {{}, false}, {{moving = 1}, true}, {{}, true}, {{}, false},
+	}) {
+		ddgi_feedback(r, c.counts)
+		testing.expect_value(t, renderer_gi_settling(r), c.settling)
+		if !c.settling {testing.expect_value(t, r.gi_warm_spread, 0)}
+	}
 }

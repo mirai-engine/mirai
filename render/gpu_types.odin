@@ -586,6 +586,8 @@ DEPTH_PYRAMID_BATCH :: abi.DEPTH_PYRAMID_BATCH
 RASTER_BIN_TWO_SIDED :: abi.RASTER_BIN_TWO_SIDED
 RASTER_BIN_TESTED :: abi.RASTER_BIN_TESTED
 
+Probe_Counts :: struct {rays, hits, cut_short, visible, moving: u32}
+
 Gpu_Cull_Stats :: struct {
 	visible_instances, visible_triangles, culled_instances, occluded_instances: u32,
 	probes_traced: u32, // copied at the end of the frame from the list of the probe volume
@@ -597,7 +599,7 @@ Gpu_Cull_Stats :: struct {
 	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
 	dropped: [Cull_List]u32, // of the maps alone. The camera keeps its drops in Gpu_Cull_State.
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
-	probe_rays: [2]u32, // the rays the probes traced and the hits they lit, copied at the end of the frame from the list of the probe volume
+	probe_counts: Probe_Counts, // copied from the footer of the chosen probes
 	lists: Light_List_Stats, // of the lists of the lights without shadows of the cells of the grid (light_grid.comp)
 	shadow: Shadow_Stats,
 	probe:  [2]u32, // how the cull treated the instance it probes (abi.CULL_PROBE_*), and the finest level of its cut + 1 (0: none)

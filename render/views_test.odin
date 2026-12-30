@@ -34,9 +34,10 @@ the_settled_editor_view_is_kept_only_while_its_inputs_stay_still :: proc(t:^test
     r.gi_warm_spread=1
     testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)
     r.gi_warm_spread=0
-    r.stats.probes_traced=256
+    ddgi_feedback(r,{moving=1})
     for _ in 0..<20 {testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)}
-    r.stats.probes_traced=0
+    ddgi_feedback(r,{})
+    ddgi_feedback(r,{})
     r.stats.exposure_settling=true
     for _ in 0..<20 {testing.expect_value(t,frame_work(r,f),Frame_Work.Draw)}
     r.stats.exposure_settling=false

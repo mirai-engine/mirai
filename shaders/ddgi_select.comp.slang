@@ -227,6 +227,14 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         chosen[1u + 2u * params.room] = 0u;
         chosen[2u + 2u * params.room] = 0u;
         chosen[3u + 2u * params.room] = 0u;
+        // The four visible correction buckets alternate with unseen ones when stationary.
+        uint visible = histogram[0];
+        for (uint i = 0u; i < PROBE_NEAR_LEVELS; i++) {
+            uint bucket = params.whole != 0u || params.moving != 0u ? 1u + i : PROBE_AWAKE_FIRST + 2u * i;
+            visible += histogram[bucket];
+        }
+        chosen[4u + 2u * params.room] = visible;
+        chosen[5u + 2u * params.room] = 0u;
     } else if (params.mode == 2u) {
         uint bucket = buckets[rank];
         if (bucket == NO_BUCKET) return;
