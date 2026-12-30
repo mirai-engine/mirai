@@ -23,7 +23,11 @@ Api_Look :: struct {
     entity:core.Entity, // NONE: point
     point:[3]f32,
     action:input.Action, // the look of the seat, for what does not turn as an Orbit
+    sent:[API_LOOK_DELAY][2]f32, // what it gave the look action in the last ticks, by tick modulo its length
+    ticks:int,
 }
+
+API_LOOK_DELAY :: 16 // ticks of input delay it counts on at the most
 
 // What look_at asks of the game that plays; ok is false after failing the
 // call. raw is its JSON; delta says the step moves the mouse.
@@ -111,6 +115,12 @@ api_look_steer :: proc(s:^Session,r:^Run,look:^Api_Look) -> string {
     want:=look_yaw_pitch(linalg.normalize(to))
     now:=look_yaw_pitch(core.view_forward(seen^))
     value:=[2]f32{mm.angle_wrap(now.x-want.x)/input.LOOK_SPEED,(want.y-now.y)/input.LOOK_SPEED}
+    // The view does not show yet the turns the game still has to act on.
+    if p:=providers(s);p.plays && p.play.input_delay!=nil {
+        for behind in 1..=min(p.play.input_delay(w,s.app),look.ticks,len(look.sent)) {value-=look.sent[(look.ticks-behind)%len(look.sent)]}
+    }
+    look.sent[look.ticks%len(look.sent)]=value
+    look.ticks+=1
     if value!={} {input.hold(core.world_storage_of(w,input.Hold_Requests),seat,look.action,value,1)}
     return ""
 }

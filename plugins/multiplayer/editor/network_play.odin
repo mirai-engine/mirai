@@ -90,7 +90,7 @@ multiplayer_play_default :: proc() -> Multiplayer_Play {
     play:=Multiplayer_Play{provider={
         start=net_play_start,
         menu=net_play_menu,active=net_play_active,stop=net_play_stop,label=net_play_label,poll=net_play_poll,
-        play_begin=net_play_begin,play_end=net_play_finished,pump=net_play_pump,turn=net_play_turn,
+        play_begin=net_play_begin,play_end=net_play_finished,pump=net_play_pump,input_delay=net_play_input_delay,turn=net_play_turn,
         offer=net_play_offer,game=net_play_game,host_menu=net_play_host_menu,joined=net_play_joined,scene_arrived=net_play_scene_arrived,
     }}
     return play
@@ -507,6 +507,14 @@ net_play_pump :: proc(w:core.World_Ref,app:^host.App) {
     if session:=host.app_world_storage(app,w.data,multiplayer.Net_Session);session!=nil {multiplayer.pump(session,w,app)}
 }
 
+// A client acts on its input as late as the server will.
+@(private)
+net_play_input_delay :: proc(w:core.World_Ref,app:^host.App) -> int {
+    session:=host.app_world_storage(app,w.data,multiplayer.Net_Session)
+    if session==nil || !session.host_ready || session.mode!=.Client {return 0}
+    return int(wire.clock_state(&session.host).input_delay)
+}
+
 // A turn plays on the network inside the editor: its run serves the game and
 // a run per online player joins it, each a World with its own session, which
 // advance together with play.step. They wait long for each other: a turn
@@ -553,7 +561,7 @@ session_open :: proc(s:^editor.Session,r:^editor.Run,request:multiplayer.Open_Re
     wanted:=core.world_storage_of(editor.run_ref(s,r),multiplayer.Session_Request)
     if wanted==nil || host.app_world_storage(s.app,r.world,multiplayer.Net_Session)==nil {return false}
     wanted^={open=request}
-    if r.owner!=0 {wanted.open.timeout=NET_PLAY_STEPPED_TIMEOUT}
+    if r.owner!=0 {wanted.open.stepped,wanted.open.timeout=true,NET_PLAY_STEPPED_TIMEOUT}
     return true
 }
 

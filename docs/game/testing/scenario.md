@@ -85,12 +85,12 @@ mirai play test . shell --timeout 60  # one scenario by name; no name: all of te
 mirai play audit . --preset Medium --ticks 60 --timeout 60
 ```
 
-Both accept `--timeout S`, in seconds, for opening the session and for each RPC. `play test` opens
-one without a GPU unless a step draws, captures, audits or reads audio; `--gpu` forces one.
-Use `mirai play test . --rollback` or `rollback:true` in `play.scenario.run`. Each standalone
-tick replays from prediction history with its input and `time.resimulating` set. At least one
-fixed tick must run. A mismatch reports the first tick, table or storage and both hashes. The
-check includes allocation and row order, not transient fields or host state.
+`--timeout S` limits opening the session, each RPC and waiting for the GPU (180 s). `play test` uses
+no GPU unless a step draws, records or reads audio. `--gpu` forces one (`play.audit` then checks the
+frame). `--no-gpu` skips what needs one and refuses a session that has it. Use `mirai play test .
+--rollback` or `rollback:true` in `play.scenario.run`. Each standalone tick replays from history
+with `time.resimulating` set. A mismatch reports the first tick, table or storage and both hashes.
+The check includes allocation and row order, not transient fields or host state.
 
 A `play.step` with `"draw": true` draws the game after each tick, including hidden runs,
 without reading back pixels. Set it on the step to draw all segments or on individual segments.

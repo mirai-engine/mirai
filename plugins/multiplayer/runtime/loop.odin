@@ -55,9 +55,10 @@ net_begin :: proc(launch:^Match_Launch,world:core.World_Ref,app:^host.App,sessio
         frame_view_take(session,world)
         client_sync_test(session,world,app)
     }
-    if net_receive(session,world,app,inputs,step=true) && session.mode==.Client {
-        frame:=core.world_storage_of(world,core.Frame_Time)
-        client_reconcile(session,world,app,frame!=nil?frame.dt:0)
+    frame:=core.world_storage_of(world,core.Frame_Time)
+    frame_dt:=frame!=nil?frame.dt:0
+    if net_receive(session,world,app,inputs,f64(frame_dt)) && session.mode==.Client {
+        client_reconcile(session,world,app,frame_dt)
         client_clock(session,world,app)
     }
     report_update(session,app)
@@ -213,7 +214,8 @@ net_end :: proc(world:core.World_Ref,app:^host.App,session:^Net_Session,problems
         server_clock(session,world,false)
     }
     if session.host_ready {
-        session_update(session,app)
+        session_clock(session,app,0)
+        wire.host_update(&session.host,session.now)
     }
     report_update(session,app)
     if session.launched && (app.platform==nil || app.platform.headless) {
@@ -253,31 +255,23 @@ pump :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App) {
     if net_receive(session,world,app,inputs) {
         // Its ticks stand still while it is pumped: its clients' estimate of them too.
         if session.mode==.Server {server_clock(session,world,true)}
-        session_update(session,app)
+        session_clock(session,app)
+        wire.host_update(&session.host,session.now)
     }
     authority_follow(session,world)
     report_update(session,app)
 }
 
-// A stepped peer sends, receives and pumps at the same time until the next input frame.
-@(private)
-session_update :: proc(session:^Net_Session,app:^host.App,step:=false) {
-    if session.wanted.stepped {
-        if step {session.now+=f64(app.tick_dt)}
-    } else {
-        session.now=host.app_seconds(app)
-    }
-    wire.host_update(&session.host,session.now)
-}
-
 // What arrived, as commands of the host, for net_begin and pump. Drains the
 // transport first (when running inline without a worker) so datagrams that
 // arrived during the previous frame's render are reconciled in this frame
-// rather than delayed a full render interval. false when the session of a
+// rather than delayed a full render interval. frame_dt: seconds of the frame that
+// begins; negative between frames (session_clock). false when the session of a
 // client ended with it, and is destroyed.
 @(private)
-net_receive :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App,inputs:^Remote_Inputs,step:=false) -> bool {
-    session_update(session,app,step)
+net_receive :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App,inputs:^Remote_Inputs,frame_dt:=f64(-1)) -> bool {
+    session_clock(session,app,frame_dt)
+    wire.host_update(&session.host,session.now)
     commands:=wire.host_poll(&session.host)
     if session.mode==.Server {
         server_commands(session,world,app.assets,commands,inputs)

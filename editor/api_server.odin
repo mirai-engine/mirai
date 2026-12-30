@@ -84,6 +84,7 @@ Api_State :: struct {
     opened_wall:time.Time,
     stepping:bool,
     network_scenario:bool, // nested Play calls use the stepped network provider
+    gpu_wait:time.Duration, // of the scenario that runs: the longest a call waits for the GPU work of others; 0: no limit
     waiting:int,    // handlers inside api_wait: what runs meanwhile holds no world of theirs
     restart:bool,   // a Build asked to start the editor again while a call waits for it
     step_frames:u64, // app.stats.frames when the times of the functions were last read
@@ -598,13 +599,16 @@ api_trampoline :: proc(call:^api.Call) {
 // A call that draws or runs frames in a manual editor waits while a
 // measurement that neither the editor nor its caller is part of runs
 // (gpu_work_begin): its frames would be timed with it. false, with the call
-// failed, when the caller cancelled it first.
+// failed, when the caller cancelled it or gpu_wait passed first.
 @(private)
 api_measured_wait :: proc(s:^Session,st:^Api_State,call:^api.Call) -> bool {
     // A call a frame of another one runs is drawn in that one's turn.
     if !st.manual || st.person || st.stepping || call.method.flags&{.Draws,.As_User}=={} && !api_step_draws(call) {return true}
-    ok,holder:=gpu_work_begin(s,call.measure,0)
-    if !ok {api.call_failf(call,api.CANCELLED,"The call was cancelled while waiting for the GPU turn held by %s. Check mirai locks before retrying",holder)}
+    started:=time.tick_now()
+    ok,holder:=gpu_work_begin(s,call.measure,st.gpu_wait)
+    if !ok && st.gpu_wait>0 && time.tick_since(started)>=st.gpu_wait {
+        api.call_failf(call,api.SERVER_ERROR,"The GPU turn held by %s was still busy after %v s. Check mirai locks before retrying",holder,int(time.duration_seconds(st.gpu_wait)))
+    } else if !ok {api.call_failf(call,api.CANCELLED,"The call was cancelled while waiting for the GPU turn held by %s. Check mirai locks before retrying",holder)}
     return ok
 }
 

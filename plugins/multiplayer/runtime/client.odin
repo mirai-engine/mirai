@@ -1617,6 +1617,15 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
     present_sources:scene.Streaming_Sources
     if input:=core.world_storage_read_of(core.world_read(w),core.Input);input.ptr!=nil {present_input=input.ptr^}
     if sources:=core.world_storage_read_of(core.world_read(w),scene.Streaming_Sources);sources.ptr!=nil {present_sources=sources.ptr^}
+    // What the seat it drives with holds is asked between ticks too: the past neither brings it back nor loses it.
+    states,requests:=core.world_storage_of(w,input.Seat_States),core.world_storage_of(w,input.Hold_Requests)
+    driver:=core.NONE
+    if seats:=core.world_table_of(w,input.Seat);seats!=nil {driver=input.local_seat(seats,0)}
+    present_seat:input.Seat_State
+    asked:[input.LOCAL_CAPACITY*input.HOLD_CAPACITY]input.Hold_Request
+    asked_count:=0
+    if seat:=input.seat_runtime(core.ref(states),driver);seat!=nil {present_seat=seat^}
+    if requests!=nil {asked_count=copy(asked[:],requests.items[:])}
     if !host.app_prediction_restore(app,w.data,&c.predictions,int(start)%c.history) {
         for &x in c.replicas[:c.replica_high] {x.corrected=false}
         core.report(s.problems,core.NONE,"net.rollback","a correction of the server could not go back to tick %d: out of memory restoring predicted state, so the prediction keeps its error; free memory",start)
@@ -1644,6 +1653,11 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
     outbox_follow(s,w)
     if input:=core.world_storage_of(w,core.Input);input!=nil {input^=present_input}
     if sources:=core.world_storage_of(w,scene.Streaming_Sources);sources!=nil {sources^=present_sources}
+    if seat:=input.seat_runtime(core.ref(states),driver);seat!=nil {seat.holds,seat.hold_count=present_seat.holds,present_seat.hold_count}
+    if requests!=nil {
+        core.queue_clear(&requests.queue)
+        for request in asked[:asked_count] {core.offer(&requests.queue,request)}
+    }
     for &x in c.replicas[:c.replica_high] {
         if x.object==0 || x.waits {continue}
         // The ticks that ran again did not make the entity this client had made ahead of the server.

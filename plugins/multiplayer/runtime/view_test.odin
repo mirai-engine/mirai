@@ -155,7 +155,7 @@ view_net_orbit :: proc(t:^testing.T,impaired:bool) {
     sent:=inp.Seat_View{yaw=-math.PI/2,pitch=0.25,eye={0,1.5,2},kind=.Apart}
     for tick in 1..<360 {
         network.now=f64(tick)/60
-        for &session,i in sessions {session_update(&session,&apps[i],step=true)}
+        for &session,i in sessions {session_clock(&session,&apps[i],f64(apps[i].tick_dt));wire.host_update(&session.host,session.now)}
         server_commands(&sessions[0],core.world_ref(server,&info),nil,wire.host_poll(&sessions[0].host),&server.remote)
         for event in net_test_arrived(&sessions[0]) {
             if event.kind!=.Connected {continue}
@@ -189,7 +189,7 @@ view_net_orbit :: proc(t:^testing.T,impaired:bool) {
             world.time.tick=u64(tick+(index==1?8:0))
             view_net_fixed(&world,&shares[index],nil,&apps[index])
         }
-        for &session,i in sessions {session_update(&session,&apps[i])}
+        for &session,i in sessions {session_clock(&session,&apps[i],0);wire.host_update(&session.host,session.now)}
     }
     testing.expect(t,connected!=0 && sessions[1].status==.Connected)
     testing.expect_value(t,held,60)

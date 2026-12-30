@@ -3,10 +3,13 @@ package editor
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:cook/workspace"
+import "mirai:editor/api"
 import "mirai:host"
+import "mirai:rhi"
 import "mirai:std/base"
 
 @(test)
@@ -67,6 +70,30 @@ the_turn_of_the_gpu_is_a_handle_and_a_restart_passes_its_own :: proc(t:^testing.
     _,ok=options_read({"--gpu-turn","many"})
     testing.expect(t,!ok)
     testing.expect_value(t,len(options_passed({"--headless","--gpu-turn","1234"})),1)
+}
+
+// A scenario says how long its steps wait for the GPU work of others (play.scenario.run gpu_wait): past it the
+// call that draws fails with who holds the GPU.
+@(test)
+a_step_of_a_scenario_waits_for_the_gpu_at_most_what_it_was_given :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"gpu-wait")
+    if root=="" {return}
+    other:=fmt.tprintf("pid %d, measurement",os.get_pid()+1)
+    lock,held:=workspace.lock_acquire(workspace.lock_path(root,workspace.MEASURE_LOCK,context.temp_allocator),other)
+    if !testing.expect(t,held) {return}
+    defer workspace.lock_release(&lock)
+    device:=new(rhi.Device);defer free(device)
+    app:=host.App{device=device}
+    s:=Session{app=&app,engine_root=root,headless=true}
+    st:=new(Api_State);defer free(st)
+    st.manual,st.gpu_wait=true,time.Millisecond
+    method:=api.Method{name="play.start",flags={.Draws}}
+    call:=api.Call{method=&method,allocator=context.temp_allocator}
+    testing.expect(t,!api_measured_wait(&s,st,&call) && call.failed)
+    testing.expect_value(t,call.error.code,api.SERVER_ERROR)
+    testing.expect(t,strings.contains(call.error.message,other),call.error.message)
+    app.device=nil
+    testing.expect(t,api_measured_wait(&s,st,&call),"without a device it waits for nothing")
 }
 
 @(test)

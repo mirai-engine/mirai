@@ -181,17 +181,13 @@ process_end :: proc(pid:int,wait:time.Duration) {
 // closes it when reused is false; code is not 0 after saying why there is none.
 // What the command draws in a session it reuses waits, saying for whom, for a
 // measurement it is no part of to end (workspace.measurement_wait), as
-// opening one waits for its turn of the GPU. no_gpu: one it opens takes none.
+// opening one waits for its turn of the GPU, each at most timeout seconds. no_gpu: one it opens takes none.
 session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_root:="",timeout:=180,no_gpu:=false) -> (file:api.Port_File,reused:bool,code:int) {
     alive:bool
     file,alive=session_find(folder)
     reused=alive && session_answers(file.port)
     if reused && !session_reusable(root,folder,mode,file,command) {return file,reused,1}
-    if reused && file.device!="" {
-        workspace.measurement_wait(root,notice=proc(holder:string) {
-            fmt.eprintfln("mirai: waiting for a measurement to finish before drawing in the session (%s)",holder)
-        })
-    }
+    if reused && file.device!="" && !session_draw_wait(root,command,time.Duration(timeout)*time.Second) {return file,reused,1}
     if !reused {
         if ended:=session_ended(folder);ended!="" {
             fmt.eprintfln("mirai %s: %s",command,ended)
@@ -203,6 +199,16 @@ session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_r
         file,code=session_open(root,folder,mode,false,timeout,given[:])
     }
     return
+}
+
+// Waits at most limit for a measurement to end before a command draws in an open session; false after
+// saying who measures.
+session_draw_wait :: proc(root,command:string,limit:time.Duration) -> bool {
+    ready:=workspace.measurement_wait(root,notice=proc(holder:string) {
+        fmt.eprintfln("mirai: waiting for a measurement to finish before drawing in the session (%s)",holder)
+    },limit=limit)
+    if !ready {fmt.eprintfln("mirai %s: waited %s for the measurement, the time it was given. Run it again when it ends, or give it more time.",command,duration_text(limit))}
+    return ready
 }
 
 // Why no command opens another editor of the project at folder on its own:

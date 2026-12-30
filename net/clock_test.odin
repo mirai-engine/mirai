@@ -207,11 +207,10 @@ Session :: struct {
     last_client_tick:u32,
     ticks:Test_Ticks,
 }
-// One 60 Hz frame: the server simulates its tick with the input it has, the client sends the ticks its clock asks for.
 @(private="file")
-session_frame :: proc(t:^testing.T,x:^Session) {
+session_serve :: proc(x:^Session) {
     s:=x.s
-    server,client:=s.server,s.clients[0]
+    server:=s.server
     for &command in host_poll(server) {}
     x.server_tick+=1
     input:Test_Input
@@ -224,6 +223,16 @@ session_frame :: proc(t:^testing.T,x:^Session) {
     x.published.position={x.server_toy.position.x,0,x.server_toy.position.y}
     x.published.velocity={x.server_toy.velocity.x,0,x.server_toy.velocity.y}
     host_publish(server,x.server_tick)
+}
+// One 60 Hz frame: the server, unless it is late, simulates its tick with the input it has, and the client sends
+// the ticks its clock asks for.
+@(private="file")
+session_frame :: proc(t:^testing.T,x:^Session,serves:=true,draws:=true) {
+    if serves {session_serve(x)}
+    s:=x.s
+    defer test_step(&s.w)
+    if !draws {return}
+    client:=s.clients[0]
     for &command in host_poll(client) {}
     first,steps:=test_ticks(&x.ticks,client,s.w.now)
     for step in 0..<u32(steps) {
@@ -235,7 +244,6 @@ session_frame :: proc(t:^testing.T,x:^Session) {
         host_publish(client,tick)
         x.last_client_tick=tick
     }
-    test_step(&s.w)
 }
 @(private="file")
 session_init :: proc(x:^Session,s:^Scene,conditions:transport.Link_Conditions) {
@@ -317,6 +325,62 @@ client_clock_runs_ahead_of_the_server_so_inputs_arrive_in_time :: proc(t:^testin
     x.fresh,x.repeated=0,0
     for _ in 0..<600 {session_frame(t,x)}
     testing.expect(t,x.fresh>=560)
+}
+
+// A server that runs fewer ticks than real time, or none for a while: the client waits for it, never going back, so
+// its inputs stay inside the window of the server; and it keeps close again once the server recovers.
+@(test)
+a_client_waits_for_a_server_slower_than_real_time :: proc(t:^testing.T) {
+    for speed in ([]f64{0.75,0.5,0.2,0}) {
+        s:=new(Scene);defer free(s)
+        scene_init(s,1,{max_objects=8},seed=9);defer scene_destroy(s)
+        x:=new(Session);defer free(x)
+        session_init(x,s,{latency=0.03,jitter=0.004})
+        for _ in 0..<240 {session_frame(t,x)}
+        due:=0.0
+        back:=false
+        run :: proc(t:^testing.T,x:^Session,frames:int,speed:f64,due:^f64,back:^bool) {
+            x.fresh,x.repeated,x.none=0,0,0
+            for _ in 0..<frames {
+                before:=x.last_client_tick
+                due^+=speed
+                session_frame(t,x,due^>=1)
+                if due^>=1 {due^-=1}
+                back^||=x.last_client_tick<before
+            }
+        }
+        run(t,x,240,speed,&due,&back)
+        run(t,x,960,speed,&due,&back)
+        testing.expectf(t,x.repeated+x.none==0,"at %v of real time the server lacks the input of %d of %d ticks",speed,x.repeated+x.none,x.fresh+x.repeated+x.none)
+        ahead:=int(x.last_client_tick)-int(x.server_tick)
+        testing.expectf(t,speed==0 || ahead<host_history(s.server),"at %v of real time the client is %d ticks ahead",speed,ahead)
+        run(t,x,360,1,&due,&back)
+        run(t,x,300,1,&due,&back)
+        testing.expectf(t,x.fresh>=297,"after %v of real time the server has the input of %d of 300 ticks",speed,x.fresh)
+        ahead=int(x.last_client_tick)-int(x.server_tick)
+        testing.expectf(t,ahead<=10,"after %v of real time the client stays %d ticks ahead",speed,ahead)
+        testing.expect(t,!back,"the tick of the client went back")
+    }
+}
+
+// The ticks a client runs together in a long frame are not taken for a lead over a slow server.
+@(test)
+a_client_of_few_frames_a_second_does_not_wait_for_its_server :: proc(t:^testing.T) {
+    for every in ([]int{6,12}) {
+        s:=new(Scene);defer free(s)
+        scene_init(s,1,{max_objects=8},seed=9);defer scene_destroy(s)
+        x:=new(Session);defer free(x)
+        session_init(x,s,{latency=0.03,jitter=0.004})
+        for frame in 0..<1200 {session_frame(t,x,draws=frame%every==0)}
+        first,ticks:=x.last_client_tick,x.server_tick
+        for frame in 0..<1200 {
+            session_frame(t,x,draws=frame%every==0)
+            c:=clock_state(s.clients[0])
+            if c.dilation< -CLOCK_MAX_DILATION {testing.expectf(t,false,"a frame each %d ticks: it slows down by %v with %v ticks in hand",every,c.dilation,c.margin);break}
+        }
+        ran:=int(x.last_client_tick-first)-int(x.server_tick-ticks)
+        testing.expectf(t,abs(ran)<=every,"a frame each %d ticks: it ran %d more ticks than the server",every,ran)
+    }
 }
 
 @(test)

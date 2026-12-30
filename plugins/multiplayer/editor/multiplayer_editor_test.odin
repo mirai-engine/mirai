@@ -326,6 +326,7 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     a,b:=cast(^Play_World)server.world,cast(^Play_World)client.world
     testing.expect(t,a.seats.count==2 && b.seats.count==1 && a.request.open.server)
     testing.expect(t,a.request.open.timeout==NET_PLAY_STEPPED_TIMEOUT && b.request.open.timeout==NET_PLAY_STEPPED_TIMEOUT)
+    testing.expect(t,a.request.open.stepped && b.request.open.stepped,"a turn counts the time of its ticks")
     testing.expect(t,b.request.open.new_player && b.request.open.latency==0.04 && b.request.open.connect[0]!=0)
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"guest-play"),capacity=8})) {return}
@@ -387,7 +388,7 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
             w:=cast(^Play_World)guest.world
             testing.expect(t,core.entity_of(&w.entities,12)!=core.NONE && w.seats.count==1)
             session:=host.app_world_storage(&app,w,multiplayer.Net_Session)
-            testing.expect(t,!w.request.open.new_player && w.request.open.timeout==0)
+            testing.expect(t,!w.request.open.new_player && !w.request.open.stepped && w.request.open.timeout==0)
             testing.expect(t,session.invite==invitation.key && session.targets=={0=offered.lan,1=offered.public})
             testing.expect(t,players.players==3 && n.party==Net_Play_Party{online=1,ping=32} && editor.player_processes_alive(s)==0)
             if end==2 {

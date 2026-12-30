@@ -7,6 +7,8 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
+import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
 import "mirai:std/base"
@@ -69,6 +71,14 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
         fmt.eprintfln("mirai play test: %s needs a GPU; remove --no-gpu",skipped[0])
         return 2
     }
+    if no_gpu {
+        // Its calls wait for the GPU work of others, whatever the scenarios ask.
+        if open,alive:=session_find(folder);alive && open.device!="" {
+            fmt.eprintfln("mirai play test: the open session (pid %d) uses the GPU; close it with "+
+                          "mirai session stop %s or remove --no-gpu",open.pid,folder)
+            return 2
+        }
+    }
     for path in skipped {fmt.printfln("SKIP %s (needs GPU)",path)}
     failed:=0
     for batch,i in ([2][]string{cpu_files,gpu_files}) {
@@ -112,7 +122,7 @@ play_scenario_run :: proc(folder:string,file:api.Port_File,files:[]string,rollba
         // Requests, HTTP buffers and parsed results live for exactly one scenario.
         context.temp_allocator=virtual.arena_allocator(&scratch)
         defer free_all(context.temp_allocator)
-        params,_:=json.marshal(struct{path:string,rollback:bool}{path,rollback},allocator=context.temp_allocator)
+        params,_:=json.marshal(struct{path:string,rollback:bool,gpu_wait:int}{path,rollback,min(timeout.startup,3600)},allocator=context.temp_allocator)
         response,err,called:=api.rpc_call(file.port,"play.scenario.run",string(params),1,timeout.rpc_ms,
             context.temp_allocator,watch={file.pid,session_log_path(folder),"mirai play test"})
         if !called {
@@ -169,21 +179,33 @@ play_scenario_batches :: proc(files:[]string,gpu,no_gpu:bool) ->
 
 // Whether a step of a scenario needs the renderer, or the mixer, which a
 // headless editor has with it: a method that is not one of those the game
-// alone answers, a play.step that draws, or the exposure of the view.
+// alone answers, a step that draws or writes an image, or the exposure of the view.
 play_scenario_gpu :: proc(text:string) -> bool {
     Step :: struct {method:string,params:serial.Json `mirai:"optional"`}
+    Ticks :: struct {
+        draw:bool `mirai:"optional"`,
+        segments:[]struct {draw:bool `mirai:"optional"`} `mirai:"optional"`,
+    }
+    draws :: proc(ticks:Ticks) -> bool {
+        for segment in ticks.segments {if segment.draw {return true}}
+        return ticks.draw
+    }
     scenario:struct {steps:[]Step}
     if serial.text_decode(text,&scenario,context.temp_allocator,skip_unknown=true)!="" {return false}
     for step in scenario.steps {
         switch step.method {
         case "play.step":
-            Segment :: struct {draw:bool `mirai:"optional"`}
-            asked:struct {draw:bool `mirai:"optional"`,segments:[]Segment `mirai:"optional"`}
+            asked:Ticks
             if step.params!="" {_=serial.text_decode(string(step.params),&asked,context.temp_allocator,skip_unknown=true)}
-            if asked.draw {return true}
-            for segment in asked.segments {if segment.draw {return true}}
+            if draws(asked) {return true}
+        case "play.observe","play.qa.report":
+            asked:struct {path,filmstrip:string `mirai:"optional"`,step:Ticks `mirai:"optional"`}
+            if step.params!="" {_=serial.text_decode(string(step.params),&asked,context.temp_allocator,skip_unknown=true)}
+            if asked.path!="" || asked.filmstrip!="" || draws(asked.step) {return true}
+        // play.audit leaves out what it reads of the frame without a renderer.
         case "play.check","play.view","play.input","play.pause","play.status","play.push","play.seek","play.history",
-             "play.events","play.player","play.ui","play.join","play.network.status","scene.write","scene.inspect":
+             "play.events","play.player","play.ui","play.join","play.network.status","play.preset","play.audit",
+             "play.explore","play.qa.start","scene.write","scene.inspect":
         case: return true
         }
         if strings.contains(string(step.params),"ev100") {return true}
@@ -233,8 +255,14 @@ a_run_of_scenarios_takes_a_gpu_only_for_a_step_that_needs_one :: proc(t:^testing
         {"image",`{"method":"play.step"},{"method":"capture","params":{"path":"a.png"}}`,true},
         {"record",`{"method":"play.record"}`,true},
         {"sound",`{"method":"play.audio"}`,true},
-        {"audit",`{"method":"play.audit"}`,true},
-        {"qa",`{"method":"play.qa.start"}`,true},
+        {"audit",`{"method":"play.audit","params":{"ticks":60}}`,false},
+        {"explore",`{"method":"play.explore","params":{"for":600}}`,false},
+        {"preset",`{"method":"play.preset","params":{"preset":"Low"}}`,false},
+        {"qa",`{"method":"play.qa.start"},{"method":"play.observe","params":{"targets":["Seat"],"step":{"for":30,"keys":["W"],"segments":[{"ticks":2}]}}},{"method":"play.qa.report"}`,false},
+        {"observed",`{"method":"play.observe","params":{"path":"a.png"}}`,true},
+        {"observe_drawn",`{"method":"play.observe","params":{"step":{"for":2,"draw":true}}}`,true},
+        {"observe_segment",`{"method":"play.observe","params":{"step":{"segments":[{"ticks":2,"draw":true}]}}}`,true},
+        {"filmstrip",`{"method":"play.qa.report","params":{"violation":0,"filmstrip":"a.png"}}`,true},
         {"exposure",`{"method":"play.check","params":{"conditions":[{"view":"ev100","compare":"Less","value":9}]}}`,true},
         {"plugin",`{"method":"play.unknown"}`,true},
     }
@@ -274,6 +302,32 @@ play_test_rejects_conflicting_device_flags_and_named_gpu_steps_without_a_gpu :: 
     text:=`{"steps":[{"method":"capture"}]}`
     if !testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil) {return}
     testing.expect_value(t,cmd_play_test("",{folder,path,"--no-gpu"}),2)
+}
+
+// What waits for the GPU gives up at its limit, and --no-gpu never gets there: the calls of an open session
+// with a device wait for the work of others.
+@(test)
+play_test_waits_for_the_gpu_at_most_its_timeout_and_never_without_one :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"play-test-wait")
+    if folder=="" {return}
+    lock,held:=workspace.lock_acquire(workspace.lock_path(folder,workspace.MEASURE_LOCK),fmt.tprintf("pid %d, bench",os.get_pid()+1))
+    if !testing.expect(t,held) {return}
+    defer workspace.lock_release(&lock)
+    start:=time.tick_now()
+    testing.expect(t,!session_draw_wait(folder,"play test",time.Millisecond),"a measurement holds the session")
+    _,_,turned:=gpu_turn(folder,folder,"play test",limit=time.Millisecond)
+    testing.expect(t,!turned,"a measurement holds the turn")
+    path:=project.path(folder,"walk.mirai")
+    for file in ([][2]string{
+        {project.path(folder,project.PROJECT_FILE),"{}"},{path,`{"steps":[{"method":"play.step"}]}`},
+        {project.path(folder,".mirai",api.PORT_FILE),fmt.tprintf(`{{"port":1,"pid":%d,"manual":true,"device":"card"}}`,os.get_pid())},
+    }) {
+        os.make_directory_all(os.dir(file[0]))
+        if !testing.expect(t,os.write_entire_file(file[0],transmute([]u8)file[1])==nil) {return}
+    }
+    testing.expect_value(t,cmd_play_test(folder,{folder,path,"--no-gpu"}),2)
+    testing.expect(t,time.tick_since(start)<10*time.Second)
 }
 
 @(test)

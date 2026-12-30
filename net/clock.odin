@@ -10,7 +10,9 @@ import "mirai:transport"
 // many ticks of input it has in hand for the connection. The client follows
 // an estimate of the server's tick and says how its own tick, which its
 // caller keeps, should go on: up to a tenth faster or slower than real time,
-// and in one jump forward when it is far behind. It never goes back.
+// and in one jump forward when it is far behind. It never goes back: when the
+// server runs slower than that, or stops, the client slows down as much as it
+// takes, up to waiting for it, so its input stays within what the server keeps.
 //
 // The server's clock may be paused or run its ticks faster or slower than real
 // time (a scale): it goes with every tick, and the estimate of the server's
@@ -47,6 +49,9 @@ Clock :: struct {
     scale:f32,         // its ticks per tick at real time
     margin:f64,        // ticks of input the server last said it had in hand
     margin_low:f64,    // the fewest it said since clock_margin_take; max(f64): none
+    heard:f64,         // the client's tick when the server last said something
+    said:bool,         // the server said something since the last clock_advance
+    waited:bool,       // it waits for a server that says nothing: it goes to where it should be once it does
     display_jump:f64,  // ticks the display may fall behind before it jumps (Replication_Desc.display_jump)
     display_max:f64,   // its largest dilation (Replication_Desc.display_dilation)
 }
@@ -70,6 +75,7 @@ clock_init :: proc(c:^Clock,h:^Host) {
 @(private)
 clock_reset :: proc(c:^Clock) {
     c.synced,c.placed,c.bias,c.frame_cushion,c.dilation,c.display_dilation,c.jumps=false,false,0,0,0,0,0
+    c.margin,c.heard,c.said,c.waited=0,0,false,false
 }
 // Ticks of the server per second of real time: none while it is paused.
 @(private)
@@ -95,17 +101,16 @@ clock_sync :: proc(c:^Clock,sample:Sync_Sample) {
     if !c.synced || abs(wanted-c.input_delay)>=1 {c.input_delay=math.round(wanted)}
     // For the moment of the last clock_advance: the next one adds the time since.
     estimate:=f64(sample.server_tick)+(sample.rtt*0.5+clamp(c.now-sample.time,-0.25,0.25))*clock_pace(c)
-    if !c.synced || abs(estimate-c.server)>CLOCK_JUMP_TICKS {
+    c.margin,c.said=f64(sample.margin),true
+    if sample.has_margin {c.margin_low=min(c.margin_low,c.margin)}
+    if !c.synced || c.waited || abs(estimate-c.server)>CLOCK_JUMP_TICKS {
         c.server=estimate
         c.synced=true
         return
     }
     c.server+=(estimate-c.server)*0.1
-    if sample.has_margin {
-        c.margin=f64(sample.margin)
-        c.margin_low=min(c.margin_low,c.margin)
-    }
-    if sample.has_margin {c.bias=clamp(c.bias+(c.lead-f64(sample.margin))*0.02,-CLOCK_JUMP_TICKS,CLOCK_JUMP_TICKS)}
+    // Running as slow as it may, it is not where its target says: what the server has in hand tells nothing of the target.
+    if sample.has_margin && c.dilation>-CLOCK_MAX_DILATION {c.bias=clamp(c.bias+(c.lead-f64(sample.margin))*0.02,-CLOCK_JUMP_TICKS,CLOCK_JUMP_TICKS)}
 }
 
 // Client: moves the clock to now (seconds, the same clock host_update or the
@@ -114,18 +119,24 @@ clock_sync :: proc(c:^Clock,sample:Sync_Sample) {
 // add to it now: once synced, wherever that puts it where it should be; after
 // that only forward, when it is so far behind that running faster would take
 // too long. dilation is how much faster than real time its ticks should run
-// from now on, within a tenth either way; -1 until the clock heard the
-// server, which runs none.
+// from now on, within a tenth either way, and less, down to -1, the more input
+// the server has in hand past half of what it keeps; -1 until the clock heard
+// the server, which runs none.
 clock_advance :: proc(h:^Host,now:f64,local:f64,frame_dt:=f64(0)) -> (shift:i64,dilation:f64) {
     c:=&h.front.clock
     elapsed:=clamp(now-c.now,0,0.25)
     c.now=now
-    // The ticks run since the last call, as real time: they ran faster or slower by the dilation given then.
-    ran:=c.placed?max(local-c.local,0)/max(1+c.dilation,0.5):0
+    // The ticks run since the last call, as real time: they ran faster or slower by the dilation given then. What
+    // it waited for the server beyond that, the display waits too.
+    ran:=c.placed?max(local-c.local,0)/(1+max(c.dilation,-CLOCK_MAX_DILATION)):0
     if !c.synced {
         c.local,c.placed,c.dilation=local,false,-1
         return 0,-1
     }
+    silent:=c.waited && !c.said
+    back:=c.waited && c.said
+    if c.said {c.heard=local}
+    c.said=false
     c.server+=elapsed*clock_pace(c)
     if c.placed && frame_dt>0 {
         step:=clamp(frame_dt,0,0.25)
@@ -135,14 +146,14 @@ clock_advance :: proc(h:^Host,now:f64,local:f64,frame_dt:=f64(0)) -> (shift:i64,
     }
     wanted,shown:=clock_target(c),clock_display_target(c)
     c.target+=elapsed*clock_pace(c)
-    if !c.placed {c.target=wanted} else {c.target+=(wanted-c.target)*(1-math.exp(-elapsed/CLOCK_SETTLE))}
+    if !c.placed || back {c.target=wanted} else {c.target+=(wanted-c.target)*(1-math.exp(-elapsed/CLOCK_SETTLE))}
     c.display+=ran*(1+c.display_dilation)
     if !c.placed {
         shift=i64(math.round(c.target-local))
         c.display=shown
         c.placed=true
-    } else {
-        if wanted-local>CLOCK_JUMP_TICKS {
+    } else if !silent {
+        if wanted-local>(back?c.lead:CLOCK_JUMP_TICKS) {
             shift=i64(wanted-local)
             c.jumps+=1
         }
@@ -152,7 +163,14 @@ clock_advance :: proc(h:^Host,now:f64,local:f64,frame_dt:=f64(0)) -> (shift:i64,
         }
     }
     c.local=local+f64(shift)
+    c.heard+=f64(shift)
     c.dilation=clamp((c.target-c.local)*CLOCK_GAIN,-CLOCK_MAX_DILATION,CLOCK_MAX_DILATION)
+    if window:=f64(host_history(h));window>0 {
+        unheard:=c.local-c.heard
+        excess:=(c.margin+unheard-window*0.5)/(window*0.25)
+        if excess>0 {c.dilation=min(c.dilation,-math.lerp(CLOCK_MAX_DILATION,1,min(excess,1)))}
+        c.waited=silent || unheard>window*0.5
+    }
     c.display_dilation=clamp((shown-c.display)*CLOCK_GAIN,-c.display_max,c.display_max)
     return shift,c.dilation
 }
@@ -185,8 +203,8 @@ time_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer) -> (wrote:bool) {
         scaled:=h.back.scale!=1
         serial.bit_write_bool(w,scaled)
         if scaled {serial.bit_write(w,u64(transmute(u32)h.back.scale),32)}
-        serial.bit_write_bool(w,pr.input_any)
-        if pr.input_any {serial.bit_write(w,u64(u8(i8(clamp(i32(pr.input_newest-h.back.tick),-127,127)))),8)}
+        serial.bit_write_bool(w,pr.input_heard)
+        if pr.input_heard {serial.bit_write(w,u64(u8(i8(clamp(i32(pr.input_seen-h.back.tick),-127,127)))),8)}
         return false
     }
     count:=0
@@ -243,8 +261,11 @@ time_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader) -> bool {
         state_read(rd,&protocol.input,protocol.input.all,current,i==0?nil:previous) or_return
         copy(previous,current)
         if pr.input_any && i32(tick-pr.input_newest)<=0 {continue}
-        // Further ahead would take the slot of a tick not yet simulated.
-        if i32(tick-h.back.tick)>i32(h.history) {p.stats.inputs_early+=1;continue}
+        first:=!pr.input_heard || i32(tick-pr.input_seen)>0
+        if first {pr.input_seen,pr.input_heard=tick,true}
+        // Further ahead would take the slot of a tick not yet simulated. It comes again while the client has no
+        // answer, and counts once.
+        if i32(tick-h.back.tick)>i32(h.history) {p.stats.inputs_early+=u64(first);continue}
         if pr.input_any {p.stats.inputs_missed+=u64(max(i32(tick-pr.input_newest)-1,0))}
         pr.input_newest,pr.input_any=tick,true
         p.stats.inputs_received+=1

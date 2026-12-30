@@ -578,6 +578,7 @@ server_inputs :: proc(s:^Net_Session,tick:u32,inputs:^Remote_Inputs) {
         status:=wire.input_take(&s.host,entry.connection,tick,&packet)
         entry.status=status
         entry.tick=tick
+        inputs_early_report(s,&entry)
         server_actions(&entry,&packet,status,s.look_action)
         // A delayed absolute look sampled before a missing turn would also
         // correct that turn, which the relative counter already recovers.
@@ -600,6 +601,21 @@ server_inputs :: proc(s:^Net_Session,tick:u32,inputs:^Remote_Inputs) {
         }
         entry.view=packet.has_view?max(f64(tick)-behind,0):0
     }
+}
+
+// A player whose input the server drops for coming further ahead than it keeps, as long as it keeps, plays without
+// control and nothing else says so.
+@(private)
+inputs_early_report :: proc(s:^Net_Session,entry:^Remote_Input) {
+    if entry.status==.Fresh {entry.missing=0;return}
+    stats,known:=wire.connection_stats(&s.host,entry.connection)
+    if !known {return}
+    if entry.missing==0 {entry.early=stats.inputs_early}
+    entry.missing+=1
+    dropped:=stats.inputs_early-entry.early
+    if dropped<u64(wire.host_history(&s.host)) {return}
+    entry.early=stats.inputs_early
+    core.report(s.problems,core.NONE,"net.inputs_early","the server dropped %d inputs of connection %v in a row, sent for more than %d ticks ahead of its own: the ticks of that client run ahead of a server slower than real time, and its player has no control; make the ticks of the server cheaper",dropped,entry.connection,wire.host_history(&s.host))
 }
 
 // Ticks behind its own that a client shows the others, as the server sees it: the round trip

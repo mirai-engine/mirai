@@ -206,6 +206,8 @@ Peer_Repl :: struct {
     input_ticks:[INPUT_RING]u32,
     input_newest,input_acked,input_sent:u32,
     input_any,input_has_ack:bool,
+    input_seen:u32,   // server: the newest tick it was sent input of, dropped for coming too early or not
+    input_heard:bool, // it was sent any
     in_scope:u32,
 }
 
@@ -331,6 +333,7 @@ repl_peer_connected :: proc(h:^Host,p:^Peer) {
     pr.held=h.desc.hold
     pr.input_ticks={}
     pr.input_newest,pr.input_acked,pr.input_sent,pr.input_any,pr.input_has_ack=0,0,0,false,false
+    pr.input_seen,pr.input_heard=0,false
 }
 
 @(private)

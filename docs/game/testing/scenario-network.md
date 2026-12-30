@@ -8,6 +8,7 @@ The server has one local seat unless `dedicated` is true, when it has none.
 
 Each client link can delay packets (`latency_ms`, 0 to 500 each way), vary the delay
 (`jitter_ms`, 0 to 10000) and drop packets (`loss_percent`, 0 to 100). All default to zero.
+Delays count in the time of the ticks, however fast they run: 50 ms last 3 ticks at 60 Hz.
 A client has its role before it has joined. Wait for a replicated local seat on each client
 before sending input. If the game spawns bodies later, also wait for the body you want to drive.
 

@@ -755,6 +755,12 @@ look_at_turns_a_mounted_camera_through_the_focused_seat :: proc(t:^testing.T) {
     testing.expectf(t,error.code==0,"%v",error)
     turn:=input.seat_action(core.ref(&w.seat_runtime),f.seat,LOOK).vector
     testing.expectf(t,abs(turn.x*input.LOOK_SPEED-math.PI/2)<1e-4 && turn.y==0,"look: %v",turn)
+    // A client of a network acts on its input late: the turn on its way is not asked again.
+    f.s.providers={library=f.s.library_generation+1,plays=true,play={input_delay=proc(w:core.World_Ref,app:^host.App) -> int {return 2}}}
+    error,_=probe_call(f,"play.step",`{"look_at":{"position":[2,1,-2]},"for":3}`)
+    testing.expectf(t,error.code==0,"%v",error)
+    turn=input.seat_action(core.ref(&w.seat_runtime),f.seat,LOOK).vector
+    testing.expectf(t,linalg.length(turn)<1e-4,"look asked while the first turn is on its way: %v",turn)
     w.view.camera=f.foe
     probe_refused(t,f,"play.step",{{params,"Camera_Follow"}})
 }

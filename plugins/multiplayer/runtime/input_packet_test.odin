@@ -4,9 +4,11 @@ import "core:math"
 import "core:testing"
 import "mirai:core"
 import inp "mirai:engine/input"
+import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:transport"
 
 // With an input delay of three ticks, a button pressed in tick 5 is what the
 // client sends for tick 8, and its seat acts on it in tick 8, with the edge
@@ -180,4 +182,45 @@ a_repeated_stick_does_not_spend_the_next_look_twice :: proc(t:^testing.T) {
     testing.expect_value(t,entry.actions.axes[0].value.x,f32(1))
     server_actions(&entry,&packet,.None,look)
     testing.expect_value(t,entry.actions.down,inp.Action_Mask(0))
+}
+
+// Inputs that come too far ahead of the server are dropped, and it says so once they are as many as it keeps.
+@(test)
+a_server_tells_of_a_player_whose_inputs_all_come_too_early :: proc(t:^testing.T) {
+    for ahead in ([]u32{5,100}) {
+        info,described:=net_test_info(t)
+        if !described {return}
+        defer test_info_destroy(&info)
+        worlds:=new([2]Net_Test_World);defer free(worlds)
+        sessions:=new([2]Net_Session);defer free(sessions)
+        apps:=new([2]host.App);defer free(apps)
+        network:transport.Sim_Network
+        if !testing.expect(t,transport.sim_init(&network,2,3)) {return}
+        defer transport.sim_destroy(&network)
+        problems:core.Problems
+        defer core.value_free(&problems,type_info_of(core.Problems))
+        for &s,i in sessions {
+            net_test_init(&worlds[i],&info)
+            apps[i]={info=&info,allocator=context.allocator,tick_dt=1.0/60}
+            if !testing.expect(t,net_test_session(&s,&worlds[i],&info,&apps[i],&network,i,i==0?.Server:.Client)) {return}
+        }
+        defer for i in 0..<2 {session_destroy(&sessions[i]);core.world_destroy(&info,.World,&worlds[i])}
+        server,client:=&sessions[0],&sessions[1]
+        server.problems=&problems
+        testing.expect_value(t,wire.host_connect(&client.host,transport.address_memory(0)),wire.Error.None)
+        for tick in u32(1)..<120 {
+            network.now=f64(tick)/60
+            for &s in sessions {wire.host_update(&s.host,network.now)}
+            server_commands(server,core.world_ref(&worlds[0],&info),nil,wire.host_poll(&server.host),&worlds[0].remote)
+            client_commands(client,core.world_ref(&worlds[1],&info),nil,context.allocator,wire.host_poll(&client.host))
+            server_inputs(server,tick,&worlds[0].remote)
+            wire.host_publish(&server.host,tick)
+            if client.status!=.Connected {continue}
+            packet:Input_Packet
+            testing.expect_value(t,wire.input_submit(&client.host,tick+ahead,&packet),wire.Error.None)
+            wire.host_publish(&client.host,tick)
+        }
+        told:=core.problem_find(&problems,core.NONE,"net.inputs_early")!=nil
+        testing.expectf(t,told==(ahead==100),"%d ticks ahead: told %v",ahead,told)
+    }
 }
