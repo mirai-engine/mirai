@@ -27,10 +27,10 @@ cache. An unknown flag prints the usage (`hub.SERVE_USAGE` and the extension's).
   `catalog/<game_id>.png`.
 - **Without Mirai.** `GET /api/v1/games/<game>/releases/<release>/artifacts/<target>` sends a public
   release as a ZIP made on the way, which plays once unpacked: at most two at once for an address.
-- **Who publishes.** Any device of an account, up to `--release-account-quota` (500 MB by default)
+- **Who publishes.** Any device of an account, up to `--release-account-quota` (1 GiB by default)
   for the current releases of all its games. Earlier releases stay for rollback while they fit
   beside those; the oldest give way first, but for one a match is on. What was uploaded and never
-  published goes after a day. `--release-quota` (32 GB) bounds the whole server.
+  published goes after a day. `--release-quota` (32 GiB) bounds the whole server.
 - **Shared content is stored once**, across projects, platforms, releases, games and accounts, and
   counts once for each account. Every store says what it holds and grants; the bytes are in one pool
   (`kai/hub/pool.odin`). A publisher sends what only another account has: the server never says that

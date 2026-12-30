@@ -24,7 +24,7 @@ Options :: struct {
     release_quota:i64, // bytes all accounts do, each counted whole; 0: RELEASE_QUOTA
 }
 
-RELEASE_ACCOUNT_QUOTA :: 500<<20
+RELEASE_ACCOUNT_QUOTA :: 1<<30
 RELEASE_QUOTA :: 32<<30
 
 // The services of one server, which own nothing before open and after close.
