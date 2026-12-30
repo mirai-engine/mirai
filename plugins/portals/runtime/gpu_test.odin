@@ -200,6 +200,62 @@ a_mirror_shows_the_body_of_the_player_and_never_its_viewmodel :: proc(t: ^testin
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
+// A portal seen through another shows what is behind it, at the distance of the
+// way through both, so that it does not appear as the eye goes through the first.
+// Those that stand behind the exit of the first, before the eye seen through it, neither show nor
+// take the room of the one that does.
+@(test)
+a_portal_seen_through_another_shows_where_it_leads :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {direction = {0.2, 1, 0.3}, color = {1, 1, 1}, illuminance = math.PI, enabled = true}, {sky = {0.3, 0.4, 0.6}})
+	// Three places 50 m apart along X, each past an opening 2 m ahead: a blue wall behind the second, a red one in the third.
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({50, 1, -4}, {6, 6, 0.2}), tint = {0, 0, 1}},
+		{object_id = 2, mesh = f.cube, transform = trs({100, 1, -3}, {6, 6, 0.2}), tint = {1, 0, 0}},
+		{object_id = 3, mesh = f.cube, transform = trs({200, 1, -1}, {6, 6, 0.2}), tint = {0, 1, 0}},
+	}, true)
+	camera := gpu.Camera{position = {0, 1, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	state := new(Portals_Gpu)
+	defer free(state)
+	ways := [5][2][3]f32{{{0, 1, -2}, {50, 1, 0}}, {{50, 1, -2}, {100, 1, 0}}, {{50, 1, 1}, {200, 1, 0}}, {{50, 1, 0.8}, {200, 1, 0}}, {{50, 1, 0.6}, {200, 1, 0}}}
+	for way, i in ways {
+		gate := &state.gates[i]
+		gate^ = mirror_gate({position = way[0], rotation = 1, scale = {1.5, 1.5, 1}})
+		gate.mirror, gate.exit = false, {way[1], mm.quat_axis_angle({0, 1, 0}, math.PI), {1, 1, 1}}
+		gate.exit_plane = {0, 0, -1, 0}
+		gate.through = gate_through(gate.entrance, gate.exit, false)
+		gate.previous = gate.through
+	}
+	state.count, state.nested = len(ways), true
+	state.constants.count = len(ways)
+	for _ in 0 ..< 3 {
+		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
+		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
+		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, inspection = {mode = .Albedo}}), r.error)
+	}
+	rhi.device_wait_idle(f.device)
+	targets := &r.targets
+	w, h := int(targets.width), int(targets.height)
+	albedo := make([][4]f16, w * h, context.temp_allocator)
+	depths := make([]f32, w * h, context.temp_allocator)
+	if !testing.expect(t, rhi.texture_read(f.device, targets.display, mem.slice_data_cast([]u8, albedo)) && gpu.opaque_depth_read(f.device, targets, depths), rhi.device_error(f.device)) {return}
+	// The second opening is 4 m away: past its edge, and within the first, the wall behind it shows.
+	Case :: struct {x: f32, color: [3]f32, depth: f32}
+	for c in ([]Case{{0, {1, 0, 0}, 2 + 2 + 2.9}, {0.9, {0, 0, 1}, 2 + 3.9}}) {
+		// Where a point c.x to the right of the view, 4 m away, shows.
+		pixel := h / 2 * w + w / 2 + int(c.x / 4 / math.tan(f32(math.PI / 6)) * f32(h) / 2)
+		seen := albedo[pixel]
+		testing.expectf(t, abs(f32(seen[0]) - c.color.r) < 0.01 && abs(f32(seen[2]) - c.color.b) < 0.01 && abs(depths[pixel] + c.depth) < 0.02,
+		                "%v m aside: %v at %v m", c.x, seen, -depths[pixel])
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+}
+
 // A floor in the sun seen in a mirror is lit as the same floor seen directly:
 // the nested view, whose reflection turns the winding of what it draws around,
 // draws the top of the floor and not its underside, which the floor shades.

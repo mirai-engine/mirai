@@ -38,7 +38,7 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float3 plane
     // A mapped bin can skip sun samples while a neighbouring thin sheet still
     // contributes a moving occluder's temporal mark.
     bool marks = params.sampled != 0u && params.marks != 0u && frame.moved.x != 0u;
-    bool mapped = sun_map_covers(depth_nested(depth));
+    bool mapped = sun_mapped();
     bool sample_sun = params.sampled != 0u && (!mapped || direct_thin(g.layers.bits)) &&
         frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED;
     bool read_points = sampled_local || sample_sun || marks;

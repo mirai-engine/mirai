@@ -13,8 +13,9 @@ struct Nested_Face_Output {
 };
 
 // Where the ray of a pixel meets the plane of a face, whose height above it is
-// dot(plane.xyz, p) + plane.w: false from behind the face or when the ray goes
-// away from it.
+// dot(plane.xyz, p) + plane.w: false from behind the face, when the ray goes
+// away from it, or behind the clip plane of the camera: a nested one sees
+// nothing between its eye and the opening it looks out of.
 bool nested_face_crossing(float4 pixel, float4 plane, out float3 crossing) {
     float2 uv = pixel.xy * frame.inv_resolution;
     float3 origin = view_origin(uv);
@@ -22,7 +23,7 @@ bool nested_face_crossing(float4 pixel, float4 plane, out float3 crossing) {
     float height = dot(plane.xyz, origin) + plane.w;
     float approach = dot(plane.xyz, ray);
     crossing = origin + ray * (max(height, 0.0) / -approach);
-    return height >= -1e-5 && approach < 0.0;
+    return height >= -1e-5 && approach < 0.0 && dot(frame.clip_plane.xyz, crossing) + frame.clip_plane.w >= -1e-4;
 }
 
 // The pixel of a face at crossing, given to the nested view index.

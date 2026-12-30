@@ -5,7 +5,10 @@ import "mirai:render/abi"
 import "mirai:rhi"
 
 @(private)
-Visibility_Lists :: struct {visible, moved: rhi.Buffer}
+Visibility_Lists :: struct {
+	visible: u64, // where the camera lists its clusters, bytes into the visible list (visible_region)
+	moved:   rhi.Buffer,
+}
 
 @(private)
 VISIBILITY_BIN_CAPACITY :: POINTS_PROGRAM_CAPACITY + 2
@@ -30,7 +33,7 @@ Visibility_Shading :: struct {
 	list, args: rhi.Buffer, // list: the pixels of the bins, then the projected decals of the view (Projected_View)
 	tiles: rhi.Buffer, // the bin of each 8x8 tile and the list of the mixed ones (vis_bin.comp)
 	stages: Program_Computes,
-	nested: [NESTED_VIEW_CAPACITY]Visibility_Lists,
+	moved: [NESTED_VIEW_CAPACITY]rhi.Buffer, // what the vertex hook gave the clusters of each nested view
 }
 
 @(private)
@@ -360,7 +363,7 @@ visibility_flags :: proc(
 	if decal_count(p, view) != 0 || p.projected.count > 0 && view == 0 {flags += {VIS_SHADE_COMP_DECALS}}
 	if modes.classes > 1 {
 		flags += VISIBILITY_LIGHT_CONSTANTS[lights]
-	} else if modes.unsampled != {} && (!p.direct_points || view == 0) {
+	} else if modes.unsampled != {} {
 		flags += modes.unsampled
 	} else {
 		flags += modes.sampled
@@ -389,12 +392,46 @@ visibility_shade :: proc(p: ^Pass, mode := Visibility_Output.Color) {
 	r, s := p.r, &p.r.scene
 	defer bind_scene_table(p)
 	output := Visibility_Output.Color_Normal if mode == .Color && p.export_normal else mode
-	modes := visibility_modes(p, output == .Color || output == .Color_Normal)
-	visibility_camera(p, 0, {s.visible_buffer, s.visible_moved}, &modes, output)
+	lighting := output == .Color || output == .Color_Normal
+	modes := visibility_modes(p, lighting)
+	visibility_camera(p, 0, {0, s.visible_moved}, &modes, output)
 	for constants, i in p.nested_constants[:p.nested_count] {
+		if p.maps && lighting {nested_maps(p, i)}
 		rhi.cmd_bind_transient(p.cmd, SLOT_FRAME, constants)
-		visibility_camera(p, u32(i + 1), r.visibility_shading.nested[i], &modes, output)
+		visibility_camera(p, u32(i + 1), {visible_region(s, i), r.visibility_shading.moved[i]}, &modes, output)
 	}
+}
+
+// The pass of a view as one of its nested views records it.
+@(private)
+nested_pass :: proc(p: ^Pass, at: int) -> ^Pass {
+	camera := new_clone(p^, context.temp_allocator)
+	camera.nested_camera, camera.frame, camera.constants = u32(at + 1), p.nested_frames[at], p.nested_constants[at]
+	camera.unjittered, camera.translucent = camera.frame.view_proj_unjittered, nil
+	to, c := p.nested[at].to_world, &camera.camera
+	c.position, c.forward, c.up = point_carried(to, c.position), vector_carried(to, c.forward), vector_carried(to, c.up)
+	c.clip_plane = camera.frame.clip_plane
+	return camera
+}
+
+// The maps of the sun of a nested view, over those of the one before.
+@(private)
+nested_maps :: proc(p: ^Pass, at: int) {
+	r, cmd := p.r, p.cmd
+	camera := nested_pass(p, at)
+	rhi.cmd_bind_transient(cmd, SLOT_FRAME, camera.constants)
+	rhi.cmd_fill_buffer(cmd, r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, shadow)), size_of(Shadow_Stats), 0)
+	if !shadow_atlas_pass(camera) {
+		if r.error == "" {set_error(r, "missing sun shadow atlas for a nested view")}
+		(^Gpu_Frame)(camera.constants.ptr).sun_maps = {}
+	}
+	cull_stats_fold(r, cmd, .Nested_Maps)
+}
+
+@(private)
+visible_bind :: proc(r: ^Renderer, cmd: ^rhi.Command_List, lists: Visibility_Lists) {
+	visible := r.scene.visible_buffer
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, visible), lists.visible if visible != 0 else 0)
 }
 
 @(private)
@@ -406,7 +443,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	moved := view == 0 && lists.moved != 0
 	lighting := output == .Color || output == .Color_Normal
 	if binned {
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, lists.visible))
+		visible_bind(r, cmd, lists)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
 		visibility_bins(p, modes, view, moved, lighting && modes.lit && .Subsurface in p.surface_needs)
 	}
@@ -415,7 +452,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display if lighting else r.dummy_output)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, texture_or_dummy(r, t.direct_points) if lighting && p.direct_points else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.shadow_atlas.depth if p.maps else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS8, (t.shadow_atlas.depth if view == 0 else texture_or_dummy(r, t.nested_shadows)) if p.maps else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_TLAS_REFS, t.subsurface[0] if lighting && .Subsurface in p.surface_needs else r.dummy_scatter)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
 	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, texture_or_dummy(r, p.gi) if lighting else r.dummy_texture)
@@ -431,7 +468,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 			rhi.cmd_dispatch_indirect(p.cmd, p.r.visibility_shading.args, u64(1 + table * total + bin) * 3 * size_of(u32))
 		}
 	}
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, lists.visible))
+	visible_bind(r, cmd, lists)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
 	rhi.cmd_bind_texture(cmd, SLOT_BLAS_NODES, t.normal if p.export_normal else r.dummy_uint)
 	rhi.cmd_bind_texture(cmd, SLOT_MOTION, t.motion if lighting && p.motion else r.dummy_motion)

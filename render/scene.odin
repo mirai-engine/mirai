@@ -571,7 +571,9 @@ Scene_State :: struct {
 	tlas_ref_buffer:      rhi.Buffer,
 	cull_state_buffer:    rhi.Buffer, // Gpu_Cull_State of the view being culled: the draws of its phases and what its passes count
 	chunk_buffer:         rhi.Buffer, // the chunks the instance pass hands the cluster pass
-	visible_buffer:       rhi.Buffer, // the visible clusters of both phases by raster bin, which their draws read, with their programs
+	visible_buffer:       rhi.Buffer, // the visible clusters of both phases by raster bin, which their draws read, with their programs: a region of visible_stride of them for the view, then one for each nested view of the most a view had
+	visible_regions:      u32,
+	visible_offset:       u64, // bytes to the region of the camera being recorded
 	depth_buckets:        rhi.Buffer, // of each phase and tested raster bin, its clusters of each depth bucket, then where they start (cull_bins.comp); then the same of the triangles listed of them (raster_lists.slang)
 	listed_buffer:        rhi.Buffer, // and as the cull listed them, with their bins
 	raster_entries:       rhi.Buffer, // what each keeps between the passes that list its triangles for the raster (abi.RASTER_ENTRY_WORDS)
@@ -3458,6 +3460,31 @@ instance_tables_room :: proc(r: ^Renderer, preparing: bool) -> bool {
 // overflow rounds. Clusters beyond that budget use their original hook values.
 MOVED_POSITION_WORDS :: 3 * CULL_START[.Raster_Vertices]
 
+// The clusters from the region of a camera in the visible list to the next: their
+// capacity, up to where a storage buffer may be bound from.
+@(private)
+visible_stride :: proc "contextless" (capacity: u32) -> u32 {return (capacity + 63) &~ 63}
+
+// The region a nested view (from 0) lists its clusters in; that of the view is the first.
+@(private)
+visible_region :: proc "contextless" (s: ^Scene_State, nested: int) -> u64 {
+	return u64(visible_stride(s.cull_capacity[.Visible])) * u64(nested + 1) * size_of(Gpu_Visible_Cluster)
+}
+
+// Room for the regions of so many nested views. The view, and those before,
+// listed theirs in this frame already: a larger list takes them over.
+@(private)
+visible_regions_ensure :: proc(r: ^Renderer, cmd: ^rhi.Command_List, nested: int) -> bool {
+	s := &r.scene
+	if u32(nested) < s.visible_regions {return true}
+	next := rhi.buffer_create(r.device, {size = visible_region(s, nested), usage = {.Storage}, name = "visible clusters"})
+	if next == 0 {set_error(r, "visible clusters of the nested views: %s", rhi.device_error(r.device)); return false}
+	rhi.cmd_copy_buffer(cmd, s.visible_buffer, 0, next, 0, rhi.buffer_size(r.device, s.visible_buffer))
+	rhi.buffer_destroy(r.device, s.visible_buffer)
+	s.visible_buffer, s.visible_regions = next, u32(nested) + 1
+	return true
+}
+
 // Ensures GPU capacity for the current instance/light sets (between frames).
 @(private)
 ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
@@ -3504,7 +3531,12 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		if buffer^ != 0 {rhi.buffer_destroy(d, buffer^)}
 		names := [Cull_List]string{.Chunks = "cull chunks", .Visible = "visible clusters", .Candidates = "cluster occlusion candidates", .Shadow_Groups = "shadow map batch groups", .Shadow_Chunks = "shadow map chunks", .Shadow_Entries = "shadow map clusters", .Raster_Vertices = "vertices of the raster", .Raster_Triangles = "triangles of the raster"}
 		entries := [Cull_List]u64{.Chunks = size_of([2]u32), .Visible = size_of(Gpu_Visible_Cluster), .Candidates = size_of([2]u32), .Shadow_Groups = size_of(u32), .Shadow_Chunks = size_of([4]u32), .Shadow_Entries = size_of(Gpu_Visible_Cluster), .Raster_Vertices = abi.RASTER_VERTEX_WORDS * size_of(u32), .Raster_Triangles = size_of([3]u32)}
-		buffer^ = rhi.buffer_create(d, {size = u64(capacity) * entries[list], usage = {.Storage, .Index} if list == .Raster_Triangles else {.Storage}, name = names[list]})
+		size := u64(capacity) * entries[list]
+		if list == .Visible {
+			s.visible_regions = max(s.visible_regions, 1)
+			size = u64(visible_stride(capacity)) * entries[list] * u64(s.visible_regions)
+		}
+		buffer^ = rhi.buffer_create(d, {size = size, usage = {.Storage, .Index} if list == .Raster_Triangles else {.Storage}, name = names[list]})
 		made := buffer^ != 0
 		// What a list holds besides, an entry for each of its own.
 		// header: bytes before those entries.

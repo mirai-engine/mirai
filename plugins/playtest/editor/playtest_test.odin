@@ -785,6 +785,7 @@ play_qa_catches_camera_frozen_detached_and_bone_snap :: proc(t:^testing.T) {
         name:string,
         start_params:string,
         cam_pos:[3]f32,
+        ahead:f32, // m along X a portal took the camera by, before its body
         cam_frozen,rig_snap:bool,
         step_params:string,
         expect_kind:string, // "" means expect pass
@@ -793,6 +794,9 @@ play_qa_catches_camera_frozen_detached_and_bone_snap :: proc(t:^testing.T) {
         {name="clean_look",start_params=`{"camera_min_distance":0.35,"camera_max_distance":8}`,cam_pos={1,1.5,3},step_params=`{"for":4,"mouse_delta":[40,0]}`,expect_kind=""},
         {name="camera_frozen",start_params=`{"camera_min_distance":0.35,"camera_max_distance":8}`,cam_pos={1,1.5,3},cam_frozen=true,step_params=`{"for":4,"mouse_delta":[40,0]}`,expect_kind="Camera_Frozen"},
         {name="camera_detached_15m",start_params=`{}`,cam_pos={1,1.5,16},step_params=`{"for":2}`,expect_kind="Camera_Detached"},
+        {name="camera_through_a_portal",start_params=`{}`,cam_pos={101,1.5,3},ahead=100,step_params=`{"for":2}`,expect_kind=""},
+        {name="camera_detached_past_a_portal",start_params=`{}`,cam_pos={101,1.5,16},ahead=100,step_params=`{"for":2}`,expect_kind="Camera_Detached"},
+        {name="camera_left_behind_by_a_portal",start_params=`{}`,cam_pos={101,1.5,3},step_params=`{"for":2}`,expect_kind="Camera_Detached"},
         {name="camera_collapsed_floor",start_params=`{"camera_min_distance":0.35}`,cam_pos={1,0.1,0},step_params=`{"for":2}`,expect_kind="Camera_Detached"},
         {name="bone_snap",start_params=`{}`,cam_pos={1,1.5,3},rig_snap=true,step_params=`{"for":2}`,expect_kind="Bone_Snap"},
     }
@@ -820,6 +824,7 @@ play_qa_catches_camera_frozen_detached_and_bone_snap :: proc(t:^testing.T) {
         if !testing.expectf(t,err.code==0,"%s start: %v",c.name,err) {continue}
 
         running.view.position=c.cam_pos
+        if c.ahead!=0 {running.view.ahead=mm.transform_matrix({position={c.ahead,0,0},rotation=1,scale={1,1,1}})}
         running.cam_frozen=c.cam_frozen
         running.rig_snap=c.rig_snap
         err,_=probe_call(f,"play.step",c.step_params)

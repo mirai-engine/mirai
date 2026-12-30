@@ -55,6 +55,7 @@ the layers and the scene copy used by refraction and distortion.
 
 `Frame_View.carried` / `core.View.carried` applies a rigid teleport delta to camera and visible
 scene since last frame, reprojecting histories instead of cutting them (0 = none).
+`core.View.ahead` carries the body it rides, in the frames a portal took the camera and not it.
 
 ## Viewmodel
 
@@ -81,7 +82,7 @@ omits outlines, grid, UI, and backdrop.
 
 ## Nested views
 
-`Nested_View` renders up to `NESTED_VIEW_CAPACITY` non-recursive rigid/mirror views inside masked
+`Nested_View` renders up to `NESTED_VIEW_CAPACITY` rigid/mirror views inside masked
 pixels (`Features.clip_distance` required), sharing visibility, histories, and lighting:
 
 - **Encoding** uses negative reversed Z and `1 + index` in the R8 views target. Only cameras
@@ -90,11 +91,20 @@ pixels (`Features.clip_distance` required), sharing visibility, histories, and l
   `pixel.slang` (`pixel_at`).
 - A `Mask` node that calls `pass_nested_add` or `pass_nested_faces` declares a write to
   `Nested_Views`. Other mask nodes keep the normal pose culling and target sizes.
+- `view_begin` clears `t.views` in a view with nested ones: `FRAME_FLAG_NESTED` reaches the passes
+  recorded before the masks too (`shadow_receivers`), and the openings of the last frame must not.
 - **Order** starts with main visibility and HiZ. The `Mask` stage seals opening depth. Each
   nested view culls, primes its masked pixels and writes visibility before depth merges.
-  Contact and direct samples see the merged depth. Each camera keeps its cluster list and
-  frame constants until its pixels are shaded. Forward draws replace signed depth only
-  where they pass the main camera depth test.
+  Contact and direct samples see the merged depth. Each camera keeps its region of the visible
+  list (`visible_region`) and frame constants until its pixels are shaded. Forward draws replace
+  signed depth only where they pass the main camera depth test.
+- **Light** is that of the view it stands for, so nothing changes as an eye goes through: the
+  triangles, materials and probes of its pixels, and maps of the sun around its own eye, drawn
+  before its pixels are shaded (`nested_maps`) into one texture that nested views share.
+- **One inside another:** after each view of the first level, the nodes that write `Nested_Views`
+  run again from its eye and mask its depth. What they add is one more nested view of the main
+  one, both transforms composed, in the room left of `NESTED_VIEW_CAPACITY`. There is no third
+  level, and without an opening in sight there it costs nothing.
 - **Limits:** Glass, `Blend`, overlays, grid, and outlines skip nested pixels; main-view blends
   clip against sealed depth.
 

@@ -108,6 +108,7 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 	check(&c, t.highlight, .Highlight)
 	check(&c, t.highlight_depth, .Highlight)
 	check(&c, t.shadow_atlas.depth, .Shadow_Atlas)
+	check(&c, t.nested_shadows, .Shadow_Atlas)
 	check(&c, t.direct_marks, .Change)
 	check(&c, t.gi_given, .Gi)
 	check(&c, t.display, .Display)

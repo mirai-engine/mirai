@@ -133,9 +133,9 @@ travel, hole or lights.
 - **Half crossed.** The `wall` of an active portal gets a [hole][cuts] with a rim: the one it names,
   or the only static collider whose face the opening lies whole on. A traveler in it gets a twin
   body and, on the exit side, a double of every mesh that hangs from it, posed and with its values.
-- **Limits.** No glass, particles, decals or overlays through a portal, nor a portal inside another.
-  Walls are flat and the hole rectangular, also for `ellipse`. A covered portal still costs its
-  view.
+- **Limits.** No glass, particles, decals or overlays through a portal, nor a portal past the
+  second one looked through. Walls are flat and the hole rectangular, also for `ellipse`. A covered
+  portal still costs its view.
 
 ```odin
 // In a step reading `crossings: core.Ref(portals.Portal_Crossings)`, rotate custom aim state:

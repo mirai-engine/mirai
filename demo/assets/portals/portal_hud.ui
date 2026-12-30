@@ -10,9 +10,6 @@
     {
       "name": "hud",
       "kind": "Box",
-      "flags": [
-        "Collapsed"
-      ],
       "children": [
         {
           "name": "blue_off",

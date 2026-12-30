@@ -112,7 +112,7 @@ drive_holds :: proc(w:^Drive_World,problems:^core.Problems) {
 }
 
 @(private="file")
-drive_follow :: proc(w:^Drive_World,problems:^core.Problems,dt:f32) {
+drive_follow :: proc(w:^Drive_World,problems:^core.Problems,dt:f32,tick:=u64(0)) {
     drive_settle(w)
     camera_follow(
         &w.follows,&w.states,&w.cameras,&w.transforms,
@@ -121,7 +121,7 @@ drive_follow :: proc(w:^Drive_World,problems:^core.Problems,dt:f32) {
          look_actions={actions=core.ref(&w.frame),state=core.ref(&w.seat_state),runtime=core.ref(&w.seat_runtime),
                        seats=core.read(&w.seats),base=DRIVE_LOOK},
          queries=core.ref(&w.queries),verticals=core.read(&w.verticals)},
-        &w.look_input,&w.changes,{dt=dt,alpha=1},{dt=dt},problems,&w.shakes,&w.modifiers,
+        &w.look_input,&w.changes,{dt=dt,alpha=1},{dt=dt,tick=tick},problems,&w.shakes,&w.modifiers,
     )
 }
 
@@ -618,6 +618,59 @@ a_held_look_leaves_the_body_looking_where_it_did :: proc(t:^testing.T) {
     drive_holds(w,&problems)
     stays,_=look_held(core.ref(&w.shown),pairs[0].held_seat)
     testing.expect(t,!stays,"its owner gone, the seat is let go")
+}
+
+// Between two ticks, as in most frames of a display faster than them, the view of a camera that
+// looks with its body turns on with the look action, as a free orbit does, and the tick that takes
+// that look leaves the view where it was. Held, it stays, as one its seat does not look through.
+@(test)
+a_camera_that_looks_with_its_body_turns_in_every_frame :: proc(t:^testing.T) {
+    Case :: struct {name:string,follow:Camera_Follow,view:input.View_Kind,held,turns:bool}
+    for c in ([]Case{
+        {"eyes",{mode=.Eyes},.Body,false,true},
+        {"an orbit that aims",{mode=.Orbit,aim=true,distance=4},.Body,false,true},
+        {"held eyes",{mode=.Eyes},.Body,true,false},
+        {"eyes seen through by nobody",{mode=.Eyes},.Apart,false,false},
+    }) {
+        w:=new(Drive_World)
+        defer free(w)
+        if !drive_init(t,w) {return}
+        defer test_world_destroy(w)
+        w.seat_state.local_count=1
+        seat,_,eye:=drive_body(w,1,c.follow,true,{kind=c.view,yaw=0.5})
+        core.add(&w.transforms,eye,core.Transform{rotation=1,scale=1})
+        problems:core.Problems
+        drive_settle(w)
+        local:=core.edit(&w.seats,seat)
+        local.slot,local.remote=0,false
+        input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,&problems)
+        if c.held {
+            camera_look_hold(&w.requests,seat,seat)
+            drive_holds(w,&problems)
+        }
+        drive_follow(w,&problems,1.0/144,1)
+        STEP :: [2]f32{10,4}
+        w.frame.slots[0].count=1
+        w.frame.slots[0].states[DRIVE_LOOK].vector=STEP
+        turned,untaken:[2]f32
+        tick:=u64(1)
+        // 144 Hz over 60 Hz ticks: 5 ticks in 12 frames.
+        for ran,frame in ([12]bool{false,false,true,false,true,false,false,true,false,true,false,true}) {
+            untaken+=STEP
+            if ran && c.turns {
+                input.seat_runtime_edit(&w.seat_runtime,seat).actions.states[DRIVE_LOOK].vector=untaken
+                drive_run(w,&problems)
+            }
+            if ran {tick+=1;untaken={}}
+            drive_follow(w,&problems,1.0/144,tick)
+            if c.turns {turned+=STEP*input.LOOK_SPEED}
+            placed,_:=core.get(&w.transforms,eye)
+            forward:=mm.quat_forward(placed.rotation)
+            testing.expectf(t,abs(mm.angle_wrap(mm.yaw_of_direction(forward)-(0.5-turned.x)))<1e-4 && abs(math.asin(forward.y)-turned.y)<1e-4,
+                "%s, frame %d: it looks along %v, not turned by %v",c.name,frame,forward,turned)
+        }
+        testing.expect_value(t,problems.count,0)
+    }
 }
 
 // With two players, the free orbit of the one whose look is held stays still under its pad, its

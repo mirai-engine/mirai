@@ -12,11 +12,17 @@
 [[vk::binding(VIS_CLUSTERS_SLOT, 0)]] StructuredBuffer<Visible_Cluster> vis_clusters : register(MIRAI_REGISTER(t, VIS_CLUSTERS_SLOT), space0);
 #endif
 
-// The clusters bound are those of the camera of the view: a pixel of a nested
-// one, by its depth, names a triangle of another list.
+// The triangle a pixel shows, as the visible list of every camera of the view
+// names it. The raster of a nested one numbers those of its own region.
 uint vis_geometry_id(int2 p, float depth) {
 #ifdef VIS_ID_SLOT
-    if (VIS_IDS_VALID && !depth_nested(depth)) return vis_ids.Load(int3(p, 0));
+    if (VIS_IDS_VALID) {
+        uint id = vis_ids.Load(int3(p, 0));
+#ifdef MIRAI_NESTED_VIEWS
+        if (id != 0u && depth_nested(depth)) id += frame.nested[max(pixel_view(p), 1u) - 1u].clusters.x * CLUSTER_TRIANGLES;
+#endif
+        return id;
+    }
 #endif
     return 0u;
 }

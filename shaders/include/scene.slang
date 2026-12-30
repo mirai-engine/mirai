@@ -1992,7 +1992,7 @@ int3 probe_lookup_base(uint cascade, float3 point, out float3 alpha) {
 // What the probes of a cascade around a point give around each direction it
 // wants (w: the share of it that comes from the sky, blended as it is),
 // where they see it, and its weight: zero where none of them holds
-// light. The weights are those of DDGI (wrapped cosine, Chebyshev visibility,
+// light. fresh: some of them was not traced for its cell yet. The weights are those of DDGI (wrapped cosine, Chebyshev visibility,
 // small weights crushed); the irradiance blends as its square root, so that a
 // bright probe does not stain dark neighbors.
 // Where the probes that see the point in the open (its distance within
@@ -2014,8 +2014,9 @@ float4 probe_weighted_root(float4 sum, float4 seen_sum, float weight, float seen
     return (sum * (1.0 - open) + seen_sum * open) / total;
 }
 
-float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 biased, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending) {
+float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 biased, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending, out bool fresh) {
     pending = 0.0;
+    fresh = false;
     float available = 0.0;
     float spacing = probe_spacing(cascade);
     float limit = probe_distance_limit(cascade);
@@ -2067,6 +2068,8 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         Probe probe = probes[index];
         float3 tri = lerp(1.0 - alpha, alpha, float3(offset));
         float trilinear = tri.x * tri.y * tri.z;
+        // One that moved out of a wall is traced again from where it is now (ddgi_relocate.comp).
+        fresh = fresh || any(probe.cell.xyz != cell) || probe.frames.x == 0u;
         if (!probe_holds(probe, cell)) {
 #if defined(MIRAI_FORWARD_GRID) || defined(GLASS_LIGHT)
             // Forward and glass surfaces have no depth in ddgi_mark. Keep the sky
@@ -2142,48 +2145,73 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
 // What the probe volume gives a point around each direction it wants, and
 // the share left for the sky. Use the finest cascade whose probes surround
 // it, blending into the next one over the last cells before its edge, and the
-// next one where none of its probes holds light yet. -1 beyond the cascades.
+// next one where none of its probes holds light yet. A set that a distant view
+// has just asked for holds little anywhere: the other one, where it surrounds
+// the point too, stands in for it until every probe around the point is
+// traced. -1 beyond the cascades.
 float probe_volume_read(float3 position, float3 normal, float3 view_dir, float viewer_distance, Probe_Directions directions, bool surface, out float4 light[PROBE_READS]) {
     float pending = 0.0;
     [ForceUnroll]
     for (int d = 0; d < PROBE_READS; d++) light[d] = float4(0.0);
     float3 counts = float3(frame.volume_counts.xyz);
     uint first = probe_first(position);
-    uint cascades = first + probe_cascades();
-    uint cascade = probe_surrounding(first, position);
-    if (cascade == cascades) return -1.0;
-    // The centre moves smoothly with the focus while the grid steps a cell at a time.
-    float3 from_center = (counts - 1.0) * 0.5 - abs(position - probe_center(first)) / probe_spacing(cascade);
-    float edge = min(from_center.x, min(from_center.y, from_center.z));
-    bool next = cascade + 1u < cascades;
-    // Whole by an edge of 1.5 cells: the cascade still holds the point there, as it is up to a
-    // cell off the centre. Over as wide a band as leaves the 3 cells below and above the centre
-    // whole in the cascade (the floor under an eye there), and at least half a cell.
-    float band = max(0.5, (counts.y - 1.0) * 0.5 - 4.5);
-    float blend = next ? saturate((1.5 + band - edge) / band) : 0.0;
-    float held = 0.0;
-    // The finest cascade, then the next one where it blends or holds nothing.
+    bool fresh = false;
     [loop]
-    for (uint k = 0u; k < 2u; k++) {
-        float4 read[PROBE_READS];
-        float waiting;
-        // Both cage lookup and Chebyshev visibility use this grid's spacing so the
-        // biased receiver always stays inside its own 8-probe cell without flipping
-        // probe_to_point on outer cascades. ddgi_mark marks this same point.
-        uint level = cascade + k;
-        float3 biased = probe_lookup_point(position, normal, view_dir, viewer_distance, probe_spacing(level));
-        float a = probe_cascade_read(level, position, normal, biased, directions, surface, read, waiting);
-        if (k == 0u || held == 0.0) {
-            held = a;
-            pending = waiting;
-            light = read;
-            if (k == 0u && next && (blend > 0.0 || a == 0.0)) continue;
+    for (uint turn = 0u; turn < 2u; turn++) {
+        if (turn == 1u) {
+            if (frame.volume_second.w == 0.0 || !fresh) break;
+            first = first == 0u ? probe_cascades() : 0u;
+        }
+        float held = 0.0;
+        float seen_pending = 0.0;
+        float4 seen[PROBE_READS];
+        [ForceUnroll]
+        for (int d = 0; d < PROBE_READS; d++) seen[d] = float4(0.0);
+        uint cascades = first + probe_cascades();
+        uint cascade = probe_surrounding(first, position);
+        if (cascade == cascades) {
+            if (turn == 0u) return -1.0;
             break;
         }
-        if (a > 0.0) {
-            pending = lerp(pending, waiting, blend);
-            [ForceUnroll]
-            for (int d = 0; d < PROBE_READS; d++) light[d] = lerp(light[d], read[d], blend);
+        // The centre moves smoothly with the focus while the grid steps a cell at a time.
+        float3 from_center = (counts - 1.0) * 0.5 - abs(position - probe_center(first)) / probe_spacing(cascade);
+        float edge = min(from_center.x, min(from_center.y, from_center.z));
+        bool next = cascade + 1u < cascades;
+        // Whole by an edge of 1.5 cells: the cascade still holds the point there, as it is up to a
+        // cell off the centre. Over as wide a band as leaves the 3 cells below and above the centre
+        // whole in the cascade (the floor under an eye there), and at least half a cell.
+        float band = max(0.5, (counts.y - 1.0) * 0.5 - 4.5);
+        float blend = next ? saturate((1.5 + band - edge) / band) : 0.0;
+        // The finest cascade, then the next one where it blends or holds nothing.
+        [loop]
+        for (uint k = 0u; k < 2u; k++) {
+            float4 read[PROBE_READS];
+            float waiting;
+            bool untraced;
+            // Both cage lookup and Chebyshev visibility use this grid's spacing so the
+            // biased receiver always stays inside its own 8-probe cell without flipping
+            // probe_to_point on outer cascades. ddgi_mark marks this same point.
+            uint level = cascade + k;
+            float3 biased = probe_lookup_point(position, normal, view_dir, viewer_distance, probe_spacing(level));
+            float a = probe_cascade_read(level, position, normal, biased, directions, surface, read, waiting, untraced);
+            fresh = fresh || untraced;
+            if (k == 0u || held == 0.0) {
+                held = a;
+                seen_pending = waiting;
+                seen = read;
+                if (k == 0u && next && (blend > 0.0 || a == 0.0)) continue;
+                break;
+            }
+            if (a > 0.0) {
+                seen_pending = lerp(seen_pending, waiting, blend);
+                [ForceUnroll]
+                for (int d = 0; d < PROBE_READS; d++) seen[d] = lerp(seen[d], read[d], blend);
+            }
+        }
+        // Without a probe that holds light a cascade gives back what it waits for alone.
+        if (turn == 0u || (held > seen_pending && seen_pending <= pending)) {
+            pending = seen_pending;
+            light = seen;
         }
     }
     return pending;

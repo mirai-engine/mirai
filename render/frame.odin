@@ -89,6 +89,8 @@ Pass :: struct {
 	decal_cleared:  bool, // a pass of this view cleared the decal targets
 	projected:      Projected_View, // the decals projected into a box it sees (projected_decals.odin)
 	nested_constants: [NESTED_VIEW_CAPACITY]rhi.Transient,
+	nested_frames:    [NESTED_VIEW_CAPACITY]Gpu_Frame, // what nested_constants were written from
+	nested_camera:    u32, // 1 + the nested view the pass draws for; 0: the view itself
 	export_normal: bool, // a postprocess reads the normal after shading
 	maps:           bool, // the view drew the maps of the sun this frame (shadow_atlas_pass)
 	direct_points:  bool, // pass_direct_points wrote t.direct_points for this view
@@ -183,11 +185,15 @@ set_params :: proc(cmd: ^rhi.Command_List, params: ^$T) {
 @(private)
 groups :: proc "contextless" (size, group: u32) -> u32 {return (size + group - 1) / group}
 
+// Whose counts a pass folds: those of the view, of the cull of a nested view, or of the maps of its sun.
+@(private)
+Cull_Stats_Camera :: enum u32 {View, Nested, Nested_Maps}
+
 // The next camera reuses the cull state. Keep each camera's capacity demands,
 // including those of a nested view whose draw counters are private.
 @(private)
-cull_stats_fold :: proc(r: ^Renderer, cmd: ^rhi.Command_List, nested: bool) {
-	params := [4]u32{u32(nested), 0, 0, 0}
+cull_stats_fold :: proc(r: ^Renderer, cmd: ^rhi.Command_List, camera: Cull_Stats_Camera) {
+	params := [4]u32{u32(camera), 0, 0, 0}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Cull_Stats_Fold])
 	set_params(cmd, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, r.stats_buffer)
@@ -311,7 +317,7 @@ visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_tar
 	pass.depth = {texture = depth_target, load = depth, store = .Store, clear = 0}
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	if p.draw {
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer, s.visible_offset)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.raster_vertices)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.raster_ids)
 		rhi.cmd_bind_index_buffer(cmd, s.raster_indices)
@@ -1225,9 +1231,19 @@ view_begin :: proc(p: ^Pass) -> bool {
 	p.draw_overlays = p.draw && transparency && s.overlay_count > 0
 	p.blend = transparency && stage_asked(r, .Blend)
 	nested := .Nested in p.plan.stages && nested_requested(r)
+	if nested {
+		// The GPU reads the constants of the view once it is all recorded: the passes before
+		// its masks know of its nested views too, and find every pixel of the view itself.
+		if !target(r, nil, &t.views, t.full_width, t.full_height, .R8_Uint, {.Color_Target, .Sampled}, "nested views", shared = true) {return false}
+		clear_textures(cmd, t.views)
+	}
 	if !nested && t.depth_copy != 0 {
 		shared_target_release(r, t.depth_copy)
 		t.depth_copy = 0
+	}
+	if !nested && t.nested_shadows != 0 {
+		shared_target_release(r, t.nested_shadows)
+		t.nested_shadows = 0
 	}
 	if p.draw_forward || p.draw_glass || p.draw_water || p.blend && r.blend_reads_opaque {
 		if !aux_depth(p) {return false}
@@ -1379,7 +1395,7 @@ cull_bins_dispatch :: proc(r: ^Renderer, cmd: ^rhi.Command_List, phase: u32) {
 	set_params(cmd, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.cull_state_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.listed_buffer)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.visible_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.visible_buffer, s.visible_offset)
 	if s.visible_moved != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.visible_moved)}
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.raster_entries)
@@ -1402,6 +1418,7 @@ raster_margin :: proc "contextless" (subpixel_bits: u32) -> f32 {
 @(private)
 Raster_Round_Lists :: struct {
 	state, visible, entries: rhi.Buffer,
+	visible_offset:          u64,
 	programs:                rhi.Buffer, // the entries of the round of each slot of a program (raster_programs.comp)
 	shadow:                  ^Shadow_Params,
 }
@@ -1437,7 +1454,7 @@ raster_programs_list :: proc(r: ^Renderer, cmd: ^rhi.Command_List, l: ^Raster_Ro
 raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, last: bool, stats: rhi.Buffer, lists: ^Raster_Round_Lists = nil, cost: rhi.Buffer = 0) {
 	render_zone(r, "raster round")
 	s := &r.scene
-	view := Raster_Round_Lists{state = s.cull_state_buffer, visible = s.visible_buffer, entries = s.raster_entries, programs = s.program_entries}
+	view := Raster_Round_Lists{state = s.cull_state_buffer, visible = s.visible_buffer, visible_offset = s.visible_offset, entries = s.raster_entries, programs = s.program_entries}
 	l := lists if lists != nil else &view
 	groups := u64(offset_of(Gpu_Cull_State, raster_dispatch))
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Round])
@@ -1474,7 +1491,7 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 		}
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.state)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, stats, atomic = true) // raster_vertices.comp only counts into it
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, l.visible)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, l.visible, l.visible_offset)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.raster_vertices)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS5, l.entries)
@@ -1510,7 +1527,7 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Triangles])
 	set_params(cmd, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.state)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, l.visible)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, l.visible, l.visible_offset)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.raster_indices)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, l.entries)
@@ -1667,7 +1684,7 @@ pass_visibility :: proc(p: ^Pass) -> bool {
 	if p.cost != 0 && p.draw {cost_pixels(p)}
 	if p.decals {pass_decals(p)}
 	if p.projected.count > 0 {projected_decals_pass(p)}
-	cull_stats_fold(r, cmd, false)
+	cull_stats_fold(r, cmd, .View)
 	rest_pass(p)
 	if p.first && stage_asked(r, .Simulate) {
 		if stage_reads(r, .Simulate, .Normal) {visibility_shade(p, .Normal_Roughness)}
@@ -1735,14 +1752,19 @@ opaque_copy :: proc(p: ^Pass, index: u32) -> bool {
 // depth buffer that lets through the pixels its mask gave it and no other.
 @(private)
 nested_views_record :: proc(p: ^Pass) -> bool {
-	open := raster_view_open(p.r, &p.view.raster_seen[1], int(p.nested_count), false)
-	if p.nested_count == 0 {return true}
+	// The openings of the view, then those seen through them, as many as there is room for.
+	first, seen := p.nested_count, p.view.raster_seen[1]
+	open := raster_view_open(p.r, &seen, first, false)
+	defer p.view.raster_seen[1] = p.nested_count
+	if first == 0 {return true}
 	r, cmd, t := p.r, p.cmd, p.t
 	d := r.device
 	s := &r.scene
 	if !aux_depth(p) {return false}
 	rhi.cmd_timestamp(cmd, "nested views")
-	for &nested, at in p.nested[:p.nested_count] {
+	for at := 0; at < p.nested_count; at += 1 {
+		if !visible_regions_ensure(r, cmd, p.nested_count) {return false}
+		nested := &p.nested[at]
 		index := u32(at + 1)
 		inverse := linalg.inverse(nested.to_world)
 		inverse_previous := linalg.inverse(nested.previous)
@@ -1760,7 +1782,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		forward := vector_carried(nested.to_world, f.camera_forward.xyz)
 		f.camera_position = {position.x, position.y, position.z, f.camera_position.w}
 		f.camera_forward = {forward.x, forward.y, forward.z, f.camera_forward.w}
-		f.frustum = nested_frustum(p.frame.frustum, &nested)
+		f.frustum = nested_frustum(p.frame.frustum, nested)
 		for row in ([]^Vec4{&f.eye_du, &f.eye_dv, &f.ray_origin, &f.ray_du, &f.ray_dv}) {
 			v := vector_carried(nested.to_world, row.xyz)
 			row^ = {v.x, v.y, v.z, 0}
@@ -1786,15 +1808,15 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_transient(cmd, SLOT_FRAME, constants)
 
 		// Keep each camera's list and vertex stream until its shading dispatches.
-		p.nested_constants[at] = constants
-		visible, moved := s.visible_buffer, s.visible_moved
-		if p.draw {
-			lists := &r.visibility_shading.nested[at]
-			if !visibility_buffer(r, &lists.visible, rhi.buffer_size(d, visible), "nested clusters") {return false}
-			if moved != 0 && !visibility_buffer(r, &lists.moved, rhi.buffer_size(d, moved), "nested vertices") {return false}
-			s.visible_buffer, s.visible_moved = lists.visible, lists.moved if moved != 0 else 0
+		p.nested_constants[at], p.nested_frames[at] = constants, f
+		moved := s.visible_moved
+		s.visible_offset = visible_region(s, at)
+		if p.draw && moved != 0 {
+			own := &r.visibility_shading.moved[at]
+			if !visibility_buffer(r, own, rhi.buffer_size(d, moved), "nested vertices") {return false}
+			s.visible_moved = own^
 		}
-		defer {s.visible_buffer, s.visible_moved = visible, moved}
+		defer {s.visible_offset, s.visible_moved = 0, moved}
 
 		// What the nested camera sees, without the pyramid of the view: its depths are of another camera.
 		if !cull_reset(r, cmd, p.instance_count) {return false}
@@ -1829,8 +1851,19 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 				visibility_pass(p, round, .Load, .Load, t.aux_depth, true)
 			}
 		}
-		cull_stats_fold(r, cmd, true)
+		cull_stats_fold(r, cmd, .Nested)
 		if !opaque_copy(p, index) {return false}
+		if at < first && p.nested_count < len(p.nested) {
+			inner := nested_pass(p, at)
+			stage_run(inner, .Mask)
+			for k in p.nested_count ..< inner.nested_count {
+				block := nested_block(inner.constants, k)^
+				nested_block(p.constants, k)^ = block
+			}
+			p.nested, p.nested_count = inner.nested, inner.nested_count
+			seen = p.view.raster_seen[1]
+			open ||= raster_view_open(r, &seen, p.nested_count, false)
+		}
 	}
 	bind_scene_table(p)
 	return true
@@ -1899,9 +1932,10 @@ direct_points_needed :: proc(p: ^Pass) -> bool {
 direct_rays_needed :: proc(r: ^Renderer, projection: Projection, p: ^Pass = nil) -> bool {
 	if direct_local_points_needed(r, p) {return true}
 	if !sun_maps_needed(r) {return false}
-	if projection == .Orthographic || nested_requested(r) {return true}
+	if projection == .Orthographic {return true}
 	if !r.settings.detail_rays {return false}
-	if p != nil {return .Transmission in p.surface_needs}
+	// What the nested views show is known after the targets are made.
+	if p != nil && !nested_requested(r) {return .Transmission in p.surface_needs}
 	return .Transmission in surface_needs(&r.scene, nil)
 }
 
@@ -2032,7 +2066,6 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 }
 
 // A raster extension clears the triangle ID unless it has a separate instance target.
-// Pixels of nested views have none here (vis_geometry_id): their cameras list their own clusters.
 @(private)
 visibility_ids_valid :: proc(p: ^Pass) -> bool {
 	return p.draw

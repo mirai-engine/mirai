@@ -246,6 +246,7 @@ View :: struct {
     clip_plane:[4]f32, // world plane (normal, distance) nothing is drawn behind; zero: none
     layers:u32,        // the layers of meshes it draws; 0: every one
     carried:mm.Mat4,   // the rigid transform that carried the camera since the last frame with what it sees: the image keeps its history. Zero: none
+    ahead:mm.Mat4,     // the rigid transform that will carry the body the camera looks through the eyes of, in the frames a portal has taken the camera and not yet its body. Zero: none
     exposure:View_Exposure,
     own:u8,            // 1 + the local slot whose body (render.View_Bodies) is the own body of this view; 0: none
     fade:f32,          // how much of its own body it leaves out: 1 all of it, below that a share of its pixels

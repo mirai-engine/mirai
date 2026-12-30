@@ -470,8 +470,9 @@ gpu_triangles_past_their_list_are_drawn_in_the_rounds_after :: proc(t: ^testing.
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
-// The nested eye sees one sheet per round. It shares the main eye's lists
-// and shadow maps, but the main eye sees just one sheet for the whole frame.
+// The nested eye sees one sheet per round. It shares the main eye's lists,
+// draws maps of the sun of its own, as does the one its own mask opens, and the
+// main eye sees just one sheet for the whole frame.
 @(test)
 gpu_nested_rounds_keep_depth_and_grow_the_raster_lists :: proc(t: ^testing.T) {
 	settings := DEFAULT_SETTINGS
@@ -504,7 +505,7 @@ gpu_nested_rounds_keep_depth_and_grow_the_raster_lists :: proc(t: ^testing.T) {
 			if !testing.expect(t, rhi.buffer_read_slice(device, r.stats_buffer, 0, stats[:])) {return}
 			s := &stats[0]
 			testing.expect_value(t, s.most_raster_need[1], u32(2 * count))
-			testing.expect_value(t, s.views_shadow, s.shadow)
+			testing.expect_value(t, s.views_shadow.maps, 3 * s.shadow.maps)
 			if count == 0 {
 				testing.expect(t, s.most_dropped == {} && s.shadow.maps == 0 && s.raster == {})
 				break

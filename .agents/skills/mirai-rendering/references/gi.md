@@ -43,7 +43,7 @@ contact occlusion off only `contact.comp` runs, with `MIRAI_GATHER_ONLY`, and th
 not made. Neither has a halo, so every lane of a group works.
 
 Geometry comes from raster depth. `vis_geometry.slang` prefers neighbours of the same visible
-triangle and uses the nearest continuous slope at edges or for extension and nested geometry.
+triangle and uses the nearest continuous slope at edges or for extension geometry.
 Horizon and rays use that plane. The probes are read around the interpolated normal of the mesh
 (`vis_geometry_frame`), or a smooth low-poly mesh would show its triangles.
 Static row values provide roughness, coat and transmission hints. Only anisotropic points
@@ -81,8 +81,11 @@ Programs, maps and layer response run at the receiving pixel only.
 `render/ddgi.odin`, `shaders/ddgi_*.comp.slang`:
 
 - **Cascades:** `probe_cascades` doubling cascades centered one fine spacing below first window
-  view's focus/eye; a distant secondary/nested view adds a second set in the same atlas (shared
-  budget/hit cache; `ddgi_transfer.comp` preserves continuing tiles on resize; toroidal scroll).
+  view's focus/eye; one distant view adds a second set in the same atlas (shared budget/hit
+  cache; `ddgi_transfer.comp` preserves continuing tiles on resize; toroidal scroll). The first
+  nested view of the window past the finest cascade takes it (`ddgi_request`). A camera that draws
+  into a texture only borrows it, and keeps it `PROBE_FOCUS_KEEP` frames between its images. A
+  point reads the set of its nearer focus, and the other until every probe around it is traced.
 - **Ray passes:** `ddgi_trace` resolves materials (including Surface program resumes), finishes
   sky and back faces, and hands packed surface hits to `ddgi_light` through `Probe_Work`.
   Physical emission passes through the coat at the ray's angle, using the mesh tangent for

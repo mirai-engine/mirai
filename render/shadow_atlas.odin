@@ -184,7 +184,7 @@ Shadow_Params :: struct {
 // shadow_receivers.comp Params_Block.
 @(private)
 Receiver_Params :: struct {
-	phase, air, level, pad0: u32,
+	phase, air, level, view: u32,
 	top:                     f32,
 	pad1:                    [3]f32,
 }
@@ -222,7 +222,7 @@ shadow_receivers_box :: proc "contextless" (words: ^[abi.SHADOW_RECEIVER_RAYS]u3
 // the atlas can also light points away from opaque depth, such as fog.
 @(private)
 shadow_receivers_air :: proc(p: ^Pass) -> bool {
-	return .Shadow_Atlas in p.r.node_uses || .Shadow_Atlas in p.plan.custom_uses
+	return p.nested_camera == 0 && (.Shadow_Atlas in p.r.node_uses || .Shadow_Atlas in p.plan.custom_uses)
 }
 
 // Depth and air only add bits to the squares marked by forward surfaces.
@@ -262,12 +262,13 @@ shadow_receivers_record :: proc(p: ^Pass, maps: []Gpu_Shadow_Map) -> bool {
 		record := &s.batch.records[index]
 		moved = max(moved, record.desc.reach + record.desc.sway * record.scale)
 	}
-	params := Receiver_Params{air = u32(air), level = min(SHADOW_RECEIVER_PYRAMID, t.hiz_levels - 1), top = high.y + moved + SHADOW_SUN_MARGIN if low.y <= high.y else math.F32_MAX}
+	params := Receiver_Params{air = u32(air), view = p.nested_camera, level = min(SHADOW_RECEIVER_PYRAMID, t.hiz_levels - 1), top = high.y + moved + SHADOW_SUN_MARGIN if low.y <= high.y else math.F32_MAX}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shadow_Receivers])
 	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.opaque_depth if p.nested_camera != 0 else t.depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, r.shadow_receivers)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.hiz[p.current], i32(params.level))
+	// Only the rays of the air read the pyramid, which holds the view alone.
+	if air {rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.hiz[p.current], i32(params.level))} else {rhi.cmd_bind_texture(cmd, SLOT_PASS2, r.dummy_texture)}
 	rhi.cmd_dispatch(cmd, groups(t.width, 16), groups(t.height, 16))
 	if !air {return true}
 	side := u32(2) << params.level
@@ -300,13 +301,17 @@ shadow_atlas_rounds :: proc "contextless" (r: ^Renderer) -> u32 {
 
 // The maps of the view this frame, drawn into its atlas; false while the
 // view has none. What the passes after read of them is in the constants of
-// the view (Gpu_Frame.sun_maps and Gpu_Frame.sun_map_rows).
+// the view (Gpu_Frame.sun_maps and Gpu_Frame.sun_map_rows). Those of a nested
+// camera are around its own eye, and hold until the next one draws its own.
 @(private)
 shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	if !p.draw {return false}
-	a := &t.shadow_atlas
+	nested := p.nested_camera != 0
+	own := Shadow_Atlas{depth = t.nested_shadows}
+	defer t.nested_shadows = own.depth
+	a := &own if nested else &t.shadow_atlas
 	a.levels = 0
 	sun := s.sun
 	if !sun_maps_needed(r) || p.camera.projection == .Orthographic {return false}
@@ -315,7 +320,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	a.levels = u32(shadow_sun_levels(maps[:], sun.direction, p.frame.camera_position.xyz, r.origin,
 	                                p.camera.far, r.settings.sun_distance, s.bounds_min, s.bounds_max, s.has_bounds, columns, rows))
 	if a.levels == 0 {return false}
-	good := target(r, cmd, &a.depth, columns * abi.SHADOW_SUN_SIDE, rows * abi.SHADOW_SUN_SIDE, .D32_Float, {.Depth_Target, .Sampled}, "shadow atlas")
+	good := target(r, cmd, &a.depth, columns * abi.SHADOW_SUN_SIDE, rows * abi.SHADOW_SUN_SIDE, .D32_Float, {.Depth_Target, .Sampled}, "nested shadow atlas" if nested else "shadow atlas", shared = nested)
 	state_ok, _ := ensure_buffer(r, &r.shadow_state, size_of(Gpu_Cull_State), {.Storage, .Indirect, .Transfer_Dst}, "shadow map state")
 	receivers_ok, _ := ensure_buffer(r, &r.shadow_receivers, abi.SHADOW_RECEIVER_WORDS * size_of(u32), {.Storage, .Transfer_Dst}, "shadow receivers")
 	if !good || !state_ok || !receivers_ok || s.shadow_groups == 0 || s.shadow_chunks == 0 || s.shadow_entries == 0 || s.shadow_raster_entries == 0 || s.shadow_program_entries == 0 || s.raster_vertices == 0 || s.raster_indices == 0 {

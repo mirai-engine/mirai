@@ -816,9 +816,9 @@ stage_reads :: proc(r: ^Renderer, stage: Frame_Stage, resource: Render_Resource)
 }
 
 @(private)
-node_writes_depth :: proc(node: ^Frame_Node) -> bool {
+node_writes :: proc(node: ^Frame_Node, resource: Render_Resource) -> bool {
 	for use in node.uses[:node.use_count] {
-		if use.resource == .Depth && use.access == .Write {return true}
+		if use.resource == resource && use.access == .Write {return true}
 	}
 	return false
 }
@@ -833,7 +833,9 @@ stage_run :: proc(p: ^Pass, stage: Frame_Stage, opaque := false) {
 	}
 	for &node, i in p.r.nodes[:p.r.node_count] {
 		if node.stage != stage {continue}
-		if stage == .Lit && node_writes_depth(&node) != opaque {continue}
+		if stage == .Lit && node_writes(&node, .Depth) != opaque {continue}
+		// Inside a nested view, only what opens more of them.
+		if p.nested_camera != 0 && !node_writes(&node, .Nested_Views) {continue}
 		s.node_index = i
 		s.uses, s.name = node.uses[:node.use_count], string(node.name[:node.name_size])
 		// What a node binds, pass_resource checks.
@@ -1262,19 +1264,21 @@ renderer_shaders_missing :: proc(r: ^Renderer) -> (failed, missing: string) {
 	return r.shader_assets.failed, r.stages_missing
 }
 
+@(private)
+nested_block :: proc "contextless" (constants: rhi.Transient, at: int) -> ^Gpu_Nested {
+	return cast(^Gpu_Nested)rawptr(uintptr(constants.ptr) + uintptr(size_of(Gpu_Frame) + at * size_of(Gpu_Nested)))
+}
+
 // A Mask node declaring a write of Nested_Views adds a camera outside
 // a pass. Returns the index its mask writes for its pixels into the
 // views target; 0 when the view has no room for another, or the shaders in use
-// do not know nested views. The first one of a frame clears the views target,
-// which the view reads from then on (FRAME_FLAG_NESTED).
+// do not know nested views. The first one of a view has all its passes read the
+// views target (FRAME_FLAG_NESTED), also those recorded before (view_begin).
 pass_nested_add :: proc(s: ^Stage_Pass, nested: Nested_View) -> u32 {
 	if _, ok := pass_use(s, .Nested_Views, false, true); !ok {return 0}
 	p := s.pass
-	t := p.t
 	if p.view == nil || p.nested_count >= NESTED_VIEW_CAPACITY || !renderer_feature(p.r, .Nested) {return 0}
 	if p.nested_count == 0 {
-		if !target(p.r, nil, &t.views, t.full_width, t.full_height, .R8_Uint, {.Color_Target, .Sampled}, "nested views", shared = true) {return 0}
-		clear_textures(p.cmd, t.views)
 		p.frame.flags |= FRAME_FLAG_NESTED
 		if p.constants.ptr != nil {(^Gpu_Frame)(p.constants.ptr).flags = p.frame.flags}
 	}
@@ -1283,16 +1287,22 @@ pass_nested_add :: proc(s: ^Stage_Pass, nested: Nested_View) -> u32 {
 	nested.previous = origin_transform(nested.previous, p.r.origin)
 	nested.clip_plane = origin_plane(nested.clip_plane, p.r.origin)
 	nested.opening = origin_plane(nested.opening, p.r.origin)
+	eye := point_carried(nested.to_world, p.frame.eye.xyz) if p.frame.eye.w > 0.5 else vector_carried(nested.to_world, p.frame.eye.xyz)
+	if p.nested_camera != 0 {
+		// Of the view all the same: what carries its camera goes through both openings, and it looks into the first.
+		outer := &p.nested[p.nested_camera - 1]
+		nested.to_world, nested.previous, nested.opening = nested.to_world * outer.to_world, nested.previous * outer.previous, outer.opening
+	}
 	p.nested[p.nested_count] = nested
 	p.nested_count += 1
 	index := u32(p.nested_count)
 	if p.constants.ptr != nil {
-		block := cast(^Gpu_Nested)rawptr(uintptr(p.constants.ptr) + uintptr(size_of(Gpu_Frame) + (p.nested_count - 1) * size_of(Gpu_Nested)))
+		block := nested_block(p.constants, p.nested_count - 1)
 		block.to_world = rows_3x4(nested.to_world)
 		block.from_world_previous = rows_3x4(linalg.inverse(nested.previous))
-		eye := point_carried(nested.to_world, p.frame.eye.xyz) if p.frame.eye.w > 0.5 else vector_carried(nested.to_world, p.frame.eye.xyz)
 		block.eye = {eye.x, eye.y, eye.z, p.frame.eye.w}
 		block.opening = nested.opening
+		block.clusters.x = u32(visible_region(&p.r.scene, p.nested_count - 1) / size_of(Gpu_Visible_Cluster))
 	}
 	return index
 }
@@ -1311,9 +1321,9 @@ pass_extension_data :: proc(s: ^Stage_Pass, name: string) -> []u8 {
 
 // Begins the pass in which an extension draws the mask of its nested views:
 // over the views target (the index pass_nested_add gave), with the depth
-// buffer of the view, which the mask also writes: what is in front of it
-// stays, and what is behind it is not of this view any longer. Ends with
-// pass_end. False, with no pass begun, while the view has no nested view.
+// buffer of the camera the node records for, the view or a nested one, which
+// the mask also writes: what is in front of it stays, and what is behind it is
+// not of that camera any longer. Ends with pass_end. False, with no pass begun, while the view has no nested view.
 pass_mask_begin :: proc(s: ^Stage_Pass, name := "nested view mask") -> bool {
 	p := s.pass
 	t := p.t
@@ -1322,7 +1332,7 @@ pass_mask_begin :: proc(s: ^Stage_Pass, name := "nested view mask") -> bool {
 	rhi.cmd_timestamp(p.cmd, name)
 	pass := rhi.Render_Pass_Desc{color_count = 1, name = name, area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.views, load = .Load, store = .Store}
-	pass.depth = {texture = t.depth, load = .Load, store = .Store}
+	pass.depth = {texture = t.aux_depth if p.nested_camera != 0 else t.depth, load = .Load, store = .Store}
 	rhi.cmd_begin_render_pass(p.cmd, &pass)
 	return true
 }
@@ -1366,7 +1376,7 @@ opaque_pass :: proc(p: ^Pass, name: string) -> (pass: rhi.Render_Pass_Desc) {
 
 pass_opaque_begin :: proc(s: ^Stage_Pass, name := "opaque") -> bool {
 	p := s.pass
-	if s.stage != .Lit || !node_writes_depth(&p.r.nodes[s.node_index]) {return false}
+	if s.stage != .Lit || !node_writes(&p.r.nodes[s.node_index], .Depth) {return false}
 	rhi.cmd_timestamp(p.cmd, name)
 	params := [4]u32{p.r.settings.light_budget, u32(exposure_of_camera(p.r, p.camera).mode == .Auto), 0, 0}
 	if !rhi.cmd_set_constants(p.cmd, SLOT_PASS5, &params, size_of(params)) {return false}
