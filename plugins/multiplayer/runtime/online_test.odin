@@ -665,6 +665,66 @@ match_actions_follow_session_and_invite_state :: proc(t:^testing.T) {
     testing.expect(t,!menu.auto_open)
 }
 
+// The friends of the match menu: the rows of the last answer, each with how its invitation went. Two asked for at
+// once go one after the other, and a list asked for again keeps what waits and lets who was invited be invited again.
+@(test)
+match_menu_invites_friends_one_after_the_other :: proc(t:^testing.T) {
+    app:host.App
+    s:=Net_Session{mode=.Server,status=.Connected}
+    m:Online_Match
+    s.online=&m
+    launch:=Match_Launch{available=true}
+    menu:Match_Menu
+    step :: proc(menu:^Match_Menu,launch:^Match_Launch,app:^host.App,s:^Net_Session,action:=Match_Action.None) {
+        menu.action=action
+        match_menu_step(app,menu,launch,s,{},{})
+    }
+    answer :: proc(m:^Online_Match,ids:..u8) {
+        list:=wire.Play_Friends{online=u16le(len(ids))}
+        for id,i in ids {
+            list.list[i].user_id[0]=id
+            base.text_set(list.list[i].handle[:],fmt.tprintf("friend%d",id))
+        }
+        friends_apply(&m.friends,.Friends,.Ok,&list)
+    }
+    base.text_set(m.code[:],"code")
+    step(&menu,&launch,&app,&s,.Refresh_Friends)
+    testing.expect(t,menu.friends_state==.Guest && menu.friends_status[0]!=0 && menu.friend_count==0,"a guest reads why it has none")
+    base.text_set(m.account_identity[:],"account")
+    step(&menu,&launch,&app,&s)
+    testing.expect(t,menu.friends_state==.Idle && m.friends.state==.Offline,"nothing is asked until the page is")
+    step(&menu,&launch,&app,&s,.Refresh_Friends)
+    testing.expect_value(t,menu.friends_state,Friends_State.Asking)
+    answer(&m,1,2,3)
+    step(&menu,&launch,&app,&s)
+    if !testing.expect_value(t,menu.friend_count,3) {return}
+    testing.expect_value(t,base.text_get(menu.friends[1].handle[:]),"friend2")
+    menu.friends[0].invite,menu.friends[2].invite=true,true
+    step(&menu,&launch,&app,&s)
+    testing.expect(t,m.friends.invited[0]==1 && menu.friends[0].sent==.Asking && !menu.friends[0].invite && menu.friends[2].invite && menu.friends[1].sent==.Offline)
+    friends_apply(&m.friends,.Invite,.Ok,nil)
+    step(&menu,&launch,&app,&s)
+    testing.expect(t,menu.friends[0].sent==.Ready,"the first was sent")
+    step(&menu,&launch,&app,&s)
+    testing.expect(t,m.friends.invited[0]==3 && menu.friends[2].sent==.Asking && !menu.friends[2].invite,"then the one that waited")
+    friends_apply(&m.friends,.Invite,.Failed,nil)
+    step(&menu,&launch,&app,&s)
+    testing.expect(t,menu.friends[2].sent==.Failed && menu.friends[0].sent==.Ready)
+    // Who left goes from the rows, and the rest keep how theirs went.
+    menu.friends[0].sent=.Ready
+    step(&menu,&launch,&app,&s,.Refresh_Friends)
+    answer(&m,3,4)
+    step(&menu,&launch,&app,&s)
+    testing.expect(t,menu.friend_count==2 && menu.friends[0].sent==.Failed && menu.friends[1].sent==.Offline && menu.friends[2]=={})
+    friends_apply(&m.friends,.Friends,.Failed,nil)
+    step(&menu,&launch,&app,&s)
+    testing.expect(t,menu.friends_state==.Failed && menu.friend_count==0 && menu.friends_status[0]!=0)
+    answer(&m,3)
+    host_joining_set(&s,false)
+    step(&menu,&launch,&app,&s)
+    testing.expect(t,menu.friends_state==.Offline && menu.friend_count==0,"nobody may come")
+}
+
 @(test)
 creating_a_match_from_menu_ensures_a_listen_host_seat :: proc(t:^testing.T) {
     Case :: struct {initial,expected:int}

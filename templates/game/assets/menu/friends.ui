@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "id": "0812a350b3d740c1a163c1355d09f47f",
+  "use": ["menu/theme.ui"],
+  "nodes": [
+    {"name": "friends", "kind": "Box", "style": "card", "width": 380,
+     "responsive": [{"max_width": 1100, "width": 330}],
+     "bind_visible": "Match_Menu.friends_state != Offline", "children": [
+      {"kind": "Box", "style": "line", "children": [
+        {"kind": "Text", "style": "row_label", "text": "FRIENDS"},
+        {"name": "refresh", "kind": "Button", "style": "action", "text": "Refresh",
+         "width": 112, "height": 38, "bind_visible": "Match_Menu.friends_state != Guest",
+         "bind_disabled": "Match_Menu.friends_state == Asking",
+         "set": {"Match_Menu.action": "Refresh_Friends"}}
+      ]},
+      {"name": "friends_status", "kind": "Text", "style": "message",
+       "bind_visible": "Match_Menu.friends_status.len > 0", "text": "{Match_Menu.friends_status}",
+       "bind_variant": "Match_Menu.friends_state == Failed ? 'warning' : 'normal'"},
+      {"name": "friend_list", "kind": "List", "style": "roster", "height": 262, "clip": true,
+       "bind_visible": "Match_Menu.friend_count > 0", "bind_value": "Match_Menu.friend_count",
+       "bind_items": "Match_Menu.friends", "bind_key": "handle", "children": [
+        {"name": "friend", "kind": "Box", "style": "peer", "children": [
+          {"kind": "Text", "style": "row_label", "text": "{handle}"},
+          {"name": "invite", "kind": "Button", "style": "action", "width": 112, "height": 38,
+           "text": "{invite || sent == Asking ? 'Inviting...' : sent == Ready ? 'Invited' : sent == Failed ? 'Try again' : 'Invite'}",
+           "bind_disabled": "invite || sent == Asking || sent == Ready",
+           "set": {"invite": true}}
+        ]}
+      ]}
+    ]}
+  ]
+}

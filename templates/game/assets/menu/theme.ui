@@ -142,7 +142,8 @@
       "size": "body",
       "letter_spacing": 0.05,
       "color": "text",
-      "width": "grow"
+      "width": "grow",
+      "ellipsis": true
     },
     "selector": {
       "extends": "control",
@@ -304,7 +305,11 @@
         0,
         9,
         0
-      ]
+      ],
+      "disabled": {
+        "fill": "backing",
+        "color": "text_dim"
+      }
     },
     "primary": {
       "extends": "action",

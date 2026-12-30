@@ -60,9 +60,10 @@ leaves navigation to the player and acknowledges the flag on entry.
 
 ### Online friends
 
-A game that hosts with an account can list the friends who are online and invite one, from a frame
-step with `session:^multiplayer.Net_Session`. Nothing waits: ask, and read the answer in a later
-frame.
+A game that hosts with an account can list the friends who are online and invite them. In a `.ui`,
+`Match_Menu.action` `Refresh_Friends` asks for them, `Match_Menu.friends` has a row for each
+(`handle`, `sent`) and a button in the row sets `invite`: `menu/friends.ui` of the template. In a
+frame step with `session:^multiplayer.Net_Session`, ask and read the answer in a later frame.
 
 ```odin
 if opened {multiplayer.friends_refresh(session)}
@@ -88,5 +89,5 @@ join code is Ready, while joining is closed and while the one before is `Asking`
 | `Idle`, `Asking`, `Ready` | nothing asked yet, waiting, answered (an invitation: sent) |
 | `Failed` | refused or no answer: ask again |
 
-For a solo menu remove the multiplayer import from the `use` list, its page and its button
-in `menu/shell.ui`, then delete the widget file. The shell needs no Odin changes.
+For a solo menu remove the multiplayer and friends imports from the `use` list, their page and its
+button in `menu/shell.ui`, then delete both files. The shell needs no Odin changes.

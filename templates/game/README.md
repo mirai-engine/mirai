@@ -46,9 +46,9 @@ Use `select_row` and `check_row` for graphics choices. For a volume, pass the fi
 `data` to `slider_row` so the slider and its percentage always read the same value.
 The menu theme also owns the HUD glass, meter and warning styles.
 
-For a solo menu remove `menu/multiplayer.ui` from the imports in `menu/shell.ui`, remove
-`pause_multiplayer` and the `Multiplayer` page, then delete the widget file. Remove the
-corresponding navigation steps from the shell scenario. No Odin changes are needed.
-If you also disable the plugin in `project.mirai`, remove `Rewind` from the target dummy
-and `Replicate` from both Player and Rifle in the player prefab. Save the assets and run
+For a solo menu remove `menu/multiplayer.ui` and `menu/friends.ui` from the imports in
+`menu/shell.ui`, remove `pause_multiplayer` and the `Multiplayer` page, then delete both files.
+Remove the corresponding navigation steps from the shell scenario. No Odin changes are needed. If
+you also disable the plugin in `project.mirai`, remove `Rewind` from the target dummy and
+`Replicate` from both Player and Rifle in the player prefab. Save the assets and run
 `mirai scene check` with the plugin disabled.

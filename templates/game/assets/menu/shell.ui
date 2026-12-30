@@ -3,7 +3,8 @@
   "id": "45cb27e55dcb778ed7a45f65ca557821",
   "use": [
     "menu/theme.ui", "menu/button.ui", "menu/panel.ui", "menu/select_row.ui",
-    "menu/check_row.ui", "menu/slider_row.ui", "menu/multiplayer.ui"
+    "menu/check_row.ui", "menu/slider_row.ui", "menu/multiplayer.ui",
+    "menu/friends.ui"
   ],
   "state": {"page": "PauseHome"},
   "nodes": [
@@ -20,7 +21,8 @@
              "set": {"$page": "Settings"}},
             {"name": "pause_audio", "kind": "button", "text": "AUDIO", "set": {"$page": "Audio"}},
             {"name": "pause_multiplayer", "kind": "button", "text": "MULTIPLAYER",
-             "set": {"$page": "Multiplayer", "Match_Menu.auto_open": false}},
+             "set": {"$page": "Multiplayer", "Match_Menu.auto_open": false,
+                     "Match_Menu.action": "Refresh_Friends"}},
             {"name": "pause_quit", "kind": "button", "text": "QUIT TO MENU",
              "set": {"Shell.action": "Quit"}}
           ]}
@@ -78,9 +80,12 @@
             ]}
           ]}
         ]},
-        {"name": "Multiplayer", "kind": "multiplayer", "children": [
-          {"name": "match_back", "kind": "Button", "style": "action",
-           "text": "Back to pause", "back": true}
+        {"name": "Multiplayer", "kind": "Box", "style": "dim", "gap": 16, "children": [
+          {"name": "session", "kind": "multiplayer", "children": [
+            {"name": "match_back", "kind": "Button", "style": "action",
+             "text": "Back to pause", "back": true}
+          ]},
+          {"name": "guests", "kind": "friends"}
         ]}
       ]}
     ]}

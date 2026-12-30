@@ -12,7 +12,7 @@ import "mirai:std/base"
 Match_State :: enum u8 {Unavailable,Offline,Hosting,Connecting,Connected,Disconnected}
 Match_Invite_State :: enum u8 {None,Creating,Revoking,Ready,Closed,Error}
 Match_Action :: enum u8 {
-    None,Create,Join_Clipboard,Leave,Copy_Code,Toggle_Joining,Revoke_Code,New_Code,
+    None,Create,Join_Clipboard,Leave,Copy_Code,Toggle_Joining,Revoke_Code,New_Code,Refresh_Friends,
 }
 
 MATCH_PEERS_MAX :: wire.MAX_CONNECTIONS
@@ -23,7 +23,15 @@ Match_Peer :: struct {
     kick:bool,
 }
 
-// Buttons write action or a row's kick. Local presentation stays outside rollback.
+// An online friend of the account that hosts (friends_online).
+Match_Friend :: struct {
+    user_id:[16]u8 `mirai:"readonly"`,
+    handle:[wire.PLAY_HANDLE_BYTES]u8 `mirai:"text,readonly"`,
+    invite:bool,
+    sent:Friends_State `mirai:"readonly"`, // how the last invitation went; Offline: not invited
+}
+
+// Buttons write action, a row's kick or a friend's invite. Local presentation stays outside rollback.
 @(storage,life="transient")
 Match_Menu :: struct {
     state:Match_State `mirai:"readonly"`,
@@ -36,6 +44,10 @@ Match_Menu :: struct {
     notice,status:[192]u8 `mirai:"text,readonly"`,
     peers:[MATCH_PEERS_MAX]Match_Peer,
     peer_count:i32 `mirai:"readonly"`,
+    friends_state:Friends_State `mirai:"readonly"`,
+    friends_status:[96]u8 `mirai:"text,readonly"`,
+    friends:[wire.PLAY_FRIENDS]Match_Friend,
+    friend_count:i32 `mirai:"readonly"`,
 }
 
 // Match_Menu.copied once the join code is in the clipboard, s.
@@ -156,7 +168,48 @@ match_act :: proc(menu:^Match_Menu,launch:^Match_Launch,app:^host.App,s:^Net_Ses
         if menu.invite==.Ready && host_revoke_invite(s) {menu.notice={}}
     case .New_Code:
         if menu.state==.Hosting && host_invite_create(s) {menu.notice={}}
+    case .Refresh_Friends: friends_refresh(s)
     }
+}
+
+// The friends the account that hosts can invite, and how each invitation went since they were last asked
+// for, which only Refresh_Friends does. Invitations go one at a time: the others wait in their rows.
+@(private)
+match_friends :: proc(menu:^Match_Menu,s:^Net_Session) {
+    friends,state,online:=friends_online(core.ref(s))
+    // How the last went, before another takes its place.
+    invited,sent:=friend_invited(core.ref(s))
+    for &row in menu.friends[:menu.friend_count] {if row.sent==.Asking && row.user_id==invited {row.sent=sent}}
+    for &row in menu.friends[:menu.friend_count] {
+        if state==.Asking && row.sent==.Ready {row.sent=.Offline}
+        if !row.invite {continue}
+        if friend_invite(s,row.user_id) {row.sent=.Asking}
+        if _,last:=friend_invited(core.ref(s));row.sent==.Asking || last!=.Asking {row.invite=false}
+    }
+    if menu.invite!=.Ready || s.joining_closed {state,friends=.Offline,nil}
+    same:=len(friends)==int(menu.friend_count)
+    for &friend,i in friends {
+        if !same {break}
+        same=menu.friends[i].user_id==friend.user_id
+    }
+    if !same {
+        old,count:=menu.friends,int(menu.friend_count)
+        menu.friends,menu.friend_count={},i32(len(friends))
+        for &friend,i in friends {
+            row:=&menu.friends[i]
+            row.user_id,row.handle=friend.user_id,friend.handle
+            for &before in old[:count] {if before.user_id==row.user_id {row.sent,row.invite=before.sent,before.invite;break}}
+        }
+    }
+    menu.friends_state=state
+    status:string
+    #partial switch state {
+    case .Guest: status="Sign in from the Mirai launcher to invite friends."
+    case .Asking: status="Looking for friends..."
+    case .Failed: status="Cannot read your friends. Try again."
+    case .Ready: status=online==0?"No friends online.":"Invitations arrive in their Mirai launcher."
+    }
+    if base.text_get(menu.friends_status[:])!=status {base.text_set(menu.friends_status[:],status)}
 }
 
 @(step="frame")
@@ -219,5 +272,6 @@ match_menu_step :: proc(app:^host.App,menu:^Match_Menu,launch:^Match_Launch,s:^N
         }
     }
     for i in int(menu.peer_count)..<old {menu.peers[i]={}}
+    match_friends(menu,s)
     if base.text_get(menu.status[:])!=status {base.text_set(menu.status[:],status)}
 }

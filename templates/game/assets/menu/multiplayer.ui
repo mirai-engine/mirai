@@ -3,57 +3,55 @@
   "id": "8d30171ca87e4388a06b969816354a19",
   "use": ["menu/theme.ui"],
   "nodes": [
-    {"name": "page", "kind": "Box", "style": "dim", "children": [
-      {"name": "match", "kind": "Box", "style": "card", "slot": true, "children": [
-        {"kind": "Text", "style": "heading", "text": "MULTIPLAYER"},
-        {"kind": "Box", "style": "line", "children": [
-          {"name": "state", "kind": "Text", "style": "badge",
-           "text": "{Match_Menu.state}", "bind_variant": "Match_Menu.state"},
-          {"name": "players", "kind": "Text", "style": "hint",
-           "bind_visible": "Match_Menu.state == Hosting",
-           "text": "{Match_Menu.players:one=# player|other=# players}"}
-        ]},
-        {"name": "status", "kind": "Text", "style": "message", "text": "{Match_Menu.status}",
-         "bind_variant":
-           "Match_Menu.invite == Error || Match_Menu.state == Disconnected ? 'warning' : 'normal'"},
-        {"name": "offline", "kind": "Box", "style": "panel", "width": "grow",
-         "bind_visible": "Match_Menu.state == Offline", "children": [
-          {"name": "create", "kind": "Button", "style": "primary", "text": "Create match",
-           "set": {"Match_Menu.action": "Create"}},
-          {"name": "join", "kind": "Button", "style": "action", "text": "Paste code and join",
-           "set": {"Match_Menu.action": "Join_Clipboard"}}
-        ]},
-        {"name": "copy", "kind": "Button", "style": "primary",
-         "text": "{Match_Menu.copied > 0 ? 'Copied' : 'Copy join code'}",
-         "bind_visible": "Match_Menu.invite == Ready && !Match_Menu.joining_closed",
-         "set": {"Match_Menu.action": "Copy_Code"}},
-        {"name": "policy", "kind": "Box", "style": "line",
-         "bind_visible": "Match_Menu.invite == Ready", "children": [
-          {"name": "toggle", "kind": "Button", "style": "action",
-           "text": "{Match_Menu.joining_closed ? 'Allow joining' : 'Close joining'}",
-           "set": {"Match_Menu.action": "Toggle_Joining"}},
-          {"name": "revoke", "kind": "Button", "style": "danger", "text": "Revoke code",
-           "set": {"Match_Menu.action": "Revoke_Code"}}
-        ]},
-        {"name": "retry", "kind": "Button", "style": "primary", "text": "Create new code",
-         "bind_visible": "Match_Menu.invite == Closed || Match_Menu.invite == Error",
-         "set": {"Match_Menu.action": "New_Code"}},
-        {"name": "peers", "kind": "List", "style": "roster", "clip": true,
-         "bind_visible": "Match_Menu.peer_count > 0", "bind_value": "Match_Menu.peer_count",
-         "bind_items": "Match_Menu.peers", "bind_key": "connection", "children": [
-          {"name": "player", "kind": "Box", "style": "peer", "children": [
-            {"kind": "Text", "style": "row_label", "text": "{name}"},
-            {"kind": "Text", "style": "hint", "text": "{tag}"},
-            {"name": "remove", "kind": "Button", "style": "danger", "text": "Remove",
-             "width": 112, "height": 38, "set": {"kick": true}}
-          ]}
-        ]},
-        {"name": "notice", "kind": "Text", "style": "banner",
-         "bind_visible": "Match_Menu.notice.len > 0", "text": "{Match_Menu.notice}"},
-        {"name": "leave", "kind": "Button", "style": "danger", "text": "Leave and restart solo",
-         "bind_visible": "Match_Menu.available && Match_Menu.state != Offline",
-         "set": {"Match_Menu.action": "Leave"}}
-      ]}
+    {"name": "match", "kind": "Box", "style": "card", "slot": true, "children": [
+      {"kind": "Text", "style": "heading", "text": "MULTIPLAYER"},
+      {"kind": "Box", "style": "line", "children": [
+        {"name": "state", "kind": "Text", "style": "badge",
+         "text": "{Match_Menu.state}", "bind_variant": "Match_Menu.state"},
+        {"name": "players", "kind": "Text", "style": "hint",
+         "bind_visible": "Match_Menu.state == Hosting",
+         "text": "{Match_Menu.players:one=# player|other=# players}"}
+      ]},
+      {"name": "status", "kind": "Text", "style": "message", "text": "{Match_Menu.status}",
+       "bind_variant":
+         "Match_Menu.invite == Error || Match_Menu.state == Disconnected ? 'warning' : 'normal'"},
+      {"name": "offline", "kind": "Box", "style": "panel", "width": "grow",
+       "bind_visible": "Match_Menu.state == Offline", "children": [
+        {"name": "create", "kind": "Button", "style": "primary", "text": "Create match",
+         "set": {"Match_Menu.action": "Create"}},
+        {"name": "join", "kind": "Button", "style": "action", "text": "Paste code and join",
+         "set": {"Match_Menu.action": "Join_Clipboard"}}
+      ]},
+      {"name": "copy", "kind": "Button", "style": "primary",
+       "text": "{Match_Menu.copied > 0 ? 'Copied' : 'Copy join code'}",
+       "bind_visible": "Match_Menu.invite == Ready && !Match_Menu.joining_closed",
+       "set": {"Match_Menu.action": "Copy_Code"}},
+      {"name": "policy", "kind": "Box", "style": "line",
+       "bind_visible": "Match_Menu.invite == Ready", "children": [
+        {"name": "toggle", "kind": "Button", "style": "action",
+         "text": "{Match_Menu.joining_closed ? 'Allow joining' : 'Close joining'}",
+         "set": {"Match_Menu.action": "Toggle_Joining"}},
+        {"name": "revoke", "kind": "Button", "style": "danger", "text": "Revoke code",
+         "set": {"Match_Menu.action": "Revoke_Code"}}
+      ]},
+      {"name": "retry", "kind": "Button", "style": "primary", "text": "Create new code",
+       "bind_visible": "Match_Menu.invite == Closed || Match_Menu.invite == Error",
+       "set": {"Match_Menu.action": "New_Code"}},
+      {"name": "peers", "kind": "List", "style": "roster", "clip": true,
+       "bind_visible": "Match_Menu.peer_count > 0", "bind_value": "Match_Menu.peer_count",
+       "bind_items": "Match_Menu.peers", "bind_key": "connection", "children": [
+        {"name": "player", "kind": "Box", "style": "peer", "children": [
+          {"kind": "Text", "style": "row_label", "text": "{name}"},
+          {"kind": "Text", "style": "hint", "text": "{tag}"},
+          {"name": "remove", "kind": "Button", "style": "danger", "text": "Remove",
+           "width": 112, "height": 38, "set": {"kick": true}}
+        ]}
+      ]},
+      {"name": "notice", "kind": "Text", "style": "banner",
+       "bind_visible": "Match_Menu.notice.len > 0", "text": "{Match_Menu.notice}"},
+      {"name": "leave", "kind": "Button", "style": "danger", "text": "Leave and restart solo",
+       "bind_visible": "Match_Menu.available && Match_Menu.state != Offline",
+       "set": {"Match_Menu.action": "Leave"}}
     ]}
   ]
 }
