@@ -79,6 +79,8 @@ float light_extent(Light light) {
 // Zero by default so surfaces and passes without a froxel grid are unaffected.
 static float media_distance_bias_sqr = 0.0;
 static float media_soft_fade = 0.0;
+static float3 media_segment_start = float3(0.0);
+static float3 media_segment = float3(0.0);
 
 // The irradiance of a rectangle of unit intensity: what of its area the
 // surface sees above its horizon, weighed by the cosines of both (the
@@ -256,6 +258,41 @@ float spot_volumetric_soft_fade(Light light, float3 from_light, float soft_fade)
     return margin < soft_fade ? saturate(margin / soft_fade) : 1.0;
 }
 
+// Clip t in [0,1] against the forward cone. The squared cone is
+// a*t*t + 2*b*t + c <= 0. A ray steeper than the wall exits the double
+// cone between the roots, so keep only the branch facing the light's axis.
+float2 spot_interval(float3 p, float3 v, float4 cone) {
+    float h = dot(p, cone.xyz), k = dot(v, cone.xyz);
+    float cos2 = cone.w * cone.w;
+    float a = cos2 * dot(v, v) - k * k;
+    float b = cos2 * dot(p, v) - h * k;
+    float c = cos2 * dot(p, p) - h * h;
+    float disc = b * b - a * c;
+    if (disc < 0.0 || max(h, h + k) <= 0.0) return float2(0.0);
+    float lo = 0.0, hi = 1.0;
+    if (abs(a) < 1e-6 * dot(v, v)) {
+        if (b > 0.0) hi = min(hi, -0.5 * c / b);
+        else if (b < 0.0) lo = max(lo, -0.5 * c / b);
+        else if (c > 0.0) return float2(0.0);
+    } else {
+        float q = -b - (b < 0.0 ? -sqrt(disc) : sqrt(disc));
+        float r = q / a, s = q != 0.0 ? c / q : r;
+        if (a > 0.0) {
+            lo = max(lo, min(r, s));
+            hi = min(hi, max(r, s));
+        } else if (k > 0.0) lo = max(lo, max(r, s));
+        else hi = min(hi, min(r, s));
+    }
+    if (hi <= lo || h + k * (0.5 * (lo + hi)) <= 0.0) return float2(0.0);
+    return float2(lo, hi);
+}
+
+float spot_profile(Light light, float3 p, float inner, float soft_fade) {
+    float along = dot(p, light.direction_cone.xyz) * rsqrt(max(dot(p, p), 1e-12));
+    return spot_fade(light.direction_cone.w, inner, along)
+        * spot_volumetric_soft_fade(light, p, soft_fade);
+}
+
 // What a light gives a point whose surface has that normal, with nothing in
 // its way, and the direction and distance to its center. A normal of zero
 // takes the light from every side alike. The color of a light that shows an
@@ -265,6 +302,14 @@ float spot_volumetric_soft_fade(Light light, float3 from_light, float soft_fade)
 // its color here.
 float3 light_contribution(Light light, float3 position, float3 normal, out float3 direction, out float distance, float footprint = 0.0, float distance_bias_sqr = 0.0, float soft_fade = 0.0) {
     float3 delta = light.position_range.xyz - position;
+    float coverage = 1.0;
+    bool integrate = soft_fade > 0.0 && light.direction_cone.w > 0.96 && any(media_segment != 0.0);
+    if (integrate) {
+        float3 start = media_segment_start - light.position_range.xyz;
+        float2 span = spot_interval(start, media_segment, light.direction_cone);
+        coverage = span.y - span.x;
+        delta = -(start + media_segment * (0.5 * (span.x + span.y)));
+    }
     distance = length(delta);
     direction = delta / max(distance, 1e-6);
     if (distance >= light.position_range.w) return float3(0.0);
@@ -276,8 +321,19 @@ float3 light_contribution(Light light, float3 position, float3 normal, out float
     float cone = 1.0;
     float3 color = light.color_intensity.rgb;
     if (light.direction_cone.w > -1.5) {
-        cone = spot_fade(light.direction_cone.w, light_spot_inner(light), dot(-direction, light.direction_cone.xyz));
-        if (soft_fade > 0.0) cone *= spot_volumetric_soft_fade(light, -delta, soft_fade);
+        if (coverage <= 0.0) return float3(0.0);
+        float inner = light_spot_inner(light);
+        cone = spot_fade(light.direction_cone.w, inner, dot(-direction, light.direction_cone.xyz));
+        if (soft_fade > 0.0) {
+            cone *= spot_volumetric_soft_fade(light, -delta, soft_fade);
+            if (integrate) {
+                // Exact chord coverage, three Gauss points for the smooth penumbra.
+                float3 step = media_segment * (0.387298335 * coverage);
+                float sides = spot_profile(light, -delta - step, inner, soft_fade)
+                            + spot_profile(light, -delta + step, inner, soft_fade);
+                cone = coverage * (8.0 * cone + 5.0 * sides) / 18.0;
+            }
+        }
         if (cone <= 0.0) return float3(0.0);
         if (light_projects(light)) color *= spot_texture(light, -direction, distance, footprint);
     }
@@ -517,7 +573,8 @@ float node_aim(Light_Node node, float3 position) {
     if (node.cone.w >= PI - 1e-3) return 1.0;
     float3 away = position - node.center_radius.xyz;
     float distance = length(away);
-    float radius = node.center_radius.w;
+    // A cone can cross the slice even when it misses the lighting sample.
+    float radius = node.center_radius.w + 0.51 * length(media_segment);
     if (distance <= radius) return 1.0;
     float theta = acos(clamp(dot(node.cone.xyz, away / distance), -1.0, 1.0));
     return node_aim_past(max(theta - node.cone.w - asin(radius / distance), 0.0), node_falloff(node));

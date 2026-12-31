@@ -113,14 +113,16 @@ Fog_Lit_Cell fog_lit_cell_of(uint3 id) {
     Fog_Lit_Cell c;
     uint3 block = fog_block_of(id);
     uint2 volumes = uint2(blocks.Load(int4(int3(fog_mask_at(0u, block)), 0)), blocks.Load(int4(int3(fog_mask_at(1u, block)), 0)));
-    float depth;
-    c.center = fog_cell_center(id, c.uv, depth);
+    float depth, visible_far;
+    c.center = fog_cell_center(id, c.uv, depth, visible_far);
     c.eye_ray = view_direction(c.uv);
     float radius, footprint;
     fog_cell_size(id, c.uv, depth, c.center, c.width, radius, footprint);
     media_across = c.width;
     media_set_froxel_filter(radius, c.width);
     float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
+    media_segment_start = position_from_depth(c.uv, near);
+    media_segment = view_ray(c.uv) * max(visible_far - near, 0.0);
     float4 medium = fog_medium(c.center, footprint, position_from_depth(c.uv, near),
                view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g, c.field_loss, c.dims);
     c.amount = fog_amount(medium);

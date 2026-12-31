@@ -211,7 +211,8 @@ float4 fog_medium(float3 position, float footprint, float3 a, float3 span, uint2
 
 #ifdef FOG_DEPTH
 // The middle of a cell for its medium, kept on the visible side of a wall.
-float3 fog_cell_center(uint3 id, out float2 uv, out float depth) {
+float3 fog_cell_center(uint3 id, out float2 uv, out float depth, out float far) {
+    far = fog_slice_depth(float(id.z + 1u));
     uv = (float2(id.xy) + 0.5) / float2(fog.grid.xy);
     depth = fog_slice_depth(float(id.z) + 0.5);
     int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
@@ -219,9 +220,15 @@ float3 fog_cell_center(uint3 id, out float2 uv, out float depth) {
     if (!depth_empty(raw)) {
         float near = fog_slice_depth(float(id.z));
         float wall = depth_distance(raw);
-        if (wall > near && wall < fog_slice_depth(float(id.z + 1u))) depth = lerp(near, wall, 0.5);
+        if (wall > near && wall < far) depth = lerp(near, wall, 0.5);
+        far = min(far, wall);
     }
     return position_from_depth(uv, depth);
+}
+
+float3 fog_cell_center(uint3 id, out float2 uv, out float depth) {
+    float far;
+    return fog_cell_center(id, uv, depth, far);
 }
 
 // A lighting sample inside a cell at an offset of it, kept against the depth

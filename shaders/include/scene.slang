@@ -2024,6 +2024,8 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
     float3 alpha;
     int3 base = probe_lookup_base(cascade, biased, alpha);
     int3 first = probe_corner_cell(cascade) + base;
+    // Ease the join at grid planes where the neighbouring probe changes.
+    alpha = alpha * alpha * (3.0 - 2.0 * alpha);
     // The slots of the 8 probes step from that of the first, as probe_slot wraps them.
     int3 first_slot = probe_wrapped(cascade, base, counts);
     uint cascade_slot = cascade * probe_cascade_size();
