@@ -112,13 +112,13 @@ rig_from_name :: proc(name:string) -> (rig:Rig,ok:bool) {
 
 // Of a sound: what its .sound keeps.
 Sound_Coding :: enum u8 {
+    File,     // original file at its own rate and precision
     Smallest, // as Lossless, but the file of an Ogg Vorbis smaller than its samples coded: most are, besides those mostly silent
     Lossless, // its 16 bit samples coded without loss at audio.MIXER_RATE
-    File,     // its file as it is, at its own rate
 }
 
 Import_Settings :: struct {
-    textures:Maybe(textures.Encoding), // default to blocks except for tiny standalone data images
+    textures:Maybe(textures.Encoding), // default to uncompressed
     rdo_lambda:int,             // of textures in blocks, up to textures.RDO_LAMBDA_MAX: how much error their rate-distortion optimization trades for files that compress smaller. 0: textures.RDO_LAMBDA_DEFAULT; below 0: none
     image:Image_Use,            // of an image imported on its own
     alpha_coverage:Maybe(f32),  // of an image imported on its own: the cutoff of the masked material that shows it, whose coverage every level keeps; 0: none; nil: that of the masked materials of the project that show it

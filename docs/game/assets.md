@@ -32,7 +32,7 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
 - An image is what the materials and effects that show it read (import it again after making them),
   else a color unless its name says otherwise (`normal`, `rough`, `orm`, `_ao`, `mask`...);
   `mirai import` lists what forces it (`--data`, `--normal`, `--cells 8x4`...).
-- Data images up to 64 texels skip block compression (`--blocks`); `--uncompressed` for larger.
+- Defaults keep textures uncompressed and sounds at source rate. `--blocks` opts into lossy BC.
 - Imports read sources in place and write compressed files under `assets/` (in `--folder` or the
   source folder) and programs in `shaders/`. Reimport keeps ids and edits to materials, skeletons
   and clips. It rebuilds the rest. Renaming a part creates a new asset.

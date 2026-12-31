@@ -167,7 +167,7 @@ an_import_takes_a_texture_that_another_import_built_from_the_texture_cache :: pr
     }
     options:=importer.Import_Options{store=kept,image=.Data}
     format,mips,first:=imported(t,&types,folder,"a",bytes,options)
-    testing.expect(t,format==.BC1 && mips==5)
+    testing.expect(t,format==.RGBA8 && mips==5)
     entries:=cached_refs(kept,textures.CACHE)
     if !testing.expect_value(t,len(entries),1) {return}
 
@@ -195,7 +195,7 @@ an_import_takes_a_texture_that_another_import_built_from_the_texture_cache :: pr
     rebuilt:=options
     rebuilt.rebuild=true
     format,mips,_=imported(t,&types,folder,"d",bytes,rebuilt)
-    testing.expect(t,format==.BC1 && mips==5)
+    testing.expect(t,format==.RGBA8 && mips==5)
     _,_,again:=imported(t,&types,folder,"e",bytes,options)
     testing.expect(t,again==first)
 

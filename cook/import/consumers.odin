@@ -133,7 +133,6 @@ texture_resolve :: proc(w:^Writer,id:base.Asset_Id,path:string,data:[]u8) -> (im
     image={name=filepath.stem(path),srgb=use==.Color,normal_map=use==.Normal || use==.Normal_Green_Down,green_down=use==.Normal_Green_Down,vectors=use==.Vectors}
     if use==.Data && settings.textures==nil {
         image.keep_precision=image_heights(path) && textures.source_wide(data)
-        w.options.textures=.Auto_Data
     }
 
     if coverage,given:=settings.alpha_coverage.?;given {
