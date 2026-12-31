@@ -142,7 +142,7 @@ the_bodies_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
     state.ocean,state.pattern_body,state.band_body=nil,-1,-1
     r:=new(render.Renderer)
     defer free(r)
-    media_publish(&state,r,false)
+    media_publish(&state,r)
     testing.expect_value(t,r.media_count,4)
     testing.expect(t,r.media[0]==room && r.media[1].ior==1.4 && r.media[2]==room,"by priority, a water before the room that does not outrank it")
     testing.expect_value(t,r.media[3],render.Media_Body{still=-7,shape=.Plane,ior=1.33,loss={2,1,0},diffuse_share=0.6,albedo={0.1,0.2,0.3},forward=0.8,reach=phys.waves_reach(state.waves[0]),optics={loss=5,size={10,20}}})
@@ -381,7 +381,7 @@ a_surface_is_opaque_without_glass_blending_or_holes :: proc(t:^testing.T) {
 the_light_under_a_water_reads_its_caustics_and_its_band :: proc(t:^testing.T) {
     sea:=Gpu_Body{surface={2,1,0,0},look={0.8,0,1.33,1}}
     Case :: struct {name:string,even:bool,band:bool}
-    for c in ([]Case{{"by depth",false,true},{"even shafts",true,false}}) {
+    for c in ([]Case{{"by depth",false,true},{"no filtered levels",true,false}}) {
         state:Water_Gpu
         state.bodies[0]=sea
         state.count=1
@@ -394,7 +394,8 @@ the_light_under_a_water_reads_its_caustics_and_its_band :: proc(t:^testing.T) {
         state.pipelines={caustics=1,band=2,over=3,focus=4,photons=5}
         r:=new(render.Renderer)
         defer free(r)
-        media_publish(&state,r,c.even)
+        if !c.even {state.pipelines.mips=6}
+        media_publish(&state,r)
         p:=r.media_pattern
         testing.expectf(t,r.media_count==1 && p.body==0 && p.planes==state.ocean_textures.caustics && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS && p.side==state.caustic_side && p.shafts_even==c.even,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
         band:=r.media_band

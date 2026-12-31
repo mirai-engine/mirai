@@ -140,7 +140,7 @@ a_water_without_a_fluid_is_a_zone_and_no_second_surface :: proc(t:^testing.T) {
     // The light of the frame gets them with the bodies.
     f.state.bodies[0]={surface={0,f32(render.Media_Shape.Plane),0,0},look={1,0.6,1.33,0}}
     f.state.count,f.state.pattern_body,f.state.band_body=1,-1,-1
-    media_publish(&f.state,f.renderer,false)
+    media_publish(&f.state,f.renderer)
     r:=f.renderer
     testing.expect(t,r.media_count==1 && r.media[0].shape==.Plane && r.media_zone_count==2 && r.media_zones[1]==f.state.zones[1])
     // A clear sea still gives the fog a medium, for the zones to thicken.

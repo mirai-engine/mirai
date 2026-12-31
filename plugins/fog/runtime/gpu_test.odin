@@ -1419,15 +1419,15 @@ fog_cells_behind_a_bank_the_eye_cannot_see_through_are_not_lit :: proc(t: ^testi
 // The light the shafts of the sun leave in the cells of a medium after a few frames under the bodies of
 // media and the sun pattern the frame publishes (render.frame_media).
 @(private = "file")
-fog_shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, sea: []render.Media_Body, pattern: render.Media_Pattern = {}) -> (sum: [3]f32) {
-	for frame in 0 ..< 6 {
+fog_shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, sea: []render.Media_Body, pattern: render.Media_Pattern = {}, consecutive := false) -> (sum: [3]f32) {
+	for frame in 0 ..< (1 if consecutive else 6) {
 		fog_clear(&f.state)
 		testing.expect(t, medium_gpu(&f.state, medium))
 		render.frame_media(&f.renderer, sea, pattern)
 		fog_submit(&f.state, &f.app)
-		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
+		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = !consecutive && frame == 0}), f.renderer.error)
 	}
-	for cell in fog_grid_read(t, f) {sum += cell.rgb}
+	for cell in fog_grid_read(t, f) {if cell.a > 0 {sum += cell.rgb / cell.a}}
 	return
 }
 
@@ -1514,6 +1514,54 @@ pattern_scene :: proc(f: ^Gpu_Fixture) -> (camera: gpu.Camera, water: Medium) {
 
 @(private = "file")
 SEA :: render.Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, shape = .Plane, ior = 1.333, loss = {0.05, 0.05, 0.05}, diffuse_share = 1}
+
+// Tag the base and lower levels with different intensities. A cell wider than
+// a repeat sees only the coarse level, while the floor still reads level zero.
+@(test)
+wide_shafts_filter_the_pattern_without_blurring_the_floor :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	camera, water := pattern_scene(f)
+	sea := []render.Media_Body{SEA}
+	base: [4][4]f16
+	for &p in base {p = 0.5}
+	coarse := [4]f16{1, 1, 1, 1}
+	handle, ok := gpu.texture_add_dynamic(&f.renderer, 2, 2, .RGBA16F, false, "shaft levels", levels = 2)
+	if !testing.expect(t, ok, f.renderer.error) {return}
+	texture := f.renderer.textures.textures[handle - 1]
+	if !testing.expect(t, rhi.texture_upload_levels(f.device, texture,
+		{mem.slice_to_bytes(base[:]), mem.slice_to_bytes(coarse[:])}), rhi.device_error(f.device)) {return}
+	pattern := render.Media_Pattern{planes = {handle, handle}, depths = {1, 2, 4, 8, 16}, side = 0.001, strength = 1}
+	floor := floor_lit(t, f, camera, sea, {})
+	lit := floor_lit(t, f, camera, sea, pattern)
+	plain := fog_shafts(t, f, camera, water, sea).g
+	filtered := fog_shafts(t, f, camera, water, sea, pattern).g
+	testing.expectf(t, floor > 0 && abs(lit / floor - 0.5) < 0.03, "floor %v of %v", lit, floor)
+	testing.expectf(t, plain > 0 && abs(filtered / plain - 1) < 0.03, "shafts %v of %v", filtered, plain)
+	expect_clean(t, f.device)
+}
+
+// A moving focus can change in one frame even when the camera and shadows stand still.
+@(test)
+animated_shafts_take_the_current_pattern :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	planes, ok := striped_pattern(t, f)
+	if !ok {return}
+	camera, water := pattern_scene(f)
+	pattern := render.Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = 1}
+	sea := []render.Media_Body{SEA}
+	plain := fog_shafts(t, f, camera, water, sea).g
+	dim := fog_shafts(t, f, camera, water, sea, pattern, consecutive = true).g
+	back := fog_shafts(t, f, camera, water, sea, {}, consecutive = true).g
+	testing.expectf(t, plain > 0 && abs(dim / plain - 0.5) < 0.03 && abs(back / plain - 1) < 0.03,
+		"one frame in and out of the stripe: %v -> %v -> %v", plain, dim, back)
+	expect_clean(t, f.device)
+}
 
 // The shafts of the sun in a medium under the water take the sun pattern of that water, the body the
 // pattern lies under: one of a half dims them towards half; the same pattern of another body of the frame

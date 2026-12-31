@@ -1658,12 +1658,13 @@ a_view_under_the_water_exposes_for_the_light_down_there :: proc(t: ^testing.T) {
 	settled :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> f32 {
 		camera := gpu.Camera{position = {0, 2, 0}, forward = {0, 0.6, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100}
 		view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, linalg.normalize(camera.forward)), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
-		for _ in 0 ..< 6 {
+		for frame in 0 ..< 6 {
 			clear(&f.app.extras.instances)
 			core.queue_clear(&f.media.queue)
 			test_world_settle(&f.world)
 			phys.test_step(&f.world.physics, &f.host, 0)
 			waters_render(f, view)
+			if frame == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
 			host.assets_commit(&f.assets)
 			instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 			append(&instances, gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.5, 0.5, 0.5}})
@@ -1678,11 +1679,18 @@ a_view_under_the_water_exposes_for_the_light_down_there :: proc(t: ^testing.T) {
 		return state[0].ev100
 	}
 	under := settled(t, f)
+	testing.expect(t, f.state.pipelines.mips != 0, "the underwater view filters its caustic planes")
+	for handle in f.state.ocean_textures.caustics {
+		if !testing.expect(t, handle != 0) {return}
+		levels := rhi.texture_desc(f.device, f.renderer.textures.textures[handle - 1]).mip_levels
+		testing.expect(t, levels > 0 && CAUSTIC_TEXELS >> (levels - 1) == 1)
+	}
 	// As much where its map says what it takes, in a water clear by itself.
 	taken := absorption(WATER_DEFAULT)
 	texels := [4][4]f32{0 ..< 4 = {taken.r, taken.g, taken.b, 1}}
 	core.add(&w.waters, lake, Water{scatter_color = WATER_DEFAULT.scatter_color, sun_scale = 1, ambient_scale = 1, loss_map = map_texture(t, f, texels[:], 2, true), map_bounds = {-40, -40, 80, 80}})
 	mapped := settled(t, f)
+	testing.expect(t, f.state.pipelines.mips == 0, "no filter without a pattern")
 	core.remove(&w.fluids, lake)
 	dry := settled(t, f)
 	testing.expectf(t, abs(mapped - under) < 0.1, "by its map at EV100 %v, not %v", mapped, under)

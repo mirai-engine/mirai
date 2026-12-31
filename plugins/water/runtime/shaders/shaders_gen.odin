@@ -237,6 +237,12 @@ SLOT_WATER_BAND_BAND :: 0 // RWTexture2D
 SLOT_WATER_BAND_BODIES :: 4 // StructuredBuffer
 water_band_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_BAND_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
 
+// water_caustic_mips.comp.slang
+SLOT_WATER_CAUSTIC_MIPS_PLANES :: 0 // Texture2D
+SLOT_WATER_CAUSTIC_MIPS_DEEPEST :: 1 // Texture2D
+SLOT_WATER_CAUSTIC_MIPS_LOW :: 2 // RWTexture2D
+SLOT_WATER_CAUSTIC_MIPS_LOW_DEEP :: 3 // RWTexture2D
+
 // water_caustics.comp.slang
 water_caustics_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
     params:=params
