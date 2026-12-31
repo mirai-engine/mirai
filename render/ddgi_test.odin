@@ -248,14 +248,16 @@ moves_of_what_probes_do_not_meet_leave_them_and_still_move_shadows :: proc(t: ^t
 		name:     string,
 		from, to: f32, // the scale of the unit box before and after
 		probes:   bool, // what the probes keep changes
+		owner:    u8,
 		first:    bool, // it had not moved since it came
 	}
 	cases := [?]Case{
-		{"small moves", 1, 1, false, false},
-		{"small moves for the first time", 1, 1, true, true},
-		{"large moves", 4, 4, true, false},
-		{"small grows past the reach of the small", 1, 4, true, false},
-		{"large shrinks to small", 4, 1, true, false},
+		{"small moves", 1, 1, false, 0, false},
+		{"small moves for the first time", 1, 1, true, 0, true},
+		{"owned body moves", 4, 4, false, 1, true},
+		{"large moves", 4, 4, true, 0, false},
+		{"small grows past the reach of the small", 1, 4, true, 0, false},
+		{"large shrinks to small", 4, 1, true, 0, false},
 	}
 	for c in cases {
 		r := new(Renderer)
@@ -265,7 +267,7 @@ moves_of_what_probes_do_not_meet_leave_them_and_still_move_shadows :: proc(t: ^t
 		defer scene_destroy(r)
 		mesh := probe_box(r)
 		place := linalg.matrix4_scale_f32(c.from)
-		testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = place, tint = 1}}, nil, {}, {}))
+		testing.expect(t, scene_given(r, {{object_id = 1, owner = c.owner, mesh = mesh, transform = place, tint = 1}}, nil, {}, {}))
 		if !c.first {testing.expect(t, scene_move(r, {0}, {linalg.matrix4_translate_f32({1, 0, 0}) * place}))}
 		r.scene.changes, r.scene.occluders, r.probe_hits.listed_count = {}, {}, 0
 		moved := linalg.matrix4_translate_f32({3, 0, 0}) * linalg.matrix4_scale_f32(c.to)
