@@ -82,7 +82,7 @@ only the assets.
   cook, meshes of a model); the machine sweep expires them
   ([store caches](../mirai-store/references/store.md#caches)).
 - **Baked LODs, authored collision, perceptual BC.** LOD cluster DAGs bake on import; only
-  source-authored colliders are stored (no auto-generated colliders); block textures encode with
+  source-authored colliders are stored. Textures default to uncompressed. `--blocks` enables
   perceptual metrics and RDO (`RDO_LAMBDA_DEFAULT`).
 - **Safe, bounded readers.** Unsafe/device paths are rejected, reads cap at `MAX_SOURCE_BYTES` and
   `MAX_DEPTH`, and parsing uses its own arena (never draining the caller's `temp_allocator`).

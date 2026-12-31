@@ -14,7 +14,7 @@ import "mirai:std/serial"
 // are coded without loss (audio.lossless_encode) at audio.MIXER_RATE
 // (resample), so a voice at its own pitch copies them; or it keeps its file,
 // at its own rate, which a voice resamples as it plays at no cost that shows.
-// Sound_Coding.Smallest, the default of Import_Settings.sound, keeps the file
+// Sound_Coding.Smallest keeps the file
 // of an Ogg Vorbis where it is the smaller, as it is for most sounds but the
 // mostly silent; Lossless and File choose either. Where a loop of it goes back
 // to is what its file says, the first loop of the smpl chunk of a WAV or the
@@ -22,7 +22,7 @@ import "mirai:std/serial"
 
 // What a .sound of the bytes of a WAV or Ogg Vorbis file holds, coded as
 // coding says. lossless belongs to allocator; file is the bytes given.
-sound_build :: proc(bytes:[]u8,coding:=Sound_Coding.Smallest,allocator:=context.allocator) -> (desc:asset.Sound_Desc,error:audio.Error) {
+sound_build :: proc(bytes:[]u8,coding:=Sound_Coding.File,allocator:=context.allocator) -> (desc:asset.Sound_Desc,error:audio.Error) {
     bytes:=bytes
     ogg:=len(bytes)>=4 && string(bytes[:4])=="OggS"
     if ogg {

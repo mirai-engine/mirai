@@ -116,7 +116,7 @@ a_written_model_with_textures_links_materials_to_them :: proc(t:^testing.T) {
     model,ok:=import_ok(t,DEMO+"gallery/plant.gltf")
     if !ok {return}
     defer importer.model_destroy(&model)
-    report,error:=write_into(t,&model,folder)
+    report,error:=write_into(t,&model,folder,{textures=.Blocks})
     defer importer.report_destroy(&report)
     testing.expect_value(t,error.code,importer.Error_Code.None)
     testing.expect_value(t,len(report.warnings),0)
@@ -137,7 +137,7 @@ a_written_model_with_textures_links_materials_to_them :: proc(t:^testing.T) {
 
     plain_folder:=base.test_folder(t,"write-plant-rgba8")
     if plain_folder=="" {return}
-    plain_report,plain_error:=write_into(t,&model,plain_folder,{textures=.Uncompressed})
+    plain_report,plain_error:=write_into(t,&model,plain_folder)
     defer importer.report_destroy(&plain_report)
     testing.expect_value(t,plain_error.code,importer.Error_Code.None)
     if plain_written,found:=written_of(&plain_report,asset.KIND_TEXTURE,"leaves_color");testing.expect(t,found) {
@@ -145,7 +145,7 @@ a_written_model_with_textures_links_materials_to_them :: proc(t:^testing.T) {
         if !p_loaded {return}
         defer asset.asset_close(&p)
         plain,_:=asset.texture_view(&p,&types)
-        testing.expect(t,plain.info.format==.RGBA8 && plain_written.bytes>texture_written.bytes,"the same image, uncompressed when the import asks")
+        testing.expect(t,plain.info.format==.RGBA8 && plain_written.bytes>texture_written.bytes,"the same image, uncompressed by default")
         testing.expect(t,plain.source!=nil && texture.source!=nil && plain.source.settings_hash!=texture.source.settings_hash,"the encoding is a setting of the import")
     }
 
@@ -824,7 +824,7 @@ a_standalone_image_becomes_a_texture :: proc(t:^testing.T) {
     testing.expectf(t,outside_error.code==.None && len(outside.assets)==1,"an image outside the assets imports too: %s",outside_error.message)
 }
 
-// A Radiance image is an image whose light above 1 the texture keeps, in BC6H.
+// A Radiance image is an image whose light above 1 the texture keeps, in RGBA16F.
 @(test)
 a_radiance_image_becomes_an_hdr_texture :: proc(t:^testing.T) {
     _,folder:=test_project(t,"write-hdr")
@@ -844,7 +844,7 @@ a_radiance_image_becomes_an_hdr_texture :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     texture,view_error:=asset.texture_view(&a,&types)
     if !testing.expect_value(t,view_error,asset.Error.None) {return}
-    testing.expect_value(t,texture.info.format,asset.Texture_Format.BC6H)
+    testing.expect_value(t,texture.info.format,asset.Texture_Format.RGBA16F)
     light:[16][4]f32
     testing.expect(t,asset.texture_level_linear(texture.info.format,texture.info.flags,asset.texture_layer(texture,0,0),4,2,light[:8]))
     testing.expectf(t,abs(light[0].r-100)<3,"the light of the image is not clipped: %v",light[0])

@@ -125,7 +125,7 @@ The same for simplified meshes. It does not depend on materials.
 - `--blend keep` keeps blended what would be [masked or opaque](#blended-cutouts).
 - `--srgb`, `--data`, `--normal`, `--vectors`, `--alpha-coverage` and `--cells` win over
   [what shows the image](#what-shows-an-image).
-- `--sound` chooses the smallest (default), without loss, or the file as it is.
+- `--sound file` (default) keeps the source. `lossless` and `smallest` allow conversion to PCM16.
 
 ### Root scale
 
@@ -180,8 +180,8 @@ box, `USP_` sphere, `UCP_` capsule, `-colonly` and `-convcolonly` only for colli
 
 ## Textures (`cook/textures`)
 
-- Standalone data images of up to 64 texels skip block compression by default so lookup table
-  entries stay independent. `--blocks` and `--uncompressed` override the size rule.
+- Model and standalone textures default to uncompressed storage. Use `--blocks` to opt into
+  lossy block compression.
 - In blocks, normals go to `BC5`, HDR to `BC6H`, color and data with alpha to `BC7` and opaque data
   to `BC1`. The image use decides between sRGB and linear.
 - Mips are averaged in linear light, normals are normalized again, and `alpha_coverage` keeps the
@@ -265,8 +265,9 @@ scale and only its value is read.
 
 ## Sounds
 
-WAV and Ogg of one or two channels. A short Ogg keeps its file when it is smaller. It is stored as
-it plays ([feeds](../../mirai-platform/references/audio.md#feeds)).
+WAV and Ogg Vorbis of one or two channels keep their file and sample rate by default.
+`--sound lossless` encodes 16-bit samples at mixer rate. `--sound smallest` also keeps an Ogg
+when its file is smaller than the encoded samples.
 
 ## Fonts
 

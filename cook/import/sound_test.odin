@@ -68,7 +68,7 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     path:=fmt.tprintf("%s/Step Left.wav",folder)
     _=os.write_entire_file(path,wav)
 
-    report,error:=import_sound(path,options={documents=folder})
+    report,error:=import_sound(path,options={documents=folder,sound=.Lossless})
     testing.expect_value(t,error.code,Error_Code.None)
     testing.expect_value(t,len(report.assets),1)
     if len(report.assets)==1 {
@@ -85,7 +85,7 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     // Imported again it is the same asset, with the same coded samples.
     old:=time.unix(500,0)
     if len(report.assets)==1 {testing.expect(t,os.change_times(report.assets[0].path,old,old)==nil)}
-    again,again_error:=import_sound(path,{documents=folder})
+    again,again_error:=import_sound(path,{documents=folder,sound=.Lossless})
     testing.expect_value(t,again_error.code,Error_Code.None)
     testing.expect_value(t,len(again.assets),1)
     if len(again.assets)==1 && len(report.assets)==1 {
@@ -101,16 +101,16 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     }
     report_destroy(&report);report_destroy(&again)
 
-    // A 24 bit WAV told File keeps its file as it is, which 16 bits would round.
-    deep:=wav_bytes(samples,2,48000,low=0x40);defer delete(deep)
+    // A 24 bit WAV by default keeps its file as it is, which 16 bits would round.
+    deep:=wav_bytes(samples,2,96000,low=0x40);defer delete(deep)
     deep_path:=fmt.tprintf("%s/deep.wav",folder)
     _=os.write_entire_file(deep_path,deep)
-    report,error=import_sound(deep_path,{documents=folder,sound=.File})
+    report,error=import_sound(deep_path,{documents=folder})
     testing.expect_value(t,error.code,Error_Code.None)
     if len(report.assets)==1 {
         a:asset.Asset
         if view,ok:=sound_open(t,report.assets[0],&types,&a);ok {
-            testing.expect(t,view.info^==asset.Sound_Info{2,48000,4410,0,.File} && mem.compare(view.file,deep)==0)
+            testing.expect(t,view.info^==asset.Sound_Info{2,96000,4410,0,.File} && mem.compare(view.file,deep)==0)
         }
         asset.asset_close(&a)
     }
@@ -140,7 +140,7 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     sine_wav:=wav_bytes(sine,1,44100);defer delete(sine_wav)
     sine_path:=fmt.tprintf("%s/air.wav",folder)
     _=os.write_entire_file(sine_path,sine_wav)
-    report,error=import_sound(sine_path,{documents=folder})
+    report,error=import_sound(sine_path,{documents=folder,sound=.Lossless})
     testing.expect_value(t,error.code,Error_Code.None)
     if len(report.assets)==1 {
         a:asset.Asset
@@ -238,7 +238,7 @@ a_wav_and_an_ogg_become_sounds_coded_or_kept_as_their_file :: proc(t:^testing.T)
     refuse(t,folder,"none.ogg",nil,.Not_Found)
 }
 
-// A short Ogg Vorbis keeps by default the smaller of its file and its
+// A short Ogg Vorbis with Smallest keeps the smaller of its file and its
 // samples coded: a tone its file, a click and its silence its samples. Kept,
 // it plays as its samples decoded. Lossless and File say which.
 @(test)
@@ -252,7 +252,8 @@ a_short_ogg_keeps_the_smaller_of_its_file_and_its_samples_coded :: proc(t:^testi
     Case :: struct {given:Maybe(Sound_Coding),keeps:bool,what:string}
     coded:=0
     for c in ([?]Case{
-        {nil,true,"by default its file, the smaller"},
+        {nil,true,"by default its file"},
+        {.Smallest,true,"told Smallest"},
         {.Lossless,false,"told Lossless"},
         {.File,true,"told File"},
     }) {
@@ -288,6 +289,6 @@ a_short_ogg_keeps_the_smaller_of_its_file_and_its_samples_coded :: proc(t:^testi
         report_destroy(&report)
     }
     testing.expectf(t,coded>len(SINE_OGG),"the file kept (%d bytes) is smaller than its samples coded (%d)",len(SINE_OGG),coded)
-    click,error:=sound_build(CLICK_OGG,allocator=context.temp_allocator)
+    click,error:=sound_build(CLICK_OGG,.Smallest,allocator=context.temp_allocator)
     testing.expectf(t,error==.None && len(click.file)==0 && len(click.lossless)>0 && len(click.lossless)<len(CLICK_OGG),"a click and its silence code smaller than its file (%d bytes): %d",len(CLICK_OGG),len(click.lossless))
 }
