@@ -497,18 +497,10 @@ Gpu_Bvh_Triangle :: struct {
 	v2:        Vec4, // w unused
 }
 
-Gpu_Probe_Work :: struct {
-	action, at: u32,
-	words: [abi.PROBE_HIT_WORDS]u32,
-	gate: f32,
-	position, arrived, emission, albedo, through: Vec3,
-}
-
 Gpu_Probe :: struct {
-	offset: Vec4,   // xyz from the center of its cell, metres; w how near it is to the change that keeps it awake, 0 to 1 (ddgi_touch.comp)
+	offset: Vec4,   // xyz from the center of its cell, metres
 	cell:   [4]i32, // xyz the cell of the world it was last traced for, w PROBE_* flags
-	frames: [4]u32, // x when it was last traced, y last used by a pixel, z last reached by a change
-	hits:   [4]u32, // of what it keeps of its rays (probe_hits.slang), the update, plus one, that last traced them all (x), lit them all (y) and checked them against the changes of the scene (z)
+	frames: [4]u32, // x when it was last traced, y last used by a pixel
 }
 
 // The arguments of a draw indirect without indices, as Vulkan and Metal read them.

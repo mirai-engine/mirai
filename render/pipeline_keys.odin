@@ -244,7 +244,7 @@ pipeline_stage_listed :: proc(keys: []Pipeline_Key, id: Pipeline_Id, rays: Pipel
 pipeline_deferrable :: proc "contextless" (id: Pipeline_Id) -> bool {
 	#partial switch id {
 	case .Translucent, .Translucent_Lit, .Direct_Samples, .Contact_Ao, .Contact, .Subsurface,
-	     .Overlay_Alpha, .Overlay_Additive, .Overlay_Multiply, .Ground_Bake, .Ddgi_Trace, .Ddgi_Light:
+	     .Overlay_Alpha, .Overlay_Additive, .Overlay_Multiply, .Ground_Bake, .Ddgi_Trace:
 		return true
 	}
 	return false

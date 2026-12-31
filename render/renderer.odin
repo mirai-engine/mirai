@@ -309,8 +309,8 @@ Stats :: struct {
 	probes:            u32,
 	probes_per_frame:  u32,
 	probes_traced:     u32, // in the frame two frames ago
-	probe_rays_traced: u32, // rays those probes traced: of one that keeps nothing of its rays, and those a change crossed (probe_hits.slang)
-	probe_hits_lit:    u32, // hits they took the direct light of: of those rays, and where the lights of a kept hit changed
+	probe_rays_traced: u32, // rays those probes traced
+	probe_hits_lit:    u32, // of those rays, the hits that took light
 	rays_per_frame:    u64,
 	gpu_ms:            f32, // of the last frame the GPU finished
 	ev100:             f32, // the main view is exposed at, before its compensation: what its meter took, as read back, or what its camera gives
@@ -351,9 +351,9 @@ Pipeline_Id :: enum {
 	Light_Grid_Count, Light_Grid_Fill, Light_Grid_Weights, // the passes of the grid of the lights (light_grid.comp)
 	Dynamic_Lights, // the grid of the lights extensions write on the GPU (dynamic_lights.comp)
 	Direct_Rays, Direct_Samples, Direct_Points,
-	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
+	Ddgi_Trace, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
-	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact_Ao, Contact, Subsurface, Temporal_Sheet, Temporal_Sheet_Still, Temporal_Mask, Taa, Hiz,
+	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Mark, Contact_Ao, Contact, Subsurface, Temporal_Sheet, Temporal_Sheet_Still, Temporal_Mask, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent, Translucent_Lit, // the forward blends (translucent.frag): by their emission alone, and lit, with the glass past the glass layer
@@ -747,8 +747,6 @@ Renderer :: struct {
 	debug_capacity:  int,
 	stats_buffer:    rhi.Buffer,
 	scratch_buffer:  rhi.Buffer, // what a pass writes and nobody reads
-	light_changes:        rhi.Buffer, // Scene_State.changes of the frame, for the probes
-	probe_hits:           Probe_Hits, // what the probes of ddgi keep of their rays, and the changes they check it against
 	frame_occluders:      Occluder_Changes, // Scene_State.occluders of this frame, for every view
 	gi_warm_spread:       u32, // frames left of warm updates: of a world shown anew or a blackout (blackout.odin)
 	light_frame:          u64,  // next probe update, starting at 1. Probe.frames reserves 0 for never.
@@ -917,7 +915,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.scratch_buffer = rhi.buffer_create(device, {size = u64(max(256, size_of(Gpu_Cull_Stats))), usage = {.Storage}, name = "scratch"})
 	r.glass_dispatch = rhi.buffer_create(device, {size = GLASS_DISPATCH_SIZE, usage = {.Storage, .Indirect}, name = "glass dispatch"})
 	r.dispatch_start = rhi.buffer_create(device, {size = 16, usage = {.Storage}, name = "dispatch start"})
-	r.light_changes = rhi.buffer_create(device, {size = LIGHT_CHANGES_MAX * size_of(Vec4), usage = {.Storage}, name = "light changes"})
 	feedback := textures_feedback_reserve(r, rhi.TEXTURE_TABLE_FIRST)
 	r.kept_count = clamp(desc.worlds if desc.worlds > 0 else WORLDS_DEFAULT, 1, WORLDS_MAX) - 1
 	r.light_frame, r.gi_warm = 1, true
@@ -939,7 +936,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	   r.dummy_decals == 0 || r.dummy_scatter == 0 || r.dummy_direct == 0 ||
 	   r.dummy_output == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 ||
 	   r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 ||
-	   r.light_changes == 0 || !feedback {
+	   !feedback {
 		set_error(r, "renderer resources: %s", rhi.device_error(device))
 		return false
 	}
@@ -1013,7 +1010,6 @@ renderer_destroy :: proc(r: ^Renderer) {
 	textures_clear(r)
 	textures_destroy(r)
 	ddgi_release(r)
-	probe_hits_release(r)
 	world_light_destroy(r)
 	destroy_view_targets(r)
 	for &view in r.texture_views {view_state_destroy(r, &view)}
@@ -1031,7 +1027,6 @@ renderer_destroy :: proc(r: ^Renderer) {
 	for b in r.stats_readback {if b != 0 {rhi.buffer_destroy(d, b)}}
 	cost_destroy(r)
 	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_state, r.shadow_receivers}) {if b != 0 {rhi.buffer_destroy(d, b)}}
-	if r.light_changes != 0 {rhi.buffer_destroy(d, r.light_changes)}
 	for t in ([]rhi.Texture{
 		r.dummy_texture, r.dummy_motion, r.dummy_marks, r.dummy_uint,
 		r.dummy_views, r.dummy_rest, r.dummy_back, r.dummy_decals, r.dummy_scatter,
@@ -1172,7 +1167,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Direct_Samples, .Direct_Samples_Comp, .Direct_Samples_Hw_Comp)
 	compute(list, r, .Direct_Points, .Direct_Points_Comp)
 	traced(list, r, .Ddgi_Trace, .Ddgi_Trace_Comp, .Ddgi_Trace_Hw_Comp)
-	traced(list, r, .Ddgi_Light, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp)
 	traced(list, r, .Ground_Bake, .Ground_Bake_Comp, .Ground_Bake_Hw_Comp)
 	compute(list, r, .Ddgi_Irradiance, .Ddgi_Irradiance_Comp)
 	compute(list, r, .Ddgi_Keep, .Ddgi_Keep_Comp)
@@ -1180,7 +1174,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Ddgi_Distance, .Ddgi_Distance_Comp)
 	compute(list, r, .Ddgi_Relocate, .Ddgi_Relocate_Comp)
 	compute(list, r, .Ddgi_Select, .Ddgi_Select_Comp)
-	compute(list, r, .Ddgi_Touch, .Ddgi_Touch_Comp)
 	compute(list, r, .Ddgi_Mark, .Ddgi_Mark_Comp)
 	traced(list, r, .Contact_Ao, .Contact_Ao_Comp, .Contact_Ao_Hw_Comp)
 	compute(list, r, .Contact, .Contact_Comp)

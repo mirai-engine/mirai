@@ -255,10 +255,9 @@ public struct Bvh_Triangle {
 };
 
 public struct Probe {
-    public float4 offset; // xyz from the center of its cell, metres; w how near it is to the change that keeps it awake, 0 to 1 (ddgi_touch.comp)
+    public float4 offset; // xyz from the center of its cell, metres
     public int4 cell;     // xyz the cell of the world it was last traced for, w PROBE_* flags
-    public uint4 frames;  // x when it was last traced, y last used by a pixel, z last reached by a change
-    public uint4 hits;    // of what it keeps of its rays (probe_hits.slang), the update, plus one, that last traced them all (x), lit them all (y) and checked them against the changes of the scene (z)
+    public uint4 frames;  // x when it was last traced, y last used by a pixel
 };
 
 // ---------------------------------------------------------------- helpers

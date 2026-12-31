@@ -243,24 +243,17 @@ LIGHT_CHANGE_SIZES :: f32(10)
 // rays meet of it (occluder_changed of trace.slang) and their histories start
 // again there. Past its room an instance joins the box it grows least, which
 // then stands for several (OCCLUDERS_MANY).
-// Every shadow ray of a view reads `boxes`, so they are few. The probe volume
-// checks what it keeps against `probe_boxes`, those that change it, which have
-// room of their own: a joined box there traces again the rays between its parts.
+// Every shadow ray of a view reads `boxes`, so they are few.
 OCCLUDER_CHANGES_MAX :: abi.OCCLUDER_CHANGES_MAX
-PROBE_OCCLUDERS_MAX :: 128
 LIGHT_MOVES_MAX :: abi.LIGHT_MOVES_MAX
 OCCLUDERS_MANY :: abi.OCCLUDERS_MANY
 Occluder_Change :: struct {
 	low, high:  Vec3,
 	instance:   u32,  // OCCLUDERS_MANY: several, or one that is gone
-	probes_see: bool, // the rays of the probe volume meet it, or one of those it joins (instance_probes_see)
-	medium:     bool, // the light changes along rays crossing this volume
 }
 Occluder_Changes :: struct {
 	boxes:       [OCCLUDER_CHANGES_MAX]Occluder_Change,
 	count:       int,
-	probe_boxes: [PROBE_OCCLUDERS_MAX]Occluder_Change,
-	probe_count: int,
 	lights:      [LIGHT_MOVES_MAX]u32,
 	light_count: int, // past LIGHT_MOVES_MAX every light counts as moved
 	scatter:     [LIGHT_MOVES_MAX]Vec4,
@@ -271,12 +264,10 @@ Occluder_Changes :: struct {
 // An instance that casts shadows covered low to high in the frame before, or
 // covers it now: the box it changed in grows by it for the samples.
 @(private)
-occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes_see: bool, medium := false) {
+occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3) {
 	o := &s.occluders
 	if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {return}
-	change := Occluder_Change{low, high, instance, probes_see, medium}
-	occluder_add(o.boxes[:], &o.count, change)
-	if probes_see || medium {occluder_add(o.probe_boxes[:], &o.probe_count, change)}
+	occluder_add(o.boxes[:], &o.count, {low, high, instance})
 }
 
 @(private = "file")
@@ -286,8 +277,6 @@ occluder_add :: proc(boxes: []Occluder_Change, count: ^int, change: Occluder_Cha
 		#reverse for &box in boxes[:count^] {
 			if box.instance != change.instance {continue}
 			box.low, box.high = linalg.min(box.low, low), linalg.max(box.high, high)
-			box.probes_see ||= change.probes_see
-			box.medium ||= change.medium
 			return
 		}
 	}
@@ -304,8 +293,6 @@ occluder_add :: proc(boxes: []Occluder_Change, count: ^int, change: Occluder_Cha
 	}
 	box := &boxes[best]
 	box.low, box.high, box.instance = linalg.min(box.low, low), linalg.max(box.high, high), OCCLUDERS_MANY
-	box.probes_see ||= change.probes_see
-	box.medium ||= change.medium
 }
 
 // What an instance that came or went covers in the frame it is not there.
@@ -320,8 +307,8 @@ instance_absent :: proc "contextless" (inst: Gpu_Instance) -> bool {return inst.
 // the one now.
 @(private)
 occluder_moved :: proc(s: ^Scene_State, index: u32, before, after: Gpu_Instance) {
-	if instance_casts(before) {occluder_changed(s, index, before.bounds_min.xyz, before.bounds_max.xyz, instance_probes_see(before))}
-	if instance_casts(after) {occluder_changed(s, index, after.bounds_min.xyz, after.bounds_max.xyz, instance_probes_see(after))}
+	if instance_casts(before) {occluder_changed(s, index, before.bounds_min.xyz, before.bounds_max.xyz)}
+	if instance_casts(after) {occluder_changed(s, index, after.bounds_min.xyz, after.bounds_max.xyz)}
 }
 
 // Whether an instance is drawn in the depth of the maps of the shadows and stops their rays.
@@ -384,7 +371,7 @@ frame_medium_changed :: proc(r: ^Renderer, bounds: ^mm.Aabb = nil) {
 		return
 	}
 	scene_changed_near(&r.scene, 0.5 * (low + high), radius)
-	occluder_changed(&r.scene, OCCLUDERS_MANY, low, high, false, true)
+	occluder_changed(&r.scene, OCCLUDERS_MANY, low, high)
 }
 
 // The lights changed within `radius` of `center`.

@@ -20,20 +20,6 @@
 import base;
 #include "volume.slang"
 
-// One entry per selected ray between probe tracing and lighting. Only surfaces
-// need the packed hit, and only emissive ones need unquantized reflectance.
-struct Probe_Work {
-    uint action;
-    uint at;
-    uint words[PROBE_HIT_WORDS];
-    float gate;
-    float3 position;
-    float3 arrived;
-    float3 emission;
-    float3 albedo;
-    float3 through;
-};
-
 // ---------------------------------------------------------------- frame constants
 #ifdef MIRAI_FRAME_NESTED
 // A view drawn inside some pixels of another with the same projection: what a
@@ -196,23 +182,11 @@ struct Frame_Data {
 #define RASTER_FADE_SHIFT 16u
 
 // Probe.cell.w flags: traced for its cell and seeing out of geometry; inside
-// geometry; marked before its chosen update (ddgi_select.comp);
-// what is kept of its rays is what they found from where
-// it is (probe_hits.slang); the times it moved in its cell, PROBE_MOVE each;
-// and one of its rays met what changes with nothing that says so (a program
-// that reads the time, the gate or a light of an extension), which keeps it
-// traced by turns; and the frames it waits for its next turn, 1 << this
-// field (PROBE_WAIT each), longer while its turns leave its light where it
-// was (ddgi_relocate.comp).
+// geometry; and the times it moved in its cell, PROBE_MOVE each.
 #define PROBE_VALID 1
 #define PROBE_BURIED 2
-#define PROBE_MARKED 4
-#define PROBE_KEPT 8
 #define PROBE_MOVE 16
 #define PROBE_MOVES 0x70
-#define PROBE_PASSING 0x80
-#define PROBE_WAIT 0x100
-#define PROBE_WAITS 0xF00
 
 // Through GLSL intrinsics, which Slang expands into arithmetic in a source
 // that is not a module; a module takes them by `import glsl` as the native

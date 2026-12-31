@@ -29,9 +29,8 @@
 
 ### Temporal and denoising
 
-Indirect keeps no screen-space history (only TAA does). `Scene_State.changes` wakes reached probes
-for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
-`GI_BLACKOUT_UPDATES`.
+Indirect keeps no screen-space history (only TAA does). `render/blackout.odin` warms > 50% volume
+flux changes over `GI_BLACKOUT_UPDATES`.
 
 ## Contact occlusion
 
@@ -85,37 +84,22 @@ Programs, maps and layer response run at the receiving pixel only.
 `render/ddgi.odin`, `shaders/ddgi_*.comp.slang`:
 
 - **Cascades:** `probe_cascades` doubling cascades centered one fine spacing below first window
-  view's focus/eye; one distant view adds a second set in the same atlas (shared budget/hit
-  cache; `ddgi_transfer.comp` preserves continuing tiles on resize; toroidal scroll). The first
+  view's focus/eye; one distant view adds a second set in the same atlas (shared budget;
+  `ddgi_transfer.comp` preserves continuing tiles on resize; toroidal scroll). The first
   nested view of the window past the finest cascade takes it (`ddgi_request`). A camera that draws
   into a texture only borrows it, and keeps it `PROBE_FOCUS_KEEP` frames between its images. A
   point reads the set of its nearer focus, and the other until every probe around it is traced.
-- **Ray passes:** `ddgi_trace` resolves materials (including Surface program resumes), finishes
-  sky and back faces, and hands packed surface hits to `ddgi_light` through `Probe_Work`.
-  Physical emission passes through the coat at the ray's angle, using the mesh tangent for
-  mapped coat normals. Exposure-relative emission stays out of indirect lighting.
-  Both reuse the selected ray dispatch. Lighting traces shadows only for hits that need new
-  direct light and gathers bounces for all surface hits. `ddgi_distance` computes the normalized
-  distance and its square once per ray and shares both across the probe's texels.
-- **Kept hits (`Probe_Hits`):** Probes trace `probe_rays` fixed Fibonacci rays and cache hits;
-  `probe_changes_list` retraces only rays crossing moved geometry, relights hits in changed light
-  spheres, and re-reads bounces otherwise. Moving casters only affect paths to lamps with
-  shadows. Changes to the medium still affect all lamps, including those without shadows.
-  A global relight already covers all incident light changes. Only geometry changes need
-  entries in the hit history for that update.
-  Casters reach it through `Occluder_Changes.probe_boxes` (`PROBE_OCCLUDERS_MAX`), not the few
-  boxes the shadow rays of the views read; past either room boxes join. An instance that keeps
-  moving joins its earlier entries while the box stays under `PROBE_CHANGE_GROWS` times its size,
-  so many movers do not push the history out (`Probe_Hits.lost` retraces whole probes).
-  Time-reading Surface programs (`ctx.time`/`frame.time`),
-  extension gates, and extension lights are never cached. Volume rays see swaying batches at rest.
-- **Convergence & priority (`ddgi_select.comp`):** Newly marked, untraced probes go first.
-  While scrolling, visible corrections at least two frames old can claim up to an eighth
-  of a saturated budget. Older visible corrections take priority over younger ones.
-  Warm-up splits the remaining budget between visible corrections by age and other new probes,
-  preferring cells in view for forward blends. After warm-up, new cells outside the view yield
-  to woken probes while the volume moves. Significant shifts wake 6 neighbors. Settled
-  `PROBE_PASSING` probes back off up to `1 << PROBE_WAIT_MOST` frames.
+- **Ray passes:** `ddgi_trace` traces the fixed Fibonacci rays of the chosen probes, resolves
+  materials (including Surface program resumes) and lights each hit with the lights and the bounces
+  of the volume. Physical emission passes through the coat at the ray's angle, using the mesh
+  tangent for mapped coat normals. Exposure-relative emission stays out of indirect lighting.
+  Volume rays see swaying batches at rest. `ddgi_distance` computes the normalized distance and its
+  square once per ray and shares both across the probe's texels.
+- **Fixed budget (`ddgi_select.comp`):** Every update traces `probe_budget` probes. New ones go
+  first: those a pixel reads, those in view, then the rest. An eighth at least goes by turns, the
+  longest untraced first, a probe in use four times as often. Nothing wakes or sleeps: a change
+  reaches a probe with its turn, and its bounces with the turns after. `renderer_gi_settling` ends
+  once no light moved for a whole round (`ddgi_round`).
 - **Relocation & reading (`probe_cascade_read`):** Each grid marks, interpolates, and tests
   visibility at its own biased point
   `(0.12 * normal + 0.48 * toward_viewer) * min(spacing, viewer_distance)` so the visibility test

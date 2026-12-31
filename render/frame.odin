@@ -701,7 +701,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         base.profile_end(zone)
     } else if !r.settings.gi_enabled && r.ddgi.valid {
         ddgi_release(r)
-        probe_hits_release(r)
     }
     zone=render_zone_begin(r,"views prepared")
     // A frame no window shows that draws only into textures leaves the views
@@ -736,6 +735,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     if switched || r.ddgi.moved || r.ddgi.needs_clear!=.None || r.scene.changes.all {
         r.ddgi.pending,r.ddgi.quiet={},0
     }
+    if r.scene.changes.count>0 {r.ddgi.quiet=0}
     read_stats(r,slot,consume=true)
     if !frame.ui_only && !alone {dynamic_resolution_apply(r,frame)}
     gpu_submission_keep(r)
@@ -940,8 +940,6 @@ histories_rescale :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	if r.ddgi.valid && r.ddgi.needs_clear == .None {
 		set_params(cmd, &params)
 		scale(r, cmd, r.ddgi.irradiance);scale(r, cmd, r.ddgi.kept)
-		// What the probes keep of the light of their hits is in the units before: they take it again.
-		r.ddgi.lit_everywhere = u32(r.light_frame) + 1
 	}
 	params.encoded = 0
 	set_params(cmd, &params)
@@ -2043,12 +2041,11 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 	if update_gi && p.use_gi {
 		if r.gi_warm {r.gi_warm_spread = max(r.gi_warm_spread, ddgi_warm_frames(g, GI_WARM_UPDATES))}
 		r.gi_warm = false
-		warm := r.gi_warm_spread > 0
-		if warm {r.gi_warm_spread -= 1}
+		if r.gi_warm_spread > 0 {r.gi_warm_spread -= 1}
 		if p.use_probes && g.valid {
 			light_grid_record(r, cmd)
 			rhi.cmd_timestamp(cmd, "ddgi")
-			if !ddgi_focus_views(p) || !ddgi_update(p, warm) {return false}
+			if !ddgi_focus_views(p) || !ddgi_update(p) {return false}
 			g.pending[p.slot] = true
 			ddgi_hold(g)
 		}

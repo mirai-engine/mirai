@@ -89,23 +89,6 @@ the_stages_that_count_are_those_of_the_frame_with_their_constant_cost :: proc(t:
     }
 }
 
-// Both halves use the same indirect ray dispatch and invalidate the probe history.
-@(test)
-probe_stages_share_the_ray_dispatch :: proc(t:^testing.T) {
-    codes,_:=embedded(t)
-    for id in ([]Shader_Id{
-        .Ddgi_Trace_Comp,.Ddgi_Trace_Hw_Comp,.Ddgi_Light_Comp,.Ddgi_Light_Hw_Comp,
-    }) {
-        testing.expect(t,gi_shader(id))
-        if ODIN_OS==.Darwin && (id==.Ddgi_Trace_Comp || id==.Ddgi_Light_Comp) {continue}
-        code:=codes[id]
-        testing.expect(t,code.threadgroup==[3]u32{32,1,1})
-        bound:=false
-        for b in code.bindings {bound||=b.slot==SLOT_PASS5 && b.kind==.Storage_Buffer_RW}
-        testing.expectf(t,bound,"%v must bind the selected rays",id)
-    }
-}
-
 // A library built before the streams changed names the version of its shaders and the one read.
 @(test)
 embedded_shaders_of_another_stream_version_name_both :: proc(t:^testing.T) {

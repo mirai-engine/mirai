@@ -394,7 +394,7 @@ batch_changed_near :: proc(r: ^Renderer, record: ^Batch_Record) {
 	probes_see := probes_see_ray_class(batch_classes(record.desc.flags, record.small))
 	if probes_see {scene_changed_seen(&r.scene, record.bounds_min + offset, record.bounds_max + offset, min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * record.reach))}
 	sway := record.desc.sway * record.scale
-	if .Casts_Shadow in record.desc.flags {occluder_changed(&r.scene, OCCLUDERS_MANY, record.bounds_min + offset - sway, record.bounds_max + offset + sway, probes_see)}
+	if .Casts_Shadow in record.desc.flags {occluder_changed(&r.scene, OCCLUDERS_MANY, record.bounds_min + offset - sway, record.bounds_max + offset + sway)}
 }
 
 // Where the anchor of a batch is from the origin: what takes its instances,

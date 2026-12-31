@@ -290,24 +290,10 @@ DEPTH_PYRAMID_BATCH :: 4
 // The probe volume, and the rays of its contact occlusion at each pixel.
 IRRADIANCE_TILE :: 8
 DISTANCE_TILE :: 16
-PROBE_BUCKETS :: 22
+PROBE_BUCKETS :: 13
 PROBE_RANGES :: 128 // contiguous parts of each priority bucket for resolving ties
-// The most times a probe whose rays meet what changes with nothing that says
-// so doubles the frames it waits for its next turn while its light stays:
-// 1 << it is the most frames before a light that starts moving is gathered.
-PROBE_WAIT_MOST :: 8
 // Texels across the tile of the narrow lobes of a probe, with its border of one.
 PROBE_GLOSS_TILE :: 12
-// What the probes keep of their rays (probe_hits.slang): the words of a ray,
-// and the changes of the scene they check it against (render.Probe_Changes):
-// how many it lists, the newest first, and what each is.
-PROBE_HIT_WORDS      :: 5
-PROBE_CHANGES_MAX    :: 1024
-PROBE_CHANGE_SEEN    :: 0 // a box in which what a ray may meet changed
-PROBE_CHANGE_CASTER  :: 1 // one of what casts shadows: also the shadow the sun gives it
-PROBE_CHANGE_SHADOW  :: 2 // one of what casts shadows, and a light that reaches it: the shadow that light gives it
-PROBE_CHANGE_LIGHT   :: 3 // a sphere in which a light changed what it gives
-PROBE_CHANGE_MEDIUM  :: 4 // only the transmission towards a light changed
 CONTACT_RAYS  :: 2
 
 // The tables of the lobe and of the air, and the display.

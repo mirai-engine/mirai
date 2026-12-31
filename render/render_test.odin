@@ -1447,126 +1447,6 @@ render_probes_keep_rough_metal_lighting_when_a_wall_moves :: proc(t:^testing.T) 
     expect_clean(t,f.device)
 }
 
-// What the probes trace and light in the frames after the one given, at most
-// in one of them: the counts come back two frames late.
-@(private = "file")
-probe_work_after :: proc(t: ^testing.T, r: ^Renderer, camera: Camera, frames := 4) -> (probes, traced, lit: u32) {
-	for _ in 0 ..< frames {
-		testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Indirect}}), r.error)
-		rhi.device_wait_idle(r.device)
-		probes, traced, lit = max(probes, r.stats.probes_traced), max(traced, r.stats.probe_rays_traced), max(lit, r.stats.probe_hits_lit)
-	}
-	return
-}
-
-// No probe is traced while nothing changes, but by turns those whose rays
-// meet a program that reads the time.
-@(test)
-render_probes_trace_and_light_only_what_a_change_crosses :: proc(t: ^testing.T) {
-	f: Cube_Fixture
-	settings := test_settings()
-	settings.taa = false
-	if !cube_fixture_init(t, &f, 96, 64, settings, programs = true) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	// A floor and a wall, a lamp at one end of them and a box that glows green
-	// away from both; none of their faces on a plane of the probes.
-	instances := []Instance_Desc{
-		{object_id = 1, mesh = f.cube, transform = trs({0, -0.5, 0}, {14, 0.2, 14}), tint = {0.8, 0.8, 0.8}},
-		{object_id = 2, mesh = f.cube, transform = trs({0, 1.1, -3.5}, {14, 3, 0.2}), tint = {0.8, 0.8, 0.8}, material = 1},
-		{object_id = 3, mesh = f.cube, transform = trs({5.65, 0.35, 4}, {1.5, 1.5, 1.5}), tint = {1, 1, 1}, emission = {0, 4, 0}},
-	}
-	lamp := Light_Desc{position = {-5, 1.1, -1.5}, color = {1, 1, 1}, intensity = 4 * math.PI, range = 3, indirect = 1, scattering = 1}
-	testing.expect(t, materials_set(r, {DEFAULT_MATERIAL}))
-	scene_given(r, instances, {lamp}, {}, {sky = {0.02, 0.02, 0.02}})
-	camera := Camera{position = {2.6, 2.2, 3}, forward = {0.4, -1.6, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	for _ in 0 ..< 96 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Indirect}}), r.error)}
-	rhi.device_wait_idle(f.device)
-	probes, traced, lit := probe_work_after(t, r, camera)
-	testing.expectf(t, probes == 0 && traced == 0 && lit == 0, "with nothing changed no probe is traced: %d probes, %d rays, %d hits", probes, traced, lit)
-	rays := r.ddgi.total * r.ddgi.rays_per_probe
-	settle :: proc(t: ^testing.T, r: ^Renderer, camera: Camera) {
-		for _ in 0 ..< 96 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Indirect}}), r.error)}
-		_, traced, lit := probe_work_after(t, r, camera)
-		testing.expectf(t, traced == 0 && lit == 0, "settled again: %d rays, %d hits", traced, lit)
-	}
-
-	// A texture no material names comes and goes, as the image of a capture: nothing a ray meets changes.
-	testing.expect(t, !textures_feedback_pending(r))
-	image, made := view_texture_add(r, 16, 16, "capture")
-	testing.expect(t, made, r.error)
-	testing.expect(t, view_texture_remove(r, image))
-	testing.expect(t, !textures_feedback_pending(r), "the capture target needs no texture feedback")
-	probes, traced, lit = probe_work_after(t, r, camera)
-	testing.expectf(t, probes == 0 && traced == 0 && lit == 0, "a texture no material names traces nothing when it goes: %d probes, %d rays, %d hits", probes, traced, lit)
-
-	// One the wall shows is loaded again under its handle: the rays that meet the wall are traced again.
-	white := [4]u8{255, 255, 255, 255}
-	paint, painted := texture_add(r, {pixels = white[:], width = 1, height = 1, srgb = true, name = "paint"})
-	testing.expect(t, painted, r.error)
-	textured := DEFAULT_MATERIAL
-	textured.textures[.Base_Color] = paint
-	testing.expect(t, materials_set(r, {textured}))
-	settle(t, r, camera)
-	testing.expect(t, texture_remove(r, paint))
-	again, loaded := texture_add(r, {pixels = white[:], width = 1, height = 1, srgb = true, name = "paint"})
-	testing.expect(t, loaded && again == paint, r.error)
-	probes, traced, lit = probe_work_after(t, r, camera)
-	testing.expectf(t, traced > 0, "a texture a material names traces the rays that meet it when it goes: %d rays", traced)
-	settle(t, r, camera)
-
-	// The lamp changes color before anything else changes, which the probes it
-	// wakes would check their rays against: the hits it reaches take their
-	// light again, and no ray is traced.
-	lamp.color = {1, 0.9, 0.8}
-	testing.expect(t, scene_light_update(r, 0, lamp))
-	probes, traced, lit = probe_work_after(t, r, camera)
-	testing.expectf(t, lit > 0 && lit < rays / 2 && traced == 0, "a light that changes lights again the hits it reaches and traces nothing: %d hits, %d rays of %d", lit, traced, rays)
-	settle(t, r, camera)
-
-	before, width, _, ok := golden_capture(r)
-	testing.expect(t, ok, r.error)
-	if !ok {return}
-	defer delete(before)
-	beside := project(r, camera, {4.2, -0.39, -2})
-	was := pixel(before, width, beside)
-
-	// The box comes before the wall: the second frame after shows its glow on
-	// the floor beside it, as the contact pass reads the probes the frame
-	// before updated (pass_contact).
-	testing.expect(t, scene_move(r, {2}, {trs({2.65, 0.35, -2}, {1.5, 1.5, 1.5})}))
-	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Indirect}}), r.error)}
-	rhi.device_wait_idle(f.device)
-	after, _, _, captured := golden_capture(r)
-	testing.expect(t, captured, r.error)
-	if captured {
-		now := pixel(after, width, beside)
-		testing.expectf(t, now[1] > was[1] + 20 && now[1] > now[0] * 1.5, "the floor takes the glow of the box in the frame after it comes: %v, before %v", now, was)
-		delete(after)
-	}
-	settle(t, r, camera)
-
-	// It moves half a metre: only the rays that cross where it was and where it is are traced again.
-	testing.expect(t, scene_move(r, {2}, {trs({3.15, 0.35, -2}, {1.5, 1.5, 1.5})}))
-	probes, traced, lit = probe_work_after(t, r, camera)
-	testing.expectf(t, traced > 0 && traced < rays / 4, "a box that moves traces again the rays that cross it: %d of %d", traced, rays)
-	settle(t, r, camera)
-
-	// The wall takes a program that reads the time (Grid, as if it did): once
-	// the change settles, the probes whose rays meet it trace them by turns.
-	grid := program_find(r, "Grid", .Surface)
-	if !testing.expect(t, grid != nil, "the tests have the Grid program") {return}
-	grid.reads += {.Time}
-	timed := DEFAULT_MATERIAL
-	timed.program_id = grid.id
-	timed.custom_params = program_defaults(grid)
-	testing.expect(t, materials_set(r, {timed}))
-	for _ in 0 ..< 96 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Indirect}}), r.error)}
-	probes, traced, lit = probe_work_after(t, r, camera)
-	testing.expectf(t, probes > 0 && traced > 0 && traced < rays / 4, "the rays that meet a program that reads the time are traced by turns: %d probes, %d rays of %d", probes, traced, rays)
-	expect_clean(t, f.device)
-}
-
 // The probes of the volume as the GPU holds them after the frames given.
 @(private = "file")
 probes_read :: proc(t: ^testing.T, r: ^Renderer, allocator := context.temp_allocator) -> []Gpu_Probe {
@@ -1586,110 +1466,6 @@ probe_slot_cell_of :: proc(g: ^Ddgi_State, index: u32) -> [3]i32 {
 	corner := g.cells[cascade].xyz
 	from := ((corner % counts) + counts) % counts
 	return corner + ((wrapped - from) % counts + counts) % counts
-}
-
-// A wall whose program reads the time: once a turn leaves the light of a
-// probe where it was, the probe waits twice as long for the next, up to
-// 1 << PROBE_WAIT_MOST frames, so that a light the time does not move costs
-// about nothing, while one it moves is gathered every turn, and one that
-// starts moving is gathered within that bound.
-@(test)
-render_probes_follow_time_by_what_it_changes :: proc(t: ^testing.T) {
-	Case :: struct {name: string, glow: [3]f64, rate, start: f64, follows: bool}
-	cases := []Case{
-		{"a glow of nothing", {0, 0, 0}, 1, 0, false},
-		{"a faint glow that pans", {0, 0.00005, 0}, 1, 0, false},
-		{"a glow that waves", {0, 4, 0}, 6, 0, true},
-		{"a glow that comes on later", {0, 4, 0}, 0, 20, true},
-	}
-	WAIT :: 1 << abi.PROBE_WAIT_MOST
-	for c in cases {
-		f: Cube_Fixture
-		settings := test_settings()
-		settings.taa = false
-		if !cube_fixture_init(t, &f, 96, 64, settings, programs = true) {return}
-		defer fixture_destroy(&f)
-		defer expect_clean(t, f.device)
-		r := f.renderer
-		pulse := program_find(r, "Pulse", .Surface)
-		if !testing.expect(t, pulse != nil, "the tests have the Pulse program") {return}
-		glowing := DEFAULT_MATERIAL
-		glowing.program_id = pulse.id
-		glowing.custom_params = program_defaults(pulse)
-		program_parameter_set(&glowing.custom_params, program_parameter(pulse, "glow"), {c.glow.x, c.glow.y, c.glow.z, 0})
-		program_parameter_set(&glowing.custom_params, program_parameter(pulse, "rate"), {c.rate, 0, 0, 0})
-		program_parameter_set(&glowing.custom_params, program_parameter(pulse, "start"), {c.start, 0, 0, 0})
-		testing.expect(t, materials_set(r, {glowing}))
-		instances := []Instance_Desc{
-			{object_id = 1, mesh = f.cube, transform = trs({0, -0.5, 0}, {14, 0.2, 14}), tint = {0.8, 0.8, 0.8}},
-			{object_id = 2, mesh = f.cube, transform = trs({0, 1.1, -3.5}, {14, 3, 0.2}), tint = {0.8, 0.8, 0.8}, material = 1},
-		}
-		sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 1, enabled = true, indirect = 1, scattering = 1}
-		scene_given(r, instances, nil, sun, {sky = {0.05, 0.05, 0.05}})
-		camera := Camera{position = {2.6, 2.2, 3}, forward = {0.4, -1.6, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-		frame := 0
-		step :: proc(t: ^testing.T, r: ^Renderer, camera: Camera, frame: ^int) {
-			testing.expect(t, renderer_frame(r, {camera = camera, time = f32(frame^) / 60, inspection = {mode = .Indirect}}), r.error)
-			frame^ += 1
-		}
-		// The change of the material wakes the probes for a while; then their turns go by.
-		for frame < 900 {step(t, r, camera, &frame)}
-		passing := 0
-		for p in probes_read(t, r) {if p.cell.w & 0x80 != 0 {passing += 1}}
-		if c.start == 0 {
-			traced := 0
-			for _ in 0 ..< WAIT {
-				step(t, r, camera, &frame)
-				rhi.device_wait_idle(r.device)
-				traced += int(r.stats.probes_traced)
-			}
-			if c.follows {
-				turn := min(passing, int(max(r.ddgi.budget / 8, 1)))
-				testing.expectf(t, traced >= turn * WAIT / 2, "%s: its probes are gathered every turn, %d a frame: %d over %d frames, %d probes", c.name, turn, traced, WAIT, passing)
-			} else {
-				testing.expectf(t, traced <= passing * 2, "%s: its probes are gathered about once in %d frames: %d, %d probes", c.name, WAIT, traced, passing)
-				// Gathered that seldom, the still view stays as steady as when it
-				// was gathered every turn: no step shows.
-				testing.expect(t, renderer_frame(r, {camera = camera, time = f32(frame) / 60}), r.error)
-				frame += 1
-				rhi.device_wait_idle(r.device)
-				first, _, _, ok := golden_capture(r)
-				if !testing.expect(t, ok, r.error) {continue}
-				defer delete(first)
-				most := 0
-				for _ in 0 ..< 60 {
-					testing.expect(t, renderer_frame(r, {camera = camera, time = f32(frame) / 60}), r.error)
-					frame += 1
-					rhi.device_wait_idle(r.device)
-					now, _, _, captured := golden_capture(r)
-					if !captured {break}
-					for v, i in now {most = max(most, abs(int(v) - int(first[i])))}
-					delete(now)
-				}
-				testing.expectf(t, most <= 1, "%s: the lit view moves by %d over 60 frames", c.name, most)
-			}
-			continue
-		}
-		// Off until the time comes, then the floor beside the wall takes its glow within the bound.
-		before, width, _, ok := golden_capture(r)
-		if !testing.expect(t, ok, r.error) {continue}
-		defer delete(before)
-		floor := project(r, camera, {1, -0.39, -2.4})
-		was := pixel(before, width, floor)
-		testing.expectf(t, f64(frame) < c.start * 60, "%s: the glow is still off", c.name)
-		for f64(frame) < c.start * 60 {step(t, r, camera, &frame)}
-		lit := -1
-		for k in 0 ..< WAIT + 8 {
-			step(t, r, camera, &frame)
-			rhi.device_wait_idle(r.device)
-			after, _, _, captured := golden_capture(r)
-			if !captured {break}
-			now := pixel(after, width, floor)
-			delete(after)
-			if now[1] > was[1] + 20 {lit = k; break}
-		}
-		testing.expectf(t, lit >= 0, "%s: the floor takes the glow within %d frames of it coming on (it was %v)", c.name, WAIT + 8, was)
-	}
 }
 
 // Probes whose rays meet a program that reads the time, and that wait longer
@@ -1877,8 +1653,7 @@ a_fresh_view_gathers_the_same_probes_after_other_views :: proc(t: ^testing.T) {
 
 // When the volume moves with the camera, the new probes a pixel reads are
 // gathered in the frame they come, and those none reads wait behind them,
-// taking at most an eighth of the budget a frame while it moves; once it
-// stops, all come before any probe their coming woke.
+// leaving an eighth of the budget to the turns of the others.
 @(test)
 render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -1938,10 +1713,8 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, read_new > 0 && read_waiting == 0, "the new probes a pixel reads are gathered in the frame they come: %d of %d wait", read_waiting, read_new)
-	testing.expectf(t, unread > share && unread_taken <= share, "the new probes none reads take at most %d of the budget: %d of %d", share, unread_taken, unread)
-	// Once the volume stops the new ones come before those their coming woke,
-	// which are traced once after they all came.
-	frames := (unread + int(g.budget) - 1) / int(g.budget) + 4
+	testing.expectf(t, unread > 0 && unread_taken <= int(g.budget) - read_new - share, "the new probes none reads leave %d of the budget to the turns: %d of %d", share, unread_taken, unread)
+	frames := (unread + int(g.budget) - share - 1) / (int(g.budget) - share) + 4
 	woken := 0
 	for _ in 0 ..< frames {
 		waiting := 0
@@ -1954,7 +1727,7 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 		testing.expect(t, rhi.buffer_read_slice(r.device, g.chosen, 0, chosen))
 		for slot in chosen[1:1 + min(chosen[0], g.budget)] {if fresh[slot].cell.xyz == probe_slot_cell_of(g, slot) && fresh[slot].frames.x != 0 {woken += 1}}
 	}
-	testing.expectf(t, woken == 0, "while new probes wait, none of the others is traced: %d were", woken)
+	testing.expectf(t, woken <= share * frames, "while new probes wait, the others take their turns alone: %d did", woken)
 	stale := 0
 	for p, i in probes_read(t, r) {if p.cell.xyz != probe_slot_cell_of(g, u32(i)) {stale += 1}}
 	testing.expectf(t, stale == 0, "every new probe is gathered within %d frames of the volume stopping: %d are not", frames, stale)

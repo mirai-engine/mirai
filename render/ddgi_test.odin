@@ -8,21 +8,6 @@ import "mirai:render/abi"
 import mm "mirai:std/math"
 
 @(test)
-probe_work_fits_the_storage_binding :: proc(t: ^testing.T) {
-	RAYS :: 256
-	BYTES :: RAYS * size_of(Gpu_Probe_Work)
-	for c in ([]struct {asked, total: u32, limit: u64, want: u32}{
-		{512, 98304, 128 << 20, 512},
-		{max(u32), 98304, 513 * BYTES - 1, 512},
-		{128, 32, 128 << 20, 32},
-		{0, 32, BYTES, 1},
-		{1, 32, BYTES - 1, 0},
-	}) {
-		testing.expect_value(t, ddgi_budget(c.asked, c.total, RAYS, c.limit), c.want)
-	}
-}
-
-@(test)
 a_fresh_scene_chooses_units_after_its_own_lights_are_known :: proc(t: ^testing.T) {
 	r := new(Renderer)
 	defer free(r)
@@ -213,32 +198,8 @@ probe_box :: proc(r: ^Renderer) -> Mesh_Handle {
 	return handle
 }
 
-@(test)
-medium_motion_relights_the_paths_to_lights_without_moving_hits :: proc(t: ^testing.T) {
-	r := new(Renderer)
-	defer free(r)
-	r.allocator = context.allocator
-	scene_init(r)
-	defer scene_destroy(r)
-	testing.expect(t, scene_light_update(r, 0, {position = {0, 3, 0}, color = {1, 1, 1}, intensity = 30, range = 14, indirect = 1}))
-	r.scene.changes, r.scene.occluders = {}, {}
-	room := mm.Aabb{{-1, -1, -1}, {1, 1, 1}}
-	frame_medium_changed(r, &room)
-	lit := probe_changes_list(r, &r.scene.changes, &r.scene.occluders, 1)
-	testing.expect(t, lit && !r.scene.changes.all && !r.scene.changes.seen)
-	medium, shadow := false, false
-	for change in r.probe_hits.listed[:r.probe_hits.listed_count] {
-		testing.expect(t, change.kind != abi.PROBE_CHANGE_CASTER && change.kind != abi.PROBE_CHANGE_SEEN)
-		medium ||= change.kind == abi.PROBE_CHANGE_MEDIUM
-		shadow ||= change.kind == abi.PROBE_CHANGE_SHADOW
-	}
-	testing.expect(t, medium && shadow)
-	frame_medium_changed(r)
-	testing.expect(t, r.scene.changes.all && !r.scene.changes.seen)
-}
-
 // A move of what the rays of the probes do not meet (a small instance) leaves
-// what they keep: no box of the light changes and no change for their rays,
+// their light: no place of the light changes,
 // while the shadows of the views still see it move. A move that crosses the
 // size of a small instance either way changes what the probes meet, and so
 // does the first move of a small one, solid to them until then.
@@ -269,14 +230,11 @@ moves_of_what_probes_do_not_meet_leave_them_and_still_move_shadows :: proc(t: ^t
 		place := linalg.matrix4_scale_f32(c.from)
 		testing.expect(t, scene_given(r, {{object_id = 1, owner = c.owner, mesh = mesh, transform = place, tint = 1}}, nil, {}, {}))
 		if !c.first {testing.expect(t, scene_move(r, {0}, {linalg.matrix4_translate_f32({1, 0, 0}) * place}))}
-		r.scene.changes, r.scene.occluders, r.probe_hits.listed_count = {}, {}, 0
+		r.scene.changes, r.scene.occluders = {}, {}
 		moved := linalg.matrix4_translate_f32({3, 0, 0}) * linalg.matrix4_scale_f32(c.to)
 		testing.expect(t, scene_move(r, {0}, {moved}))
 		testing.expectf(t, (r.scene.changes.count > 0 || r.scene.changes.all) == c.probes, "%s: light changes %d", c.name, r.scene.changes.count)
 		testing.expectf(t, r.scene.occluders.count > 0, "%s: the shadows see it move", c.name)
-		lit := probe_changes_list(r, &r.scene.changes, &r.scene.occluders, 1)
-		testing.expectf(t, lit, "%s: the list takes them", c.name)
-		testing.expectf(t, (r.probe_hits.listed_count > 0) == c.probes, "%s: probe changes %d", c.name, r.probe_hits.listed_count)
 	}
 }
 
@@ -312,171 +270,6 @@ turning_an_instance_never_changes_whether_it_is_small :: proc(t: ^testing.T) {
 			testing.expectf(t, small == c.small, "%s at %v rad: small %v", c.name, angle, small)
 		}
 	}
-}
-
-// A moving wall can only interrupt a lamp that casts shadows. A medium
-// changes transmission even along paths with no geometry test.
-@(test)
-probe_changes_keep_only_lamp_paths_the_motion_can_affect :: proc(t: ^testing.T) {
-	r := new(Renderer)
-	defer free(r)
-	r.allocator = context.allocator
-	scene_init(r)
-	defer scene_destroy(r)
-	for i in 0 ..< 2 {
-		if !testing.expect(t, scene_light_update(r, u32(i), {
-			position = {f32(i), 3, 0}, color = {1, 1, 1}, intensity = 30,
-			range = 14, indirect = 1, shadowless = i == 1,
-		})) {return}
-	}
-	for tc in ([5]struct {local, caster, medium: bool, lamps: int}{
-		{true,  true,  false, 1},
-		{false, true,  false, 0},
-		{true,  false, true,  2},
-		{false, false, true,  2},
-		{true,  true,  true,  2},
-	}) {
-		r.settings.local_shadows = tc.local
-		r.scene.changes, r.scene.occluders = {}, {}
-		r.probe_hits.listed_count = 0
-		occluder_changed(&r.scene, 1, {-1, -1, -1}, {1, 1, 1}, tc.caster, tc.medium)
-		lit := probe_changes_list(r, &r.scene.changes, &r.scene.occluders, 1)
-		testing.expect(t, lit)
-		list := r.probe_hits.listed[:r.probe_hits.listed_count]
-		if !testing.expectf(t, len(list) == 1 + tc.lamps, "paths %v: %d entries", tc, len(list)) {continue}
-		testing.expect(t, list[0].kind == (abi.PROBE_CHANGE_CASTER if tc.caster else abi.PROBE_CHANGE_MEDIUM))
-		for change, i in list[1:] {
-			testing.expect(t, change.kind == abi.PROBE_CHANGE_SHADOW)
-			testing.expect_value(t, change.light, r.scene.lights[i].position_range)
-		}
-	}
-}
-
-@(test)
-global_relighting_keeps_geometry_in_the_probe_change_history :: proc(t: ^testing.T) {
-	r := new(Renderer)
-	defer free(r)
-	r.allocator = context.allocator
-	scene_init(r)
-	defer scene_destroy(r)
-	r.settings.local_shadows = true
-	s, h := &r.scene, &r.probe_hits
-	if !testing.expect(t, scene_light_update(r, 0, {
-		position = {0, 3, 0}, color = {1, 1, 1}, intensity = 30, range = 14, indirect = 1,
-	})) {return}
-	s.changes, s.occluders = {}, {}
-	occluder_changed(s, 1, {-1, -1, -1}, {1, 1, 1}, true)
-	occluder_changed(s, 2, {-2, -2, -2}, {2, 2, 2}, false, true)
-	scene_changed_seen(s, {3, 3, 3}, {4, 4, 4}, 1)
-	scene_changed_near(s, {0, 3, 0}, 14)
-
-	// Two slots remain. Only the moving caster and the other changed surface need them.
-	h.listed_count = len(h.listed) - 2
-	for &change in h.listed[:h.listed_count] {change = {kind = abi.PROBE_CHANGE_SEEN, stamp = 1}}
-	r.ddgi.lit_everywhere = 2
-	lit := probe_changes_list(r, &s.changes, &s.occluders, 2)
-	testing.expect(t, lit)
-	testing.expect_value(t, h.lost, u32(0))
-	testing.expect_value(t, h.listed_count, len(h.listed))
-	testing.expect_value(t, h.listed[0].kind, u32(abi.PROBE_CHANGE_CASTER))
-	testing.expect_value(t, h.listed[1].kind, u32(abi.PROBE_CHANGE_SEEN))
-	testing.expect_value(t, h.listed[1].stamp, u32(2))
-	testing.expect_value(t, h.listed[2].stamp, u32(1))
-
-	// The next update must still check local light paths.
-	lit = probe_changes_list(r, &s.changes, &s.occluders, 3)
-	testing.expect(t, lit)
-	testing.expect_value(t, h.lost, u32(1))
-	testing.expect_value(t, h.listed[5].stamp, u32(3))
-	testing.expect_value(t, h.listed[6].stamp, u32(2))
-}
-
-// Many instances that move update after update: whenever a probe last checked
-// the changes, the newer entries of the list hold every box that changed since.
-// Within the room of a frame no box reaches far from what moved; past it boxes
-// join, and still none reaches what is away from them all.
-@(test)
-moving_instances_keep_the_probe_change_history_short_and_whole :: proc(t: ^testing.T) {
-	Case :: struct {
-		name:  string,
-		count: int,
-		step:  f32, // metres an update
-		reach: int, // updates back the list holds at least
-		wide:  f32, // metres a box of the list spans at most; 0: several joined
-	}
-	UPDATES :: 60
-	for c in ([]Case{
-		{"one", 1, 0.05, UPDATES, 3.6},
-		{"32 movers", 32, 0.05, UPDATES, 3.6},
-		{"64 movers", 64, 0.05, UPDATES, 3.6},
-		{"64 fast movers", 64, 0.9, 4, 4.6},
-		{"past the room", 3 * PROBE_OCCLUDERS_MAX, 0.05, 6, 0},
-	}) {
-		r := new(Renderer)
-		defer free(r)
-		r.allocator = context.allocator
-		scene_init(r)
-		defer scene_destroy(r)
-		r.settings.local_shadows = true
-		if !testing.expect(t, scene_light_update(r, 0, {position = {0, 3, 0}, color = {1, 1, 1}, intensity = 30, range = 14, indirect = 1})) {return}
-		s, h := &r.scene, &r.probe_hits
-		swept :: proc(c: Case, i, update: int) -> (low, high: Vec3) {
-			from := Vec3{f32(i % 20) * 12 + f32(update - 1) * c.step, 0, f32(i / 20) * 12}
-			return from - 0.8, from + 0.8 + {c.step, 0, 0}
-		}
-		for update in 1 ..= UPDATES {
-			s.changes, s.occluders = {}, {}
-			for i in 0 ..< c.count {
-				low, high := swept(c, i, update)
-				occluder_changed(s, u32(i), low, high, true)
-				scene_changed_box(s, low, high)
-			}
-			testing.expectf(t, probe_changes_list(r, &s.changes, &s.occluders, u32(update + 1)), "%s: the lights changed everywhere", c.name)
-		}
-		testing.expect(t, !s.changes.all)
-		testing.expectf(t, h.lost <= u32(UPDATES + 1 - c.reach), "%s: the list lost the changes of update %d of %d", c.name, int(h.lost) - 1, UPDATES)
-		list := h.listed[:h.listed_count]
-		for change, i in list {
-			if i > 0 {testing.expect(t, change.stamp <= list[i - 1].stamp, "the newest first")}
-			if change.kind == abi.PROBE_CHANGE_SHADOW {continue}
-			testing.expectf(t, c.wide == 0 || change.high.x - change.low.x <= c.wide, "%s: a box of %v m", c.name, change.high - change.low)
-			testing.expectf(t, change.low.z > -4 && change.high.x < 300, "%s: a box from %v to %v", c.name, change.low, change.high)
-		}
-		for checked := max(h.lost, 1); checked <= UPDATES; checked += 1 {
-			for update in int(checked) ..= UPDATES {
-				for i in 0 ..< c.count {
-					low, high := swept(c, i, update)
-					held := false
-					for change in list {
-						if change.stamp <= checked {break}
-						if change.kind != abi.PROBE_CHANGE_CASTER {continue}
-						held ||= mm.aabb_contains({change.low - 1e-3, change.high + 1e-3}, {low, high})
-					}
-					testing.expectf(t, held, "%s: checked at %d, the move of %d at %d is not listed", c.name, checked, i, update)
-					if !held {return}
-				}
-			}
-		}
-	}
-}
-
-// The boxes and lights of the list stay where they are in the world.
-@(test)
-probe_changes_follow_the_origin :: proc(t: ^testing.T) {
-	r := new(Renderer)
-	defer free(r)
-	r.allocator = context.allocator
-	scene_init(r)
-	defer scene_destroy(r)
-	h := &r.probe_hits
-	h.listed[0] = {low = {1000, 0, 0}, high = {1002, 1, 1}, kind = abi.PROBE_CHANGE_SHADOW, stamp = 2, light = {1001, 3, 0, 5}}
-	h.listed[1] = {low = {1000, 0, 0}, high = {1002, 1, 1}, kind = abi.PROBE_CHANGE_CASTER, stamp = 1}
-	h.listed_count = 2
-	renderer_origin_set(r, {1000, 0, 0})
-	testing.expect(t, r.origin.x != 0 && h.dirty)
-	for change in h.listed[:2] {testing.expect_value(t, change.low.x + r.origin.x, 1000)}
-	testing.expect_value(t, h.listed[0].light.x + r.origin.x, 1001)
-	testing.expect_value(t, h.listed[1].light, Vec4{})
 }
 
 @(test)

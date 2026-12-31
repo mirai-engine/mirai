@@ -664,54 +664,6 @@ material_gloss_adds_a_highlight_and_metal_tints_it :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// The same emitter seen through the coat head-on and along it. Rotating the
-// mesh turns its tangent from +X to +Z, so the coat tilts towards +Z.
-@(test)
-probe_rays_see_instance_emission_through_the_mapped_coat :: proc(t: ^testing.T) {
-	f: Fixture
-	settings := DEFAULT_SETTINGS
-	settings.probe_grid, settings.probe_cascades, settings.probe_rays = 6, 1, 64
-	if !fixture_init(t, &f, 64, 64, settings) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	texel := [4]u8{230, 128, 204, 255}
-	texture, ok := texture_add(r, {pixels = texel[:], width = 1, height = 1, normal_map = true})
-	if !testing.expect(t, ok, r.error) {return}
-	coat := DEFAULT_MATERIAL
-	coat.textures[.Coat_Normal] = texture
-	coat.coat.weight, coat.coat.ior, coat.coat.color = 1, 1.25, {0.0625, 1, 1}
-	materials_set(r, {coat})
-	m := Mat4(1)
-	m[0, 0], m[2, 2], m[0, 2], m[2, 0] = 0, 0, -20, 20
-	lamp := Instance_Desc{object_id = 1, mesh = ground_quad(r), material = 1,
-	                      transform = m, tint = {1, 1, 1}, emission = {1, 1, 1}}
-	if !testing.expect(t, scene_given(r, {lamp}, nil, {}, {}), r.error) {return}
-	if !testing.expect(t, fixture_frame(&f, {camera = OVERHEAD}), r.error) {return}
-	rhi.device_wait_idle(f.device)
-	chosen: [1]u32
-	if !testing.expect(t, rhi.buffer_read_slice(f.device, r.ddgi.chosen, 0, chosen[:])) {return}
-	if !testing.expect(t, chosen[0] > 0 && chosen[0] <= r.probe_hits.budget) {return}
-	work := make([]Gpu_Probe_Work, chosen[0] * r.probe_hits.rays, context.temp_allocator)
-	if !testing.expect(t, rhi.buffer_read_slice(f.device, r.probe_hits.work, 0, work)) {return}
-	// Red transmits 1/4 at normal incidence and about 1/10 at grazing.
-	front, grazing, wrong: int
-	for hit in work {
-		if hit.action != 2 || hit.emission.g <= 0 {continue} // PROBE_LIGHT
-		mu := -linalg.dot(hit.arrived, Vec3{0, 0.6, 0.8})
-		ratio := hit.emission.r / hit.emission.g
-		if mu > 0.95 {
-			front += 1
-			if !(ratio > 0.23 && ratio < 0.26) {wrong += 1}
-		} else if mu < -0.1 {
-			grazing += 1
-			if !(ratio > 0.09 && ratio < 0.11) {wrong += 1}
-		}
-	}
-	testing.expectf(t, front > 0 && grazing > 0 && wrong == 0,
-		"wrong coat transmission at %d hits among %d front and %d grazing", wrong, front, grazing)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
-}
-
 @(test)
 material_textures_color_the_bounced_light :: proc(t: ^testing.T) {
 	f: Fixture

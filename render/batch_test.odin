@@ -557,14 +557,12 @@ editing_a_small_batch_leaves_the_probes_and_moves_shadows :: proc(t: ^testing.T)
 		instances := [2]Batch_Instance{batch_instance({0, 0, 0}, 1, c.scale), batch_instance({10, 0, 0}, 1, c.scale)}
 		handle, error := batch_set(r, 0, 0, desc, instances[:])
 		if !testing.expect_value(t, error, "") {return}
-		r.scene.changes, r.scene.occluders, r.probe_hits.listed_count = {}, {}, 0
+		r.scene.changes, r.scene.occluders = {}, {}
 		edited := [2]Batch_Instance{instances[0], batch_instance({11, 0, 0}, 1, c.scale)}
 		again, refused := batch_set(r, handle, 0, desc, edited[:])
 		testing.expect(t, refused == "" && again == handle)
 		testing.expectf(t, (r.scene.changes.count > 0) == c.probes, "%s: light changes %d", c.name, r.scene.changes.count)
 		testing.expectf(t, r.scene.occluders.count > 0, "%s: the shadows see it change", c.name)
-		probe_changes_list(r, &r.scene.changes, &r.scene.occluders, 1)
-		testing.expectf(t, (r.probe_hits.listed_count > 0) == c.probes, "%s: probe changes %d", c.name, r.probe_hits.listed_count)
 		testing.expect(t, batch_remove(r, handle))
 	}
 }

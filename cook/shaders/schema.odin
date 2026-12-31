@@ -307,13 +307,6 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     i(&b,"DISTANCE_TILE",abi.DISTANCE_TILE)
     u(&b,"PROBE_BUCKETS",abi.PROBE_BUCKETS)
     u(&b,"PROBE_RANGES",abi.PROBE_RANGES)
-    u(&b,"PROBE_WAIT_MOST",abi.PROBE_WAIT_MOST)
-    u(&b,"PROBE_HIT_WORDS",abi.PROBE_HIT_WORDS)
-    u(&b,"PROBE_CHANGE_SEEN",abi.PROBE_CHANGE_SEEN)
-    u(&b,"PROBE_CHANGE_CASTER",abi.PROBE_CHANGE_CASTER)
-    u(&b,"PROBE_CHANGE_SHADOW",abi.PROBE_CHANGE_SHADOW)
-    u(&b,"PROBE_CHANGE_LIGHT",abi.PROBE_CHANGE_LIGHT)
-    u(&b,"PROBE_CHANGE_MEDIUM",abi.PROBE_CHANGE_MEDIUM)
 
     i(&b,"DFG_SIZE",abi.DFG_SIZE)
     i(&b,"LTC_SIZE",abi.LTC_SIZE)

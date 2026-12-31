@@ -25,7 +25,7 @@ atmospheric_tints_are_unitless_and_leave_the_sun_alone :: proc(t: ^testing.T) {
 
 @(test)
 glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^testing.T) {
-	for id in ([]Shader_Id{.Layer_Light_Comp, .Layer_Light_Hw_Comp, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp}) {
+	for id in ([]Shader_Id{.Layer_Light_Comp, .Layer_Light_Hw_Comp, .Ddgi_Trace_Comp, .Ddgi_Trace_Hw_Comp}) {
 		code := &SHADERS[id]
 		reads: bit_set[0 ..< rhi.MAX_BINDING_SLOTS; u64]
 		for b in code.bindings {
