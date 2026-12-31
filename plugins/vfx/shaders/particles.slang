@@ -801,7 +801,7 @@ float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 radial,
 // The two modes launch in the same axes before adding the birth center.
 // Interpolating vectors keeps radial impulses independent of world translation.
 float3 particle_shape_launch(uint slot, inout uint seed, out float3 position,
-                             float t = 1.0, float3 inherited = float3(0.0)) {
+                             float t = 1.0, float3 inherited = float3(0.0), float4 pose = float4(0.0)) {
     float3 local, direction, radial;
     shape_sample(slot, seed, local, direction, radial);
     bool carried = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
@@ -809,7 +809,15 @@ float3 particle_shape_launch(uint slot, inout uint seed, out float3 position,
     if (!carried) {
         offset = transform_vector(particle_emitters[slot].world, local);
         float3 turned = transform_vector(particle_emitters[slot].world, radial);
-        if (t < 1.0) {
+        if (t < 1.0 && particle_emitters[slot].kinds.y == PARTICLE_RENDER_RIBBON &&
+            particle_emitters[slot].ribbon_axis == PARTICLE_RIBBON_AXIS_EMITTER_UP) {
+            // Rotate the offset with the blade so it keeps its radius through the turn.
+            float3 scale = lerp(particle_scale_of(particle_emitters[slot].previous),
+                                particle_scale_of(particle_emitters[slot].world), t);
+            float3x3 turn = particle_quat_matrix(pose);
+            offset = mul(turn, scale * local);
+            turned = mul(turn, scale * radial);
+        } else if (t < 1.0) {
             offset = lerp(transform_vector(particle_emitters[slot].previous, local), offset, t);
             turned = lerp(transform_vector(particle_emitters[slot].previous, radial), turned, t);
         }
