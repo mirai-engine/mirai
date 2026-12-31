@@ -1476,21 +1476,21 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 	expect_clean(t, f.device)
 }
 
-// At every depth the sun is half as bright around x = 0 as it is around x = 2 m.
+// At every depth the sun is at half power near x = 0 and one and a half near x = 2 m.
 // The sampler repeats at the join of columns 3 and 0.
 @(private = "file")
 striped_pattern :: proc(
-	t: ^testing.T, f: ^Gpu_Fixture,
+	t: ^testing.T, f: ^Gpu_Fixture, levels: u32 = 1,
 ) -> (planes: [2]gpu.Texture_Handle, ok: bool) {
 	texels: [4 * 4][4]f16
 	for &texel, i in texels {
 		x := i % 4
-		texel = 0.5 if x == 0 || x == 3 else 1.0
+		texel = 0.5 if x == 0 || x == 3 else 1.5
 	}
 	for &plane, i in planes {
 		name := "test sun pattern" if i == 0 else "test sun pattern deepest"
 		plane, ok = gpu.texture_add_dynamic(&f.renderer, 4, 4, .RGBA16F, false, name,
-			mem.slice_data_cast([]u8, texels[:]))
+			mem.slice_data_cast([]u8, texels[:]), levels = levels)
 		if !testing.expect(t, ok, f.renderer.error) {return}
 	}
 	return
@@ -1582,7 +1582,7 @@ shaft_contrast_survives_long_slices :: proc(t: ^testing.T) {
 				low, high = min(low, v), max(high, v)
 				if frame > 0 {change = max(change, abs(previous[i].g - v))}
 			}
-			testing.expectf(t, high > 0 && low < 0.65*high && change < 0.1*high,
+			testing.expectf(t, high > 0 && low > 0.55*high && low < 0.8*high && change < 0.06*high,
 				"at %v m, range %v..%v, frame change %v", distance, low, high, change)
 		}
 		previous = cells
@@ -1605,13 +1605,13 @@ animated_shafts_take_the_current_pattern :: proc(t: ^testing.T) {
 	plain := fog_shafts(t, f, camera, water, sea).g
 	dim := fog_shafts(t, f, camera, water, sea, pattern, consecutive = true).g
 	back := fog_shafts(t, f, camera, water, sea, {}, consecutive = true).g
-	testing.expectf(t, plain > 0 && abs(dim / plain - 0.5) < 0.03 && abs(back / plain - 1) < 0.03,
+	testing.expectf(t, plain > 0 && abs(dim / plain - 0.82) < 0.03 && abs(back / plain - 1) < 0.03,
 		"one frame in and out of the stripe: %v -> %v -> %v", plain, dim, back)
 	expect_clean(t, f.device)
 }
 
 // The shafts of the sun in a medium under the water take the sun pattern of that water, the body the
-// pattern lies under: one of a half dims them towards half; the same pattern of another body of the frame
+// pattern lies under: a dark stripe dims the shafts; the same pattern of another body of the frame
 // (a pool far away) leaves them as without one.
 @(test)
 fog_under_a_water_takes_the_sun_pattern_of_that_water :: proc(t: ^testing.T) {
@@ -1632,7 +1632,7 @@ fog_under_a_water_takes_the_sun_pattern_of_that_water :: proc(t: ^testing.T) {
 	pattern.body = 0
 	other := fog_shafts(t, f, camera, water, bodies, pattern)
 	testing.expectf(t, plain.g > 0, "the sun lights the medium: %v", plain)
-	testing.expectf(t, own.g < 0.6 * plain.g && own.g > 0.45 * plain.g, "the pattern of its water dims the shafts towards half: %v of %v", own.g, plain.g)
+	testing.expectf(t, abs(own.g / plain.g - 0.82) < 0.03, "the pattern of its water dims the shafts: %v of %v", own.g, plain.g)
 	testing.expectf(t, abs(other.g - plain.g) < 0.01 * plain.g, "the pattern of another body leaves them: %v of %v", other.g, plain.g)
 	expect_clean(t, f.device)
 }
@@ -1668,21 +1668,27 @@ the_floor_and_the_shafts_over_it_read_one_sun_pattern :: proc(t: ^testing.T) {
 	if !ok {return}
 	camera, water := pattern_scene(f)
 	sea := []render.Media_Body{SEA}
-	pattern := render.Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = 1}
+	pattern := render.Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = 1.6}
+	// The extra levels start black. Any leakage into the floor changes its value.
+	mipped := pattern
+	mipped.planes, ok = striped_pattern(t, f, levels = 3)
+	if !ok {return}
 	even := pattern
 	even.shafts_even = true
 	for x in ([2]f32{0, 2}) {
 		camera.position.x = x
-		want := f32(0.5) if x == 0 else f32(1)
+		want := f32(0.5) if x == 0 else f32(1.8)
+		want_shaft := f32(0.82) if x == 0 else f32(1.18)
 		floor := floor_lit(t, f, camera, sea, {})
 		shafts := fog_shafts(t, f, camera, water, sea).g
 		if !testing.expectf(t, floor > 0.01 && shafts > 0,
 			"at x=%v the sun lights the floor and the medium: %v, %v", x, floor, shafts) {return}
 		lit := floor_lit(t, f, camera, sea, pattern) / floor
+		testing.expect_value(t, floor_lit(t, f, camera, sea, mipped) / floor, lit)
 		through := fog_shafts(t, f, camera, water, sea, pattern).g / shafts
 		testing.expectf(t, abs(lit - want) < 0.03,
 			"at x=%v the floor takes %v of the sun, expected %v", x, lit, want)
-		testing.expectf(t, abs(through - lit) < 0.05,
+		testing.expectf(t, abs(through - want_shaft) < 0.03,
 			"at x=%v the shafts take %v of the sun, the floor %v", x, through, lit)
 		if x == 0 {
 			lit_even := floor_lit(t, f, camera, sea, even) / floor

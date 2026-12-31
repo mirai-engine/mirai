@@ -124,7 +124,8 @@ Fog_Lit_Cell fog_lit_cell_of(uint3 id) {
     float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
     media_segment_start = position_from_depth(c.uv, near);
     media_segment = view_ray(c.uv) * max(visible_far - near, 0.0);
-    media_pattern_cell = float4(media_segment, c.width);
+    // Average the fine caustic filaments over at least half a metre of water.
+    media_pattern_cell = float4(media_segment, max(c.width, 0.5));
     float4 medium = fog_medium(c.center, footprint, position_from_depth(c.uv, near),
                view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g, c.field_loss, c.dims);
     c.amount = fog_amount(medium);

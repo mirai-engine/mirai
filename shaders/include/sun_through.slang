@@ -387,7 +387,14 @@ float media_pattern(float2 crossed, float under, float strength) {
         }
         g = lerp(pa, pb, t);
     }
+#ifdef MIRAI_FROXEL_PATTERN
+    // Scattering fills shadows and spreads the bright foci. Bound the change
+    // about unit irradiance even when the floor boosts peaks above unity.
+    float contrast = g - 1.0;
+    return 1.0 + 0.4 * saturate(strength) * contrast * rsqrt(1.0 + contrast * contrast);
+#else
     return 1.0 + (g - 1.0) * (g > 1.0 ? strength : min(strength, 1.0));
+#endif
 }
 
 // What of the sun reaches a point through the bodies of media.
