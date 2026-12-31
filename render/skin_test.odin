@@ -203,8 +203,8 @@ gpu_skin_benchmark_reports_skinning_and_refit_time :: proc(t:^testing.T) {
                     if frame>=100 {
                         elapsed+=time.duration_milliseconds(time.tick_since(start))
                         for timing in r.stats.timings {
-                            if timing.name=="skinning" {skinning+=f64(timing.ms)}
-                            if timing.name=="ray refit" {refit+=f64(timing.ms)}
+                            if timing.name=="skin" {skinning+=f64(timing.ms)}
+                            if timing.name=="pose blas" {refit+=f64(timing.ms)}
                         }
                     }
                 }
