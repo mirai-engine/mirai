@@ -1524,6 +1524,7 @@ wide_shafts_filter_the_pattern_without_blurring_the_floor :: proc(t: ^testing.T)
 	if !gpu_fixture_init(t, f) {return}
 	defer gpu_fixture_destroy(f)
 	camera, water := pattern_scene(f)
+	camera.fov_y = 20 // Even the nearest cell spans more than the 1 mm repeat across the view.
 	sea := []render.Media_Body{SEA}
 	base: [4][4]f16
 	for &p in base {p = 0.5}
@@ -1540,6 +1541,52 @@ wide_shafts_filter_the_pattern_without_blurring_the_floor :: proc(t: ^testing.T)
 	filtered := fog_shafts(t, f, camera, water, sea, pattern).g
 	testing.expectf(t, floor > 0 && abs(lit / floor - 0.5) < 0.03, "floor %v of %v", lit, floor)
 	testing.expectf(t, plain > 0 && abs(filtered / plain - 1) < 0.03, "shafts %v of %v", filtered, plain)
+	expect_clean(t, f.device)
+}
+
+// Stripes running down the view stay sharp across it even in long depth slices.
+// A small camera step moves the pattern continuously through the same cells.
+@(test)
+shaft_contrast_survives_long_slices :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	camera, water := pattern_scene(f)
+	camera.position, camera.forward, camera.up, camera.fov_y = {0, -6, 0}, {0, 0, -1}, {0, 1, 0}, 8
+	water.box = {position = {0, -6, -30}, rotation = 1, scale = {50, 12, 80}}
+	handle, ok := gpu.texture_add_dynamic(&f.renderer, 2, 2, .RGBA16F, false, "shaft stripes", levels = 2)
+	if !testing.expect(t, ok, f.renderer.error) {return}
+	texture := f.renderer.textures.textures[handle - 1]
+	base: [4][4]f16
+	for &p, i in base {p = 0.25 if i % 2 == 0 else 1.75}
+	mean := [4]f16{1, 1, 1, 1}
+	if !testing.expect(t, rhi.texture_upload_levels(f.device, texture,
+		{mem.slice_to_bytes(base[:]), mem.slice_to_bytes(mean[:])}), rhi.device_error(f.device)) {return}
+	pattern := render.Media_Pattern{planes = {handle, handle}, depths = {1, 2, 4, 8, 16}, side = 2, strength = 1}
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
+	w, h := int(grid.cells.x), int(grid.cells.y)
+	previous: [][4]f32
+	for frame in 0 ..< 4 {
+		camera.position.xz += [2]f32{0.025, -0.1}
+		fog_shafts(t, f, camera, water, {SEA}, pattern, consecutive = frame > 0)
+		cells := fog_grid_read(t, f)
+		if !testing.expect(t, len(cells) >= w*h*int(grid.cells.z)) {return}
+		for distance in ([3]f32{6, 22, 42}) {
+			z := 0
+			for slice_depth(grid, f32(z + 1)) < distance {z += 1}
+			first := (z*h + h/2)*w
+			low, high, change := max(f32), f32(0), f32(0)
+			for i in first ..< first+w {
+				v := cells[i].g
+				low, high = min(low, v), max(high, v)
+				if frame > 0 {change = max(change, abs(previous[i].g - v))}
+			}
+			testing.expectf(t, high > 0 && low < 0.65*high && change < 0.1*high,
+				"at %v m, range %v..%v, frame change %v", distance, low, high, change)
+		}
+		previous = cells
+	}
 	expect_clean(t, f.device)
 }
 
