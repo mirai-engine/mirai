@@ -1448,7 +1448,8 @@ instance_tlas_flags :: proc "contextless" (s: ^Scene_State, inst: Gpu_Instance) 
 ray_class :: proc "contextless" (mesh_word, flags: u32) -> u8 {
 	if flags & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED) != 0 || mesh_word & INSTANCE_VIEWMODEL != 0 {return 0}
 	if mesh_word & INSTANCE_UNSHADOWED != 0 {return RAY_UNSHADOWED}
-	return RAY_SMALL if flags & INSTANCE_FLAG_SMALL != 0 else RAY_SOLID
+	// A local body still casts direct shadows but must never bury a probe at the eye.
+	return RAY_SMALL if flags & (INSTANCE_FLAG_SMALL | INSTANCE_FLAG_OWNED) != 0 else RAY_SOLID
 }
 
 // ---------------------------------------------------------------- meshes

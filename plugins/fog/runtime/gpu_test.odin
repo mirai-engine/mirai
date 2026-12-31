@@ -958,6 +958,24 @@ a_beam_crossing_the_view_has_no_cell_noise :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, total > 0 && difference < 0.025*total,
 		"matching sides of a smooth cone differ by %g of %g", difference, total)
+
+	// A narrow horizontal beam straddles a slice boundary, missing both centres.
+	z := 1
+	for slice_depth(grid, f32(z)) < 7 {z += 1}
+	depth := slice_depth(grid, f32(z))
+	offset := depth * math.tan(f32(math.PI / 6)) / f32(h)
+	beam.position = {offset + 2, -offset, -depth}
+	beam.cone = 0.1 * min(depth - slice_depth(grid, f32(z - 1)),
+		slice_depth(grid, f32(z + 1)) - depth)
+	gpu.scene_light_update(r, 0, beam)
+	fog_submit(&f.state, &f.app)
+	if !testing.expect(t, gpu.renderer_frame(r, {camera = camera, camera_cut = true}), r.error) {return}
+	crossing := fog_grid_read(t, f)
+	if !testing.expect(t, len(crossing) == len(cells)) {return}
+	for layer in z - 1 ..= z {
+		testing.expectf(t, crossing[(layer*h + h/2)*w + w/2].g > 0,
+			"beam missed in slice %d at depth %g", layer, depth)
+	}
 	expect_clean(t, f.device)
 }
 

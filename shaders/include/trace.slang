@@ -103,7 +103,7 @@ bool trace_step() {
 }
 
 // The solid instances a ray meets: every one, or, in the passes of the probe
-// volume (MIRAI_TRACE_PROBES), all but the small ones.
+// volume (MIRAI_TRACE_PROBES), all but small movers and owned bodies.
 #ifdef MIRAI_TRACE_PROBES
 #define RAY_OPAQUE RAY_SOLID
 #else
@@ -365,7 +365,7 @@ Hit trace_ray_impl(float3 origin, float3 direction, float t_min, float t_max, bo
                 Instance inst = instances[instance_index];
                 if ((inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED)) != 0u) continue;
                 bool unshadowed = (inst.meta.x & INSTANCE_UNSHADOWED) != 0u;
-                if (unshadowed ? (classes & RAY_UNSHADOWED) == 0u : ((inst.meta.w & INSTANCE_FLAG_SMALL) != 0u && (classes & RAY_SMALL) == 0u)) continue;
+                if (unshadowed ? (classes & RAY_UNSHADOWED) == 0u : ((inst.meta.w & (INSTANCE_FLAG_SMALL | INSTANCE_FLAG_OWNED)) != 0u && (classes & RAY_SMALL) == 0u)) continue;
                 // The object-space direction is not renormalized, so t stays in
                 // world units across instances.
                 float3 o = transform_point(inst.world_inv, origin);
