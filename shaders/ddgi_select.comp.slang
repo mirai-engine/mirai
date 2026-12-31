@@ -1,9 +1,9 @@
 #include "native.slang"
 // Chooses the probes traced this frame, params.budget of them. A probe whose
 // slot holds no light of the cell it stands for comes first: one a pixel reads
-// this frame, then those in view, then the rest. An eighth of the budget at
-// least, and all the new ones leave, goes by turns: the longest untraced
-// first, one in use as if it had waited PROBE_USED_TURNS times as long.
+// this frame, then those in view, then the rest. Changed cells and their neighbors
+// follow. At least params.turns go by age, longest untraced first. A probe in
+// use counts as if it had waited params.used_turns times as long.
 // In the order of params.mode, over one dispatch each:
 //  0. per probe: its bucket (buckets[probe]) and the count of each bucket;
 //  1. one wave: how many of each bucket are taken and where each partial bucket stops;
@@ -15,11 +15,8 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
-// The first bucket of those taken by turns, after the new probes.
-#define PROBE_TURNS 3u
-#define PROBE_USED_TURNS 4.0
-// Frames since a pixel used a probe for it to count as in use.
-#define PROBE_IN_USE 8u
+// The first bucket of those taken by turns, after new and changed probes.
+#define PROBE_TURNS 4u
 
 struct Params_Block {
     uint mode;
@@ -28,8 +25,8 @@ struct Params_Block {
     uint rays_per_probe;
     uint total;
     uint reset_light; // discard the light the volume holds
-    uint room;        // probes the list of the chosen has room for: after them, what the update passes count (probe_update.slang)
-    uint pad0;
+    uint turns;
+    uint used_turns;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<uint> buckets : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
@@ -38,10 +35,6 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> chosen : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 // Groups of the trace (x, y, z), of the passes per probe and of the passes per 32 probes.
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<uint> dispatch : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
-
-bool probe_in_use(uint last) {
-    return last != 0u && params.frame_number - last < PROBE_IN_USE;
-}
 
 uint probe_bucket(uint index) {
     uint cascade;
@@ -55,7 +48,11 @@ uint probe_bucket(uint index) {
         float reach = probe_spacing(cascade);
         return frustum_visible(position - reach, position + reach) ? 1u : 2u;
     }
-    float waiting = float(params.frame_number - probe.frames.x) * (probe_in_use(probe.frames.y) ? PROBE_USED_TURNS : 1.0);
+    // A change in the same update as the trace still needs a turn: all
+    // neighbors read the previous atlas. Older requests expire into normal turns.
+    uint age = params.frame_number - probe.frames.z;
+    if (probe.frames.z != 0u && age <= PROBE_IN_USE && age <= params.frame_number - probe.frames.x) return 3u;
+    float waiting = float(params.frame_number - probe.frames.x) * (probe_in_use(probe.frames.y, params.frame_number) ? float(params.used_turns) : 1.0);
     return PROBE_BUCKETS - 1u - min(uint(log2(max(waiting, 1.0))), PROBE_BUCKETS - 1u - PROBE_TURNS);
 }
 
@@ -108,6 +105,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         if (params.reset_light != 0u) {
             probes[index].cell.w &= ~PROBE_VALID;
             probes[index].frames.x = 0u;
+            probes[index].frames.z = 0u;
         }
         uint bucket = probe_bucket(index);
         buckets[rank] = bucket;
@@ -120,7 +118,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         uint left = params.budget;
         uint turns = 0u;
         for (uint b = PROBE_TURNS; b < PROBE_BUCKETS; b++) turns += histogram[b];
-        turns = min(turns, max(params.budget / 8u, 1u));
+        turns = min(turns, params.turns);
         for (uint b = 0u; b < PROBE_BUCKETS; b++) {
             uint take = min(histogram[b], b < PROBE_TURNS ? left - turns : left);
             if (index == 0u) histogram[PROBE_BUCKETS + b] = take;
@@ -129,9 +127,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         }
         if (index != 0u) return;
         chosen[0] = 0u;
-        for (uint i = 1u; i <= 5u; i++) chosen[i + params.room] = 0u;
+        for (uint i = 1u; i <= 5u; i++) chosen[i + params.budget] = 0u;
         // The new ones in view.
-        chosen[4u + params.room] = histogram[0] + histogram[1];
+        chosen[4u + params.budget] = histogram[0] + histogram[1];
     } else if (params.mode == 2u) {
         uint bucket = buckets[rank];
         uint room = histogram[PROBE_BUCKETS + bucket];

@@ -500,7 +500,7 @@ Gpu_Bvh_Triangle :: struct {
 Gpu_Probe :: struct {
 	offset: Vec4,   // xyz from the center of its cell, metres
 	cell:   [4]i32, // xyz the cell of the world it was last traced for, w PROBE_* flags
-	frames: [4]u32, // x when it was last traced, y last used by a pixel
+	frames: [4]u32, // x last trace, y last pixel use, z last change here or next door
 }
 
 // The arguments of a draw indirect without indices, as Vulkan and Metal read them.

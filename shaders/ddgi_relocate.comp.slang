@@ -48,7 +48,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 before = offset;
     bool buried = backfaces * 4u > params.rays_per_probe;
     int moves = same ? held.cell.w & PROBE_MOVES : 0;
-    float min_front = 0.2 * spacing;
+    float min_front = PROBE_CLEARANCE * spacing;
     if (moves < PROBE_MOVES_MAX * PROBE_MOVE) {
         if (buried && closest_back < 1e8) {
             offset += closest_back_dir * (closest_back + min_front * 0.5);

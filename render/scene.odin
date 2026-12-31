@@ -205,21 +205,11 @@ Translucent :: struct {
 	draw:            u32,  // of the view drawing it: its first draw (cluster_draws.odin), then one for each other blended program (translucent_programs)
 }
 
-// Where the light of the world changed since the GI last looked: spheres
-// (center, radius), or everywhere. The probe volume traces again the probes
-// they reach. With each, the box in which what a ray may meet changed (low,
-// then high; low above high: none, only lights changed there): what the
-// probes keep of the rays that cross it is traced again, and of the hits a
-// sphere without a box holds, lit again (probe_changes_list). Past
-// LIGHT_CHANGES_MAX places a change joins the place of its kind (with a box
-// or without) whose sphere it grows least: the sphere around both, the box
-// around both; with none of its kind, the two places of the other kind that
-// grow least join and it takes the one freed. A joined place traces and
-// lights again all that its parts did, and only probes near them wake.
+// Local changes restart the quiet period. Global changes also discard pending
+// feedback. When full, merge nearby regions of the same kind (with or without
+// a geometry box), promoting a change wider than the default volume to global.
 LIGHT_CHANGES_MAX :: 128
-// Metres of radius past which a joined place is everywhere: the probe volume
-// of the default settings (16 probes 1 m apart, 6 cascades) is 512 m across,
-// so a place that wide wakes every probe and its box meets every ray.
+// Radius in metres of the default volume at its coarsest spacing.
 LIGHT_CHANGE_WIDEST :: f32(256)
 Light_Changes :: struct {
 	spheres: [LIGHT_CHANGES_MAX]Vec4,
@@ -355,7 +345,7 @@ scene_changed :: proc(s: ^Scene_State) {s.changes.all, s.changes.seen = true, tr
 // them): what rays meet is where it was.
 scene_relit :: proc(s: ^Scene_State) {s.changes.all = true}
 
-// Wake the probes affected by a change in transmission. A bounded
+// Restart settling after a change in transmission. A bounded
 // change casts a coloured shadow but cannot move a geometric hit.
 frame_medium_changed :: proc(r: ^Renderer, bounds: ^mm.Aabb = nil) {
 	if r == nil {return}
@@ -3267,7 +3257,7 @@ scene_lights_settle :: proc(r: ^Renderer) -> bool {
 	flux := sky_flux(s.sun, s.environment, s.lights_scale) + s.light_flux
 	if abs(flux - s.flux_seen) > GI_BLACKOUT_SHARE * max(flux, s.flux_seen) {
 		scene_relit(s)
-		// The distance field and the geometry of cached hits still stand.
+		// The distance field still stands.
 		if r.ddgi.valid && r.ddgi.needs_clear == .None && flux < GI_BLACKOUT_RETAIN * s.flux_seen {
 			r.ddgi.needs_clear = .Light
 		}

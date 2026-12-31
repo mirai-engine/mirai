@@ -74,7 +74,7 @@ Programs, maps and layer response run at the receiving pixel only.
   ordinary pair. Only a tap that could raise the horizon needs to check thin transmission.
 - **Small instances (<= `SMALL_INSTANCE_REACH`):** `RAY_SMALL` once they have moved since they
   came — seen by contact and direct light, skipped by `MIRAI_TRACE_PROBES` (only the first move
-  wakes probes). One that never moved is `RAY_SOLID`: walls made of panels keep the sky out, but
+  restarts settling). One that never moved is `RAY_SOLID`: walls made of panels keep the sky out, but
   probes take nothing of its glow (`small_instance` in `ddgi_trace`), which its light gives. Its
   stand-in batch keeps that class (`Batch_Desc.moved`); other batches of small instances are
   always `RAY_SMALL`.
@@ -93,17 +93,21 @@ Programs, maps and layer response run at the receiving pixel only.
   materials (including Surface program resumes) and lights each hit with the lights and the bounces
   of the volume. Physical emission passes through the coat at the ray's angle, using the mesh
   tangent for mapped coat normals. Exposure-relative emission stays out of indirect lighting.
+  Ray footprints use at least the probe relocation clearance for hit distance, so probes on
+  surfaces do not request the finest texture levels before moving away.
   Volume rays see swaying batches at rest. `ddgi_distance` computes the normalized distance and its
   square once per ray and shares both across the probe's texels.
 - **Fixed budget (`ddgi_select.comp`):** Every update traces `probe_budget` probes. New ones go
-  first: those a pixel reads, those in view, then the rest. An eighth at least goes by turns, the
-  longest untraced first, a probe in use four times as often. Nothing wakes or sleeps: a change
-  reaches a probe with its turn, and its bounces with the turns after. `renderer_gi_settling` ends
-  once no light moved for a whole round (`ddgi_round`).
+  first, in order of pixel use, frustum intersection and the rest. Changed probes and their
+  six grid neighbors get another turn for up to eight frames. At least a third of the budget
+  goes by age when available. A probe in use ages 16 times faster. The view settles after a
+  nominal round at that rate without visible first fills or RGB changes in probes in use.
+  Offscreen probes keep tracing.
 - **Relocation & reading (`probe_cascade_read`):** Each grid marks, interpolates, and tests
   visibility at its own biased point
   `(0.12 * normal + 0.48 * toward_viewer) * min(spacing, viewer_distance)` so the visibility test
-  stays inside its 8-probe cell on every cascade. Bounded cell relocation on traced updates,
+  stays inside its 8-probe cell on every cascade. Interpolation eases to zero slope at grid
+  planes and stays linear in the middle half of a cell. Bounded cell relocation on traced updates,
   wrapped cosine, floorless Chebyshev, `probe_light_root`, back-plane rejection
   that fades in over 0.2 of the spacing (a hard cut draws a line on round things). Keep both
   weighted

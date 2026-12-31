@@ -31,6 +31,9 @@ uint chosen_cut_short() { return 3u + params.room; }
 // The probes whose light moved.
 uint chosen_moving() { return 5u + params.room; }
 
+// How close to a surface the probe tries to stand, in cell spacings.
+#define PROBE_CLEARANCE 0.2
+
 // A rotation of the set of rays for each cell of the world and cascade, the
 // same every update: what a probe gives changes only when what it sees does,
 // and neighbours do not share the gaps of one set of directions.

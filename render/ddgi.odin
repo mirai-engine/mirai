@@ -9,8 +9,8 @@ import "mirai:render/abi"
 // a distant view, each twice as far apart as the one before (Settings.probe_spacing the
 // first), probe_grid of them along x and z and half that along y. A cell of
 // the world keeps its probe while the cascades scroll. Each frame traces
-// probe_budget probes (ddgi_select.comp): first those a new cell took, and by
-// turns the others, those the pixels use more often. A probe traces the same
+// probe_budget probes (ddgi_select.comp): new cells, changed light and its
+// neighbors, and by turns the rest, those the pixels use more often. A probe traces the same
 // directions every time, whole and without hysteresis: one of a scene that did
 // not change gives what it gave, but for the bounces it reads of the volume.
 
@@ -154,11 +154,18 @@ ddgi_warm_frames :: proc "contextless" (g: ^Ddgi_State, updates: u32) -> u32 {
 	return (probes + g.budget - 1) / g.budget
 }
 
-// The updates that reach every probe: with no light moving in as many, the
-// volume holds the light it comes to.
+// A probe in use ages this many times faster in the selection queue.
+PROBE_USED_TURNS :: 16
+
+@(private)
+ddgi_turn_budget :: proc "contextless" (budget: u32) -> u32 {return max(budget / 3, 1)}
+
+// Allow a nominal round of the probes in use before declaring the view quiet.
+// Offscreen bounces keep tracing even after the view settles.
 @(private)
 ddgi_round :: proc "contextless" (g: ^Ddgi_State) -> u32 {
-	return max((g.total + g.budget - 1) / max(g.budget, 1), 2) if g.total > 0 else 2
+	rate := max(g.budget, 1) * PROBE_USED_TURNS
+	return max((g.total + rate - 1) / rate, 2)
 }
 
 @(private)
@@ -402,8 +409,8 @@ ddgi_update :: proc(p: ^Pass) -> bool {
 	}
 	rhi.cmd_timestamp(cmd, "ddgi select")
 	rhi.cmd_fill_buffer(cmd, g.histogram, 0, PROBE_HISTOGRAM_WORDS * 4, 0)
-	Select :: struct {mode, budget, frame_number, rays_per_probe, total, reset_light, room, pad0: u32}
-	select := Select{budget = g.budget, frame_number = frame_number, rays_per_probe = g.rays_per_probe, total = g.total, reset_light = u32(reset_light), room = room}
+	Select :: struct {mode, budget, frame_number, rays_per_probe, total, reset_light, turns, used_turns: u32}
+	select := Select{budget = g.budget, frame_number = frame_number, rays_per_probe = g.rays_per_probe, total = g.total, reset_light = u32(reset_light), turns = ddgi_turn_budget(g.budget), used_turns = PROBE_USED_TURNS}
 	for mode in u32(0) ..< 4 {
 		select.mode = mode
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Ddgi_Select])

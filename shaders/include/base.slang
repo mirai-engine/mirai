@@ -257,7 +257,7 @@ public struct Bvh_Triangle {
 public struct Probe {
     public float4 offset; // xyz from the center of its cell, metres
     public int4 cell;     // xyz the cell of the world it was last traced for, w PROBE_* flags
-    public uint4 frames;  // x when it was last traced, y last used by a pixel
+    public uint4 frames;  // x last trace, y last pixel use, z last change here or next door
 };
 
 // ---------------------------------------------------------------- helpers

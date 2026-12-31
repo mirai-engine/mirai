@@ -1846,6 +1846,8 @@ Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, floa
 // cell k is k modulo the count. A probe holds the light of the cell it was
 // last traced for (Probe.cell); a slot whose probe was traced for another
 // cell holds nothing yet.
+#define PROBE_IN_USE 8u
+bool probe_in_use(uint last, uint now) { return last != 0u && now - last < PROBE_IN_USE; }
 uint probe_cascades() { return frame.volume_counts.w; }
 uint probe_level(uint cascade) { return uint(frame.volume_cells[cascade].w) >> 24u; }
 // The CPU wraps the signed world corner once. Local cells and physical
@@ -2024,8 +2026,11 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
     float3 alpha;
     int3 base = probe_lookup_base(cascade, biased, alpha);
     int3 first = probe_corner_cell(cascade) + base;
-    // Ease the join at grid planes where the neighbouring probe changes.
-    alpha = alpha * alpha * (3.0 - 2.0 * alpha);
+    // Zero slope at grid planes, matching the linear weights and their slope
+    // a quarter cell in. Easing the whole cell overweights the nearest probe.
+    float3 edge = min(alpha, 1.0 - alpha);
+    float3 ramp = saturate(1.0 - 4.0 * edge);
+    alpha += select(alpha < 0.5, -edge, edge) * ramp * ramp;
     // The slots of the 8 probes step from that of the first, as probe_slot wraps them.
     int3 first_slot = probe_wrapped(cascade, base, counts);
     uint cascade_slot = cascade * probe_cascade_size();

@@ -100,13 +100,17 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         if (found.instance != INVALID) {
             // Each ray stands for an equal share of the sphere around the probe.
             float spread = 2.0 * sqrt(4.0 / float(params.rays_per_probe));
+            // A probe on a surface will move away. Do not stream tiny texels
+            // through a footprint that collapses to zero before relocation.
+            float clearance = PROBE_CLEARANCE * probe_spacing(probe / probe_cascade_size());
+            float footprint = max(found.t, clearance) * spread;
             t = found.t;
             instance = found.instance;
             bool custom_gi;
-            s = ddgi_hit_evaluate(found.instance, found.primitive, found.bary, found.t * spread,
+            s = ddgi_hit_evaluate(found.instance, found.primitive, found.bary, footprint,
                                   arrived, material, custom_gi);
             if (custom_gi && !hit_inside(material, s.geometric_normal, arrived)) {
-                point = {found.instance, found.primitive, found.bary, found.t * spread, material.program_id, 0u, INVALID};
+                point = {found.instance, found.primitive, found.bary, footprint, material.program_id, 0u, INVALID};
                 uint index = point_append(point);
                 if (index != INVALID) {
                     Point_Head waiting = point_head(index, INVALID, slot * params.rays_per_probe + ray);

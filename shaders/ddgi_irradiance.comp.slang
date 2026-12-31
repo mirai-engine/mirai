@@ -20,11 +20,12 @@
 //
 // A probe takes what its rays give whole: they are the same every update, so
 // its light moves only with what they find. One whose light moved by more than
-// PROBE_SETTLED, and by what a view can show, counts as moving: until none
-// does for a whole round the volume is settling (render.ddgi_feedback).
+// PROBE_SETTLED, and by what a view can show, gets another turn along with its six
+// neighbors. Only changes to probes in use hold up the view (render.ddgi_feedback).
 // A probe that sees the inside of geometry with
 // more than a quarter of its rays keeps what it held, if it held the light of
 // this cell: something moved over it.
+#define PROBES_WRITABLE
 #define CHOSEN_WRITABLE
 #include "probe_update.slang"
 #include "probe_tile.slang"
@@ -199,5 +200,19 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     float share = float(tile_moved) / max(float(tile_light), 1.0);
     // The mean move of a texel, exposed.
     float seen = float(tile_moved) * 0.001 * peak / float((IRRADIANCE_TILE - 2) * (IRRADIANCE_TILE - 2)) * frame.exposure;
-    if (share > PROBE_SETTLED && seen > PROBE_UNSEEN) InterlockedAdd(chosen[chosen_moving()], 1u);
+    if (share > PROBE_SETTLED && seen > PROBE_UNSEEN) {
+        if (probe_in_use(probes[probe].frames.y, params.frame_number))
+            InterlockedAdd(chosen[chosen_moving()], 1u);
+        uint prior;
+        InterlockedExchange(probes[probe].frames.z, params.frame_number, prior);
+        int3 corner = probe_corner_cell(cascade);
+        for (int axis = 0; axis < 3; axis++) {
+            for (int side = -1; side <= 1; side += 2) {
+                int3 other = cell;
+                other[axis] += side;
+                if (other[axis] < corner[axis] || other[axis] >= corner[axis] + int(frame.volume_counts[axis])) continue;
+                InterlockedExchange(probes[probe_slot(cascade, other)].frames.z, params.frame_number, prior);
+            }
+        }
+    }
 }

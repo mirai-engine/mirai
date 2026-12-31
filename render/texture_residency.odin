@@ -280,8 +280,19 @@ textures_feedback_read :: proc(r: ^Renderer, slot: int) {
 	t.written[slot] = 0
 	mapped := rhi.buffer_mapped(r.device, t.readbacks[slot])
 	if mapped == nil {return}
-	textures_feedback_take(t, ([^]u32)(mapped)[:count], t.read_covered[slot], t.read_ui[slot])
+	window := texture_feedback_window(r)
+	textures_feedback_take(t, ([^]u32)(mapped)[:count], t.read_covered[slot], t.read_ui[slot], window)
 	t.read = t.read_from[slot]
+}
+
+// A probe may be the only reader of a fine mip. Give the reserved turns a
+// sweep before evicting it, bounded for custom grids with tiny budgets.
+@(private)
+texture_feedback_window :: proc "contextless" (r: ^Renderer) -> int {
+	g := &r.ddgi
+	if !r.settings.gi_enabled || !g.valid {return TEXTURE_FEEDBACK_FRAMES}
+	turns := ddgi_turn_budget(g.budget)
+	return clamp(int((g.total + turns - 1) / turns), TEXTURE_FEEDBACK_FRAMES, 512)
 }
 
 // What one frame sampled of each texture, by handle - 1 (texture_feedback in
@@ -295,7 +306,7 @@ textures_feedback_read :: proc(r: ^Renderer, slot: int) {
 // for the frames that sample the scene, so nothing of it goes unseen meanwhile.
 // ui: the frame says what the UI of the screen shows (Texture_Residency.ui); a
 // window without one says nothing of the images that UI shows.
-textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := false, ui := true) {
+textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := false, ui := true, window := TEXTURE_FEEDBACK_FRAMES) {
 	t.ui_read ||= ui
 	for code, index in codes[:min(len(codes), len(t.streams))] {
 		stream := &t.streams[index]
@@ -306,7 +317,7 @@ textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := f
 	}
 	if covered {return}
 	t.frames += 1
-	if t.frames < TEXTURE_FEEDBACK_FRAMES {return}
+	if t.frames < window {return}
 	t.frames = 0
 	for &stream in t.streams {
 		if stream.levels == 0 {continue}

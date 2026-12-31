@@ -336,3 +336,24 @@ the_second_probe_set_stays_with_one_distant_view :: proc(t: ^testing.T) {
 		testing.expectf(t, !g.requested, "%s: the second set is not given back", c.name)
 	}
 }
+
+@(test)
+probe_turns_bound_the_visible_wait_and_the_texture_window :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.ddgi.valid, r.settings.gi_enabled = true, true
+	for c in ([]struct {total, budget, quiet: u32, window: int}{
+		{41472, 256, 11, 488}, {108, 108, 2, TEXTURE_FEEDBACK_FRAMES}, {41472, 1, 2592, 512},
+	}) {
+		r.ddgi.total, r.ddgi.budget, r.ddgi.quiet = c.total, c.budget, 0
+		testing.expect_value(t, texture_feedback_window(r), c.window)
+		for _ in 1 ..< c.quiet {ddgi_feedback(r, {})}
+		testing.expect(t, renderer_gi_settling(r))
+		ddgi_feedback(r, {moving = 1})
+		testing.expect_value(t, r.ddgi.quiet, 0)
+		for _ in 0 ..< c.quiet {ddgi_feedback(r, {})}
+		testing.expect(t, !renderer_gi_settling(r))
+	}
+	r.settings.gi_enabled = false
+	testing.expect_value(t, texture_feedback_window(r), TEXTURE_FEEDBACK_FRAMES)
+}

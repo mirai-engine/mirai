@@ -4125,3 +4125,52 @@ the_color_of_the_ground_waits_for_the_pipelines_of_its_programs :: proc(t: ^test
 	testing.expectf(t, texel.g > 150 && texel.b < 80 && texel.a == 255, "the chunk holds what its program gives, not its blue row: %v", texel)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
+
+// The same emitter seen through the coat head-on and along it. Rotating the
+// mesh turns its tangent from +X to +Z, so the coat tilts towards +Z.
+@(test)
+probe_rays_see_instance_emission_through_the_mapped_coat :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.probe_grid, settings.probe_cascades, settings.probe_rays = 6, 1, 256
+	if !fixture_init(t, &f, 64, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	texel := [4]u8{230, 128, 204, 255}
+	texture, ok := texture_add(r, {pixels = texel[:], width = 1, height = 1, normal_map = true})
+	if !testing.expect(t, ok, r.error) {return}
+	coat := DEFAULT_MATERIAL
+	coat.textures[.Coat_Normal] = texture
+	coat.coat.weight, coat.coat.ior, coat.coat.color = 1, 1.25, {0.0625, 1, 1}
+	materials_set(r, {coat})
+	m := Mat4(1)
+	m[0, 0], m[2, 2], m[0, 2], m[2, 0] = 0, 0, -20, 20
+	m[1, 3] = -0.37 // no probe starts on the plane
+	lamp := Instance_Desc{object_id = 1, mesh = ground_quad(r), material = 1,
+	                      transform = m, tint = {1, 1, 1}, emission = {1, 1, 1}}
+	if !testing.expect(t, scene_given(r, {lamp}, nil, {}, {}), r.error) {return}
+	if !testing.expect(t, fixture_frame(&f, {camera = OVERHEAD}), r.error) {return}
+	g := &r.ddgi
+	rays := make([][4]f16, g.rays_per_probe * g.budget, context.temp_allocator)
+	if !testing.expect(t, golden_read_texture(f.device, g.rays, mem.slice_data_cast([]u8, rays)), r.error) {return}
+	// The nearest hit of each probe looks nearly straight down at the plane,
+	// so its cosine against the mapped normal is near 0.6, not 1.
+	front, grazing, down: int
+	for row in 0 ..< g.budget {
+		nearest, vertical := f32(1e4), f32(0)
+		for ray in rays[row*g.rays_per_probe:][:g.rays_per_probe] {
+			if ray.g <= 0 || ray.a <= 0 {continue}
+			ratio := math.pow(f32(ray.r) / f32(ray.g), 5)
+			if ratio > 0.23 && ratio < 0.26 {front += 1}
+			if ratio > 0.09 && ratio < 0.11 {grazing += 1}
+			if f32(ray.a) < nearest {nearest, vertical = f32(ray.a), ratio}
+		}
+		if nearest < 1e4 {
+			down += 1
+			testing.expectf(t, vertical > 0.12 && vertical < 0.21, "vertical coat transmission %v", vertical)
+		}
+	}
+	testing.expectf(t, front > 0 && grazing > 0 && down > 0,
+		"coat hits: %d front, %d grazing, %d vertical", front, grazing, down)
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}

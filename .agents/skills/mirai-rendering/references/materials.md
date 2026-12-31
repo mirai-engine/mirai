@@ -157,7 +157,8 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   the last frame demanded gives its tail up last. `engine.status` with `detail` lists
   `textures.streams` (`top`, `target`, `levels`, `shown`, `pinned`).
 - **Hysteresis & streaming:** Promotions apply immediately; demotions wait
-  `TEXTURE_FEEDBACK_FRAMES` at `TEXTURE_KEEP_LEVELS` (1.25x) coarser, bounded by
+  at least `TEXTURE_FEEDBACK_FRAMES` at `TEXTURE_KEEP_LEVELS` (1.25x) coarser. With GI, allow
+  a sweep at the reserved probe budget (up to 512 frames). Levels are bounded by
   `texture_max_size` and `TEXTURE_TAIL`. Under pool pressure, unseen textures evict first, then
   farthest sampled (`textures_shrink` copies on GPU without disk IO).
 - **Transaction:** `app_textures_stream` reads up to `TEXTURE_READS` mip ranges off-thread and
