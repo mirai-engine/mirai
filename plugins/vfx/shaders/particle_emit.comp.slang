@@ -139,6 +139,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         float3 moved = emitter_velocity(slot, frame_dt);
         float t = frame_dt > 0.0 ? saturate(born / frame_dt) : 1.0;
         float3 center = particle_center(slot) - moved * since_birth;
+        float4 pose = particle_birth_pose(slot, t);
         float3 position, velocity;
         if (particle_emitters[slot].kinds.x == PARTICLE_SHAPE_SURFACE) {
             Mirai_Vfx_Surface s = particle_surface_sample(particle_resource(slot, 0u), seed, frame_dt);
@@ -149,13 +150,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
             velocity = particle_launch(slot, seed, position - center, radial, s.normal,
                                        particle_inherited(slot, s.velocity, moved), position);
         } else {
-            velocity = particle_shape_launch(slot, seed, position, t, particle_inherited(slot, moved, moved));
+            velocity = particle_shape_launch(slot, seed, position, t, particle_inherited(slot, moved, moved), pose);
             position = local_space ? particle_world(slot, position) : center + position;
             velocity = particle_world_vector(slot, velocity);
         }
         // Born at `born` in the frame: the rest of its step moves it. Born before the frame, it lived the time before.
         float start = float(params.step) * h;
-        particle_start(slot, seed, birth, position, velocity, born >= 0.0 ? start - born : 0.0, max(-born, 0.0), frame_step.w - age, particle_birth_pose(slot, t), float4(1.0), 1.0, float4(0.0), ribbon);
+        particle_start(slot, seed, birth, position, velocity, born >= 0.0 ? start - born : 0.0, max(-born, 0.0), frame_step.w - age, pose, float4(1.0), 1.0, float4(0.0), ribbon);
         return;
     }
     if (params.mode == 2u) {

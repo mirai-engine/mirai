@@ -417,6 +417,74 @@ ribbon_lays_a_band_along_the_path_of_its_emitter :: proc(t: ^testing.T) {
 	testing.expectf(t, band[0] > above[0] + 60, "the ribbon %v must cover its path, unlike what is above it %v", band, above)
 }
 
+@(test)
+blade_width_stays_on_emitter_up_through_a_reversal :: proc(t: ^testing.T) {
+	f, ok := gpu_fixture(t, 160, 160, taa = false)
+	if !ok {return}
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {sky = {0.02, 0.02, 0.02}})
+	camera := test_camera({0, 0, 3})
+	trail := test_emitter(1, {-0.6, -1, 0})
+	trail.info.render, trail.info.ribbon_axis = .Ribbon, .Emitter_Up
+	DT :: f32(1.0 / 60)
+	// Travel back down the blade axis between two steep sweeps.
+	for end, i in ([3][3]f32{{0, 1, 0}, {0, -1, 0}, {0.6, 1, 0}}) {
+		trail.previous = trail.transform
+		trail.transform = trs(end, {1, 1, 1})
+		trail.spawns = test_rate(12, DT, u32(i)*12)
+		testing.expect(t, frame_emitters(f, &f.sync, {trail}, DT))
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i)*DT}), r.error)
+	}
+	pixels, w, captured := capture_pixels(t, r)
+	if !captured {return}
+	// At y=0 the blade spans only 0.09 m either side of each crossing in x.
+	sky := pixel(pixels, w, project(r, camera, {1, 0, 0}))
+	for x in ([2]f32{-0.3, 0.3}) {
+		on := pixel(pixels, w, project(r, camera, {x, 0, 0}))
+		off := pixel(pixels, w, project(r, camera, {x*0.5, 0, 0}))
+		testing.expectf(t, off.r < sky.r + 15, "blade spread sideways at %v: %v", x, off)
+		testing.expectf(t, on.r > off.r + 60, "crossing at %v: blade %v, beside %v", x, on, off)
+	}
+}
+
+@(test)
+blade_births_follow_the_short_turn_around_the_emitter :: proc(t: ^testing.T) {
+	f, ok := gpu_fixture(t, 64, 64, taa = false)
+	if !ok {return}
+	DT :: f32(1.0 / 60)
+	trail := test_emitter(1, {})
+	trail.info.render, trail.info.ribbon_axis = .Ribbon, .Emitter_Up
+	trail.info.shape_offset = {0, 1, 0}
+	// Matrix extraction changes quaternion hemisphere across -120 degrees.
+	a := mm.quat_axis_angle({0, 0, 1}, -90 * mm.RAD_PER_DEG)
+	b := mm.quat_axis_angle({0, 0, 1}, -150 * mm.RAD_PER_DEG)
+	trail.previous = mm.transform_matrix({{}, a, {1, 1, 1}})
+	trail.transform = mm.transform_matrix({{}, b, {1, 1, 1}})
+	trail.spawns = test_rate(4, DT)
+	pool := &f.sync.pool
+	camera := test_camera({0, 0, 3})
+	testing.expect(t, frame_emitters(f, &f.sync, {trail}, DT))
+	testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error)
+	trail.spawns = {}
+	read := test_frame_read(t, f, {trail}, DT, camera, DT,
+		{pool_buffer(pool, .Particles), pool_buffer(pool, .Data)})
+	if read[0] == nil || read[1] == nil {return}
+	live := 0
+	for p, i in mem.slice_data_cast([]Gpu_Particle, read[0]) {
+		if p.lifetime <= 0 {continue}
+		live += 1
+		at := ATTRIBUTES_AT + i*DRAW_LOOK_BYTES + POSE_AT
+		q := mem.slice_data_cast([][4]i16, read[1][at:])[0]
+		got := quaternion(x=f32(q.x), y=f32(q.y), z=f32(q.z), w=f32(q.w)) / 32767
+		// Readback advances one more tick after the four births.
+		want := mm.quat_nlerp(a, b, 2 - p.age/DT)
+		testing.expectf(t, abs(linalg.dot(got, want)) > 0.99995, "pose %v, want %v", got, want)
+		tip := mm.quat_rotate(want, trail.info.shape_offset)
+		testing.expectf(t, linalg.length(p.position - tip) < 1e-4, "offset %v, want %v", p.position, tip)
+	}
+	testing.expect_value(t, live, 4)
+}
+
 // Two heads leave a trail each, one ribbon of the trail emitter per head:
 // two bands, nothing between them, and points that die along a trail before
 // those behind them leave no gap.

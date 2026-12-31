@@ -118,18 +118,17 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
                           particle_draw_velocity(params.emitter, q), along_t);
         life = lerp(particle_life(p), particle_life(q), along_t);
         half_size = look.size * 0.5 * particle_look_scale(params.emitter, look).x;
-        float3 side = cross(along, to_eye(center));
+        float3 side;
         if (particle_emitters[params.emitter].ribbon_axis == PARTICLE_RIBBON_AXIS_EMITTER_UP) {
-            // The +Y of its emitter where each end was born, across the path.
+            // The blade keeps its full +Y extent even when moving along its own axis.
             float4 pa = particle_pose(params.emitter, index), pb = particle_pose(params.emitter, next);
             if (dot(pa, pb) < 0.0) pb = -pb;
             float4 pose = normalize(lerp(pa, pb, along_t));
-            float3 up = particle_world_vector(params.emitter, mul(particle_quat_matrix(pose), float3(0.0, 1.0, 0.0)));
-            float3 path = particle_unit(along, float3(0.0));
-            float3 across = up - path * dot(up, path);
-            if (dot(across, across) > 1e-12) side = across;
+            side = particle_world_vector(params.emitter, mul(particle_quat_matrix(pose), float3(0.0, 1.0, 0.0)));
+        } else {
+            side = cross(along, to_eye(center));
         }
-        side = length(side) > 1e-6 ? normalize(side) : frame.view[0].xyz;
+        side = particle_unit(side, frame.view[0].xyz);
         // Metres from its head: per ribbon_tile of them, or over its whole length.
         float2 trail_a = particle_trail(params.emitter, index), trail_b = particle_trail(params.emitter, next);
         float from_head = lerp(trail_a.x, trail_b.x, along_t);
@@ -142,7 +141,9 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         uv = float2(corner.x, tile > 0.0 ? from_head / tile : tail);
         // v grows away from its head: up the texture is toward it.
         float3 path = particle_unit(along, side);
-        normal = particle_unit(cross(side, path), to_eye(center));
+        float3 fallback, unused;
+        make_basis(side, fallback, unused);
+        normal = particle_unit(cross(side, path), fallback);
         tangent = particle_tangent(normal, side, trail_b.x >= trail_a.x ? -path : path);
         light = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u ? lerp(particle_light(p), particle_light(q), along_t) : emission_render_units(float3(1.0), (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
         sun_vis = lerp(float((p.flags >> SUN_SHIFT) & 1u), float((q.flags >> SUN_SHIFT) & 1u), along_t);
