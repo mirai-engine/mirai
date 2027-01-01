@@ -83,9 +83,9 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   friction instead of adding game-side workarounds. Read and update the project root `AGENTS.md`.
   Keep verification proportional: for small targeted tweaks on an already-verified game (hiding a
   mesh, tuning a value, changing UI text, fixing one isolated bug), run only `mirai check`, the
-  1–2 touched scenarios (`--no-gpu`, no `--rollback`) and at most 1 quick self-checked capture—no
-  adversarial reviewer, no full suite, no `--rollback` sweep, no `asset verify` and no
-  `play.record`. Run full suites, `--rollback`, `asset verify` and live QA
+  1–2 touched scenarios (`--no-gpu`, no `--rollback`) and at most 1 quick capture.
+  This sanity check cannot yield a visual, feel or QA `PASS`.
+  Run full suites, `--rollback`, `asset verify` and live QA
   ([mirai-playtesting](.agents/skills/mirai-playtesting/SKILL.md)) only at major milestones (first
   playable build, major gameplay/camera/combat/render overhaul, or explicit QA request), and never
   run engine tests when engine code did not change. Never certify a new build on CPU tests alone.
@@ -93,8 +93,8 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   [mirai-porting](.agents/skills/mirai-porting/SKILL.md) (and
   [mirai-asset-stylization](.agents/skills/mirai-asset-stylization/SKILL.md) for grounded stylized
   asset conversion): extract ground-truth values from source before tuning by eye, adapt gameplay
-  to Mirai's native systems rather than copying legacy patterns, approximate missing source data
-  honestly, and separate large engine refactors from ports.
+  to Mirai's native systems and keep large engine refactors separate. Enforce the porting skill's
+  extraction, `zword` and content usage gates on every port.
 - **Less code, faster.** One piece of data, one place, one writer; compute on change, not per
   frame/pixel; optional features live in plugins. Judge simplifications by net surface simplicity
   and total code removed across engine and games (`git diff --shortstat main...HEAD -- '*.odin'
@@ -143,9 +143,13 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 | **Integrator (per batch)** | `mirai build editor`, touched packages (`--no-gpu`), `mirai play test demo --rollback`, `mirai play test templates/game --rollback`, `mirai scene check`; if GPU changed, GPU suite with validation + `mirai render check --fast` (or `--views`) once at batch close. Clean conflict-free merges need only `mirai check`. | Duplicating prior clean runs or running suites unaffected by the diff. |
 | **Release / Multi-branch close** | Full test suite with validation + full [render check](.agents/skills/mirai-rendering/references/verification.md#render-check) + game build on an idle machine. | Running while other GPU jobs are active. |
 
+- **Visual and feel QA.** For Modes 2 and 3, only a fresh independent reviewer subagent may
+  judge the work. Never review your own edits. Follow the
+  [policy](.agents/skills/mirai-playtesting/SKILL.md#reviewer-policy-shared-by-mode-2-and-mode-3)
+  for evidence and reuse that reviewer thread for both fix rounds before escalation.
 - **Solo changes** include integrator checks, a live call per touched flow, and validation-clean
   captures (`mirai capture --reference` for render/import, `capture` with `ui` for editor UI; max 2
-  self-iterations before showing the user; crop/zoom with `mirai image`). Verify minimal real paths
+  author iterations for evidence collection only; crop/zoom with `mirai image`). Verify real paths
   early for protocol, auth or persistence changes.
 - **Iterate fast.** Run targeted tests or `--failed`; run the touched package once at the end.
   Confirm what renders via `scene.inspect`/`render.inspect_entity`, then hot-edit in one dev session

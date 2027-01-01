@@ -20,11 +20,11 @@ Mirai unifies playtesting and visual QA into **three explicit modes** under one 
 | **Mode 2 — Visual stills** | Settled lighting, GI, shaders, materials, asset stylization, UI and 1:1 port reference parity | Sandbox GPU (`Medium`), settled PNGs + crops | Major look-dev, render/import/stylization passes or ports (no video needed) |
 | **Mode 3 — Feel recording** | Continuous motion, camera smoothness, combat timing, VFX in motion, HUD and audio sync | Sandbox GPU (`Medium`), 5–15s `play.record` + `scripts/playtest_video.py` | Major milestones (first playable build, large camera/combat/locomotion/VFX/audio overhaul, or explicit QA request) |
 
-> **Small targeted tweaks bypass Mode 2/3 ceremony.** For isolated edits on an already-verified
+> **Small targeted tweaks are sanity checks only.** For isolated edits on an already-verified
 > game (hiding a mesh/hands, adjusting a parameter, tweaking UI text, fixing one small bug), run
 > only `mirai check`, the 1–2 touched scenarios (`--no-gpu`, no `--rollback`) and at most 1 quick
-> capture checked by yourself. Do **not** spawn an adversarial reviewer, re-run full suites, run
-> `--rollback`/`asset verify` sweeps or record `play.record` video.
+> capture. Skip full suites, rollback, asset verification and recording for this check.
+> It cannot yield a visual, feel or QA `PASS`. Explicit QA requests still require review.
 
 ## Map
 
@@ -72,7 +72,7 @@ still visual quality or 1:1 reference parity.
    capture at high resolution, then crop 2–3 high-risk regions into `.mirai/tmp/visual_qa/` with
    `mirai image crop` (hands/tools, seams/horizons, focal props, HUD). List broken, unshaded,
    floating or stray meshes, clipping, unreadable lighting or HUD defects.
-2. **Pass 2 — Optional state-matched 1:1 reference comparison.** Prefer cached 1080p reference
+2. **Pass 2 — State-matched 1:1 comparison when references exist.** Prefer cached 1080p reference
    frames on disk; call [video_frames.py](../../../scripts/video_frames.py) only when a core view
    has no reference yet (stop retrying on HTTP 403/sign-in). Match gameplay state and respect any
    approved-deviations contract. Separate observed symptoms from inferred causes, split into:
@@ -112,20 +112,21 @@ combat, locomotion, animations, VFX or audio.
 
 ## Reviewer policy (shared by Mode 2 and Mode 3)
 
-- **Model and effort:** prefer **Astra 6.3** (`gpt-6.3-astra`) at **`low` or `medium` effort**
-  (never `persistent` and never `high`), or **Gemini** when reviewing raw `review.mp4` + audio.
-- **Who reviews:**
-  - **Mode 3 (Feel recording):** if the implementing agent is Astra or Gemini, self-review
-    `contact_dense.png`, peak `frame_*.png`s, `motion_summary.json` (or `review.mp4` on Gemini)
-    and `play.qa.report` directly. Otherwise hand Round 1 to a separate Astra 6.3 (`low`/`medium`)
-    or Gemini reviewer.
-  - **Mode 2 (Visual stills):** run Round 1 in a **fresh reviewer subagent** only for ports,
-    stylization passes, or major look-dev/lighting/shader overhauls (never the author who made
-    those edits; pass only final captures, provenance, references, `LIMITES-MOTOR.md` and
-    approved-deviations contract — never author changelogs or source diffs). For small cosmetic or
-    isolated UI/mesh tweaks on an existing game, self-check 1 capture directly without spawning a
-    reviewer.
-- **Round 2+ (frozen scope, terminal 2-fix cap):** send fixes back to the **same reviewer thread**
+- **Round 1:** always spawn a fresh, independent reviewer subagent for Mode 2 or Mode 3.
+  Only that reviewer may issue `PASS`. Authors never judge their edits, regardless of model.
+  Use Astra 6.3 (`gpt-6.3-astra`, `low` or `medium` only) or Gemini.
+- **Every round:** share only final captures with provenance, `review.mp4`, `motion_summary.json`,
+  `play.qa.report`, references, `LIMITES-MOTOR.md` and any approved-deviations contract.
+  Never share author changelogs, source diffs or implementation history.
+- **Mode 3:** both Astra and Gemini must watch the actual `review.mp4` and listen to its audio.
+  Compare matching actions 1:1 against reference videos or frames whenever available.
+  Thumbnails in `contact_dense.png` and peak frames cannot establish pacing or sync.
+  If video or audio cannot be inspected, report `UNVERIFIED`.
+- **Zero violations in `play.qa.report` never mean visual or feel `PASS`.** Telemetry checks
+  invariants such as camera bounds, bone continuity, falls and NaNs. It cannot judge visual
+  fidelity, animation pacing or VFX quality.
+- **Round 2+ (frozen scope, terminal 2-fix cap):** return evidence to the **same independent
+  reviewer thread**
   (`t3_thread_send`), never spawn a fresh reviewer per round. Verify prior
   `BLOCKER`/`MAJOR`/`UNVERIFIED` items at the same shot identity plus direct regressions (full
   frame sweep when global lighting/exposure/shaders changed). Never upgrade `MINOR` to `MAJOR`.

@@ -37,9 +37,20 @@ description: Port, remaster or remake existing games in Mirai (not for original 
      ([mirai-reference-video](../mirai-reference-video/SKILL.md)) before tuning anything by eye.
    - Pass extracted references and source files directly to implementing agents—never replace
      ground-truth extracts with rewritten summaries.
-   - When a parser or importer (`UE5Parse`, private format plugins, content tools) is incomplete,
-     extend the parser/importer from the original engine source instead of inventing substitute
-     geometry or per-prop hacks.
+   - **No clean-room substitutions.** If source archives, AssetBundles, Paks or game binaries
+     contain the data or logic, never substitute hand-authored `.ui`, `.particle` or `.slang`
+     files, invented geometry or guessed gameplay, physics or AI constants. If an extractor or
+     importer (`UE5Parse`, `mirai-unreal`, `mirai-unity`, `lbp2`, `bo3`) lacks a format or
+     module or drops data even with a warning, stop. Extend it and add a focal test proving the
+     missing data survives import before resuming.
+   - **Decompile binary logic with `zword`.** For gameplay, animation, UI or shader formulas in
+     unprotected native or managed binaries, inspect and decompile the exact functions with the
+     `zword` CLI or MCP. Cite each symbol or address in code comments. This includes .NET CIL
+     (`Assembly-CSharp.dll`), Win64 PE (`*-Win64-Shipping.exe`, `BlackOps3.exe`) and PS3 Cell ELF
+     (`EBOOT.ELF`). If anti-tamper protection such as EAC prevents decompilation, recover 100% of
+     Pak assets, including shaders, VFX, UMG and tables, first. Derive each hidden C++ driver
+     constant mathematically from extracted shader and data equations and verify it against
+     frame-by-frame reference traces. Block the affected work if the evidence is insufficient.
 
 3. **Modernize architecture; never carry legacy bloat.**
    - Preserve the intended player experience while implementing on Mirai's native systems instead of
@@ -57,15 +68,18 @@ description: Port, remaster or remake existing games in Mirai (not for original 
      while preserving its artistic identity, atmosphere and per-map lighting/post-process.
    - Keep **Khronos PBR Neutral** as the default display transform; keep filmic alternatives opt-in
      and off by default.
-   - When 100% source parity is impossible because the original relied on heavily baked lighting,
-     undocumented units or missing constants, recover every extractable parameter first, adapt onto
-     native Mirai lighting/GI/exposure, tune manually against reference footage to match the
-     original mood, and **mark in code and docs** what is extracted vs inferred vs approximated.
+   - Only after step 2, approximate genuinely missing data. Match baked lighting to footage
+     using native Mirai lighting, GI and exposure. Mark extracted, inferred and approximated
+     values in code and docs.
 
 5. **Deterministic import and asset hygiene.**
    - Drive imports with deterministic manifests specifying coordinate conventions (`--front`),
      scale, UV orientation, color space (guard against double gamma), material slots and asset
      identity (never rely on GUID alone when sequel upgrades exist).
+   - **Require a content usage guard.** Every port's `mirai content` pipeline must trace each
+     extracted curve, notify span, socket, widget, shader, audio clip and table under `source/`
+     or `.mirai/cooked/` to a consuming project asset or record. Fail the build with the path
+     and ID of every orphan. Test by removing the last reference to an extract.
    - **Never version original extracted game assets in Kai or Git**—version only native Mirai
      assets consumed by the project. Never delete repositories or history without explicit user
      confirmation.
@@ -109,6 +123,6 @@ description: Port, remaster or remake existing games in Mirai (not for original 
 - Once at handoff, run project checks (`mirai check`, `mirai scene check`, `mirai ui check`,
   `mirai asset verify`), CPU tests, rollback scenarios (`mirai play test <project> --rollback`),
   live `play.audit` at `Medium` with FPS profiling, and
-  [mirai-playtesting](../mirai-playtesting/SKILL.md) (Mode 2 visual stills `PASS` or unsoftened
-  Round 2 escalation plus Mode 3 feel recording) alongside a feature-by-feature completeness
-  matrix.
+  independent [mirai-playtesting](../mirai-playtesting/SKILL.md) review of both Mode 2 stills
+  and Mode 3 feel recordings. Include a feature-by-feature completeness matrix at handoff.
+  Escalate unresolved findings verbatim after two fix rounds with the same reviewer.

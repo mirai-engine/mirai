@@ -104,6 +104,9 @@ description: Lighting, reflections, glass, water shading, materials, shadows, GI
 
 ## Verification
 
+For visual quality sign-off, follow the independent
+[reviewer policy](../mirai-playtesting/SKILL.md#reviewer-policy-shared-by-mode-2-and-mode-3).
+
 - **Types & CPU tests:** `mirai check rhi render engine/render cook/shaders` (plus
   `-target:darwin_arm64` for Metal RHI edits); focal CPU tests with `--no-gpu`, e.g.,
   `mirai test engine/render sync_test.odin --no-gpu`,
