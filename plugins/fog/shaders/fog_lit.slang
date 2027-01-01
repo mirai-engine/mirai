@@ -17,6 +17,7 @@
 // (fog_integrate).
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #define MIRAI_NO_SHADOW_RAYS
+#define MIRAI_FROXEL_PATTERN
 #include "media.slang"
 #include <extension_hooks.slang>
 #include "light_lists.slang"
@@ -123,6 +124,8 @@ Fog_Lit_Cell fog_lit_cell_of(uint3 id) {
     float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
     media_segment_start = position_from_depth(c.uv, near);
     media_segment = view_ray(c.uv) * max(visible_far - near, 0.0);
+    // Average the fine caustic filaments over at least half a metre of water.
+    media_pattern_cell = float4(media_segment, max(c.width, 0.5));
     float4 medium = fog_medium(c.center, footprint, position_from_depth(c.uv, near),
                view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g, c.field_loss, c.dims);
     c.amount = fog_amount(medium);
@@ -179,12 +182,15 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
     if (fog_sun_lights() && c.dims.x > 0.0 && any(scattered > 0.0)) {
         float traced = 1.0;
         if (fog_sun_traced()) traced = fog_rays_sun(id);
-        uint count = held ? 1u : FOG_SUN_POINTS;
+        // The mip already integrates the cell. Jitter would move the focus every frame.
+        bool stable = frame.media.counts.y != 0u && (frame.media.counts.w & MEDIA_SHAFTS_EVEN) == 0u;
+        uint count = held || stable ? 1u : FOG_SUN_POINTS;
         float3 sun = float3(0.0);
         [loop]
         for (uint k = 0u; k < count; k++) {
-            float2 at_uv;
-            float3 at = fog_cell_sample(id, fog_sun_offset(k, count), at_uv);
+            float2 at_uv = c.uv;
+            float3 at = c.center;
+            if (!stable) at = fog_cell_sample(id, fog_sun_offset(k, count), at_uv);
             sun += fog_sun_at(at, view_direction(at_uv), c.g, traced);
         }
         light += sun / float(count) * scattered * c.dims.x;
@@ -197,7 +203,10 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
     }
     float4 now = float4(light / c.amount, 1.0);
     if (cut) now.rgb += light_now[id].rgb;
-    if (held) now = lerp(now, before, FOG_HISTORY_WEIGHT);
+    // Animated sunlight moves independently of the scene. Keep its normalized
+    // light in fog_tent but deny it to the next frame, even as the pattern leaves.
+    if (media_pattern_sampled) now *= 0.5;
+    else if (held) now = lerp(now, before, FOG_HISTORY_WEIGHT);
 #ifdef FOG_FIELDS
     // Keep the same normalized source in fog_tent, but deny this history
     // next frame even if the field moves away or leaves the view.

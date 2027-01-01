@@ -289,14 +289,32 @@ bool media_band_at(float2 xz, out float height, out float3 normal) {
     return true;
 }
 
+#ifdef MIRAI_FROXEL_PATTERN
+static bool media_pattern_sampled = false;
+static float4 media_pattern_cell = float4(0.0); // xyz visible segment, w transverse width (m)
+static float2 media_pattern_span = float2(0.0);
+#endif
+
+// xy spans the projected depth slice, z its transverse width, in texture repeats.
+float4 media_plane_sample(uint texture, float2 uv, float3 footprint) {
+#ifdef MIRAI_FROXEL_PATTERN
+    float span = length(footprint.xy);
+    float2 axis = span > footprint.z ? footprint.xy / span : float2(1.0, 0.0);
+    return material_textures[texture].SampleGrad(material_sampler, uv,
+        axis * max(span, footprint.z), float2(-axis.y, axis.x) * footprint.z);
+#else
+    return material_textures[texture].SampleLevel(material_sampler, uv, 0.0);
+#endif
+}
+
 // The planes of a texture of the sun pattern at uv: 0 to 3, then 4 when deep.
-void media_planes(uint2 textures, float2 uv, bool deep, inout float planes[MEDIA_PATTERN_PLANES]) {
-    float4 a = material_textures[textures.x].SampleLevel(material_sampler, uv, 0.0);
+void media_planes(uint2 textures, float2 uv, float3 footprint, bool deep, inout float planes[MEDIA_PATTERN_PLANES]) {
+    float4 a = media_plane_sample(textures.x, uv, footprint);
     planes[0] = a.r;
     planes[1] = a.g;
     planes[2] = a.b;
     planes[3] = a.a;
-    planes[4] = deep ? material_textures[textures.y].SampleLevel(material_sampler, uv, 0.0).r : 1.0;
+    planes[4] = deep ? media_plane_sample(textures.y, uv, footprint).r : 1.0;
 }
 
 float media_pattern_depth(uint plane) { return plane < 4u ? frame.media.pattern_depths[plane] : frame.media.pattern_more.x; }
@@ -323,25 +341,33 @@ float sun_pattern_choice(float2 turns) {
 float media_pattern(float2 crossed, float under, float strength) {
     if (!(under > 0.0)) return 1.0;
     float texels = frame.media.pattern_more.z;
+    float3 footprint = float3(0.0);
+#ifdef MIRAI_FROXEL_PATTERN
+    footprint = float3(media_pattern_span, media_pattern_cell.w) * (frame.media.pattern_map.x / texels);
+#endif
     bool deep = under > media_pattern_depth(3u);
     float planes[MEDIA_PATTERN_PLANES];
     float patches = frame.media.pattern_more.y;
     if (!(patches > 0.0)) {
-        media_planes(frame.media.pattern_textures.xy, (crossed * frame.media.pattern_map.x + frame.media.pattern_map.yz) / texels, deep, planes);
+        media_planes(frame.media.pattern_textures.xy, (crossed * frame.media.pattern_map.x + frame.media.pattern_map.yz) / texels, footprint, deep, planes);
     } else {
         float2 texel = crossed * frame.media.pattern_map.x + frame.media.pattern_varied.xy;
         float choice = sun_pattern_choice(crossed / patches + frame.media.pattern_varied.zw);
         float first[MEDIA_PATTERN_PLANES], second[MEDIA_PATTERN_PLANES];
         [unroll] for (uint k = 0u; k < MEDIA_PATTERN_PLANES; k++) first[k] = second[k] = 0.0;
-        if (choice < 1.0) media_planes(frame.media.pattern_textures.xy, texel / texels, deep, first);
-        if (choice > 0.0) media_planes(frame.media.pattern_textures.xy, sun_pattern_turn(texel) / texels, deep, second);
+        if (choice < 1.0) media_planes(frame.media.pattern_textures.xy, texel / texels, footprint, deep, first);
+        if (choice > 0.0) media_planes(frame.media.pattern_textures.xy, sun_pattern_turn(texel) / texels, float3(sun_pattern_turn(footprint.xy), footprint.z), deep, second);
         [unroll] for (uint k = 0u; k < MEDIA_PATTERN_PLANES; k++) planes[k] = lerp(first[k], second[k], choice);
     }
     if (frame.media.pattern_local.z > 0.0) {
         float2 at = (crossed - frame.media.pattern_local.xy) / frame.media.pattern_local.z;
         if (all(at >= 0.0) && all(at <= 1.0)) {
             float focus[MEDIA_PATTERN_PLANES];
-            media_planes(frame.media.pattern_textures.zw, at, deep, focus);
+            float3 local = float3(0.0);
+#ifdef MIRAI_FROXEL_PATTERN
+            local = float3(media_pattern_span, media_pattern_cell.w) / frame.media.pattern_local.z;
+#endif
+            media_planes(frame.media.pattern_textures.zw, at, local, deep, focus);
             [unroll] for (uint k = 0u; k < MEDIA_PATTERN_PLANES; k++) planes[k] *= focus[k];
         }
     }
@@ -361,7 +387,14 @@ float media_pattern(float2 crossed, float under, float strength) {
         }
         g = lerp(pa, pb, t);
     }
+#ifdef MIRAI_FROXEL_PATTERN
+    // Scattering fills shadows and spreads the bright foci. Bound the change
+    // about unit irradiance even when the floor boosts peaks above unity.
+    float contrast = g - 1.0;
+    return 1.0 + 0.4 * saturate(strength) * contrast * rsqrt(1.0 + contrast * contrast);
+#else
     return 1.0 + (g - 1.0) * (g > 1.0 ? strength : min(strength, 1.0));
+#endif
 }
 
 // What of the sun reaches a point through the bodies of media.
@@ -504,6 +537,11 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
         float under = (last == band ? band_top : frame.media.bodies[last].surface.x) - position.y;
         // The horizontal projection stretches on steep faces. Fade both the bright
         // and dark parts back to the unpatterned beam, even at strengths above one.
+#ifdef MIRAI_FROXEL_PATTERN
+        // Project the segment along the refracted sun onto the mean surface.
+        media_pattern_span = media_pattern_cell.xz - toward.xz * (media_pattern_cell.y / rise);
+        media_pattern_sampled = under > 0.0 && strength > 0.0;
+#endif
         float pattern = media_pattern(position.xz + toward.xz * (under / rise), under, strength);
         r.beam *= lerp(1.0, pattern, smoothstep(0.0, 1.0, receiver_up));
     }

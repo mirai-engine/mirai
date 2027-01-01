@@ -1419,15 +1419,15 @@ fog_cells_behind_a_bank_the_eye_cannot_see_through_are_not_lit :: proc(t: ^testi
 // The light the shafts of the sun leave in the cells of a medium after a few frames under the bodies of
 // media and the sun pattern the frame publishes (render.frame_media).
 @(private = "file")
-fog_shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, sea: []render.Media_Body, pattern: render.Media_Pattern = {}) -> (sum: [3]f32) {
-	for frame in 0 ..< 6 {
+fog_shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, sea: []render.Media_Body, pattern: render.Media_Pattern = {}, consecutive := false) -> (sum: [3]f32) {
+	for frame in 0 ..< (1 if consecutive else 6) {
 		fog_clear(&f.state)
 		testing.expect(t, medium_gpu(&f.state, medium))
 		render.frame_media(&f.renderer, sea, pattern)
 		fog_submit(&f.state, &f.app)
-		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
+		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = !consecutive && frame == 0}), f.renderer.error)
 	}
-	for cell in fog_grid_read(t, f) {sum += cell.rgb}
+	for cell in fog_grid_read(t, f) {if cell.a > 0 {sum += cell.rgb / cell.a}}
 	return
 }
 
@@ -1476,21 +1476,21 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 	expect_clean(t, f.device)
 }
 
-// At every depth the sun is half as bright around x = 0 as it is around x = 2 m.
+// At every depth the sun is at half power near x = 0 and one and a half near x = 2 m.
 // The sampler repeats at the join of columns 3 and 0.
 @(private = "file")
 striped_pattern :: proc(
-	t: ^testing.T, f: ^Gpu_Fixture,
+	t: ^testing.T, f: ^Gpu_Fixture, levels: u32 = 1,
 ) -> (planes: [2]gpu.Texture_Handle, ok: bool) {
 	texels: [4 * 4][4]f16
 	for &texel, i in texels {
 		x := i % 4
-		texel = 0.5 if x == 0 || x == 3 else 1.0
+		texel = 0.5 if x == 0 || x == 3 else 1.5
 	}
 	for &plane, i in planes {
 		name := "test sun pattern" if i == 0 else "test sun pattern deepest"
 		plane, ok = gpu.texture_add_dynamic(&f.renderer, 4, 4, .RGBA16F, false, name,
-			mem.slice_data_cast([]u8, texels[:]))
+			mem.slice_data_cast([]u8, texels[:]), levels = levels)
 		if !testing.expect(t, ok, f.renderer.error) {return}
 	}
 	return
@@ -1515,8 +1515,103 @@ pattern_scene :: proc(f: ^Gpu_Fixture) -> (camera: gpu.Camera, water: Medium) {
 @(private = "file")
 SEA :: render.Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, shape = .Plane, ior = 1.333, loss = {0.05, 0.05, 0.05}, diffuse_share = 1}
 
+// Tag the base and lower levels with different intensities. A cell wider than
+// a repeat sees only the coarse level, while the floor still reads level zero.
+@(test)
+wide_shafts_filter_the_pattern_without_blurring_the_floor :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	camera, water := pattern_scene(f)
+	camera.fov_y = 20 // Even the nearest cell spans more than the 1 mm repeat across the view.
+	sea := []render.Media_Body{SEA}
+	base: [4][4]f16
+	for &p in base {p = 0.5}
+	coarse := [4]f16{1, 1, 1, 1}
+	handle, ok := gpu.texture_add_dynamic(&f.renderer, 2, 2, .RGBA16F, false, "shaft levels", levels = 2)
+	if !testing.expect(t, ok, f.renderer.error) {return}
+	texture := f.renderer.textures.textures[handle - 1]
+	if !testing.expect(t, rhi.texture_upload_levels(f.device, texture,
+		{mem.slice_to_bytes(base[:]), mem.slice_to_bytes(coarse[:])}), rhi.device_error(f.device)) {return}
+	pattern := render.Media_Pattern{planes = {handle, handle}, depths = {1, 2, 4, 8, 16}, side = 0.001, strength = 1}
+	floor := floor_lit(t, f, camera, sea, {})
+	lit := floor_lit(t, f, camera, sea, pattern)
+	plain := fog_shafts(t, f, camera, water, sea).g
+	filtered := fog_shafts(t, f, camera, water, sea, pattern).g
+	testing.expectf(t, floor > 0 && abs(lit / floor - 0.5) < 0.03, "floor %v of %v", lit, floor)
+	testing.expectf(t, plain > 0 && abs(filtered / plain - 1) < 0.03, "shafts %v of %v", filtered, plain)
+	expect_clean(t, f.device)
+}
+
+// Stripes running down the view stay sharp across it even in long depth slices.
+// A small camera step moves the pattern continuously through the same cells.
+@(test)
+shaft_contrast_survives_long_slices :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	camera, water := pattern_scene(f)
+	camera.position, camera.forward, camera.up, camera.fov_y = {0, -6, 0}, {0, 0, -1}, {0, 1, 0}, 8
+	water.box = {position = {0, -6, -30}, rotation = 1, scale = {50, 12, 80}}
+	handle, ok := gpu.texture_add_dynamic(&f.renderer, 2, 2, .RGBA16F, false, "shaft stripes", levels = 2)
+	if !testing.expect(t, ok, f.renderer.error) {return}
+	texture := f.renderer.textures.textures[handle - 1]
+	base: [4][4]f16
+	for &p, i in base {p = 0.25 if i % 2 == 0 else 1.75}
+	mean := [4]f16{1, 1, 1, 1}
+	if !testing.expect(t, rhi.texture_upload_levels(f.device, texture,
+		{mem.slice_to_bytes(base[:]), mem.slice_to_bytes(mean[:])}), rhi.device_error(f.device)) {return}
+	pattern := render.Media_Pattern{planes = {handle, handle}, depths = {1, 2, 4, 8, 16}, side = 2, strength = 1}
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
+	w, h := int(grid.cells.x), int(grid.cells.y)
+	previous: [][4]f32
+	for frame in 0 ..< 4 {
+		camera.position.xz += [2]f32{0.025, -0.1}
+		fog_shafts(t, f, camera, water, {SEA}, pattern, consecutive = frame > 0)
+		cells := fog_grid_read(t, f)
+		if !testing.expect(t, len(cells) >= w*h*int(grid.cells.z)) {return}
+		for distance in ([3]f32{6, 22, 42}) {
+			z := 0
+			for slice_depth(grid, f32(z + 1)) < distance {z += 1}
+			first := (z*h + h/2)*w
+			low, high, change := max(f32), f32(0), f32(0)
+			for i in first ..< first+w {
+				v := cells[i].g
+				low, high = min(low, v), max(high, v)
+				if frame > 0 {change = max(change, abs(previous[i].g - v))}
+			}
+			testing.expectf(t, high > 0 && low > 0.55*high && low < 0.8*high && change < 0.06*high,
+				"at %v m, range %v..%v, frame change %v", distance, low, high, change)
+		}
+		previous = cells
+	}
+	expect_clean(t, f.device)
+}
+
+// A moving focus can change in one frame even when the camera and shadows stand still.
+@(test)
+animated_shafts_take_the_current_pattern :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	planes, ok := striped_pattern(t, f)
+	if !ok {return}
+	camera, water := pattern_scene(f)
+	pattern := render.Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = 1}
+	sea := []render.Media_Body{SEA}
+	plain := fog_shafts(t, f, camera, water, sea).g
+	dim := fog_shafts(t, f, camera, water, sea, pattern, consecutive = true).g
+	back := fog_shafts(t, f, camera, water, sea, {}, consecutive = true).g
+	testing.expectf(t, plain > 0 && abs(dim / plain - 0.82) < 0.03 && abs(back / plain - 1) < 0.03,
+		"one frame in and out of the stripe: %v -> %v -> %v", plain, dim, back)
+	expect_clean(t, f.device)
+}
+
 // The shafts of the sun in a medium under the water take the sun pattern of that water, the body the
-// pattern lies under: one of a half dims them towards half; the same pattern of another body of the frame
+// pattern lies under: a dark stripe dims the shafts; the same pattern of another body of the frame
 // (a pool far away) leaves them as without one.
 @(test)
 fog_under_a_water_takes_the_sun_pattern_of_that_water :: proc(t: ^testing.T) {
@@ -1537,7 +1632,7 @@ fog_under_a_water_takes_the_sun_pattern_of_that_water :: proc(t: ^testing.T) {
 	pattern.body = 0
 	other := fog_shafts(t, f, camera, water, bodies, pattern)
 	testing.expectf(t, plain.g > 0, "the sun lights the medium: %v", plain)
-	testing.expectf(t, own.g < 0.6 * plain.g && own.g > 0.45 * plain.g, "the pattern of its water dims the shafts towards half: %v of %v", own.g, plain.g)
+	testing.expectf(t, abs(own.g / plain.g - 0.82) < 0.03, "the pattern of its water dims the shafts: %v of %v", own.g, plain.g)
 	testing.expectf(t, abs(other.g - plain.g) < 0.01 * plain.g, "the pattern of another body leaves them: %v of %v", other.g, plain.g)
 	expect_clean(t, f.device)
 }
@@ -1573,21 +1668,27 @@ the_floor_and_the_shafts_over_it_read_one_sun_pattern :: proc(t: ^testing.T) {
 	if !ok {return}
 	camera, water := pattern_scene(f)
 	sea := []render.Media_Body{SEA}
-	pattern := render.Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = 1}
+	pattern := render.Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = 1.6}
+	// The extra levels start black. Any leakage into the floor changes its value.
+	mipped := pattern
+	mipped.planes, ok = striped_pattern(t, f, levels = 3)
+	if !ok {return}
 	even := pattern
 	even.shafts_even = true
 	for x in ([2]f32{0, 2}) {
 		camera.position.x = x
-		want := f32(0.5) if x == 0 else f32(1)
+		want := f32(0.5) if x == 0 else f32(1.8)
+		want_shaft := f32(0.82) if x == 0 else f32(1.18)
 		floor := floor_lit(t, f, camera, sea, {})
 		shafts := fog_shafts(t, f, camera, water, sea).g
 		if !testing.expectf(t, floor > 0.01 && shafts > 0,
 			"at x=%v the sun lights the floor and the medium: %v, %v", x, floor, shafts) {return}
 		lit := floor_lit(t, f, camera, sea, pattern) / floor
+		testing.expect_value(t, floor_lit(t, f, camera, sea, mipped) / floor, lit)
 		through := fog_shafts(t, f, camera, water, sea, pattern).g / shafts
 		testing.expectf(t, abs(lit - want) < 0.03,
 			"at x=%v the floor takes %v of the sun, expected %v", x, lit, want)
-		testing.expectf(t, abs(through - lit) < 0.05,
+		testing.expectf(t, abs(through - want_shaft) < 0.03,
 			"at x=%v the shafts take %v of the sun, the floor %v", x, through, lit)
 		if x == 0 {
 			lit_even := floor_lit(t, f, camera, sea, even) / floor
