@@ -83,6 +83,9 @@ change alone does not grant control of the pointer. Check the
 
 ## Verification
 
+For HUD readability and motion sign-off, follow the independent
+[reviewer policy](../mirai-playtesting/SKILL.md#reviewer-policy-shared-by-mode-2-and-mode-3).
+
 Run `mirai ui check --project .`. Inspect captures at actual size, then repeat in Play with
 live values and input. Record the failing state, viewport and action for any defect.
 

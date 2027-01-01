@@ -167,10 +167,10 @@ Compare variants under identical camera, FOV, resolution, exposure, lights, fog,
 | V2 materials + geometry | Automated CLI geometry + V1 under exact original lights |
 | Optional atmosphere | Separate comparison listing every changed light, fog or exposure parameter |
 
-Inspect both full silhouettes and 1:1 close-ups (plus animated joint-bend views for rigged
-characters) before certifying. Gate major milestones with a fresh
+Have the independent reviewer inspect full silhouettes and 1:1 close-ups, plus animated
+joint-bend views for rigged characters. Use
 [mirai-playtesting](../mirai-playtesting/SKILL.md#mode-2--visual-stills-and-reference-qa) Mode 2
-reviewer to catch missing debris, faceted circular rings, darkened teeth, shadow-proxy wedges,
+to catch missing debris, faceted circular rings, darkened teeth, shadow-proxy wedges,
 drifted material identity or shimmer.
 
 ## Invariants

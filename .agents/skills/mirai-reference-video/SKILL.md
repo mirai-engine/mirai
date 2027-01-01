@@ -51,6 +51,9 @@ For signed-in access, use either `--cookies FILE` (Netscape format) or
 
 ## Verification
 
+For reference parity sign-off, follow the independent
+[reviewer policy](../mirai-playtesting/SKILL.md#reviewer-policy-shared-by-mode-2-and-mode-3).
+
 - Require a validation-clean capture with `settling=false` and `textures_pending=0` (zero counts
   may be omitted). Check the actual size and preset.
 - Compare matching regions 1:1 with `mirai image crop` and `mirai image zoom`. For a 4K source,

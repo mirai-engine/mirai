@@ -74,7 +74,7 @@ Programs, maps and layer response run at the receiving pixel only.
   ordinary pair. Only a tap that could raise the horizon needs to check thin transmission.
 - **Small instances (<= `SMALL_INSTANCE_REACH`):** `RAY_SMALL` once they have moved since they
   came — seen by contact and direct light, skipped by `MIRAI_TRACE_PROBES` (only the first move
-  restarts settling). One that never moved is `RAY_SOLID`: walls made of panels keep the sky out, but
+  restarts settling). An unmoved one is `RAY_SOLID`: walls made of panels keep the sky out, but
   probes take nothing of its glow (`small_instance` in `ddgi_trace`), which its light gives. Its
   stand-in batch keeps that class (`Batch_Desc.moved`); other batches of small instances are
   always `RAY_SMALL`.
