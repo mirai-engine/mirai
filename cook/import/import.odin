@@ -28,8 +28,8 @@ import_model :: proc(path:string,formats:[]Format,options:Import_Options={},allo
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
 
     r:=Reader{out=mem.dynamic_arena_allocator(arena),options=options}
-    mem.dynamic_arena_init(&r.polygon_arena,block_size=64<<10,out_band_size=64<<10)
-    defer mem.dynamic_arena_destroy(&r.polygon_arena)
+    mem.dynamic_arena_init(&r.geometry_scratch,block_size=64<<10,out_band_size=64<<10)
+    defer mem.dynamic_arena_destroy(&r.geometry_scratch)
     r.meshes.allocator=context.temp_allocator;r.materials.allocator=context.temp_allocator;r.images.allocator=context.temp_allocator
     r.nodes.allocator=context.temp_allocator;r.warnings.allocator=context.temp_allocator;r.image_rows.allocator=context.temp_allocator
     r.programs.allocator=context.temp_allocator

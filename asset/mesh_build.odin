@@ -668,6 +668,7 @@ mesh_morphs_follow :: proc(g:^Mesh_Geometry,source:Mesh_Source,origins:[]u32,all
         for origin,v in origins {
             if at:=lookup[origin];at>=0 {
                 moved:=morph_quantize(given[at],g.morph_step)
+                if moved.position=={} && moved.normal=={} && moved.tangent==0 {continue}
                 moved.vertex=u32(v)
                 if _,failed:=append(&deltas,moved);failed!=nil {return false}
             }

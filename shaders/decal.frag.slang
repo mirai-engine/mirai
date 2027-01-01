@@ -45,7 +45,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     if (!(covered > 0.0)) discard;
     uint writes = material_decal_writes(material);
     float3 smooth = normalize(input.in_normal);
-    if (fragment_turned(input, to_camera)) smooth = -smooth;
+    if (fragment_turned(input, material, to_camera)) smooth = -smooth;
     Stage_Output output = (Stage_Output)0;
     covered = decal_snapped(covered).x;
     if ((writes & DECAL_WRITE_COLOR) != 0u) output.color = decal_snapped(float4(saturate(f.values.base_color), 1.0)) * covered;

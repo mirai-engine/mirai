@@ -1653,7 +1653,7 @@ a_fresh_view_gathers_the_same_probes_after_other_views :: proc(t: ^testing.T) {
 
 // When the volume moves with the camera, the new probes a pixel reads are
 // gathered in the frame they come, and those none reads wait behind them,
-// leaving an eighth of the budget to the turns of the others.
+// leaving the reserved share of the budget to the turns of the others.
 @(test)
 render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -1691,7 +1691,7 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	testing.expect_value(t, visible, int(g.budget))
 	for _ in 1 ..< 800 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expect(t, r.gi_warm_spread == 0, "the world is gathered")
-	share := int(max(g.budget / 8, 1))
+	share := int(ddgi_turn_budget(g.budget))
 	before := probes_read(t, r)
 	camera.position.x += 3 * settings.probe_spacing
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
@@ -1802,7 +1802,7 @@ render_scrolling_probes_leave_room_for_visible_corrections :: proc(t: ^testing.T
 		if int(slot) == correction {corrected += 1}
 		if probes[slot].frames.x == 0 {fresh += 1}
 	}
-	testing.expect_value(t, fresh, BUDGET - 1)
+	testing.expect_value(t, fresh, BUDGET - int(ddgi_turn_budget(BUDGET)))
 	testing.expect_value(t, corrected, 1)
 	expect_clean(t, f.device)
 }

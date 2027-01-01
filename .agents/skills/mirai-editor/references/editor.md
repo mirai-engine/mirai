@@ -76,7 +76,9 @@ operations need `Edit`; API scene edits still write the document.
   `play.history` and `play.seek`. A range on the time strip can go to the
   [chat](ai-tasks.md#assets-of-a-message).
 - **Recording** (`play.record`) clears prior output, steps a fixed `1/fps` and mixes audio by
-  itself.
+  itself. Intermediate simulation ticks skip the editor draw so consecutive recorded images
+  share the same temporal history. The recording camera updates indirect light on every draw,
+  including warmup.
 - **From a place.** Play from here or from the camera feeds `scene.Play_Origin`
   ([spawn points](../../mirai-gameplay/references/control.md#spawn-points)).
 

@@ -155,20 +155,24 @@ gpu_skin_benchmark_reports_skinning_and_refit_time :: proc(t:^testing.T) {
         device,message:=rhi.device_create({app_name="mirai skin benchmark",allow_hardware_ray_tracing=true,upload_bytes_per_frame=16<<20})
         if !testing.expect(t,device!=nil,message) {return}
         defer rhi.device_destroy(device)
-        r:Renderer
+        r,alloc_error:=new(Renderer)
+        if !testing.expect(t,alloc_error==nil) {return}
+        defer free(r)
         settings:=DEFAULT_SETTINGS;settings.gi_enabled,settings.taa=false,false
-        if !testing.expect(t,renderer_init(&r,{device=device,width=640,height=360,settings=settings}),r.error) {return}
-        defer renderer_destroy(&r)
+        if !testing.expect(t,renderer_init(r,{device=device,width=640,height=360,settings=settings}),r.error) {return}
+        defer renderer_destroy(r)
+        // With GI off the sun alone can use shadow maps and skip all ray refits.
+        fixture_reads(r,{.Ray_Scene})
         rhi.timestamps_want(device,true)
         vertices,indices,influences:=skin_test_grid(48)
         defer delete(vertices);defer delete(indices);defer delete(influences)
-        source,origins,_:=test_mesh_add(&r,vertices,indices)
+        source,origins,_:=test_mesh_add(r,vertices,indices)
         // A crowd around the eye: near ones in view, the others from 40 to
         // 300 metres, or hidden; and one alone in view.
         COUNT :: 64
         skins:[COUNT]Pose_Handle
         for &skin in skins {
-            created:bool;skin,created=skin_create(&r,source,test_by_cluster(origins,influences),2)
+            created:bool;skin,created=skin_create(r,source,test_by_cluster(origins,influences),2)
             if !testing.expect(t,created,r.error) {return}
         }
         Case :: struct {name:string,count,near:int,hidden:bool}
@@ -185,11 +189,11 @@ gpu_skin_benchmark_reports_skinning_and_refit_time :: proc(t:^testing.T) {
                 }
                 instances[i]={object_id=u64(i+1),mesh=source,pose=skins[i],transform=transform,tint={1,1,1},hidden=c.hidden && i>=c.near}
             }
-            scene_given(&r,instances[:c.count],nil,sun,{})
+            scene_given(r,instances[:c.count],nil,sun,{})
             for hardware in ([2]bool{false,true}) {
                 settings.trace_mode=.Hardware if hardware else .Software
-                if !renderer_apply_settings(&r,settings) {continue}
-                if hardware && !r.hardware_rt {continue}
+                if !fixture_traces(r,settings.trace_mode) {continue}
+                if !testing.expect(t,renderer_apply_settings(r,settings),r.error) {return}
                 elapsed,skinning,refit:f64
                 for frame in 0..<220 {
                     start:=time.tick_now()
@@ -197,17 +201,20 @@ gpu_skin_benchmark_reports_skinning_and_refit_time :: proc(t:^testing.T) {
                         // A step a second, as a walk swings a limb: 3 cm a frame at most.
                         palette:=[2]Mat4{Mat4(1),Mat4(1)}
                         palette[1][1,3]=0.3*math.sin((f32(frame)/60+f32(i)*0.37)*2*math.PI)
-                        skin_update(&r,skin,palette[:])
+                        skin_update(r,skin,palette[:])
                     }
-                    if !testing.expect(t,renderer_frame(&r,{camera=camera}),r.error) {return}
+                    if !testing.expect(t,renderer_frame(r,{camera=camera}),r.error) {return}
+                    // The native structures can take several frames to migrate.
+                    if frame==100 && !testing.expect_value(t,r.hardware_rt,hardware) {return}
                     if frame>=100 {
                         elapsed+=time.duration_milliseconds(time.tick_since(start))
                         for timing in r.stats.timings {
                             if timing.name=="skin" {skinning+=f64(timing.ms)}
-                            if timing.name=="pose blas" {refit+=f64(timing.ms)}
+                            if timing.name=="pose blas" || timing.name=="skin refit" {refit+=f64(timing.ms)}
                         }
                     }
                 }
+                if !testing.expectf(t,skinning>0 && refit>0,"%s: missing GPU skin or refit times",c.name) {return}
                 fmt.printfln("skin benchmark %s native=%v %s: %d triangles each: GPU skinning %.3f ms, ray refit %.3f ms; CPU wall frame %.3f ms",rhi.device_info(device).name,hardware,c.name,len(indices)/3,skinning/120,refit/120,elapsed/120)
             }
         }

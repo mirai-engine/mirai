@@ -101,7 +101,7 @@ Programs, maps and layer response run at the receiving pixel only.
   first, in order of pixel use, frustum intersection and the rest. Changed probes and their
   six grid neighbors get another turn for up to eight frames. At least a third of the budget
   goes by age when available. A probe in use ages 16 times faster. The view settles after a
-  nominal round at that rate without visible first fills or RGB changes in probes in use.
+  nominal round without visible first fills, pending changes or RGB changes in probes in use.
   Offscreen probes keep tracing.
 - **Relocation & reading (`probe_cascade_read`):** Each grid marks, interpolates, and tests
   visibility at its own biased point

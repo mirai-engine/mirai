@@ -235,7 +235,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float3 transmit = float3(0.0);
     if (!MIRAI_NO_TRANSMISSION && row_id != INVALID) {
         Material receiver = material_row(row_id);
-        thin = direct_thin(receiver.layers);
+        thin = !smooth.hair && direct_thin(receiver.layers);
         if (thin) {
             Material_Diffuse_Transmission leaf = materials[row_id].blocks.diffuse_transmission;
             Shading receiver_surface = shading_surface(pixel.position, normal, -pixel.view, float3(0.0), receiver.metallic, receiver.roughness);
@@ -243,10 +243,11 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         }
     }
     float3 origin = offset_origin(rest, plane, view_bias(pixel.distance));
-    float3 weighed = thin ? float3(0.0) : normal;
+    bool both = thin || smooth.hair;
+    float3 weighed = both ? float3(0.0) : normal;
     float3 behind = offset_origin(rest, -plane, view_bias(pixel.distance));
     // The side of a sheet a ray leaves from is that of its plane.
-    float3 horizon = thin ? plane : normal;
+    float3 horizon = both ? plane : normal;
     bool marked = false;
     bool changes = frame.moved.x > 0u || frame.moved.y > 0u || (frame.moved.z & MOVED_LIGHTS_ALL) != 0u;
     uint disc = disc_place(p), disc_rays = (params.rays + 1u) / 2u;
@@ -324,7 +325,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                     Light chosen = lights[light];
                     [loop]
                     for (uint side = 0u; side < (thin ? 2u : 1u); side++) {
-                        float3 n = side == 0u ? normal : -normal;
+                        float3 n = smooth.hair ? float3(0.0) : (side == 0u ? normal : -normal);
                         radiance += light_contribution(chosen, pixel.position, n, axis, far, footprint);
                     }
                     float3 toward = chosen.position_range.xyz - rest;
@@ -357,15 +358,15 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                     // The surface sees no light below its horizon: the ray goes
                     // to the place across the center of the light instead.
                     [loop]
-                    for (uint across = 0u; across < (thin ? 1u : 2u); across++) {
+                    for (uint across = 0u; across < (both ? 1u : 2u); across++) {
                         if (across != 0u) at = shaped ? float2(16.0 - at.x, at.y) : float2(at.x, at.y + PI);
                         direct_ray(light, origin, at.x, at.y, params.sun_radius, direction, reach);
                         turned = !(dot(direction, horizon) > 0.0);
                         if (!turned) break;
                     }
                     if (table && changes && !marked) marked = light_moved(light) || occluder_changed(origin, direction, reach, INVALID, reach);
-                    if (turned && !thin && !table) continue;
-                    bool other = thin && turned;
+                    if (turned && !both && !table) continue;
+                    bool other = both && turned;
                     met += 1.0;
                     float through;
                     float3 from = other ? behind : origin;
@@ -375,7 +376,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                         from += smooth.lift;
                         direct_ray(light, from, at.x, at.y, params.sun_radius, direction, reach);
                     }
-                    float near = direct_hit(from, direction, reach, mask, other, transmit, through);
+                    float near = direct_hit(from, direction, reach, mask, thin && other, transmit, through);
                     if (near < 0.0) {
                         // What thin surfaces take has no distance: the widest.
                         seen += through;

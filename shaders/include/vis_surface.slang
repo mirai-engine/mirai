@@ -166,7 +166,7 @@ Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input, out f
     Mirai_Surface_Context ctx = fragment_context(input, inst, m, to_camera, n);
     Fragment f = fragment_evaluate(input, m, to_camera, ctx, n, given);
     if (MIRAI_DECALS) {
-        float3 smooth = fragment_turned(input, to_camera) ? -interpolated : interpolated;
+        float3 smooth = fragment_turned(input, m, to_camera) ? -interpolated : interpolated;
         Decal_Layers layers = decal_layers(int2(pixel));
 #ifdef VIS_BIN_SLOT
         projected_decals_blend(layers, uint2(pixel), input.in_world, smooth, to_camera);

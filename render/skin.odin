@@ -40,7 +40,6 @@ Morph_Data :: struct {
 	count:  u32,
 	step:   f32, // of the quantized positions in deltas
 }
-MORPH_MAX_TARGETS :: 256
 POSED_BOUNDS_WORDS :: abi.POSED_BOUNDS_WORDS
 
 // A part of a skinned mesh whose palette is posed alongside the whole one
@@ -787,7 +786,7 @@ skin_palette_valid :: proc(palette: []Mat4) -> bool {
 @(private)
 skin_morph_valid :: proc(morph: Morph_Data, vertex_count: int) -> bool {
 	if morph.count == 0 {return len(morph.ranges) == 0 && len(morph.deltas) == 0}
-	if morph.count > MORPH_MAX_TARGETS || len(morph.ranges) != vertex_count {return false}
+	if morph.count > asset.MESH_MAX_MORPHS || len(morph.ranges) != vertex_count {return false}
 	if len(morph.deltas) > 0 && !(morph.step > 0 && morph.step <= max(f32)) {return false}
 	if len(morph.deltas) == 0 && !(morph.step >= 0 && morph.step <= max(f32)) {return false}
 	for r in morph.ranges {

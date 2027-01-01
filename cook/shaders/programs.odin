@@ -58,7 +58,7 @@ PARAMETER_GROUP_BYTES :: 32
 // The layers a Surface program gives, by the fields of Mirai_Surface its
 // source names: a material shows them only where its program may give them.
 @(private)
-PROGRAM_LAYERS :: [asset.Material_Layer]string{.Coat="coat_weight",.Fuzz="fuzz_weight",.Anisotropy="specular_anisotropy",.Unlit="unlit",.Diffuse_Transmission="diffuse_transmission_weight",.Subsurface="subsurface_weight",.Stylized="stylized"}
+PROGRAM_LAYERS :: [asset.Material_Layer]string{.Coat="coat_weight",.Fuzz="fuzz_weight",.Anisotropy="specular_anisotropy",.Unlit="unlit",.Diffuse_Transmission="diffuse_transmission_weight",.Subsurface="subsurface_weight",.Stylized="stylized",.Hair="hair"}
 
 // Detail fading requires a row with matching dielectric reflectance.
 @(private)
@@ -126,7 +126,7 @@ program_gi :: proc(code:string,standard:bool) -> bool {
     if !standard {return true}
     for field in ([]string{
         "base_color","emission","metallic","unlit",
-        "stylized","stylized_shade",
+        "stylized","stylized_shade","hair",
         "diffuse_transmission_weight","diffuse_transmission_color",
         "coat_weight","coat_color","coat_normal","coat_ior","fuzz_weight","fuzz_color",
         "mirai_surface_mix",

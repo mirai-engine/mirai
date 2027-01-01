@@ -203,10 +203,10 @@ polygon_triangulate :: proc(r:^Reader,points:[][3]f32,out:^[dynamic][3]int,scrat
     loops:=[1]int{count}
     // std/geom works in scratch memory of its own, which is released after each polygon.
     saved:=context.temp_allocator
-    context.temp_allocator=mem.dynamic_arena_allocator(&r.polygon_arena)
+    context.temp_allocator=mem.dynamic_arena_allocator(&r.geometry_scratch)
     geom.polygon_triangulate(scratch[:],loops[:],result)
     context.temp_allocator=saved
-    mem.dynamic_arena_free_all(&r.polygon_arena)
+    mem.dynamic_arena_free_all(&r.geometry_scratch)
     for at:=0;at+2<len(result);at+=3 {append(out,[3]int{int(result[at]),int(result[at+1]),int(result[at+2])})}
     return len(result)>=3
 }
@@ -270,7 +270,7 @@ builder_corner_tangents :: proc(b:^Mesh_Builder,mesh:Imported_Mesh,positions,nor
 // it moves, in the engine's space. A flat corner's normal follows its face. A
 // tangent the source stated takes shape.tangents; the others take what
 // MikkTSpace makes of the shape at weight 1, against what it makes at rest.
-builder_morph :: proc(b:^Mesh_Builder,mesh:^Imported_Mesh,shape:Morph_Shape) -> bool {
+builder_morph :: proc(b:^Mesh_Builder,mesh:^Imported_Mesh,shape:Morph_Shape) -> (ok:bool) {
     r:=b.r
     basis:=r.basis
     count:=len(shape.positions)
@@ -286,7 +286,12 @@ builder_morph :: proc(b:^Mesh_Builder,mesh:^Imported_Mesh,shape:Morph_Shape) -> 
     }
     vertices:=mesh.vertices
     if len(b.sources)!=len(vertices) {return fail(r,.Malformed,"mesh %s: morph targets need the mesh as builder_finish made it",mesh.name)}
-    deltas:=make([]asset.Morph_Delta,len(vertices),context.temp_allocator)
+    // The target and its MikkTSpace work are temporary. On failure keep the
+    // reader's error text alive until import_model copies it.
+    context.temp_allocator=mem.dynamic_arena_allocator(&r.geometry_scratch)
+    defer if ok {mem.dynamic_arena_reset(&r.geometry_scratch)}
+    deltas,no_room:=make([]asset.Morph_Delta,len(vertices),context.temp_allocator)
+    if no_room!=nil {return fail(r,.Limit,"mesh %s: no memory for morph target %s",mesh.name,shape.name)}
     moved:=false
     for source,v in b.sources {
         if source.morph==0 {continue}
@@ -317,10 +322,14 @@ builder_morph :: proc(b:^Mesh_Builder,mesh:^Imported_Mesh,shape:Morph_Shape) -> 
     for &delta,v in deltas {
         if delta.position=={} && delta.normal=={} && delta.tangent=={} {continue}
         delta.vertex=u32(v)
-        append(&b.morph_deltas,delta)
+        if _,err:=append(&b.morph_deltas,delta);err!=nil {
+            return fail(r,.Limit,"mesh %s: no memory for morph target %s",mesh.name,shape.name)
+        }
     }
     target.count=u32(len(b.morph_deltas))-target.first
-    append(&b.morphs,target)
+    if _,err:=append(&b.morphs,target);err!=nil {
+        return fail(r,.Limit,"mesh %s: no memory for morph target %s",mesh.name,shape.name)
+    }
     mesh.morphs,mesh.morph_deltas=b.morphs[:],b.morph_deltas[:]
     return true
 }
@@ -338,7 +347,7 @@ builder_morph_tangents :: proc(b:^Mesh_Builder,mesh:Imported_Mesh,deltas:[]asset
     normals:=make([][3]f32,count,context.temp_allocator)
     for vertex,i in mesh.vertices {positions[i],normals[i]=vertex.position,mm.normal_unpack(vertex.normal)}
     if b.rest_tangents==nil {
-        b.rest_tangents=make([][4]f32,len(mesh.indices),context.temp_allocator)
+        b.rest_tangents=make([][4]f32,len(mesh.indices),b.sources.allocator)
         if !builder_corner_tangents(b,mesh,positions,normals,b.rest_tangents) {return fail(b.r,.Limit,"MikkTSpace could not make the tangents of mesh %s",mesh.name)}
     }
     for &position,i in positions {

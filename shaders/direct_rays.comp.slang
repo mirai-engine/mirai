@@ -41,8 +41,9 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     Vis_Geometry_Frame smooth = vis_geometry_frame(id, rest, pixel.view, plane, false);
     float3 normal = smooth.normal;
     bool thin = false;
-    if (row_id != INVALID) thin = direct_thin(material_row(row_id).layers);
-    float3 weighed = thin ? float3(0.0) : normal;
+    if (row_id != INVALID) thin = !smooth.hair && direct_thin(material_row(row_id).layers);
+    bool both = thin || smooth.hair;
+    float3 weighed = both ? float3(0.0) : normal;
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
     float sun = direct_sun_sampled(sun_mapped(), thin, params.traced) ? direct_sun_weight(pixel.position, weighed) : 0.0;
@@ -99,7 +100,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     float reach;
     direct_ray(light, origin, pt, direct_spin(p), params.sun_radius, direction, reach);
     if (!(dot(direction, plane) > 0.0)) {
-        if (thin) {
+        if (both) {
             origin = offset_origin(rest, -plane, view_bias(pixel.distance));
         } else {
             origin += smooth.lift;

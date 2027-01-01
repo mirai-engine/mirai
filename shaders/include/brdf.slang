@@ -47,6 +47,7 @@ public struct Material_Layers {
     public float subsurface;                    // of the light the base scatters, the share that spreads under it (subsurface.comp)
     public float3 subsurface_color;             // the share of subsurface_radius each channel spreads over
     public float subsurface_radius;             // metres
+    public float hair_scatter, hair_backlit;
     public float stylized_softness;             // a stylized point: the width of its terminator in the cosine
     public float3 stylized_shade;               // a stylized point: what it takes of the light around
 };
@@ -120,6 +121,7 @@ public struct Shading {
     // its terminator in the cosine, and what it takes of the light around.
     public mhalf softness;
     public mhalf3 shade;
+    public mhalf hair_scatter, hair_backlit;
     // A point of a medium (shading_medium), whose normal is zero: it sends
     // towards view what the phase function of its anisotropy (media_phase)
     // gives of the light from each direction, and nothing of a lobe.
@@ -393,6 +395,14 @@ public void shading_layers(inout Shading s, Material_Layers layers, float metall
         s.energy = mhalf3(1.0);
         return;
     }
+    if ((layers.bits & MATERIAL_LAYER_HAIR) != 0u) {
+        s.tangent = mhalf3(layers.tangent);
+        s.hair_scatter = mhalf(layers.hair_scatter);
+        s.hair_backlit = mhalf(layers.hair_backlit);
+        s.glossy = false;
+        s.dfg = mhalf2(0.0);
+        return;
+    }
     if ((layers.bits & MATERIAL_LAYER_STYLIZED) != 0u) {
         s.f0 = mhalf3(0.0);
         s.f90 = mhalf3(0.0);
@@ -648,6 +658,68 @@ public void sphere_highlights(Shading s, float3 center, float radius, out Highli
 // it, its weight included.
 public float3 coat_reflectance(Shading s) { return float3(s.coat * (s.coat_f0 * s.coat_dfg.x + s.coat_dfg.y) * s.coat_energy); }
 
+// A strand sees emitters on both sides. Its projected width replaces the
+// surface cosine, leaving the geometric normal intact for probes and bias.
+public float3 light_normal(Shading s) {
+    return (s.layers & MATERIAL_LAYER_HAIR) != 0u ? float3(0.0) : float3(s.normal);
+}
+
+public float light_cosine(Shading s, float3 direction) {
+    return (s.layers & MATERIAL_LAYER_HAIR) != 0u ? 1.0 : saturate(dot(s.normal, direction));
+}
+
+public float3 hair_albedo(Shading s) {
+    float3 pigment = saturate(float3(s.diffuse));
+    return lerp(pigment, sqrt(pigment), float(s.hair_scatter));
+}
+
+// Gaussian in the sum of longitudinal sines. Convolve the emitter's
+// projected disc (variance r²/4) without changing the integrated energy.
+float hair_m(float x, float width, float radius) {
+    float variance = max(width * width + 0.25 * radius * radius, 0.0004);
+    return 0.39894228 * rsqrt(variance) * exp(-0.5 * x * x / variance);
+}
+
+// Marschner reflection, transmission and internal reflection with Karis'
+// real-time azimuthal fits. Directions point away from the strand.
+void hair_lobes(Shading s, float3 light, float radius, out float3 fill, out float3 single) {
+    float3 t = float3(s.tangent), v = float3(s.view);
+    float lv = clamp(dot(light, v), -1.0, 1.0);
+    float l = clamp(dot(t, light), -1.0, 1.0);
+    float e = clamp(dot(t, v), -1.0, 1.0);
+    float cl = sqrt(saturate(1.0 - l*l)), ce = sqrt(saturate(1.0 - e*e));
+    float phi = clamp((lv - l*e) / max(cl*ce, 1e-4), -1.0, 1.0);
+    float halfPhi = sqrt(0.5 + 0.5 * phi);
+    float cosD = sqrt(max(0.5 + 0.5 * (cl*ce + l*e), 0.01));
+    float eta = 1.19 / cosD + 0.36 * cosD;
+    float width = s.alpha;
+    float sum = l + e;
+    const float shift = -0.05;
+    float mr = hair_m(sum - 2.0 * shift * ce * halfPhi, max(0.72 * width, 0.035), min(radius, 0.22));
+    float mtt = hair_m(sum + shift, 0.5 * width, radius);
+    float mtrt = hair_m(sum + 4.0 * shift, 2.0 * width, radius);
+
+    float fr = fresnel_dielectric(sqrt(0.5 + 0.5 * lv), 1.55);
+    float r = mr * (0.25 * halfPhi) * fr * (2.6 * float(s.f90.x));
+    float h = halfPhi * (1.0 + (0.6 - 0.8 * phi) / eta);
+    float ft = fresnel_dielectric(cosD * sqrt(saturate(1.0 - h*h)), 1.55);
+    float path = 2.0 * sqrt(saturate(1.0 - h*h / (eta*eta))) / cosD;
+    float3 pigment = clamp(float3(s.diffuse), 1e-5, 1.0);
+    // Invert the cards' exp(-sqrt(absorption) * scale) pigment fit.
+    float3 root = log(pigment) / 5.969;
+    float3 tt = mtt * exp(-3.65 * phi - 3.98) * (1.0-ft)*(1.0-ft)
+              * exp(-path * root * root) * float(s.hair_backlit);
+    float fi = fresnel_dielectric(0.5 * cosD, 1.55);
+    float3 trt = mtrt * exp(17.0 * phi - 16.78) * (1.0-fi)*(1.0-fi)*fi
+               * pow(pigment, 0.8 / cosD);
+    single = PI * cl * (r + tt + trt);
+
+    // Approximate inter-fiber scattering with a wrapped radial cosine and
+    // Kajiya-Kay projected width. The longer path retains the pigment tint.
+    float wrap = saturate(0.5 * (1.0 + phi));
+    fill = sqrt(pigment) * float(s.hair_scatter) * cl * (0.25 + 0.25 * wrap);
+}
+
 // What a stylized point takes of a light from `light` (unit) over what Lambert
 // does, whose cosine is part of the irradiance: it rises across the cosine
 // from 0 to its softness, and past it the point is lit whole. A softness of 1
@@ -665,9 +737,14 @@ public float stylized_terminator(Shading s, float3 light) {
 // stylized point has its diffuse lobe alone, across its terminator. AREA
 // compiles the lobes lit through `area` (ltc_rect) in, for the stages that
 // light rectangles so; the others leave it false and keep the lobe alone.
-public void shading_lobes<let AREA : bool>(Shading s, float3 light, Highlight base, Highlight coat, out float3 diffuse, out float3 specular) {
+public void shading_lobes<let AREA : bool>(Shading s, float3 light, Highlight base, Highlight coat,
+        out float3 diffuse, out float3 specular, float angularRadius = 0.0) {
     diffuse = s.diffuse;
     specular = float3(0.0);
+    if ((s.layers & MATERIAL_LAYER_HAIR) != 0u) {
+        hair_lobes(s, light, angularRadius, diffuse, specular);
+        return;
+    }
     if (s.transmission) {
         float cosine = dot(s.normal, light);
         float wrap = transmission_wrap(-s.normal, light);
@@ -679,12 +756,14 @@ public void shading_lobes<let AREA : bool>(Shading s, float3 light, Highlight ba
         return;
     }
     if (s.wrap.w > 0.0) {
-        // The incident irradiance already includes the cosine.
+        // Irradiance already integrates the clipped emitter. Estimate the cosine
+        // of its lit part by the midpoint of the visible cosine interval. Dividing
+        // by the centre cosine would jump at zero while half the light is visible.
         float cosine = dot(s.normal, light);
+        cosine = max(cosine, 0.5 * (cosine + angularRadius));
         if (cosine > 0.0) {
             float3 gain = subsurface_cosine(s, cosine) / cosine;
-            // Extended lights can have finite irradiance at a grazing centre.
-            diffuse *= AREA || base.keep < 1.0 ? min(gain, 4.0) : gain;
+            diffuse *= angularRadius > 0.0 ? min(gain, 4.0) : gain;
         }
     }
     if (s.glossy) {
@@ -729,7 +808,8 @@ public float3 shading_response(Shading s, float3 light, float distance = 0.0, fl
     Highlight base = highlight_at(light), coat = highlight_at(light);
     if (radius > 0.0 && distance > 0.0) sphere_highlights(s, light * distance, radius, base, coat);
     float3 diffuse, specular;
-    shading_lobes<false>(s, light, base, coat, diffuse, specular);
+    float angularRadius = s.wrap.w > 0.0 || (s.layers & MATERIAL_LAYER_HAIR) != 0u ? saturate(radius / max(distance, 1e-6)) : 0.0;
+    shading_lobes<false>(s, light, base, coat, diffuse, specular, angularRadius);
     return diffuse + specular;
 }
 
@@ -834,6 +914,10 @@ public float3 occlusion_bounced(float3 albedo, float occlusion) {
 // of its transmission towards the light around. A stylized point takes it by
 // its shade.
 public float3 indirect_compose(Shading s, Indirect light) {
+    if ((s.layers & MATERIAL_LAYER_HAIR) != 0u) {
+        float3 albedo = hair_albedo(s);
+        return albedo * light.irradiance * occlusion_bounced(albedo, light.occlusion);
+    }
     float3 reflectance = environment_reflectance(s);
     float3 diffuse = s.diffuse * base_diffuse_share(s) * light.irradiance * occlusion_bounced(s.diffuse, light.occlusion);
     float3 color = diffuse + reflectance * light.radiance * specular_occlusion(s.nov, s.roughness, light.occlusion);

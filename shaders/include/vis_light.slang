@@ -81,11 +81,12 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     // The light that got there, which the lights without shadows err against.
     float known = open * part;
     float cosine = dot(s.normal, frame.sun_direction.xyz);
+    bool hair = !MIRAI_VIS_SINGLE_WALK && (s.layers & MATERIAL_LAYER_HAIR) != 0u;
     bool sun_on = frame.sun_direction.w > 0.5;
     float3 sunlight = sun_on ? sun_light(pixel.position) : float3(0.0);
     bool through = !MIRAI_VIS_SINGLE_WALK && shading_transmits(s);
-    bool wrapped = !MIRAI_VIS_SINGLE_WALK && cosine <= 0.0 && any(float3(s.wrap.xyz) > -cosine);
-    bool facing = sun_on && (cosine > 0.0 || wrapped) && luminance(sunlight) > 0.0;
+    bool wrapped = !MIRAI_VIS_SINGLE_WALK && !hair && cosine <= 0.0 && any(float3(s.wrap.xyz) > -cosine);
+    bool facing = sun_on && (cosine > 0.0 || wrapped || hair) && luminance(sunlight) > 0.0;
     float sun = 1.0;
     bool shadows = sun_on && frame.sun_direction.w < SUN_UNSHADOWED;
 #ifdef MIRAI_VIS_UNSHADOWED
@@ -125,7 +126,7 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
         light += sunlight * through_media.beam * visible * subsurface_cosine(s, cosine)
                * s.diffuse * subsurface_kept(s);
     } else if (facing) {
-        float3 irradiance = sunlight * through_media.beam * cosine;
+        float3 irradiance = sunlight * through_media.beam * (hair ? 1.0 : cosine);
         if (luminance(irradiance) > 0.0) {
             irradiance *= visible;
             if (visible > 0.0) light += irradiance * shading_response(s, frame.sun_direction.xyz);
@@ -173,7 +174,7 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
                 if (shadowed ? !sampled || frame.light_cells.w == 0u : !crowded) continue;
                 uint root = shadowed ? 0u : split;
                 float total = shadowed ? open
-                    : max(known, 0.0) + lights_estimate(lit.position, lit.normal, root);
+                    : max(known, 0.0) + lights_estimate(lit.position, light_normal(lit), root);
                 local += local_lighting_of(lit, total, root, LIGHT_SHARE_ALL) * (shadowed ? part : 1.0);
             }
             local += lights_each(lit, MIRAI_VIS_LISTED, false, sampled ? 0u : split, crowded ? frame.light_nodes : split, split, part, list);

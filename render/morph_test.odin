@@ -278,10 +278,13 @@ gpu_skin_benchmark_reports_the_cost_of_posing_every_level_and_morph_targets :: p
         device,message:=rhi.device_create({app_name="mirai morph benchmark",allow_hardware_ray_tracing=true,upload_bytes_per_frame=32<<20})
         if !testing.expect(t,device!=nil,message) {return}
         defer rhi.device_destroy(device)
-        r:Renderer
+        r,alloc_error:=new(Renderer)
+        if !testing.expect(t,alloc_error==nil) {return}
+        defer free(r)
         settings:=DEFAULT_SETTINGS;settings.gi_enabled,settings.taa=false,false
-        if !testing.expect(t,renderer_init(&r,{device=device,width=640,height=360,settings=settings}),r.error) {return}
-        defer renderer_destroy(&r)
+        if !testing.expect(t,renderer_init(r,{device=device,width=640,height=360,settings=settings}),r.error) {return}
+        defer renderer_destroy(r)
+        rhi.timestamps_want(device,true)
         vertices,indices,grid:=skin_test_grid(128)
         defer delete(vertices);defer delete(indices);defer delete(grid)
         Variant :: struct {name:string,levels,morphs:bool}
@@ -289,13 +292,13 @@ gpu_skin_benchmark_reports_the_cost_of_posing_every_level_and_morph_targets :: p
         camera:=Camera{position={0,6,10},forward={0,-6,-10},up={0,1,0},fov_y=50,near=0.1,far=100,exposure=UNIT_EXPOSURE}
         sun:=Sun_Desc{direction={0.5,1,0.5},color={1,1,1},illuminance=math.PI,enabled=true,indirect=1,scattering=1}
         for variant in variants {
-            source,_,_:=test_mesh_add(&r,vertices,indices,dag=true)
+            source,_,_:=test_mesh_add(r,vertices,indices,dag=true)
             record:=r.scene.meshes[source]
             if !testing.expect(t,record.level_count>1,"the grid has levels") {return}
             level0,_:=level0_vertices(&r.scene,record)
             count:=int(record.vertex_count if variant.levels else level0)
             influences:=make([]Skin_Influence,count);defer delete(influences)
-            rest:=test_rest(&r,source)
+            rest:=test_rest(r,source)
             for &influence,i in influences {influence=test_two_joints(clamp(rest[i].position.x*0.5+0.5,0,1))}
             morph:Morph_Data
             ranges:=make([]Morph_Range,count if variant.morphs else 0);defer delete(ranges)
@@ -310,30 +313,39 @@ gpu_skin_benchmark_reports_the_cost_of_posing_every_level_and_morph_targets :: p
             skins:[8]Pose_Handle
             instances:[8]Instance_Desc
             for &skin,i in skins {
-                created:bool;skin,created=skin_create(&r,source,influences,2,morph)
+                created:bool;skin,created=skin_create(r,source,influences,2,morph)
                 if !testing.expect(t,created,r.error) {return}
                 transform:=Mat4(1);transform[0,3]=f32(i%4)*2.5-4;transform[2,3]=f32(i/4)*2.5
                 instances[i]={object_id=u64(i+1),mesh=source,pose=skin,transform=transform,tint={1,1,1}}
             }
-            scene_given(&r,instances[:],nil,sun,{})
+            scene_given(r,instances[:],nil,sun,{})
             weights:[4]f32
             for hardware in ([2]bool{false,true}) {
                 settings.trace_mode=.Hardware if hardware else .Software
-                if !renderer_apply_settings(&r,settings) {continue}
-                if hardware && !r.hardware_rt {continue}
+                if !fixture_traces(r,settings.trace_mode) {continue}
+                if !testing.expect(t,renderer_apply_settings(r,settings),r.error) {return}
                 gpu_time:f64
+                samples:=0
                 for frame in 0..<220 {
                     palette:=[2]Mat4{Mat4(1),Mat4(1)}
                     palette[1][1,3]=0.5*math.sin(f32(frame)*0.02)
                     for &weight,k in weights {weight=0.5+0.5*math.sin(f32(frame)*0.03+f32(k))}
-                    for skin in skins {skin_update(&r,skin,palette[:],false,weights[:] if variant.morphs else nil)}
-                    if !testing.expect(t,renderer_frame(&r,{camera=camera}),r.error) {return}
-                    if frame>=100 {for timing in r.stats.timings {if timing.name=="skinning" {gpu_time+=f64(timing.ms)}}}
+                    for skin in skins {skin_update(r,skin,palette[:],false,weights[:] if variant.morphs else nil)}
+                    if !testing.expect(t,renderer_frame(r,{camera=camera}),r.error) {return}
+                    // The native structures can take several frames to migrate.
+                    if frame==100 && !testing.expect_value(t,r.hardware_rt,hardware) {return}
+                    if frame<100 {continue}
+                    for timing in r.stats.timings {
+                        if timing.name!="skin" {continue}
+                        gpu_time+=f64(timing.ms)
+                        samples+=1
+                    }
                 }
-                fmt.printfln("morph benchmark %s native=%v %s: %d vertices posed of %d drawn at level 0, 8 instances: GPU skinning %.3f ms",rhi.device_info(device).name,hardware,variant.name,count,level0,gpu_time/120)
+                if !testing.expectf(t,samples==120 && gpu_time>0,"%s: got %d GPU skin timings over %.3f ms",variant.name,samples,gpu_time) {return}
+                fmt.printfln("morph benchmark %s native=%v %s: %d vertices posed of %d drawn at level 0, 8 instances: GPU skinning %.3f ms",rhi.device_info(device).name,hardware,variant.name,count,level0,gpu_time/f64(samples))
             }
-            for skin in skins {pose_remove(&r,skin)}
-            mesh_remove(&r,source)
+            for skin in skins {pose_remove(r,skin)}
+            mesh_remove(r,source)
         }
     }
 }

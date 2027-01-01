@@ -2,10 +2,10 @@
 #define MIRAI_GBUFFER_SLANG
 #include "scene.slang"
 
-// The material flags of the opaque normal are bits 0..6.
+// The material flags of the opaque normal are bits 0..7.
 // Relative emission on an opaque surface is visible without lighting the scene
 // or contributing to metering (EMISSION_RELATIVE).
-#define GBUFFER_EMISSION_RELATIVE 128u
+#define GBUFFER_EMISSION_RELATIVE 256u
 
 uint gbuffer_normal_pack(float3 normal, uint bits) {
     uint2 q = uint2(int2(round(oct_encode(normal) * 2047.0))) & 4095u;
@@ -21,7 +21,7 @@ float3 gbuffer_normal_unpack(uint texel) {
 // Coat normal x fills the first word, y shares the second with fuzz tint
 // and coat IOR. Tangent and coat tint fill the third, scalar weights and
 // roughness the last. No component crosses a word boundary.
-#define MATERIAL_LAYERS_HELD (MATERIAL_LAYER_COAT | MATERIAL_LAYER_FUZZ | MATERIAL_LAYER_ANISOTROPY | MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_SUBSURFACE | MATERIAL_LAYER_STYLIZED)
+#define MATERIAL_LAYERS_HELD (MATERIAL_LAYER_COAT | MATERIAL_LAYER_FUZZ | MATERIAL_LAYER_ANISOTROPY | MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_SUBSURFACE | MATERIAL_LAYER_STYLIZED | MATERIAL_LAYER_HAIR)
 uint gbuffer_unorm(float value, uint bits) { return uint(round(saturate(value) * float((1u << bits) - 1u))); }
 void gbuffer_put(inout uint4 v, inout uint at, uint value, uint bits) {
     uint word = at >> 5u, shift = at & 31u;
@@ -77,6 +77,12 @@ uint4 gbuffer_layers_pack(Material_Layers l) {
     bool scatters = (l.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
     uint4 v = uint4(0u);
     uint at = 0u;
+    if ((l.bits & MATERIAL_LAYER_HAIR) != 0u) {
+        gbuffer_put_oct(v, at, l.tangent, 16u);
+        gbuffer_put_unorm(v, at, l.hair_scatter, 8u);
+        gbuffer_put_unorm(v, at, l.hair_backlit, 8u);
+        return v;
+    }
     if ((l.bits & MATERIAL_LAYER_STYLIZED) != 0u) {
         gbuffer_put_unorm(v, at, l.stylized_softness, 8u);
         gbuffer_put_color(v, at, l.stylized_shade, uint3(8u, 8u, 8u));
@@ -109,6 +115,12 @@ Material_Layers gbuffer_layers_unpack(uint4 v, uint bits) {
     l.bits = bits & (held | MATERIAL_LAYER_UNLIT);
     if ((l.bits & held) == 0u) return l;
     uint at = 0u;
+    if ((l.bits & MATERIAL_LAYER_HAIR) != 0u) {
+        l.tangent = gbuffer_take_oct(v, at, 16u);
+        l.hair_scatter = gbuffer_take_unorm(v, at, 8u);
+        l.hair_backlit = gbuffer_take_unorm(v, at, 8u);
+        return l;
+    }
     if ((l.bits & MATERIAL_LAYER_STYLIZED) != 0u) {
         l.stylized_softness = gbuffer_take_unorm(v, at, 8u);
         l.stylized_shade = gbuffer_take_color(v, at, uint3(8u, 8u, 8u));

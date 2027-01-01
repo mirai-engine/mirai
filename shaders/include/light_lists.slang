@@ -49,7 +49,7 @@ float3 lights_each(Shading s, bool trees, bool dynamic, uint at, uint end, uint 
         while (trees && light == INVALID && at < end) {
             Light_Node node = light_nodes[at];
             float distance_squared;
-            if (!node_reaches(node, s.position, s.normal, distance_squared, share)) {
+            if (!node_reaches(node, s.position, light_normal(s), distance_squared, share)) {
                 at += 2u * max(node.flags >> LIGHT_NODE_COUNT_SHIFT, 1u) - 1u;
                 continue;
             }

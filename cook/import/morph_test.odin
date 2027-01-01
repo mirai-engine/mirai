@@ -2,12 +2,51 @@ package importer
 
 import "core:fmt"
 import "core:math/linalg"
+import "core:mem"
 import "core:os"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
 import "mirai:std/geom"
 import mm "mirai:std/math"
+
+@(test)
+morph_targets_release_their_scratch_and_share_only_the_rest_tangents :: proc(t:^testing.T) {
+    allocator:=context.temp_allocator
+    r:=Reader{out=allocator}
+    r.basis,_=space_basis(MORPH_FORMAT.space)
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    tracked:=mem.tracking_allocator(&tracker)
+    mem.dynamic_arena_init(&r.geometry_scratch,tracked,tracked,block_size=4096,out_band_size=4096)
+    defer mem.dynamic_arena_destroy(&r.geometry_scratch)
+    b:Mesh_Builder
+    builder_init(&b,&r)
+    slot,ok:=builder_slot(&b,1,"Surface",-1)
+    if !testing.expect(t,ok) {return}
+    corners:[3]Corner
+    for p,i in ([3][3]f32{{},{0,1,0},{0,0,1}}) {
+        corners[i]={position=p,normal={1,0,0},uv=p.yz,has_uv=true,color=WHITE,morph=u32(i+1)}
+    }
+    builder_triangle(&b,slot,corners)
+    mesh:=builder_finish(&b,"Face")
+    context.temp_allocator=tracked
+    live:i64
+    for i in 0..<32 {
+        name:=fmt.aprintf("Lift %d",i,allocator=allocator)
+        if !testing.expect(t,builder_morph(&b,&mesh,{name=name,positions={{},{.5,0,0},{}}})) {return}
+        if i==0 {live=tracker.current_memory_allocated}
+    }
+    testing.expect_value(t,tracker.current_memory_allocated,live)
+    first,last:=mesh.morphs[0],mesh.morphs[31]
+    if !testing.expect(t,first.count>0 && first.count==last.count) {return}
+    for d in 0..<first.count {
+        testing.expect_value(t,mesh.morph_deltas[first.first+d],mesh.morph_deltas[last.first+d])
+    }
+    testing.expect(t,!builder_morph(&b,&mesh,{name="Missing",positions={{}}}))
+    testing.expect(t,r.code==.Malformed && len(r.message)>0)
+}
 
 // A format of tests whose file is a quad of two triangles in a mirrored space
 // of centimeters: a smooth one with uvs and a flat one, both morphing, with a

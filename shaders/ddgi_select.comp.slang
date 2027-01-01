@@ -17,6 +17,8 @@
 
 // The first bucket of those taken by turns, after new and changed probes.
 #define PROBE_TURNS 4u
+// Last word of PROBE_HISTOGRAM_WORDS, after the cutoff ranges.
+#define PROBE_VISIBLE_CHANGES ((3u + PROBE_RANGES) * PROBE_BUCKETS)
 
 struct Params_Block {
     uint mode;
@@ -51,8 +53,15 @@ uint probe_bucket(uint index) {
     // A change in the same update as the trace still needs a turn: all
     // neighbors read the previous atlas. Older requests expire into normal turns.
     uint age = params.frame_number - probe.frames.z;
-    if (probe.frames.z != 0u && age <= PROBE_IN_USE && age <= params.frame_number - probe.frames.x) return 3u;
-    float waiting = float(params.frame_number - probe.frames.x) * (probe_in_use(probe.frames.y, params.frame_number) ? float(params.used_turns) : 1.0);
+    bool used = probe_in_use(probe.frames.y, params.frame_number);
+    // A change waiting behind unseen cells is neither traced nor counted as
+    // moving. Keep it in the visible backlog until it receives its next bounce.
+    if (probe.frames.z != 0u && age <= PROBE_IN_USE && age <= params.frame_number - probe.frames.x) {
+        uint visible = WaveActiveCountBits(used);
+        if (visible != 0u && WaveIsFirstLane()) InterlockedAdd(histogram[PROBE_VISIBLE_CHANGES], visible);
+        return 3u;
+    }
+    float waiting = float(params.frame_number - probe.frames.x) * (used ? float(params.used_turns) : 1.0);
     return PROBE_BUCKETS - 1u - min(uint(log2(max(waiting, 1.0))), PROBE_BUCKETS - 1u - PROBE_TURNS);
 }
 
@@ -128,8 +137,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         if (index != 0u) return;
         chosen[0] = 0u;
         for (uint i = 1u; i <= 5u; i++) chosen[i + params.budget] = 0u;
-        // The new ones in view.
-        chosen[4u + params.budget] = histogram[0] + histogram[1];
+        // New cells in view and changes still waiting in cells the view uses.
+        chosen[4u + params.budget] = histogram[0] + histogram[1] + histogram[PROBE_VISIBLE_CHANGES];
     } else if (params.mode == 2u) {
         uint bucket = buckets[rank];
         uint room = histogram[PROBE_BUCKETS + bucket];
