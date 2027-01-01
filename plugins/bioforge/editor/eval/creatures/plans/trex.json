@@ -1,0 +1,82 @@
+{
+  "id": "trex",
+  "label": "Ochre ridge tyrannosaur",
+  "family": "land",
+  "coat": "scale",
+  "unit": 0.052,
+  "palette": [[0.255, 0.29, 0.105], [0.044, 0.038, 0.014], [0.76, 0.52, 0.22], [1, 0.39, 0.035]],
+  "body": {
+    "nodes": [
+      {"name":"pelvis","parent":"","at":[0,46,-14],"radius":[12,15,17]},
+      {"name":"loin","parent":"pelvis","at":[0,45,-3],"radius":[11,14,14],"bridge":true},
+      {"name":"chest","parent":"loin","at":[0,47,10],"radius":[11,13,14],"bridge":true},
+      {"name":"throat","parent":"chest","at":[0,53,20],"radius":[8,10,10],"bridge":true},
+      {"name":"neck","parent":"throat","at":[0,59,26],"radius":[7,9,9],"bridge":true},
+      {"name":"rump","parent":"pelvis","at":[0,45,-27],"radius":[10,11,13],"bridge":true}
+    ],
+    "details": []
+  },
+  "head": {
+    "nodes": [
+      {"name":"skull","parent":"neck","at":[0,3,8],"radius":[9,10,11],"bridge":true},
+      {"name":"nasal","parent":"skull","at":[0,3,18],"radius":[7,7,9],"bridge":true},
+      {"name":"snout","parent":"nasal","at":[0,2,26],"radius":[5.6,6,6],"bridge":true},
+      {"name":"jaw","parent":"skull","at":[0,-4,9],"radius":[7.5,5,8],"bridge":true},
+      {"name":"chin","parent":"jaw","at":[0,-9,24],"radius":[4.8,2.4,6],"bridge":true}
+    ],
+    "details": [
+      {"kind":"eye","parent":"skull","at":[8.1,5.1,12],"radius":[1.85,1.72,1],"tip":[14,6,16],"tone":3,"pair":true},
+      {"kind":"naris","parent":"snout","at":[4.9,3,28],"radius":[1.2,0.68,0.3],"tip":[8,4,30],"tone":-1,"pair":true},
+      {"kind":"horn","parent":"skull","at":[6.5,8,14],"radius":[1.7,2,0.35],"tip":[8.6,12.6,7],"tone":1,"pair":true},
+      {"kind":"tooth","parent":"nasal","at":[6.1,-0.7,15],"radius":[0.68,0.88,0.89],"tip":[5.7,-6.7,14.4],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"nasal","at":[5.77,-0.7,17],"radius":[0.68,0.88,0.89],"tip":[5.37,-7.7,16.4],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"chin","at":[5.07,-9,16],"radius":[0.56,0.72,0.8],"tip":[5.17,-5.3,16.6],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"nasal","at":[5.44,-0.7,19],"radius":[0.68,0.88,0.89],"tip":[5.04,-6.7,18.4],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"nasal","at":[5.11,-0.7,21],"radius":[0.68,0.88,0.89],"tip":[4.71,-7.7,20.4],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"chin","at":[4.41,-9,20],"radius":[0.56,0.72,0.8],"tip":[4.51,-5.3,20.6],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"nasal","at":[4.78,-0.7,23],"radius":[0.68,0.88,0.89],"tip":[4.38,-6.7,22.4],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"nasal","at":[4.45,-0.7,25],"radius":[0.68,0.88,0.89],"tip":[4.05,-7.7,24.4],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"chin","at":[3.75,-9,24],"radius":[0.56,0.72,0.8],"tip":[3.85,-5.3,24.6],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"nasal","at":[4.12,-0.7,27],"radius":[0.68,0.88,0.89],"tip":[3.72,-6.7,26.4],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"nasal","at":[3.79,-0.7,29],"radius":[0.68,0.88,0.89],"tip":[3.39,-7.7,28.4],"tone":-2,"pair":true},
+      {"kind":"tooth","parent":"chin","at":[3.09,-9,28],"radius":[0.56,0.72,0.8],"tip":[3.19,-5.3,28.6],"tone":-2,"pair":true}
+    ]
+  },
+  "limbs": {
+    "nodes": [
+      {"name":"hip","parent":"pelvis","at":[9,45,-14],"radius":[7,10,10],"pair":true},
+      {"name":"thigh","parent":"hip","at":[11,36,-7],"radius":[7.5,10,10],"pair":true,"bridge":true},
+      {"name":"knee","parent":"thigh","at":[11,29,1],"radius":[5,6,6],"pair":true,"bridge":true},
+      {"name":"shin","parent":"knee","at":[11,22,-5],"radius":[4.6,6,5],"pair":true,"bridge":true},
+      {"name":"heel","parent":"shin","at":[11,14,-13],"radius":[2.9,3.4,3],"pair":true,"bridge":true},
+      {"name":"metatarsus","parent":"heel","at":[11,8,-9],"radius":[2.8,4,3],"pair":true,"bridge":true},
+      {"name":"foot","parent":"metatarsus","at":[11,3,-4],"radius":[4,3,8],"pair":true,"bridge":true,"contact":true},
+      {"name":"shoulder","parent":"chest","at":[9,48,15],"radius":[3,4,4],"pair":true},
+      {"name":"elbow","parent":"shoulder","at":[12,42,11],"radius":[2.2,3,2],"pair":true,"bridge":true},
+      {"name":"wrist","parent":"elbow","at":[13,41,18],"radius":[1.5,1.5,1.7],"pair":true,"bridge":true},
+      {"name":"hand","parent":"wrist","at":[13,38,20],"radius":[1.4,2,1.6],"pair":true,"bridge":true}
+    ],
+    "details": [
+      {"kind":"manual_digit","parent":"hand","at":[12.3,38,20],"radius":[0.65,0.68,0.6],"tip":[12.3,34,22],"tone":0,"pair":true},
+      {"kind":"manual_digit","parent":"hand","at":[13.7,38,20],"radius":[0.65,0.68,0.6],"tip":[13.7,34,22],"tone":0,"pair":true},
+      {"kind":"digit","parent":"foot","at":[8.3,1.8,2],"radius":[1.55,1.63,5],"tip":[0,0,0],"tone":0,"pair":true},
+      {"kind":"claw","parent":"foot","at":[8.3,2,4],"radius":[1.23,1.22,0.76],"tip":[7.9,0.4,10],"tone":-1,"pair":true},
+      {"kind":"digit","parent":"foot","at":[11.0,1.8,2],"radius":[1.55,1.63,6],"tip":[0,0,0],"tone":0,"pair":true},
+      {"kind":"claw","parent":"foot","at":[11.0,2,5],"radius":[1.23,1.22,0.76],"tip":[11.0,0.4,11],"tone":-1,"pair":true},
+      {"kind":"digit","parent":"foot","at":[13.7,1.8,2],"radius":[1.55,1.63,5],"tip":[0,0,0],"tone":0,"pair":true},
+      {"kind":"claw","parent":"foot","at":[13.7,2,4],"radius":[1.23,1.22,0.76],"tip":[14.1,0.4,10],"tone":-1,"pair":true}
+    ]
+  },
+  "tail": {
+    "nodes": [
+      {"name":"tail_0","parent":"rump","at":[0,-1,-13],"radius":[9,9,13.5],"bridge":true},
+      {"name":"tail_1","parent":"tail_0","at":[0,-3,-29],"radius":[7.7,7.7,11.55],"bridge":true},
+      {"name":"tail_2","parent":"tail_1","at":[0,-6,-46],"radius":[6,6,9.0],"bridge":true},
+      {"name":"tail_3","parent":"tail_2","at":[0,-9,-63],"radius":[4.5,4.5,6.75],"bridge":true},
+      {"name":"tail_4","parent":"tail_3","at":[0,-10,-80],"radius":[3.4,3.4,5.1],"bridge":true},
+      {"name":"tail_5","parent":"tail_4","at":[0,-7,-96],"radius":[2,2,3.0],"bridge":true},
+      {"name":"tail_6","parent":"tail_5","at":[0,-1,-108],"radius":[1,1,1.5],"bridge":true}
+    ],
+    "details": []
+  }
+}

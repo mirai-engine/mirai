@@ -1,0 +1,68 @@
+{
+  "id": "crab",
+  "label": "European green crab",
+  "family": "shell",
+  "coat": "shell",
+  "unit": 0.00136,
+  "palette": [[0.197,0.163,0.042],[0.042,0.021,0.009],[0.798,0.563,0.277],[0.419,0.239,0.048]],
+  "body": {
+    "nodes": [
+      {"name":"pelvis","parent":"","at":[0,11.9,-2],"radius":[18.2,5.38,13.78]},
+      {"name":"chest","parent":"pelvis","at":[0,12.54,5.84],"radius":[20.07,5.47,10.83],"bridge":true},
+      {"name":"neck","parent":"chest","at":[0,12.89,13.59],"radius":[12.61,4.34,4.39],"bridge":true},
+      {"name":"rump","parent":"pelvis","at":[0,10.72,-11.74],"radius":[11.34,3.93,5.11],"bridge":true}
+    ],
+    "details": [
+      {"kind":"carapace","parent":"chest","at":[0,14.78,1.22],"radius":[1,7.49,5.27],"tone":0,"rim":[[0,16.98,20.23],[1.29,16.73,19.64],[2.68,16.98,20.19],[4.61,16.62,19.41],[6.13,16.38,19.36],[7.92,16.07,18.81],[9.46,16.17,18.9],[11.68,17.43,19.06],[12.33,16.18,16.93],[15.96,17.48,17.41],[15.91,16.06,14.78],[19.48,16.93,15.06],[19.17,15.86,12.38],[22.65,16.45,12.03],[22.41,15.46,9.49],[25.25,16.04,8.61],[24.21,14.83,5.83],[22.74,13.96,3.24],[19.13,13.65,-1.61],[16.23,13.58,-6.78],[14.56,13.19,-10.84],[11.39,12.97,-14.27],[6.04,13.21,-16.18],[0,13.21,-16.78]]}
+    ]
+  },
+  "head": {
+    "nodes": [
+      {"name":"skull","parent":"neck","at":[0,-0.06,1.32],"radius":[9.91,3.36,4.07],"bridge":true},
+      {"name":"stalk","parent":"skull","at":[8.46,3.94,6.02],"radius":[1.31,1.59,1.5],"pair":true,"bridge":true}
+    ],
+    "details": [
+      {"kind":"eye","parent":"stalk","at":[8.84,4.63,6.72],"radius":[1.13,1.26,0.98],"tone":1,"tip":[11.61,6.81,10.95],"pair":true},
+      {"kind":"feelers","parent":"skull","at":[4.13,2.79,5.23],"radius":[0.29,0.22,0],"tone":3,"pair":true},
+      {"kind":"maxilliped","parent":"skull","at":[2.81,-0.52,4.82],"radius":[2.01,1.23,0],"tone":2,"pair":true}
+    ]
+  },
+  "limbs": {
+    "nodes": [
+      {"name":"leg1_base","parent":"chest","at":[14.71,11.9,8.68],"radius":[2.64,2.37,2.49],"pair":true,"stagger":0},
+      {"name":"leg1_merus","parent":"leg1_base","at":[31.11,13.44,10.12],"radius":[2.68,2.1976,2.412],"pair":true,"shell":2.68,"stagger":0.9},
+      {"name":"leg1_carpus","parent":"leg1_merus","at":[37.13,11.49,14.53],"radius":[2.12,1.7384,1.908],"pair":true,"shell":2.12,"stagger":1.64},
+      {"name":"leg1_propodus","parent":"leg1_carpus","at":[42.34,6.15,21.27],"radius":[1.91,1.5662,1.719],"pair":true,"shell":1.91,"stagger":2.12},
+      {"name":"leg1_foot","parent":"leg1_propodus","at":[44.31,0.39,29.01],"radius":[1.33,1.0906,1.197],"pair":true,"contact":true,"shell":1.33,"stagger":2.92},
+      {"name":"leg2_base","parent":"pelvis","at":[15.9,11.06,2.88],"radius":[2.64,2.37,2.49],"pair":true,"stagger":0},
+      {"name":"leg2_merus","parent":"leg2_base","at":[35.26,14.16,-0.98],"radius":[2.68,2.1976,2.412],"pair":true,"shell":2.68,"stagger":-1.03},
+      {"name":"leg2_carpus","parent":"leg2_merus","at":[42.71,11.17,-4.32],"radius":[2.12,1.7384,1.908],"pair":true,"shell":2.12,"stagger":-1.87},
+      {"name":"leg2_propodus","parent":"leg2_carpus","at":[53.89,6.21,-5.71],"radius":[1.91,1.5662,1.719],"pair":true,"shell":1.91,"stagger":-2.24},
+      {"name":"leg2_foot","parent":"leg2_propodus","at":[62.41,0.38,-7.58],"radius":[1.33,1.0906,1.197],"pair":true,"contact":true,"shell":1.33,"stagger":-2.86},
+      {"name":"leg3_base","parent":"pelvis","at":[14.17,10.32,-3.91],"radius":[2.64,2.37,2.49],"pair":true,"stagger":0},
+      {"name":"leg3_merus","parent":"leg3_base","at":[31.94,13.37,-13.23],"radius":[2.68,2.1976,2.412],"pair":true,"shell":2.68,"stagger":0.66},
+      {"name":"leg3_carpus","parent":"leg3_merus","at":[37.12,9.11,-19.24],"radius":[2.12,1.7384,1.908],"pair":true,"shell":2.12,"stagger":1.24},
+      {"name":"leg3_propodus","parent":"leg3_carpus","at":[42.29,4.91,-28.16],"radius":[1.91,1.5662,1.719],"pair":true,"shell":1.91,"stagger":2.41},
+      {"name":"leg3_foot","parent":"leg3_propodus","at":[39.04,0.4,-38.29],"radius":[1.33,1.0906,1.197],"pair":true,"contact":true,"shell":1.33,"stagger":3.04},
+      {"name":"leg4_base","parent":"pelvis","at":[11.01,9.54,-9.13],"radius":[2.64,2.37,2.49],"pair":true,"stagger":0},
+      {"name":"leg4_merus","parent":"leg4_base","at":[23.84,11.41,-19.68],"radius":[2.68,2.1976,2.412],"pair":true,"shell":2.68,"stagger":-0.76},
+      {"name":"leg4_carpus","parent":"leg4_merus","at":[26.47,9.16,-25.23],"radius":[2.12,1.7384,1.908],"pair":true,"shell":2.12,"stagger":-1.28},
+      {"name":"leg4_propodus","parent":"leg4_carpus","at":[26.31,5.23,-34.13],"radius":[1.91,1.5662,1.719],"pair":true,"shell":1.91,"stagger":-1.87},
+      {"name":"leg4_foot","parent":"leg4_propodus","at":[19.85,0.41,-40.21],"radius":[1.33,1.0906,1.197],"pair":true,"contact":true,"shell":1.33,"stagger":-2.1},
+      {"name":"arm","parent":"chest","at":[13.64,12.76,12.3],"radius":[3.04,2.9,3.27],"pair":true,"stagger":0},
+      {"name":"wrist","parent":"arm","at":[26.28,11.91,18.31],"radius":[3.67,3.0094,3.303],"pair":true,"shell":3.67,"stagger":-0.93},
+      {"name":"pincer","parent":"wrist","at":[16.48,11.3,25.92],"radius":[0,0,0],"pair":true,"bridge":true,"stagger":-0.93},
+      {"name":"dactyl","parent":"pincer","at":[14.38,13.74,26.81],"radius":[0,0,0],"pair":true,"bridge":true,"stagger":-0.93}
+    ],
+    "details": [
+      {"kind":"chela","parent":"pincer","at":[16.48,11.3,25.92],"radius":[3.89,3.04,0.37],"tone":0,"pair":true},
+      {"kind":"movable","parent":"dactyl","at":[14.38,13.74,26.81],"radius":[1.49,1.33,0.43],"tone":1,"pair":true}
+    ]
+  },
+  "tail": {
+    "nodes": [
+      {"name":"abdomen","parent":"rump","at":[0,-0.81,-0.65],"radius":[9.79,3.28,4.31],"bridge":true}
+    ],
+    "details": []
+  }
+}

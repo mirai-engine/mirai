@@ -70,6 +70,25 @@ folders, which include the notices of the work they carry.
 Parts of Mirai are rewrites in Odin or Slang of the algorithms of these projects. Their notices
 are kept here and, where the license asks for it, in the header of the file.
 
+- **BioForge** (editor) adapts the Odin human and creature generators and data in
+  [Biomodeling](https://github.com/FramaLuna/biomodeling/tree/26398972906232e13594984687654f7341765254).
+  See the
+  [creature provenance](plugins/bioforge/editor/eval/creatures/README.md).
+  The raptor iris uses `eyes/materials/brownlight_eye.png` from the
+  [MakeHuman system assets](https://files.makehumancommunity.org/asset_packs/makehuman_system_assets/)
+  (CC0, Data Collection AB, Joel Palmius and Jonas Hauquier).
+  The MetaHuman extraction tool reads Epic's DNA, texture synthesis and groom formats from a
+  local Unreal Engine checkout. It follows RigLogic's pose space deformations and
+  GroomBindingBuilder's radial basis binding. The shader and face bake use the
+  HairCardsAttributeCommon layouts, HairShadingCommon pigmentation and the
+  MF_BakedGroomTextures channel conventions. The card normals and baked visibility use the
+  techniques described by Yibing Jiang at [SIGGRAPH 2016](https://advances.realtimerendering.com/s2016/).
+  `plugins/bioforge/editor/eval/ue_conformer.odin`, `ue_snap_conformer.odin`, `ue_nrr.odin` and
+  `ue_pca.odin` adapt the mesh conforming, volumetric rig morph, sparse non-rigid registration and
+  regional PCA algorithms of Epic Games' MetaHuman / CharacterMeshConformer plugins in pure Odin
+  (editor, subject to the Unreal Engine EULA for users with licensed access; no proprietary Epic
+  assets or binaries are distributed in this repository).
+
 - **BLAKE3** (CC0 1.0, Apache-2.0, or Apache-2.0 with LLVM exceptions;
   © 2019 Jack O'Connor and Samuel Neves), <https://github.com/BLAKE3-team/BLAKE3>.
   `std/blake3`, translated from the reference implementation under CC0 1.0, with test vectors.

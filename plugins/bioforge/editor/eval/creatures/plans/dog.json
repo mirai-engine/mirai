@@ -1,0 +1,86 @@
+{
+  "id": "dog",
+  "label": "Shepherd",
+  "family": "land",
+  "coat": "fur",
+  "unit": 0.0115,
+  "palette": [[0.548,0.178,0.041],[0.008,0.007,0.007],[0.88,0.552,0.274],[0.24,0.073,0.008]],
+  "body": {
+    "nodes": [
+      {"name":"pelvis","parent":"","at":[0,38.93,-23.16],"radius":[8.73,12.04,14.87]},
+      {"name":"loin","parent":"pelvis","at":[0,41.61,-7.89],"radius":[9.04,13.34,16.11],"bridge":true},
+      {"name":"chest","parent":"loin","at":[0,41.98,9.84],"radius":[11.01,15.84,17.91],"bridge":true},
+      {"name":"withers","parent":"chest","at":[0,47.09,17.61],"radius":[9,11.79,11.73],"bridge":true},
+      {"name":"brisket","parent":"chest","at":[0,39.14,22.24],"radius":[8.87,10.12,10.29],"bridge":true},
+      {"name":"mane","parent":"withers","at":[0,50.33,27.14],"radius":[10.01,11.27,11.02],"bridge":true,"brace":"brisket"},
+      {"name":"neck","parent":"mane","at":[0,55.42,32.26],"radius":[9.17,9.84,10.49],"bridge":true},
+      {"name":"rump","parent":"pelvis","at":[0,37.31,-31.45],"radius":[6.67,6.01,7.26],"bridge":true}
+    ],
+    "details": []
+  },
+  "head": {
+    "nodes": [
+      {"name":"skull","parent":"neck","at":[0,7.34,5.44],"radius":[8.39,8.19,9.36],"bridge":true},
+      {"name":"brow","parent":"skull","at":[0,9.16,9.43],"radius":[6.66,4.57,5.86]},
+      {"name":"temple","parent":"skull","at":[4.21,6.06,8.33],"radius":[3.81,5.36,5.24],"pair":true},
+      {"name":"stop","parent":"skull","at":[0,4.13,14.78],"radius":[5.34,4.97,4.89],"bridge":true},
+      {"name":"muzzle","parent":"stop","at":[0,2.67,20.32],"radius":[4.14,3.92,4.73],"bridge":true},
+      {"name":"jowl","parent":"muzzle","at":[2.24,1.92,18.61],"radius":[2.61,3.54,5.51],"pair":true},
+      {"name":"cheek","parent":"skull","at":[0,2.13,10.32],"radius":[6.59,6.12,5.51]},
+      {"name":"jaw","parent":"skull","at":[0,1.77,10.45],"radius":[0,0,0]},
+      {"name":"chin","parent":"jaw","at":[0,-5.28,19.45],"radius":[0,0,0]},
+      {"name":"ear","parent":"skull","at":[5.76,12.17,4.6],"radius":[2.47,1.43,2.42],"pair":true}
+    ],
+    "details": [
+      {"kind":"ear","parent":"ear","at":[5.46,9.61,5.41],"radius":[5.34,2.13,0.72],"tone":0,"tip":[7.94,24.03,6.51],"pair":true},
+      {"kind":"nose","parent":"muzzle","at":[0,2.71,24.63],"radius":[2.98,2.12,1.98],"tone":-1},
+      {"kind":"eye","parent":"skull","at":[4.19,8.07,13.76],"radius":[1.54,1.06,1.31],"tone":3,"tip":[7.96,8.6,21.19],"pair":true},
+      {"kind":"pant","parent":"jaw","at":[0,1.85,10.48],"radius":[5.41,2.96,0],"tone":-1,"tip":[0,-5.28,19.45]}
+    ]
+  },
+  "limbs": {
+    "nodes": [
+      {"name":"scapula","parent":"chest","at":[7.11,47.16,14.97],"radius":[4.4,8.63,6.22],"pair":true},
+      {"name":"shoulder","parent":"scapula","at":[7.74,40.39,22.06],"radius":[4.19,6.91,5.84],"pair":true,"bridge":true,"stagger":0.38},
+      {"name":"elbow","parent":"shoulder","at":[8.04,27.82,14.31],"radius":[3.41,4.69,4.7],"pair":true,"bridge":true,"stagger":0.91},
+      {"name":"radius","parent":"elbow","at":[8.03,22.61,15.75],"radius":[2.67,4.41,3.26],"pair":true,"bridge":true,"stagger":1.38},
+      {"name":"wrist","parent":"radius","at":[8.08,8.72,16.42],"radius":[1.97,2.64,2.26],"pair":true,"bridge":true,"stagger":2.64},
+      {"name":"front_paw","parent":"wrist","at":[8.13,2.69,18.17],"radius":[3.18,2.68,3.66],"pair":true,"bridge":true,"contact":true,"stagger":2.89},
+      {"name":"hip","parent":"pelvis","at":[6.79,38.67,-25.64],"radius":[5.22,9.67,9.37],"pair":true,"stagger":-0.95},
+      {"name":"thigh","parent":"hip","at":[7.92,31.44,-25.17],"radius":[5.29,9.08,9.64],"pair":true,"bridge":true,"stagger":-3.55},
+      {"name":"knee","parent":"thigh","at":[8.58,24.34,-22.41],"radius":[3.98,4.76,5.52],"pair":true,"bridge":true,"stagger":-5.04},
+      {"name":"calf","parent":"knee","at":[8.99,21.42,-29.81],"radius":[3.28,4.69,5.56],"pair":true,"bridge":true,"stagger":-6.32},
+      {"name":"hock","parent":"calf","at":[9.19,12.27,-40.86],"radius":[2.06,2.61,2.55],"pair":true,"bridge":true,"stagger":-8.81},
+      {"name":"ankle","parent":"hock","at":[9.19,6.49,-38.03],"radius":[1.78,2.82,2.1],"pair":true,"bridge":true,"stagger":-9.27},
+      {"name":"hind_paw","parent":"ankle","at":[9.26,2.55,-36.15],"radius":[3.09,2.52,3.59],"pair":true,"bridge":true,"contact":true,"stagger":-9.15}
+    ],
+    "details": [
+      {"kind":"digit","parent":"front_paw","at":[5.8108,1.56,19.9],"radius":[1.13,1.56,2.26],"tone":2,"pair":true},
+      {"kind":"claw","parent":"front_paw","at":[5.8108,1.37,21.5],"radius":[0.4,0.45,0.78],"tone":1,"tip":[5.68815,0.55,22.73],"pair":true},
+      {"kind":"digit","parent":"front_paw","at":[7.3188,1.56,20.82],"radius":[1.13,1.56,2.26],"tone":2,"pair":true},
+      {"kind":"claw","parent":"front_paw","at":[7.3188,1.37,22.42],"radius":[0.4,0.45,0.78],"tone":1,"tip":[7.2759,0.55,23.65],"pair":true},
+      {"kind":"digit","parent":"front_paw","at":[8.9412,1.56,20.82],"radius":[1.13,1.56,2.26],"tone":2,"pair":true},
+      {"kind":"claw","parent":"front_paw","at":[8.9412,1.37,22.42],"radius":[0.4,0.45,0.78],"tone":1,"tip":[8.9841,0.55,23.65],"pair":true},
+      {"kind":"digit","parent":"front_paw","at":[10.4492,1.56,19.9],"radius":[1.13,1.56,2.26],"tone":2,"pair":true},
+      {"kind":"claw","parent":"front_paw","at":[10.4492,1.37,21.5],"radius":[0.4,0.45,0.78],"tone":1,"tip":[10.5719,0.55,22.73],"pair":true},
+      {"kind":"digit","parent":"hind_paw","at":[6.9408,1.56,-34.42],"radius":[1.13,1.56,2.26],"tone":2,"pair":true},
+      {"kind":"claw","parent":"hind_paw","at":[6.9408,1.37,-32.82],"radius":[0.4,0.45,0.78],"tone":1,"tip":[6.8181,0.55,-31.59],"pair":true},
+      {"kind":"digit","parent":"hind_paw","at":[8.4488,1.56,-33.5],"radius":[1.13,1.56,2.26],"tone":2,"pair":true},
+      {"kind":"claw","parent":"hind_paw","at":[8.4488,1.37,-31.9],"radius":[0.4,0.45,0.78],"tone":1,"tip":[8.4059,0.55,-30.67],"pair":true},
+      {"kind":"digit","parent":"hind_paw","at":[10.0712,1.56,-33.5],"radius":[1.13,1.56,2.26],"tone":2,"pair":true},
+      {"kind":"claw","parent":"hind_paw","at":[10.0712,1.37,-31.9],"radius":[0.4,0.45,0.78],"tone":1,"tip":[10.1141,0.55,-30.67],"pair":true},
+      {"kind":"digit","parent":"hind_paw","at":[11.5792,1.56,-34.42],"radius":[1.13,1.56,2.26],"tone":2,"pair":true},
+      {"kind":"claw","parent":"hind_paw","at":[11.5792,1.37,-32.82],"radius":[0.4,0.45,0.78],"tone":1,"tip":[11.70185,0.55,-31.59],"pair":true}
+    ]
+  },
+  "tail": {
+    "nodes": [
+      {"name":"tail_base","parent":"rump","at":[0,-3.23,-5.14],"radius":[3.62,4.07,4.61],"bridge":true},
+      {"name":"tail_mid","parent":"tail_base","at":[-0.36,-11.38,-10.31],"radius":[4.01,4.41,4.67],"bridge":true},
+      {"name":"tail_low","parent":"tail_mid","at":[-1.23,-22.09,-14.08],"radius":[4.31,4.76,4.77],"bridge":true},
+      {"name":"tail_end","parent":"tail_low","at":[-2.04,-29.52,-14.71],"radius":[3.19,3.31,3.69],"bridge":true},
+      {"name":"tail_tip","parent":"tail_end","at":[-2.31,-34.31,-13.29],"radius":[1.14,1.18,1.68],"bridge":true}
+    ],
+    "details": []
+  }
+}

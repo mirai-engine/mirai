@@ -1,0 +1,58 @@
+{
+  "id": "snake",
+  "label": "Emerald crown viper",
+  "family": "land",
+  "coat": "scale",
+  "unit": 0.012,
+  "palette": [[0.018, 0.32, 0.15], [0.005, 0.043, 0.026], [0.92, 0.72, 0.31], [1, 0.5, 0.035]],
+  "body": {
+    "nodes": [
+      {"name":"pelvis","parent":"","at":[0,5,0],"radius":[6,4.92,6]},
+      {"name":"loin","parent":"pelvis","at":[-12,5,9],"radius":[6,4.92,6],"bridge":true},
+      {"name":"s03","parent":"loin","at":[-19,5,19],"radius":[6,4.92,6],"bridge":true},
+      {"name":"s04","parent":"s03","at":[-18,5,29],"radius":[6,4.92,6],"bridge":true},
+      {"name":"s05","parent":"s04","at":[-9,5,37],"radius":[5.9,4.84,5.9],"bridge":true},
+      {"name":"chest","parent":"s05","at":[4,5,44],"radius":[5.8,4.76,5.8],"bridge":true},
+      {"name":"s07","parent":"chest","at":[14,5,52],"radius":[5.5,4.51,5.5],"bridge":true},
+      {"name":"s08","parent":"s07","at":[16,6,61],"radius":[5,4.1,5],"bridge":true},
+      {"name":"s09","parent":"s08","at":[13,9,68],"radius":[4.6,3.77,4.6],"bridge":true},
+      {"name":"s10","parent":"s09","at":[6,14,73],"radius":[4.2,3.44,4.2],"bridge":true},
+      {"name":"s11","parent":"s10","at":[1,20,77],"radius":[4,3.28,4],"bridge":true},
+      {"name":"neck","parent":"s11","at":[0,23,83],"radius":[4,3.28,4],"bridge":true},
+      {"name":"s12","parent":"pelvis","at":[12,5,-9],"radius":[6,5,6],"bridge":true},
+      {"name":"rump","parent":"s12","at":[19,5,-19],"radius":[5.8,4.9,6],"bridge":true}
+    ],
+    "details": []
+  },
+  "head": {
+    "nodes": [
+      {"name":"skull","parent":"neck","at":[0,1,6],"radius":[7.6,4.4,6],"bridge":true},
+      {"name":"snout","parent":"skull","at":[0,0.4,14],"radius":[4,2.9,4],"bridge":true},
+      {"name":"jaw","parent":"skull","at":[0,-1.9,10],"radius":[5,1.8,6.9],"bridge":true}
+    ],
+    "details": [
+      {"kind":"eye","parent":"skull","at":[5.8,2.4,9],"radius":[1.7,1.7,1],"tip":[10,3.5,12],"tone":3,"pair":true},
+      {"kind":"naris","parent":"snout","at":[3,1,15],"radius":[0.53,0.32,0.15],"tip":[5,1,17],"tone":-1,"pair":true},
+      {"kind":"horn","parent":"skull","at":[5,3,8],"radius":[0.84,0.7,0.72],"tip":[6.2,6.7,7],"tone":2,"pair":true},
+      {"kind":"tongue","parent":"jaw","at":[0,-1.4,15],"radius":[0.5,0.26,0.27],"tip":[0,-2,23],"tone":1,"pair":false},
+      {"kind":"tongue","parent":"jaw","at":[0,-2,22],"radius":[0.21,0.17,0.68],"tip":[1.75,-2.8,27],"tone":1,"pair":true}
+    ]
+  },
+  "limbs": {
+    "nodes": [],
+    "details": []
+  },
+  "tail": {
+    "nodes": [
+      {"name":"tail_0","parent":"rump","at":[-1,0,-10],"radius":[5.2,5.2,5.2],"bridge":true},
+      {"name":"tail_1","parent":"tail_0","at":[-12,0,-19],"radius":[5,5,5],"bridge":true},
+      {"name":"tail_2","parent":"tail_1","at":[-26,0,-26],"radius":[4.7,4.7,4.7],"bridge":true},
+      {"name":"tail_3","parent":"tail_2","at":[-35,-1,-34],"radius":[4,4,4],"bridge":true},
+      {"name":"tail_4","parent":"tail_3","at":[-37,-2,-43],"radius":[3,3,3],"bridge":true},
+      {"name":"tail_5","parent":"tail_4","at":[-33,-2.7,-51],"radius":[2.3,2.3,2.3],"bridge":true},
+      {"name":"tail_6","parent":"tail_5","at":[-24,-3.2,-57],"radius":[1.65,1.65,1.65],"bridge":true},
+      {"name":"tail_7","parent":"tail_6","at":[-13,-4,-62],"radius":[0.85,0.85,0.85],"bridge":true}
+    ],
+    "details": []
+  }
+}
