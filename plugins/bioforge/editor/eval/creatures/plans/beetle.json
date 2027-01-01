@@ -1,0 +1,65 @@
+{
+  "id": "beetle",
+  "label": "Stag beetle",
+  "family": "shell",
+  "coat": "shell",
+  "unit": 0.00097,
+  "palette": [[0.115,0.022,0.016],[0.007,0.006,0.006],[0.492,0.277,0.093],[0.113,0.031,0.016]],
+  "body": {
+    "nodes": [
+      {"name":"pelvis","parent":"","at":[0,10.36,-8.26],"radius":[10.76,5.09,16.36]},
+      {"name":"chest","parent":"pelvis","at":[0,10.71,9.58],"radius":[8.94,4.98,6.16],"bridge":true},
+      {"name":"neck","parent":"chest","at":[0,10.91,15.96],"radius":[7.68,3.89,4.83],"bridge":true},
+      {"name":"rump","parent":"pelvis","at":[0,10.32,-19.45],"radius":[8.19,3.88,6.41],"bridge":true}
+    ],
+    "details": [
+      {"kind":"elytra","parent":"pelvis","at":[0,12.18,-10.97],"radius":[1,6.63,4.62],"tone":0,"rim":[[0,13.31,4.22],[3.78,13.04,4.81],[8.71,12.83,4.96],[10.59,12.44,4.38],[11.14,11.75,2.1],[11.77,11.57,-5.3],[11.42,11.78,-11.57],[10.21,11.79,-18.07],[7.89,11.56,-22.46],[4.36,11.78,-26.03],[1.69,12.15,-27.74],[0,12.28,-27.96]]},
+      {"kind":"pronotum","parent":"chest","at":[0,12.23,9.84],"radius":[1,5.74,3.41],"tone":0,"rim":[[0,13.17,14.55],[4.57,13.2,14.74],[8.44,12.91,15.35],[9.82,12.61,14.71],[9.69,12.16,12.89],[10.21,12.16,9.91],[10.07,12.18,7.58],[9.32,12.28,5.39],[7.03,12.63,5.29],[3.5,12.67,5.11],[0,12.78,4.91]]},
+      {"kind":"scutellum","parent":"chest","at":[0,13.92,5.11],"radius":[2.8,1.18,0.63],"tone":1,"tip":[0,16.83,0.86]}
+    ]
+  },
+  "head": {
+    "nodes": [
+      {"name":"skull","parent":"neck","at":[0,0,5.19],"radius":[9.83,4.96,6.68],"bridge":true},
+      {"name":"mandible","parent":"skull","at":[6.26,0.72,10.01],"radius":[2.62,2.49,3.14],"pair":true},
+      {"name":"antenna","parent":"skull","at":[10.12,0.96,9.39],"radius":[0,0,0],"pair":true}
+    ],
+    "details": [
+      {"kind":"head_plate","parent":"skull","at":[0,1.47,5.79],"radius":[1,4.81,3.47],"tone":0,"rim":[[0,1.88,11.64],[2.12,1.63,11.61],[5.04,1.32,11.19],[8.72,1.28,11.75],[11.03,1.31,11.63],[11.46,1.47,10.73],[11.17,1.75,9.79],[11.97,1.74,8.98],[12.47,1.19,6.57],[12.43,1.39,4.76],[11.21,1.37,2.91],[10.61,1.41,1.31],[8.54,1.86,0.37],[5.01,1.87,-0.12],[0,2.08,-0.47]]},
+      {"kind":"eye","parent":"skull","at":[11.96,1.56,8.41],"radius":[1.29,1.18,1.17],"tone":1,"tip":[18.14,3.08,10.86],"pair":true},
+      {"kind":"stag_jaw","parent":"mandible","at":[6.26,0.72,10.01],"radius":[2.62,2.49,3.14],"tone":3,"pair":true},
+      {"kind":"club","parent":"antenna","at":[10.14,0.96,9.41],"radius":[0.55,0.52,0],"tone":1,"pair":true},
+      {"kind":"palp","parent":"skull","at":[1.11,0.5,10.66],"radius":[0.34,0.37,0],"tone":1,"pair":true}
+    ]
+  },
+  "limbs": {
+    "nodes": [
+      {"name":"leg1_base","parent":"chest","at":[7.02,9.65,11.09],"radius":[1.97,2.06,2.46],"pair":true,"stagger":0},
+      {"name":"leg1_femur","parent":"leg1_base","at":[17.26,14.32,12.73],"radius":[1.79,1.4678,1.611],"pair":true,"shell":1.79,"stagger":0.16},
+      {"name":"leg1_tibia","parent":"leg1_femur","at":[17.63,5.39,24.88],"radius":[1.11,0.9102,0.999],"pair":true,"shell":1.11,"stagger":0.83},
+      {"name":"leg1_tarsus","parent":"leg1_tibia","at":[18.31,1.21,28.26],"radius":[0.72,0.5904,0.648],"pair":true,"shell":0.72,"stagger":1.23},
+      {"name":"leg1_foot","parent":"leg1_tarsus","at":[22.54,0.72,37.38],"radius":[0.51,0.4182,0.459],"pair":true,"contact":true,"shell":0.51,"stagger":1.9},
+      {"name":"leg2_base","parent":"pelvis","at":[8.01,9.64,-0.61],"radius":[1.97,2.06,2.46],"pair":true,"stagger":0},
+      {"name":"leg2_femur","parent":"leg2_base","at":[18.61,13.73,1.17],"radius":[1.79,1.4678,1.611],"pair":true,"shell":1.79,"stagger":-0.22},
+      {"name":"leg2_tibia","parent":"leg2_femur","at":[21.34,5.83,-9.68],"radius":[1.11,0.9102,0.999],"pair":true,"shell":1.11,"stagger":-1.33},
+      {"name":"leg2_tarsus","parent":"leg2_tibia","at":[22.57,1.83,-12.23],"radius":[0.72,0.5904,0.648],"pair":true,"shell":0.72,"stagger":-1.53},
+      {"name":"leg2_foot","parent":"leg2_tarsus","at":[26.41,0.69,-21.96],"radius":[0.51,0.4182,0.459],"pair":true,"contact":true,"shell":0.51,"stagger":-2.34},
+      {"name":"leg3_base","parent":"pelvis","at":[7.09,9.47,-8.41],"radius":[1.97,2.06,2.46],"pair":true,"stagger":0},
+      {"name":"leg3_femur","parent":"leg3_base","at":[14.86,12.6,-10.07],"radius":[1.79,1.4678,1.611],"pair":true,"shell":1.79,"stagger":0.36},
+      {"name":"leg3_tibia","parent":"leg3_femur","at":[15.37,5.13,-24.32],"radius":[1.11,0.9102,0.999],"pair":true,"shell":1.11,"stagger":1.14},
+      {"name":"leg3_tarsus","parent":"leg3_tibia","at":[16.41,2.23,-27.26],"radius":[0.72,0.5904,0.648],"pair":true,"shell":0.72,"stagger":1.58},
+      {"name":"leg3_foot","parent":"leg3_tarsus","at":[16.89,0.69,-37.36],"radius":[0.51,0.4182,0.459],"pair":true,"contact":true,"shell":0.51,"stagger":1.93}
+    ],
+    "details": [
+      {"kind":"hook","parent":"leg1_foot","at":[22.54,0.72,37.38],"radius":[0.38,0.31,0],"tone":1,"tip":[23.15,0.11,38.95],"pair":true},
+      {"kind":"hook","parent":"leg2_foot","at":[26.41,0.69,-21.96],"radius":[0.38,0.31,0],"tone":1,"tip":[27.02,0.11,-23.53],"pair":true},
+      {"kind":"hook","parent":"leg3_foot","at":[16.89,0.69,-37.36],"radius":[0.38,0.31,0],"tone":1,"tip":[17.5,0.11,-38.93],"pair":true}
+    ]
+  },
+  "tail": {
+    "nodes": [
+      {"name":"abdomen","parent":"rump","at":[0,0,-2.03],"radius":[5.87,3.1,4.68],"bridge":true}
+    ],
+    "details": []
+  }
+}

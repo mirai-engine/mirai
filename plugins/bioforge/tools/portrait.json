@@ -1,0 +1,48 @@
+{
+  "studio": [
+    {
+      "name": "Slate",
+      "components": {
+        "Sky": {
+          "atmosphere": false,
+          "use_background": true,
+          "luminance": [18, 20, 23],
+          "background": [4, 4.6, 5.7]
+        }
+      }
+    },
+    {
+      "name": "Key",
+      "position": [1.02, 2.23, -0.83],
+      "rotation_deg": [-30, 129, 0],
+      "scale": [0.78, 0.91, 1],
+      "components": {"Rect_Light": {"color": [1, 0.92, 0.85], "luminance": 900}}
+    },
+    {
+      "name": "Fill",
+      "position": [-1.03, 1.69, -0.84],
+      "rotation_deg": [-10, -127, 0],
+      "scale": [1.15, 1.35, 1],
+      "components": {"Rect_Light": {"color": [0.82, 0.9, 1], "luminance": 75}}
+    },
+    {
+      "name": "Rim",
+      "position": [-0.73, 1.98, 0.37],
+      "rotation_deg": [-30, -60, 0],
+      "scale": [0.25, 0.88, 1],
+      "components": {"Rect_Light": {"color": [0.99, 0.95, 0.86], "luminance": 690}}
+    },
+    {
+      "name": "Camera",
+      "preset": "camera",
+      "position": [0, 1.454, -0.835],
+      "rotation_deg": [0, 180, 0],
+      "components": {"Camera": {"active": true, "fov": 0.483}}
+    }
+  ],
+  "dramatic": {
+    "Key": {"scale": [0.35, 0.4, 1], "luminance": 4500},
+    "Fill": {"luminance": 38},
+    "Rim": {"luminance": 550}
+  }
+}

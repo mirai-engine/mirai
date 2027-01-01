@@ -1,0 +1,1 @@
+{"name":"bioforge","version":"0.1.0","dependencies":["animation","hair_fiber"],"parts":["Editor","Shaders"]}
