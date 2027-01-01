@@ -50,7 +50,9 @@ bool program_mask_covers(Program_Mask_Vertex v, bool front, float lod) {
     if (!front && m.two_sided == 0u) return false;
 #endif
     float3 normal = normalize(v.normal);
-    if (dot(normal, to_eye(v.world)) < 0.0) normal = -normal;
+    float3 view = to_eye(v.world);
+    if (m.two_sided != 0u && dot(normal, view) < 0.0) normal = -normal;
+    else normal = fragment_facing(normal, view);
     Mirai_Surface_Context ctx = material_context_instance(material_context(v.world, normal, v.uv.xy, v.uv.zw, float2(lod), false), inst, v.color);
     ctx.position_dx = ddx(v.world);
     ctx.position_dy = ddy(v.world);

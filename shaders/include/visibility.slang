@@ -22,8 +22,9 @@ struct Visible_Cluster {
 };
 
 // Program id (below POINTS_PROGRAM_CAPACITY, 10 bits), the class of the layers of
-// the row, corner inputs and override word offset. Bits 12 to 15 are free.
+// the row, corner inputs and override word offset. Bits 13 to 15 are free.
 static const uint VISIBLE_LAYERS_SHIFT = 10u;
+static const uint VISIBLE_HAIR = 1u << 12u;
 static const uint VISIBLE_TANGENTS = 1u << 16u;
 static const uint VISIBLE_TWO_SIDED = 1u << 17u;
 static const uint VISIBLE_OVERRIDE_SHIFT = 18u;
@@ -41,6 +42,7 @@ uint visible_layers_of(uint layers) {
 uint visible_program_word(uint program, Material m, uint block, uint given) {
     uint offset = given == 0u ? 0u : given - block;
     return program | (visible_layers_of(m.layers) << VISIBLE_LAYERS_SHIFT)
+        | (program != 0u && (m.layers & MATERIAL_LAYER_HAIR) != 0u ? VISIBLE_HAIR : 0u)
         | (material_tangents(m) ? VISIBLE_TANGENTS : 0u)
         | (m.two_sided != 0u ? VISIBLE_TWO_SIDED : 0u) | (offset << VISIBLE_OVERRIDE_SHIFT);
 }

@@ -47,8 +47,8 @@ float3 studio_radiance(float3 position, float3 normal, float3 view, Material mat
     float3 up = cross(view, right);
     float3 key = normalize(right * -0.6 + up * 0.7 + view * 0.8);
     float3 fill = normalize(right * 0.8 + view * 0.5);
-    float3 radiance = shading_response(surface, key) * max(dot(normal, key), 0.0) * 0.65;
-    radiance += shading_response(surface, fill) * max(dot(normal, fill), 0.0) * float3(0.18, 0.22, 0.3);
+    float3 radiance = shading_response(surface, key) * light_cosine(surface, key) * 0.65;
+    radiance += shading_response(surface, fill) * light_cosine(surface, fill) * float3(0.18, 0.22, 0.3);
     Indirect light = indirect_make(float3(0.15), studio_light(surface.mirror, key, fill, values.roughness), values.occlusion);
     light.back_irradiance = light.irradiance;
     if (surface.coat > 0.0) light.coat_radiance = studio_light(surface.coat_mirror, key, fill, surface.coat_roughness);
@@ -61,7 +61,7 @@ float3 studio_radiance(float3 position, float3 normal, float3 view, Material mat
 float3 outdoor_radiance(float3 position, float3 normal, float3 view, Material material, Material_Sample values) {
     Shading surface = preview_surface(position, normal, view, material, values);
     float3 radiance = float3(0.0);
-    if (frame.sun_direction.w > 0.5) radiance += sun_light(position) * max(dot(normal, frame.sun_direction.xyz), 0.0) * shading_response(surface, frame.sun_direction.xyz);
+    if (frame.sun_direction.w > 0.5) radiance += sun_light(position) * light_cosine(surface, frame.sun_direction.xyz) * shading_response(surface, frame.sun_direction.xyz);
     // A thin surface lets the sun behind it through.
     if (frame.sun_direction.w > 0.5) radiance += sun_light(position) * max(dot(-normal, frame.sun_direction.xyz), 0.0) * surface.transmit;
     Indirect light = indirect_make(sky_irradiance(normal), sky_radiance(surface.mirror, values.roughness), values.occlusion);

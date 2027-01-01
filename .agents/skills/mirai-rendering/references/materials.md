@@ -66,7 +66,7 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 `//! optional layers` a program adds none: it gives those its material or entity turns on.
 The row bit `Unlit` is of the material alone: an unlit material stays unlit under any program, and
 a program sets `s.unlit` per point on any material.
-`unlit` and `stylized` exclude all other layers. The `unlayered` specialization skips
+`unlit`, `stylized` and `hair` exclude all other layers. The `unlayered` specialization skips
 layer shading when no visible surface uses it.
 Stack order: fuzz over coat over base via
 `shading_layers` (shared by raster, glass, surface shading, GI, and studio).
@@ -78,6 +78,7 @@ Stack order: fuzz over coat over base via
 | Diffuse transmission | Thin-sheet OpenPBR / `KHR_materials_diffuse_transmission`: back lit via inverted Lambert (`shading_back`, `back_irradiance`, back lobe of the direct samples). `LIGHTS_THROUGH` / thin `trace_shadow` crosses masked transmitting sheets only; GI reflects diffuse part only. |
 | Anisotropy | Anisotropic GGX on MikkTSpace tangent rotated by `rotation`/map; bent normal for environment (Revie 2011) and `contact.comp`. |
 | Subsurface | `weight`, `color` (per-channel radius share), `radius` (m, max `MATERIAL_SUBSURFACE_RADIUS_MAX`); opaque surfaces only; mutually exclusive with diffuse transmission. See [subsurface](#subsurface). |
+| Hair | Surface programs set `hair` and world-space `hair_tangent` (root to tip). Marschner R/TT/TRT uses `base_color` pigment, longitudinal `roughness`, `specular_factor` for white R, `hair_backlit` for TT and `hair_scatter` for wrapped fill and probe tint (both 0–1). `occlusion` controls ambient accessibility. |
 | Stylized | `Material_Stylized` (`enabled`, `softness`, `shade`); no specular lobe; terminator `saturate(cos / softness) / cos` over Lambert; `indirect_compose` scales indirect by `shade`. |
 | Unlit | BSDF = 0; outputs emission (nits or [relative](display.md#exposure-relative-emission)). Base color/opacity still govern coverage. |
 
@@ -100,6 +101,8 @@ Separable screen-space diffusion (Jimenez et al. 2015) on opaque surfaces (`subs
   request no diffusion targets. Nested cameras use the parent shot settings.
 - Without diffusion, opaque subsurface pixels use a normalized wrapped cosine for direct diffuse
   light. The radius and its RGB shares control how far the sun reaches past the terminator.
+  Extended lights already integrate the part of the emitter above the horizon. The wrap gain
+  uses the midpoint of the visible cosine interval when the light straddles it.
   Specular and indirect lobes keep their original response.
 - `gpu_material_values` uses the reflected Surface program. A nonzero row weight counts for
   ordinary materials and `Program.standard`. A program starting at `mirai_surface_default` needs
@@ -171,8 +174,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 ## Normal maps and specular antialiasing
 
 - **MikkTSpace (`tangent_frame_normal`):** Unnormalized interpolated normal/tangent with
-  `sign * cross(normal, tangent)` (mirrored instances flip sign; facing uses interpolated normal via
-  `fragment_turned`). Away-facing normals clamp to silhouette; two-sided cards with nearly
+  `sign * cross(normal, tangent)` (mirrored instances flip sign). One-sided smooth normals clamp
+  to the silhouette. Only materials visible from both sides turn the frame with
+  `fragment_turned`. Two-sided cards with nearly
   coplanar normals keep authored direction on both faces (stable grass in wind).
 - **Specular AA:** Widens roughness by normal variance (Tokuyoshi-Kaplanyan); 2x2 direct-light
   points widen by block spread to prevent jitter flicker. `vis_shade` widens base and coat

@@ -197,9 +197,8 @@ Emission_Mode :: enum u8 {
     // more. It lights nothing and the meter does not count it.
     Relative,
 }
-// What a material holds besides the base. Unlit has none of the others: it
-// reflects no light; nor has Stylized, which reflects it in its own way.
-Material_Layer :: enum u8 {Coat,Fuzz,Anisotropy,Unlit,Diffuse_Transmission,Subsurface,Stylized}
+// Unlit, Stylized and program-authored Hair each replace the OpenPBR lobes.
+Material_Layer :: enum u8 {Coat,Fuzz,Anisotropy,Unlit,Diffuse_Transmission,Subsurface,Stylized,Hair}
 Material_Layers :: bit_set[Material_Layer;u32]
 
 material_layers :: proc "contextless" (m:^Material_Info) -> (layers:Material_Layers) {

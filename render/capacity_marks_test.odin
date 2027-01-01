@@ -13,6 +13,8 @@ a_scene_seen_again_starts_its_lists_at_its_marks_and_drops_nothing :: proc(t: ^t
 	#assert(SIDE * SIDE > CULL_START[.Chunks] * 3 / 2)
 	settings := DEFAULT_SETTINGS
 	settings.gi_enabled, settings.taa = false, false
+	// The subpixel quads must reach the chunk list to exercise its growth.
+	settings.instance_min_pixels = 0
 	camera := Camera{position = {0, 50, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 90, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	marks: Capacity_Marks
 	for run in 0 ..< 2 {
@@ -42,6 +44,7 @@ a_scene_seen_again_starts_its_lists_at_its_marks_and_drops_nothing :: proc(t: ^t
 			marks = renderer_capacity_marks(r)
 			testing.expectf(t, dropped[.Chunks] > 0 && marks.cull[.Chunks] > CULL_START[.Chunks], "the first time, the chunks pass their list (%v) and ask for more (%v)", dropped, marks.cull)
 		} else {
+			testing.expect_value(t, renderer_stats(r).visible_instances, u32(SIDE * SIDE))
 			testing.expectf(t, dropped == {}, "started from its marks, nothing is dropped: %v", dropped)
 			testing.expectf(t, r.scene.cull_capacity[.Chunks] >= marks.cull[.Chunks], "the chunks start at %d, past the mark %d", r.scene.cull_capacity[.Chunks], marks.cull[.Chunks])
 		}

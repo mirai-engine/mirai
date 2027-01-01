@@ -126,6 +126,7 @@ float3 vis_geometry_normal(int2 p, float depth, Pixel pixel, out uint material) 
 
 #ifdef VIS_ID_SLOT
 struct Vis_Geometry_Frame {
+    bool hair;      // visibility from both sides, independent of sheet transmission
     float3 normal;  // unit, on the side the view sees
     float4 tangent; // where asked for
     float3 lift;    // from the triangle to the surface its normals bend it into, out of a convex one
@@ -137,11 +138,13 @@ struct Vis_Geometry_Frame {
 // Geometry of extensions and vertices moved by a program have only the plane.
 Vis_Geometry_Frame vis_geometry_frame(uint id, float3 rest, float3 view, float3 plane, bool tangents) {
     Vis_Geometry_Frame f;
+    f.hair = false;
     f.normal = plane;
     f.tangent = float4(0.0);
     f.lift = float3(0.0);
     if (id == 0u) return f;
     Visible_Cluster entry = vis_clusters[visibility_entry(id)];
+    f.hair = (entry.program & VISIBLE_HAIR) != 0u;
     if (instance_batched(entry.instance)
         && (materials[entry.material].volume.flags & MATERIAL_PROGRAM_VERTEX) != 0u) return f;
     Instance inst = scene_instance(entry.instance);

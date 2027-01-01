@@ -372,7 +372,7 @@ float light_pool_shown(float range) {
 void light_lobes(Light light, Shading s, out float3 diffuse, out float3 specular, out float3 direction, out float distance) {
     float bias_sqr = s.medium ? media_distance_bias_sqr : 0.0;
     float soft_fade = s.medium ? media_soft_fade : 0.0;
-    float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s), bias_sqr, soft_fade);
+    float3 irradiance = light_contribution(light, s.position, light_normal(s), direction, distance, shading_footprint(s), bias_sqr, soft_fade);
     light_lobes_of(light, s, irradiance * light_pool_shown(light.position_range.w), direction, distance, diffuse, specular);
 }
 // The same from what light_contribution gave the point: the irradiance, the
@@ -394,7 +394,7 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
     }
 #ifndef MIRAI_MEDIUM_LIGHTING
     Highlight base = highlight_at(direction), coat = highlight_at(direction);
-    if ((s.layers & MATERIAL_LAYER_STYLIZED) == 0u && (s.glossy || s.layers != 0u)) {
+    if ((s.layers & (MATERIAL_LAYER_STYLIZED | MATERIAL_LAYER_HAIR)) == 0u && (s.glossy || s.layers != 0u)) {
         if (light_is_rect(light) || light_is_capsule(light)) {
             base = light_highlight(light, s.position, s.mirror, s.alpha, distance);
             if (s.coat > 0.0) coat = light_highlight(light, s.position, s.coat_mirror, s.coat_alpha, distance);
@@ -419,10 +419,11 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
         }
     }
     float3 d, sp;
+    float angularRadius = s.wrap.w > 0.0 || (s.layers & MATERIAL_LAYER_HAIR) != 0u ? saturate(light_extent(light) / max(distance, 1e-6)) : 0.0;
 #ifdef MIRAI_RECT_LOBES
-    shading_lobes<true>(s, direction, base, coat, d, sp);
+    shading_lobes<true>(s, direction, base, coat, d, sp, angularRadius);
 #else
-    shading_lobes<false>(s, direction, base, coat, d, sp);
+    shading_lobes<false>(s, direction, base, coat, d, sp, angularRadius);
 #endif
     diffuse = irradiance * d;
     specular = irradiance * sp;
@@ -661,7 +662,7 @@ float3 node_contribution(Light_Node node, float3 position, float3 normal, out fl
 // Unshadowed radiance a node sends from the point towards its viewer.
 float3 node_radiance(Light_Node node, Shading s, out float3 direction, out float distance) {
     if ((node.flags & LIGHT_NODE_LEAF) != 0u) return light_radiance(lights[node.child], s, direction, distance);
-    float3 irradiance = node_contribution(node, s.position, s.normal, direction, distance);
+    float3 irradiance = node_contribution(node, s.position, light_normal(s), direction, distance);
     if (!(luminance(irradiance) > 0.0)) return float3(0.0);
     return irradiance * light_response(s, direction, distance, node.spread);
 }
@@ -922,7 +923,7 @@ float lights_estimate(float3 position, float3 normal, uint root = 0u, uint share
 float3 group_radiance(Light_Node node, Shading s, out float doubt) {
     float3 direction;
     float distance;
-    float3 irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
+    float3 irradiance = group_contribution(node, s.position, light_normal(s), direction, distance, doubt);
     doubt += group_phase_doubt(node, s, irradiance, distance);
     return group_radiance_of(node, s, irradiance, direction, distance);
 }
@@ -970,7 +971,7 @@ float3 group_radiance_of(Light_Node node, Shading s, float3 irradiance, float3 d
 // that stands for its lights whatever its doubt.
 float3 local_node(Light_Node node, Shading s, float total, uint share, bool stands, out float opened, out float distance_squared) {
     opened = 0.0;
-    if (!node_reaches(node, s.position, s.normal, distance_squared, share)) return float3(0.0);
+    if (!node_reaches(node, s.position, light_normal(s), distance_squared, share)) return float3(0.0);
     float shared = node_share(node, share);
     if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
         float3 direction;
@@ -989,7 +990,7 @@ float3 local_visit(uint at, float weight, Shading s, float total, uint share) {
     Light_Node node = light_nodes[at];
     float opened, distance_squared;
     float3 radiance = weight * local_node(node, s, total, share, false, opened, distance_squared);
-    if (opened > 0.0 && light_node_opens(node, at)) light_walk_hold(at, weight * opened, light_walk.ordered ? weight * opened * node_need(node, distance_squared, s.position, s.normal, share) : 0.0);
+    if (opened > 0.0 && light_node_opens(node, at)) light_walk_hold(at, weight * opened, light_walk.ordered ? weight * opened * node_need(node, distance_squared, s.position, light_normal(s), share) : 0.0);
     return radiance;
 }
 float3 local_lighting_walk(Shading s, float total, uint root, uint share) {
@@ -1031,7 +1032,7 @@ float3 local_lighting_of(Shading s, float total, uint root, uint share) {
 }
 float3 local_lighting(Shading s, float total, uint root = 0u, uint share = LIGHT_SHARE_ALL) {
     if (frame.light_nodes == 0u) return float3(0.0);
-    if (!(total > 0.0)) total = lights_estimate(s.position, s.normal, root, share);
+    if (!(total > 0.0)) total = lights_estimate(s.position, light_normal(s), root, share);
     return local_lighting_of(s, total, root, share);
 }
 
@@ -1237,7 +1238,7 @@ bool dynamic_lights_moved_near(float3 low, float3 high) {
 float3 shadowless_tree_lighting(Shading s, float known, uint share = LIGHT_SHARE_ALL) {
     uint root = frame.shadowless_lights;
     if (root == 0u) return float3(0.0);
-    float total = max(known, 0.0) + lights_estimate(s.position, s.normal, root, share);
+    float total = max(known, 0.0) + lights_estimate(s.position, light_normal(s), root, share);
     return local_lighting_of(s, total, root, share);
 }
 
@@ -1727,7 +1728,7 @@ float3 direct_lighting<let CHANGES : bool>(Shading s, float bias, uint budget, u
     float3 origin = offset_origin(rest, s.normal, bias);
     uint share = (which & LIGHTS_BOUNCED) != 0u ? LIGHT_SHARE_BOUNCED : (which & LIGHTS_SCATTERED) != 0u ? LIGHT_SHARE_SCATTERED : LIGHT_SHARE_ALL;
     float sun_share = share == LIGHT_SHARE_BOUNCED ? frame.sun_shares.x : share == LIGHT_SHARE_SCATTERED ? frame.sun_shares.y : 1.0;
-    uint local_items = !MIRAI_LIGHTS_COMPACT && (which & LIGHTS_LOCAL) != 0u ? point_light_cut(s.position, s.normal, budget, share) : 0u;
+    uint local_items = !MIRAI_LIGHTS_COMPACT && (which & LIGHTS_LOCAL) != 0u ? point_light_cut(s.position, light_normal(s), budget, share) : 0u;
     uint items = 1u + local_items;
 #ifdef MIRAI_HOOK_LIGHTS
     if ((which & LIGHTS_EXTENSION) != 0u) items += mirai_extension_light_count();

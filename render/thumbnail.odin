@@ -42,7 +42,12 @@ thumbnail_view :: proc(r:^Renderer,vertices:[]Thumbnail_Vertex,materials:int,wid
         yaw,elevation:=view.orbit.x,clamp(view.orbit.y,-PREVIEW_ELEVATION,PREVIEW_ELEVATION)
         toward=Vec3{-math.cos(elevation)*math.sin(yaw),math.sin(elevation),-math.cos(elevation)*math.cos(yaw)}
     }
-    right:=linalg.normalize(linalg.cross(Vec3{0,1,0},toward))
+    vertical:=Vec3{0,1,0}
+    // A straight overhead still needs an up vector perpendicular to the viewing direction.
+    if !perspective && view.zoom>0 && view.orbit.y==math.PI/2 {
+        toward,vertical={0,1,0},{0,0,1}
+    }
+    right:=linalg.normalize(linalg.cross(vertical,toward))
     up:=linalg.cross(toward,right)
     lo,hi:=Vec3{math.F32_MAX,math.F32_MAX,math.F32_MAX},Vec3{-math.F32_MAX,-math.F32_MAX,-math.F32_MAX}
     for vertex in vertices {
@@ -72,7 +77,7 @@ thumbnail_view :: proc(r:^Renderer,vertices:[]Thumbnail_Vertex,materials:int,wid
     half:=seen*0.5
     front:=hi.z-center.z
     middle:=right*center.x+up*center.y+toward*center.z
-    camera:=Camera{forward=-toward,up={0,1,0},projection=.Orthographic,height=2*half}
+    camera:=Camera{forward=-toward,up=vertical,projection=.Orthographic,height=2*half}
     distance:=front+extent
     if perspective {
         camera.projection,camera.fov_y=.Perspective,PREVIEW_FOV
@@ -158,11 +163,20 @@ thumbnail_record :: proc(r:^Renderer,cmd:^rhi.Command_List,color,depth:rhi.Textu
 // pixels: width*height RGBA8 texels of the caller, filled when it succeeds.
 // fit: a box of the world the view frames together with the triangles, so
 // that the images of a subject that moves share one view; none when empty.
-renderer_thumbnail :: proc(r:^Renderer,state:^Thumbnail_GPU,vertices:[]Thumbnail_Vertex,materials:[]Material_Desc,width,height:u32,pixels:[]u8,fit:=[2]Vec3{})->bool {
+// world_clip receives the orthographic transform for overlays in world coordinates.
+renderer_thumbnail :: proc(r:^Renderer,state:^Thumbnail_GPU,vertices:[]Thumbnail_Vertex,materials:[]Material_Desc,width,height:u32,pixels:[]u8,fit:=[2]Vec3{},view:=Preview_View{},channel:=Debug_View.None,world_clip:^Mat4=nil)->bool {
     if r==nil || r.device==nil || len(vertices)==0 || len(vertices)%3!=0 || len(materials)==0 || width==0 || height==0 || len(pixels)!=int(width)*int(height)*4 {return false}
     if !renderer_feature(r,.Previews,now=true) || r.pipelines[.Thumbnail]==0 {return false}
-    constants,framed:=thumbnail_view(r,vertices,len(materials),width,height,fit)
+    if channel not_in PREVIEW_CHANNELS {return false}
+    constants,framed:=thumbnail_view(r,vertices,len(materials),width,height,fit,view)
     if !framed {return false}
+    constants.debug_view=u32(channel)
+    if world_clip!=nil {
+        world_clip^=constants.view_proj
+        eye:=constants.camera_position.xyz
+        offset:=constants.view_proj*Vec4{-eye.x,-eye.y,-eye.z,1}
+        for i in 0..<4 {world_clip^[i,3]=offset[i]}
+    }
     gpu_vertices:=make([]Gpu_Thumbnail_Vertex,len(vertices),context.temp_allocator)
     for vertex,index in vertices {gpu_vertices[index]=thumbnail_vertex(vertex)}
     gpu_materials:=make([]Gpu_Material_Row,len(materials),context.temp_allocator)

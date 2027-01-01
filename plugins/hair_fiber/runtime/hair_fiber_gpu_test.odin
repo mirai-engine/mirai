@@ -19,14 +19,14 @@ ROOT :: #directory + "/../../.."
 @(private = "file")
 HAIR_SURFACE_PROGRAM :: "Hair_Fiber"
 
-// The test reads back the normal and the layer flags after the frame.
+// The test reads back the normal, layer flags and direct lighting after the frame.
 @(private = "file")
 hair_normal_reader :: proc(t: ^testing.T, renderer: ^gpu.Renderer) {
 	read :: proc(s: ^erender.Pass, user: rawptr) {
-		testing.expect((^testing.T)(user), s.pass.t.normal != 0)
+		testing.expect((^testing.T)(user), s.pass.t.normal != 0 && s.pass.t.direct != 0)
 	}
 	testing.expect(t, erender.frame_node(renderer, {
-		stage = .Lit, name = "hair normal", uses = {{resource = .Normal}}, record = read, user = t,
+		stage = .Lit, name = "hair normal", uses = {{resource = .Normal}, {resource = .Direct}}, record = read, user = t,
 	}), renderer.error)
 }
 
@@ -72,7 +72,8 @@ gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) 
 	program := erender.program_find(&assets, HAIR_SURFACE_PROGRAM, .Surface)
 	if !testing.expect(t, program != nil) {return}
 	axis, shift := erender.program_parameter(program, "along_u"), erender.program_parameter(program, "lobe_shift")
-	if !testing.expect(t, axis != nil && shift != nil) {return}
+	scatter := erender.program_parameter(program, "secondary_weight")
+	if !testing.expect(t, axis != nil && shift != nil && scatter != nil) {return}
 	cases := []struct {
 		name:                                    string,
 		along_u, mirrored_uvs, mirrored_instance, masked: bool,
@@ -89,9 +90,12 @@ gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) 
 	}
 	camera := gpu.Camera{position = {0, 0, 2}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 30, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	texels := make([]u32, renderer.targets.width * renderer.targets.height, context.temp_allocator)
-	layers := transmute(u32)(asset.Material_Layers{.Coat, .Anisotropy, .Diffuse_Transmission})
+	direct := make([][4]f16, renderer.targets.width * renderer.targets.height, context.temp_allocator)
+	layers := transmute(u32)(asset.Material_Layers{.Hair})
+	center := (renderer.targets.height / 2) * renderer.targets.width + renderer.targets.width / 2
 	for c, i in cases {
 		desc := host.assets_material_values(&assets, 0)
+		desc.base_color = {0.35, 0.14, 0.06}
 		desc.two_sided = true
 		if c.masked {desc.alpha_mode, desc.alpha_cutoff = .Mask, 0.5}
 		desc.program_id = program.id
@@ -99,6 +103,7 @@ gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) 
 		base.text_set(desc.program[:], HAIR_SURFACE_PROGRAM)
 		set := erender.program_parameter_set(&desc.custom_params, axis, {f64(u8(c.along_u)), 0, 0, 0})
 		set &&= erender.program_parameter_set(&desc.custom_params, shift, {0.4, 0, 0, 0})
+		set &&= erender.program_parameter_set(&desc.custom_params, scatter, {0, 0, 0, 0})
 		row, derived := host.assets_material_derive(&assets, desc)
 		if !testing.expectf(t, set && derived, "%s: its material", c.name) {continue}
 		host.assets_commit(&assets)
@@ -107,18 +112,26 @@ gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) 
 		testing.expect(t, gpu.scene_update(renderer, 0, {
 			{object_id = u64(i + 1), mesh = cards[int(c.mirrored_uvs)], transform = transform, tint = {1, 1, 1}, material = erender.Material_Handle(row)},
 		}, true), renderer.error)
-		for _ in 0 ..< 2 {
-			hair_normal_reader(t, renderer)
-			if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+		lum: [2]f32
+		for side, s_idx in ([2]f32{-0.65, 0.65}) {
+			sun := gpu.Sun_Desc{
+				direction = linalg.normalize(c.along * side + [3]f32{0, 0, 1}),
+				color = {1, 1, 1}, enabled = true, shadowless = true, illuminance = 3.1415927,
+			}
+			gpu.scene_set_environment(renderer, sun, {})
+			for _ in 0 ..< 2 {
+				hair_normal_reader(t, renderer)
+				if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
+			}
+			rhi.device_wait_idle(device)
+			if !testing.expect(t, rhi.texture_read(device, renderer.targets.direct, mem.slice_data_cast([]u8, direct))) {return}
+			px := direct[center]
+			lum[s_idx] = f32(px.r) + f32(px.g) + f32(px.b)
 		}
-		rhi.device_wait_idle(device)
 		if !testing.expect(t, rhi.texture_read(device, renderer.targets.normal, mem.slice_data_cast([]u8, texels))) {return}
-		texel := texels[(renderer.targets.height / 2) * renderer.targets.width + renderer.targets.width / 2]
-		normal, present := gpu.gbuffer_normal_decode(texel)
-		// normalize(n + 1.5 tan(0.4) along): 0.536 along the fiber and 0.844 towards the eye.
-		lean := linalg.dot(normal, c.along)
-		testing.expectf(t, present & layers == layers && abs(lean - 0.536) < 0.03 && abs(normal.z - 0.844) < 0.03,
-			"%s: the base lobe leans %v from root to tip, with normal %v and layers %x", c.name, lean, normal, present)
+		normal, present := gpu.gbuffer_normal_decode(texels[center])
+		testing.expectf(t, present & layers == layers && abs(normal.z - 1) < 0.02 && lum[0] > lum[1] * 1.5,
+			"%s: Hair layer %x, normal %v, root-side %v vs tip-side %v", c.name, present, normal, lum[0], lum[1])
 	}
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

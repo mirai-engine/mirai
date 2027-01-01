@@ -43,7 +43,7 @@ Reader :: struct {
     image_rows:map[Image_Key]int,
     material_names:map[string]bool,
     mesh_names:map[string]bool,
-    polygon_arena:mem.Dynamic_Arena,
+    geometry_scratch:mem.Dynamic_Arena, // one polygon or one morph target
     code:Error_Code,
     message:string,
 }

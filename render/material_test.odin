@@ -3,6 +3,8 @@ package mirai_render
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
+import "core:os"
+import "core:fmt"
 import "core:testing"
 import "mirai:asset"
 import "mirai:render/abi"
@@ -1420,9 +1422,10 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	mixed, _, _, mixed_ok := golden_capture(r)
 	if !testing.expect(t, mixed_ok, r.error) {return}
 	defer delete(mixed)
-	sample_flags := rhi.Shader_Constants{VIS_SHADE_COMP_LIT, VIS_SHADE_COMP_DRY,
-		VIS_SHADE_COMP_UNLAYERED, VIS_SHADE_COMP_DIRECTIONAL, VIS_SHADE_COMP_UNSHADOWED,
-		VIS_SHADE_COMP_SIMPLE}
+	// The view has neither a medium nor a height band or a body texture.
+	dry := rhi.Shader_Constants{VIS_SHADE_COMP_LIT, VIS_SHADE_COMP_DRY,
+		VIS_SHADE_COMP_EVEN, VIS_SHADE_COMP_UNLAYERED, VIS_SHADE_COMP_DIRECTIONAL}
+	sample_flags := dry + {VIS_SHADE_COMP_UNSHADOWED, VIS_SHADE_COMP_SIMPLE}
 	slot := pipeline_slot(r, .Vis_Shade, .Any, sample_flags)
 	specialized, ready := program_graphics_entry(r, slot, sampled.id)
 	testing.expect(t, ready && specialized.pipeline != 0 &&
@@ -1448,7 +1451,7 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 		frames(t, &f, camera, 1)
 		renderer_pipelines_wait(r, all = true)
 		testing.expect_value(t, program_bit_has(&r.scene.full_input_programs, grid.id), mapped)
-		flags := rhi.Shader_Constants{VIS_SHADE_COMP_LIT, VIS_SHADE_COMP_DRY, VIS_SHADE_COMP_UNLAYERED, VIS_SHADE_COMP_DIRECTIONAL, VIS_SHADE_COMP_UNSHADOWED}
+		flags := dry + {VIS_SHADE_COMP_UNSHADOWED}
 		if !mapped {flags += {VIS_SHADE_COMP_SIMPLE}}
 		entry, found := program_graphics_entry(r, pipeline_slot(r, .Vis_Shade, .Any, flags), grid.id)
 		testing.expect(t, found && entry.pipeline != 0, "the mapped surface keeps its full vertex inputs")
@@ -1473,7 +1476,7 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	testing.expectf(t, lit.r > dark.r + 40, "sun %v, shadow %v", lit, dark)
 	testing.expect(t, r.targets.shadow_atlas.depth != 0 && !r.targets.hiz_partial)
 	testing.expect(t, r.targets.normal == 0 && r.targets.direct_sun == 0)
-	sun_flags := rhi.Shader_Constants{VIS_SHADE_COMP_LIT, VIS_SHADE_COMP_DRY, VIS_SHADE_COMP_UNLAYERED, VIS_SHADE_COMP_DIRECTIONAL, VIS_SHADE_COMP_SIMPLE}
+	sun_flags := dry + {VIS_SHADE_COMP_SIMPLE}
 	entry, found := program_graphics_entry(r, pipeline_slot(r, .Vis_Shade, .Any, sun_flags), grid.id)
 	testing.expect(t, found && entry.pipeline != 0, "the program receives the view's sun shadows")
 	// Only the transmitting half needs sun points. The standard program on
@@ -3514,6 +3517,33 @@ material_anisotropy_turns_with_its_object :: proc(t:^testing.T) {
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 
+// A smooth normal can point just past the silhouette on a front-facing triangle.
+// Flipping the whole frame there makes a lit stripe beneath a bent jaw.
+@(test)
+material_one_sided_normals_stay_on_the_visible_side_of_the_silhouette :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, material_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	materials_set(r, {DEFAULT_MATERIAL})
+	vertices: [4]Mesh_Vertex
+	for p, i in ([4]Vec3{{-1,0,-1},{1,0,-1},{1,0,1},{-1,0,1}}) {
+		vertices[i] = {position=p, normal={0.6,0.8,0}, tangent={0,0,1,1}, color=1}
+	}
+	mesh, ok := mesh_add(r, vertices[:], {0,2,1,0,3,2})
+	if !testing.expect(t, ok) {return}
+	scene_given(r, {{object_id=1,mesh=mesh,transform=scale_matrix(1),material=1,tint=1}}, nil, {}, {})
+	for height in ([2]f32{0.65,0.85}) {
+		camera := Camera{position={-1,height,0},forward={1,-height,0},up={0,0,-1},
+		                 near=0.05,far=10,fov_y=30,exposure=UNIT_EXPOSURE}
+		frames(t, &f, camera, 2)
+		n := read_normal(t, &f, camera, {}).xyz
+		testing.expectf(t, n.x>0.45 && n.y>0.7 && linalg.dot(n,camera.position)>=-0.02,
+		                "the front keeps its authored side at height %v: %v", height, n)
+	}
+	testing.expect(t, rhi.device_validation_errors(f.device)==0, rhi.device_validation_message(f.device))
+}
+
 // Two halves of a quad share their uvs mirrored across x = 0, as a baker lays
 // out a symmetric model. With MikkTSpace tangents a map that tilts up the
 // image tilts both halves alike, and one that tilts along u mirrors.
@@ -3785,6 +3815,42 @@ material_subsurface_spreads_light_over_the_terminator :: proc(t: ^testing.T) {
 	for v, i in weightless {if v != without[i] {differ += 1}}
 	testing.expectf(t, differ == 0, "a subsurface of weight 0 draws as none: %d values differ", differ)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// Half the emitter is still above the surface when its centre crosses the horizon.
+@(test)
+material_subsurface_keeps_local_lights_continuous_at_grazing_incidence :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, material_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	skin := DEFAULT_MATERIAL
+	skin.base_color = {0.8, 0.8, 0.8}
+	skin.subsurface = {weight = 0.5, color = {1, 0.5, 0.25}, radius = 0.005}
+	materials_set(r, {skin})
+	quad := ground_quad(r, 1)
+	camera := Camera{position = {0, 1, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+	                 near = 0.05, far = 10, fov_y = 30, exposure = UNIT_EXPOSURE}
+	for lamp, i in ([]Light_Desc{
+		{radius = 0.45},
+		{axis = {0, 1, 0}, length = 0.8, radius = 0.1},
+		{axis = {0, 0, 1}, direction = {-1, 0, 0}, size = {1, 1}},
+	}) {
+		light := lamp
+		light.color, light.intensity, light.range, light.shadowless = 1, math.PI, 10, true
+		values: [2]f32
+		for y, j in ([2]f32{-0.001, 0.001}) {
+			light.position = {1, y, 0}
+			scene_given(r, {{object_id = 1, mesh = quad, transform = scale_matrix(1),
+			                 material = 1, tint = 1}}, {light}, {}, {})
+			frames(t, &f, camera, 3)
+			values[j] = target_at(t, &f, r.targets.display, camera, {}).r
+		}
+		testing.expectf(t, values[0] > 0 && abs(values[1]-values[0]) < 0.10*values[0],
+			"lamp %d, 2 mm across its horizon: %v", i, values)
+	}
+	testing.expect(t, rhi.device_validation_errors(f.device) == 0,
+	               rhi.device_validation_message(f.device))
 }
 
 // Only a cinematic shot with a subsurface in sight needs the diffusion targets.
@@ -4173,4 +4239,80 @@ probe_rays_see_instance_emission_through_the_mapped_coat :: proc(t: ^testing.T) 
 	testing.expectf(t, front > 0 && grazing > 0 && down > 0,
 		"coat hits: %d front, %d grazing, %d vertical", front, grazing, down)
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
+// A row without a hair program must still select the unlayered specialization.
+@(test)
+material_hair_is_local_to_the_program :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.programs = {loaded = true, programs = {
+		{id = 1, domain = .Surface, standard = true, layers = {.Hair}},
+		{id = 2, domain = .Surface, standard = true},
+	}}
+	for c in ([]struct{program: u32, layers: asset.Material_Layers}{
+		{0, {}}, {1, {.Hair}}, {2, {}}, {0, {}},
+	}) {
+		m := DEFAULT_MATERIAL
+		m.program_id = c.program
+		row := gpu_material(r, m)
+		testing.expect_value(t, transmute(asset.Material_Layers)row.layers, c.layers)
+	}
+}
+
+// Use the actual plugin generation when testing render and hair_fiber together.
+@(test)
+material_hair_separates_white_reflection_and_pigmented_paths :: proc(t: ^testing.T) {
+	GENERATION :: #directory + "/../.mirai/test-shaders/hair_fiber"
+	if !os.is_file(GENERATION + "/manifest.json") {
+		fmt.println("skipped hair lighting: generate the plugins/hair_fiber/runtime test shaders first")
+		return
+	}
+	assets, problem := shader_assets_load(GENERATION)
+	if !testing.expect(t, problem == "", problem) {return}
+	defer shader_assets_destroy(&assets)
+	f: Fixture
+	if !fixture_init(t, &f, 33, 33, layer_settings(), desc = {shaders = &assets}) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	fixture_reads(r, {.Direct})
+	quad := ground_quad(r)
+	program := program_find(r, "Hair_Fiber", .Surface)
+	if !testing.expect(t, program != nil && .Hair in program.layers) {return}
+	// With scatter off, differences isolate R and TT. The remaining front lobe is TRT.
+	Case :: struct {direction: Vec3, specular, backlit: f32, along_u: bool}
+	cases := [?]Case{
+		{{0, 1, 0.2}, 0, 0, false},
+		{{0, 1, -0.1}, 1, 0, false},
+		{{0, 1, -0.1}, 0, 0, false},
+		{{0, -1, 0.05}, 0, 1, false},
+		{{0, -1, 0.05}, 0, 0, false},
+		{{0.6, 1, -0.1}, 1, 0, false},
+		{{0.6, 1, -0.1}, 1, 0, true},
+	}
+	energy: [len(cases)]Vec3
+	for c, i in cases {
+		m := DEFAULT_MATERIAL
+		m.base_color, m.specular_factor = {0.3, 0.06, 0.01}, c.specular
+		m.program_id, m.custom_params = program.id, program_defaults(program)
+		for param in ([]struct{name: string, value: f64}{
+			{"secondary_weight", 0}, {"backscatter", f64(c.backlit)}, {"along_u", f64(u8(c.along_u))},
+		}) {
+			testing.expect(t, program_parameter_set(&m.custom_params,
+				program_parameter(program, param.name), {param.value, 0, 0, 0}))
+		}
+		testing.expect(t, materials_set(r, {m}), r.error)
+		sun := Sun_Desc{direction = linalg.normalize(c.direction), color = {1, 1, 1},
+		                enabled = true, shadowless = true, illuminance = math.PI}
+		testing.expect(t, scene_given(r, {{object_id = 1, mesh = quad, transform = scale_matrix(4),
+		                               material = 1, tint = {1, 1, 1}}}, nil, sun, {}), r.error)
+		frames(t, &f, OVERHEAD, 2)
+		energy[i] = target_at(t, &f, r.targets.direct, OVERHEAD, {})
+	}
+	trt, reflection, tt := energy[0], energy[1]-energy[2], energy[3]-energy[4]
+	testing.expectf(t, reflection.x > 0.01 && abs(reflection.x-reflection.z) < 0.01, "R %v", reflection)
+	for tint in ([]Vec3{trt, tt}) {
+		testing.expectf(t, tint.x > tint.y && tint.y > tint.z && tint.z > 0, "pigment %v", tint)
+	}
+	testing.expectf(t, energy[5].x > 2*energy[6].x, "cross-strand %v vs %v", energy[5], energy[6])
 }

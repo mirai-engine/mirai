@@ -641,7 +641,10 @@ editor_frame :: proc(s:^Session,interactive:bool) -> bool {
         quit_request(s)
     }
     session_loops(s)
-    host.app_frame_end(app,on_demand=interactive && s.mode==.Edit && !play_plugin_active(s))
+    // A window submission between recorded images would break the history
+    // of the recording's view, even with a stationary camera.
+    host.app_frame_end(app,on_demand=interactive && s.mode==.Edit && !play_plugin_active(s),
+                       draw=s.recording=={})
     between_frames(s)
     gpu_failure_react(s)
     shaders_failure_react(s)
@@ -664,7 +667,7 @@ session_loops :: proc(s:^Session) {
     if playing(s) {app.ui_input.safe[1]=max(app.ui_input.safe[1],s.gui.rects.bar.h)}
     game_frame(s)
     app.ui_input=editor_input
-    if s.no_gpu {return}
+    if s.no_gpu || s.recording!={} {return}
     host.ui_input_gamepad(&app.ui_input,{})
     play_tab_take(s)
     if simulating(s) {

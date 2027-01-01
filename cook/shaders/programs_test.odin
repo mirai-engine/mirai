@@ -183,7 +183,7 @@ hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands :: proc(t
     parameters:=[]Parameter{
         {"primary_roughness",.Float,0.25,0.08,1},{"secondary_roughness",.Float,0.42,0.08,1},{"lobe_shift",.Float,0.12,0,0.4},
         {"secondary_weight",.Float,0.45,0,1},{"backscatter",.Float,0.35,0,1},{"root_darkening",.Float,0.25,0,1},
-        {"along_u",.Bool,0,-1e20,1e20},
+        {"strand_detail",.Float,0.30,0,1},{"along_u",.Bool,0,-1e20,1e20},
     }
     if !testing.expect_value(t,len(fiber.parameters),len(parameters)) {return}
     for want,i in parameters {
@@ -414,6 +414,38 @@ surface_programs_report_the_model_and_subsurface_fields_of_their_code :: proc(t:
         testing.expect_value(t,standard,c.standard)
         testing.expect_value(t,.Subsurface in layers,c.subsurface)
     }
+}
+
+@(test)
+surface_hair_requires_the_switch_and_affects_probe_hits :: proc(t:^testing.T) {
+    for c in ([]struct{body:string,hair:bool}{
+        {"s.hair=true;",true},
+        {"s.hair=p.enabled;s.hair_scatter=0.5;",true},
+        {"s.hair_tangent=ctx.tangent.xyz;",false},
+        {"// s.hair=true;",false},
+        {"s.roughness=0.2;",false},
+    }) {
+        layers,_,_,gi:=program_surface_features(fmt.tprintf("s=mirai_surface_standard(ctx);%s",c.body))
+        expected:asset.Material_Layers
+        if c.hair {expected={.Hair}}
+        testing.expect_value(t,layers,expected)
+        testing.expect_value(t,gi,c.hair)
+    }
+}
+
+@(test)
+hair_programs_reflect_the_strand_layer :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    path:=path_join(ENGINE_ROOT,"plugins","hair_fiber","shaders","hair_fiber.slang",allocator=context.temp_allocator)
+    data,err:=os.read_entire_file(path,context.temp_allocator)
+    if !testing.expect(t,err==nil,path) {return}
+    fixture_write(t,f.project,"shaders/hair_fiber.slang",string(data))
+    catalog,problem:=programs_of(&f)
+    if !testing.expect_value(t,problem,"") {return}
+    program,ok:=program_named(catalog,"Hair_Fiber")
+    testing.expect(t,ok && .Hair in program.layers && program.gi,"Hair_Fiber")
+    testing.expect(t,.Diffuse_Transmission not_in program.layers)
 }
 
 // A Surface program gives every material the layers its source names, or with

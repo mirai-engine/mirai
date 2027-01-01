@@ -18,6 +18,7 @@ import "mirai:project"
 import render "mirai:render"
 import "mirai:std/base"
 import "mirai:std/jobs"
+import "mirai:std/subprocess"
 
 Record_Format :: enum u8 {
     Png16, // after the tonemap: what the window shows, 16 bits a channel
@@ -28,6 +29,8 @@ API_RECORD_TICKS :: 36000
 
 Api_Play_Record_Params :: struct {
     path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=Folder of the sequence; its frames are frame_000000 and on and the sound audio.wav. Under .mirai/recordings when empty"`,
+    warmup:int `mirai:"optional,min=0,max=300,label=Extra draws at frame zero without advancing time or recording sound"`,
+    mp4:[API_PATH_BYTES]u8 `mirai:"optional,text,label=Also encode an H.264 .mp4 file with ffmpeg at this absolute or project-relative path"`,
     format:Record_Format `mirai:"optional,label=Png16: after the tonemap as the window shows it; Exr: before it in linear light unclipped"`,
     fps:int `mirai:"optional,min=1,max=240,label=Frames per second of the sequence; each lasts 1/fps of the time of the game"`,
     duration:[api.DURATION_TEXT]u8 `mirai:"optional,text,name=for,label=Time of the game recorded: a number is ticks and a text ending in s is seconds as 120 or 1.5s"`,
@@ -42,6 +45,7 @@ Api_Play_Record_Params :: struct {
 
 Api_Play_Record_Result :: struct {
     path:[API_PATH_BYTES]u8 `mirai:"text,label=The absolute folder of the sequence"`,
+    mp4:[API_PATH_BYTES]u8 `mirai:"text,label=Absolute path of the encoded video when requested"`,
     first:[API_PATH_BYTES]u8 `mirai:"text,label=The file of its first frame"`,
     audio:[API_PATH_BYTES]u8 `mirai:"text,label=The WAV of 32-bit floats; empty without sound"`,
     sheet:[API_PATH_BYTES]u8 `mirai:"text,label=The contact sheet; empty without one"`,
@@ -175,6 +179,25 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
         if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {tick=t.tick}
         folder=project.path(s.project_root,".mirai","recordings",fmt.tprintf("play-%d-%d",owner,tick),allocator=context.temp_allocator)
     }
+    video:string
+    if requested:=base.text_get(p.mp4[:]);requested!="" {
+        path:=strings.trim_space(requested)
+        if !strings.has_suffix(strings.to_lower(path,context.temp_allocator),".mp4") {
+            api.call_fail(call,api.INVALID_PARAMS,"mp4 must name a .mp4 file")
+            return
+        }
+        ok:bool
+        video,ok=api_output_file(s,call,path,call.allocator)
+        if !ok {return}
+        if len(video)>=API_PATH_BYTES || project.path_same(video,folder) {
+            api.call_fail(call,api.INVALID_PARAMS,"mp4 needs a shorter file path distinct from the sequence folder")
+            return
+        }
+        if problem:=record_ffmpeg(folder="",args={"-version"});problem!="" {
+            api.call_fail(call,api.SERVER_ERROR,problem)
+            return
+        }
+    }
     if os.is_file(folder) {api.call_failf(call,api.INVALID_PARAMS,"%s is a file: path names the folder of the sequence",folder);return}
     if error:=os.make_directory_all(folder);error!=nil {api.call_failf(call,api.SERVER_ERROR,"The folder %s could not be made: %s",folder,os.error_string(error));return}
     // The frames below free the temporary memory.
@@ -239,8 +262,8 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
     if p.audio {
         audio_path=project.path(folder,"audio.wav",allocator=s.app.allocator)
         if error:=movie.wav_open(&wav,audio_path,rate,channels);error!=.None {
-            delete(audio_path,s.app.allocator)
             api.call_failf(call,api.SERVER_ERROR,"%s: %s",audio_path,movie.error_message(error))
+            delete(audio_path,s.app.allocator)
             return
         }
     }
@@ -306,6 +329,16 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
         if failure!="" {break}
         for k in frame_keys {if name,ok:=reflect.enum_name_from_value(k);ok {append(&key_names,name)}}
         for b in frame_btns {if name,ok:=reflect.enum_name_from_value(b);ok {append(&btn_names,name)}}
+        if frame==0 {
+            for _ in 0..<p.warmup {
+                if api_stop_asked(s) {failure="cancelled";break}
+                if !host.app_recording_frame(s.app,&rec,r.world,nil) {
+                    failure="the warmup frame could not be drawn"
+                    break
+                }
+            }
+            if failure!="" {break}
+        }
         if p.audio {
             // The sound of the frames so far, to the sample, whatever their rate.
             due:=u64(frame+1)*u64(rate)/u64(p.fps)-rec.mixed
@@ -370,12 +403,16 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
         manifest_path=project.path(folder,"manifest.json",allocator=context.temp_allocator)
         if problem:=record_manifest_write(manifest_path,manifest,shown[:]);problem!="" {failure=problem}
     }
+    if failure=="" && video!="" {
+        failure=record_mp4(folder,extension,video,p.fps,p.audio)
+    }
     if failure!="" {
         api.call_failf(call,api.SERVER_ERROR,"The recording stopped after %d of %d frames: %s; %s keeps those",done,frames,failure,folder)
         return
     }
     result:=api.call_result(call,Api_Play_Record_Result)
     base.text_set(result.path[:],folder)
+    base.text_set(result.mp4[:],video)
     base.text_set(result.first[:],project.path(folder,fmt.tprintf("frame_%06d.%s",0,extension),allocator=context.temp_allocator))
     base.text_set(result.audio[:],audio_path)
     base.text_set(result.sheet[:],sheet_path)
@@ -385,6 +422,30 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
     result.real_seconds=time.duration_seconds(time.tick_since(began))
     if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {result.tick_to,result.seconds=t.tick,t.seconds-start.seconds}
     if p.audio {result.sample_rate,result.channels,result.audio_frames=rate,channels,wav.frames}
+}
+
+@(private)
+record_ffmpeg :: proc(folder:string,args:[]string) -> string {
+    command:=make([dynamic]string,context.temp_allocator)
+    append(&command,"ffmpeg","-nostdin","-v","error","-y")
+    append(&command,..args)
+    state,_,stderr,error:=subprocess.exec({working_dir=folder,command=command[:]},context.temp_allocator)
+    if error!=nil {return fmt.tprintf("Cannot run ffmpeg on PATH: %s",os.error_string(error))}
+    if !state.exited || state.exit_code!=0 {
+        return fmt.tprintf("ffmpeg failed (%d): %s",state.exit_code,strings.trim_space(string(stderr)))
+    }
+    return ""
+}
+
+@(private)
+record_mp4 :: proc(folder,extension,video:string,fps:int,audio:bool) -> string {
+    args:=make([dynamic]string,context.temp_allocator)
+    append(&args,"-framerate",fmt.tprint(fps),"-i",strings.concatenate({"frame_%06d.",extension},context.temp_allocator))
+    if audio {append(&args,"-i","audio.wav","-c:a","aac")}
+    // Chroma subsampling requires even dimensions. Preserve every source pixel.
+    append(&args,"-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2","-c:v","libx264","-pix_fmt","yuv420p",
+        "-crf","17","-movflags","+faststart",video)
+    return record_ffmpeg(folder,args[:])
 }
 
 // The actions each local seat holds in the next tick the game runs.

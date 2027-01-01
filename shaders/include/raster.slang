@@ -34,21 +34,12 @@ Raster_Input raster_facing(Raster_Input input, bool front) {
 }
 bool raster_back(Raster_Input input) { return (input.in_flags & RASTER_FLAG_BACK) != 0u; }
 
-// A shading normal that turns away from the viewer, as a map, a program or a
-// smooth normal near a silhouette can leave it, is brought back to the silhouette.
-float3 fragment_facing(float3 normal, float3 to_camera) {
-    float facing = dot(normal, to_camera);
-    return facing < 0.0 ? normalize(normal - to_camera * (facing - 1e-3)) : normal;
-}
-
-// Whether a surface shows its viewer the far side of its interpolated normal.
-// The side is where that normal points, not how the triangle winds: a sheet
-// seen from both sides whose model gives it normals of its own (the leaves
-// and the grass that point up or around their plant) is lit by them on both
-// of its faces.
+// Only a surface visible from both sides can turn its frame. A sheet whose
+// normals run along it (foliage) keeps its authored direction on either side.
 #define RASTER_FLAG_TANGENTIAL 256u
-bool fragment_turned(Raster_Input input, float3 to_camera) {
-    return (input.in_flags & RASTER_FLAG_TANGENTIAL) == 0u && dot(input.in_normal, to_camera) < 0.0;
+bool fragment_turned(Raster_Input input, Material m, float3 to_camera) {
+    return (m.two_sided != 0u || m.transmission > 0.0) &&
+           (input.in_flags & RASTER_FLAG_TANGENTIAL) == 0u && dot(input.in_normal, to_camera) < 0.0;
 }
 
 // Programs see the same input normal in shading and coverage, including the
@@ -56,14 +47,13 @@ bool fragment_turned(Raster_Input input, float3 to_camera) {
 // map. The normal map turns the frame of the near side, as its baker had it;
 // the far side turns all of it around.
 float3 fragment_surface_normal(Raster_Input input, Material material, float3 to_camera, float bias) {
-    bool turned = fragment_turned(input, to_camera);
+    bool turned = fragment_turned(input, material, to_camera);
     if (material_has(material.textures[MATERIAL_MAP_NORMAL])) {
         float3 mapped = tangent_frame_normal(input.in_normal, input.in_tangent, material_map_normal(material, input.in_uv, input.in_uv1, float2(bias), false));
         return fragment_facing(turned ? -mapped : mapped, to_camera);
     }
     float3 n = normalize(input.in_normal);
-    if ((input.in_flags & RASTER_FLAG_TANGENTIAL) != 0u) return fragment_facing(n, to_camera);
-    return turned ? -n : n;
+    return turned ? -n : fragment_facing(n, to_camera);
 }
 
 // The footprint of a fragment in the world. A quad is of one primitive, so a
@@ -150,7 +140,7 @@ Mirai_Surface_Context fragment_surface_context(Raster_Input input, Material mate
     // The surface as it faces the viewer: its far side turns its whole frame around.
     float3 vertex_normal = normalize(input.in_normal);
     float4 tangent = input.in_tangent;
-    if (fragment_turned(input, to_camera)) {
+    if (fragment_turned(input, material, to_camera)) {
         vertex_normal = -vertex_normal;
         tangent = -tangent;
 #ifdef MATERIAL_GRADIENTS

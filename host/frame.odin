@@ -646,8 +646,9 @@ input_settle :: proc "contextless" (input:^core.Input) {
     for &pad in input.gamepads {pad.pressed,pad.released={},{}}
 }
 
-// Mixer, draw and pacing.
-app_frame_end :: proc(app:^App,on_demand:=false) {
+// Mixer, optional window draw and pacing. An offscreen recording submits
+// its own view once per output frame, after all its simulation ticks.
+app_frame_end :: proc(app:^App,on_demand:=false,draw:=true) {
     started:=time.tick_now()
     zone:=profile_part(app,"audio")
     if app.mixer!=nil {audio.mixer_update(app.mixer)}
@@ -656,7 +657,8 @@ app_frame_end :: proc(app:^App,on_demand:=false) {
     zone=profile_part(app,"render")
     profile_gpu_want(app)
     reused:=render.renderer_stats(app.renderer).views_reused if app.renderer!=nil else 0
-    drawn:=app_draw(app,frame.window,on_demand && !profile_active(app))
+    drawn:=draw && app_draw(app,frame.window,on_demand && !profile_active(app))
+    if !draw {app.stats.render_ms=0}
     if app.first_view!={} {
         first_view_drawn(app,drawn,render.renderer_pipelines_pending(app.renderer))
     }

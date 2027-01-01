@@ -240,6 +240,9 @@ source has them.
 ### glTF morph targets
 
 Weights of a node that differ from those of the mesh go to `Morph_Weights`.
+Animation curves can drive the other targets. The reader releases the working memory of each
+shape after computing its tangent deltas. The mesh builder drops a delta only when its packed
+position, normal and tangent are all zero. Target names and weights stay even on empty ranges.
 
 ### glTF clips
 

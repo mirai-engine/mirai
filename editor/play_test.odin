@@ -85,7 +85,7 @@ play_test_close :: proc(f:^Play_Test) {
 }
 
 @(test)
-headless_skips_only_the_editor_loop_without_gpu :: proc(t:^testing.T) {
+headless_skips_only_the_editor_loop_while_recording_or_without_gpu :: proc(t:^testing.T) {
     f:=play_test_open(t);if f==nil {return}
     projects:Projects
     processes:Player_Processes
@@ -96,8 +96,10 @@ headless_skips_only_the_editor_loop_without_gpu :: proc(t:^testing.T) {
     f.info.loops[.Editor][.Render]=proc(data,shared,editor,app:rawptr) {
         play_test_ticks(data,app).render+=1
     }
-    for no_gpu in ([2]bool{true,false}) {
-        f.s.no_gpu=no_gpu
+    for mode in ([]struct{no_gpu:bool,recording:[2]i32,draws:int}{
+        {true,{},0},{false,{640,480},0},{false,{},1},
+    }) {
+        f.s.no_gpu,f.s.recording=mode.no_gpu,mode.recording
         if !testing.expect(t,play_start(&f.s)) {return}
         play_pause(&f.s,true,stepped=true)
         r:=run_find(&f.s,0)
@@ -107,7 +109,7 @@ headless_skips_only_the_editor_loop_without_gpu :: proc(t:^testing.T) {
         ticks:=play_test_ticks(r.world,&f.app)
         testing.expect_value(t,ticks.count,1)
         testing.expect_value(t,ticks.ui,1)
-        testing.expect_value(t,ticks.render,int(!no_gpu))
+        testing.expect_value(t,ticks.render,mode.draws)
         play_stop(&f.s)
     }
 }

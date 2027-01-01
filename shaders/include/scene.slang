@@ -138,6 +138,13 @@ float view_depth(float3 world) { return dot(frame.depth_plane.xyz, world) + fram
 // The unit vector from a point towards the eye, and how far the eye is from it.
 float3 to_eye(float3 world) { return normalize(frame.eye.xyz - world * frame.eye.w); }
 float eye_distance(float3 world) { return frame.eye.w > 0.5 ? length(frame.eye.xyz - world) : view_depth(world); }
+
+// Smooth shading and normal maps can tilt a visible point past its silhouette.
+// Project the normal to the horizon without reversing its tangent-plane direction.
+float3 fragment_facing(float3 normal, float3 to_camera) {
+    float facing = dot(normal, to_camera);
+    return facing < 0.0 ? normalize(normal - to_camera * (facing - 1e-3)) : normal;
+}
 // The clip position of a place for the camera of the view, jittered, without
 // the jitter, and for the camera of the frame before: the matrices take it
 // from the eye, so a place near the eye keeps what f32 holds of it however far
@@ -287,7 +294,7 @@ float3 light_response(Shading s, float3 direction, float distance = 0.0, float r
 // takes of the sun); a surface without a normal takes it whole.
 float3 sun_radiance(Shading s, float share, float3 sunlight) {
     if (frame.sun_direction.w < 0.5 || !(share > 0.0)) return float3(0.0);
-    float cosine = dot(s.normal, s.normal) > 0.5 ? dot(s.normal, frame.sun_direction.xyz) : 1.0;
+    float cosine = dot(s.normal, s.normal) > 0.5 ? light_cosine(s, frame.sun_direction.xyz) : 1.0;
     if (cosine <= 0.0) return float3(0.0);
     return sunlight * (cosine * share) * light_response(s, frame.sun_direction.xyz);
 }
@@ -946,6 +953,8 @@ Mirai_Surface mirai_surface_default(Mirai_Surface_Context ctx) {
     s.fuzz_weight = 0.0; s.fuzz_color = MATERIAL_DEFAULT_FUZZ_COLOR; s.fuzz_roughness = MATERIAL_DEFAULT_FUZZ_ROUGHNESS;
     s.diffuse_transmission_weight = 0.0; s.diffuse_transmission_color = MATERIAL_DEFAULT_DIFFUSE_TRANSMISSION_COLOR;
     s.subsurface_weight = 0.0; s.subsurface_color = MATERIAL_DEFAULT_SUBSURFACE_COLOR; s.subsurface_radius = MATERIAL_DEFAULT_SUBSURFACE_RADIUS;
+    s.hair = false; s.hair_tangent = ctx.tangent.xyz;
+    s.hair_scatter = 0.5; s.hair_backlit = 1.0;
     s.stylized = false; s.stylized_softness = MATERIAL_DEFAULT_STYLIZED_SOFTNESS; s.stylized_shade = MATERIAL_DEFAULT_STYLIZED_SHADE;
     s.specular_anisotropy = 0.0; s.specular_tangent = ctx.tangent.xyz; s.unlit = false;
     return s;
@@ -1104,7 +1113,8 @@ bool material_tangents(Material m) {
 // shading normal.
 Material_Layers material_layers(Material m, Mirai_Surface_Context ctx) {
     Material_Layers l = material_layers_none();
-    uint bits = material_layers_allowed(m.layers);
+    // Only a program supplies a strand frame. A row fallback has none.
+    uint bits = material_layers_allowed(m.layers) & ~MATERIAL_LAYER_HAIR;
     l.bits = bits;
     if (bits == 0u || (bits & MATERIAL_LAYER_UNLIT) != 0u) return l;
     float2 lod = float2(ctx.lod, ctx.lod1);
@@ -1383,6 +1393,13 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
         l.bits = MATERIAL_LAYER_STYLIZED;
         l.stylized_softness = saturate(result.stylized_softness);
         l.stylized_shade = saturate(result.stylized_shade);
+    } else if (!unlit && result.hair && (material_layers_allowed(m.layers) & MATERIAL_LAYER_HAIR) != 0u
+               && dot(result.hair_tangent, result.hair_tangent) > 1e-8) {
+        l.bits = MATERIAL_LAYER_HAIR;
+        l.tangent = normalize(result.hair_tangent);
+        l.hair_scatter = saturate(result.hair_scatter);
+        l.hair_backlit = saturate(result.hair_backlit);
+        values.metallic = 0.0;
     } else if (!unlit) {
         l.coat = saturate(result.coat_weight); l.coat_roughness = saturate(result.coat_roughness); l.coat_color = saturate(result.coat_color);
         l.coat_ior = max(result.coat_ior, 1.0); l.coat_normal = normalize(result.coat_normal);
@@ -1592,6 +1609,7 @@ float3 sample_albedo(Material_Sample m, float3 normal) {
     Shading s = shading_surface(float3(0.0), normal, normal, m.base_color, m.metallic, m.roughness, m.f0, m.f90);
     shading_layers(s, m.layers, m.metallic);
     if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return float3(0.0);
+    if ((s.layers & MATERIAL_LAYER_HAIR) != 0u) return hair_albedo(s);
     // A stylized point reflects its diffuse light alone, by its shade.
     if ((s.layers & MATERIAL_LAYER_STYLIZED) != 0u) return s.diffuse * s.shade;
     // What a thin base lets through leaves on the other side: it reflects the rest.

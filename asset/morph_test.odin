@@ -5,6 +5,28 @@ import "core:slice"
 import "core:testing"
 
 @(test)
+morph_ranges_keep_only_deltas_that_move_a_quantized_component :: proc(t:^testing.T) {
+    vertices:=[3]Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,1,0}}}
+    targets:=[3]Morph_Target{{count=1},{weight=.25,first=1,count=1},{first=2,count=2}}
+    for &target,i in targets {target.name[0]='A'+u8(i)}
+    deltas:=[4]Morph_Delta{
+        {vertex=1,position={.25,0,0}},
+        {vertex=2,position={0,1e-10,0},normal={1e-8,0,0},tangent={0,0,1e-6}},
+        {vertex=0,normal={0,MORPH_NORMAL_STEP,0}},
+        {vertex=2,tangent={0,0,-MORPH_TANGENT_STEP}},
+    }
+    g:Mesh_Geometry
+    if !testing.expect(t,mesh_build({vertices=vertices[:],morphs=targets[:],morph_deltas=deltas[:]},
+                                   {0,1,2},&g,context.temp_allocator)) {return}
+    targets[1].count,targets[2].first=0,1
+    if !testing.expect_value(t,len(g.morph_deltas),3) {return}
+    for target,i in targets {testing.expect_value(t,g.morphs[i],target)}
+    for index,i in ([3]int{0,2,3}) {
+        testing.expect_value(t,g.morph_deltas[i],morph_quantize(deltas[index],g.morph_step))
+    }
+}
+
+@(test)
 mesh_morphs_roundtrip_sparse_named_targets_and_refuse_broken_ranges :: proc(t:^testing.T) {
     vertices:=[3]Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,1,0}}}
     indices:=[3]u32{0,1,2}

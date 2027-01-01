@@ -21,7 +21,7 @@ a_recording_reads_its_frames_wide_before_and_after_the_tonemap :: proc(t:^testin
     if !test_world_init(t,&world) {return}
     defer test_world_destroy(&world)
     settings:=gpu.DEFAULT_SETTINGS
-    settings.gi_enabled,settings.taa=false,false
+    settings.probe_budget,settings.probe_rays=64,32
     app,error,_:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={96,64}},threads=1,render_settings=settings})
     if app==nil {
         testing.expectf(t,rhi.gpu_skip_allowed(),"no application with a GPU: %v (set MIRAI_ALLOW_GPU_SKIP=1 to skip)",error)
@@ -43,8 +43,22 @@ a_recording_reads_its_frames_wide_before_and_after_the_tonemap :: proc(t:^testin
         rec:host.World_Recording
         if !testing.expect(t,host.app_recording_begin(app,&rec,size,wide,false)) {return}
         images[i]=make([]f32,int(size.x*size.y*4))
-        for _ in 0..<3 {
+        for frame in 0..<3 {
+            // At 30 Hz two 60 Hz ticks divide consecutive recording draws.
+            before:=rhi.frame_number(app.device)
+            for _ in 0..<2 {
+                testing.expect(t,host.app_frame_begin(app))
+                host.app_frame_end(app,draw=false)
+            }
+            testing.expect_value(t,rhi.frame_number(app.device),before)
+            light_frame:=app.renderer.light_frame
             if !testing.expect(t,host.app_recording_frame(app,&rec,&world,images[i]),app.renderer.error) {host.app_recording_end(app,&rec);return}
+            testing.expect_value(t,app.renderer.light_frame,light_frame+1)
+            turn:u64
+            for &view in app.renderer.texture_views {
+                if view.texture==rec.texture {turn=view.turn}
+            }
+            testing.expect_value(t,turn,u64(frame+1))
         }
         if wide==.Display {
             width,height:int
